@@ -33,9 +33,9 @@
 
 ## 6. Okno New QSO (qso-entry)
 
-- [ ] 6.1 Zbudować okno New QSO w układzie Standard: pola łączności z lokatorem korespondenta, rozwijana sekcja danych stacji z podpowiedziami z aktywnego profilu (pola o pełnej szerokości), wybór aktywnego Profilu QSO z listy. Weryfikacja: ręcznie scenariusze „Pola okna New QSO” i „Zmiana profilu na SOTA”.
-- [ ] 6.2 Zapewnić pracę z klawiatury i czyszczenie pól po zapisie: Tab, Enter zapisuje, Esc czyści, kursor wraca do znaku, zachowane częstotliwość, pasmo i emisja. Weryfikacja: ręcznie scenariusze „Zapis Enterem” i „Kolejne QSO na tej samej częstotliwości”.
-- [ ] 6.3 Obsłużyć brak aktywnego Profilu QSO: informacja w oknie i wskazanie karty Profile QSO. Weryfikacja: ręcznie scenariusz „Próba zapisu bez profilu”.
+- [x] 6.1 Zbudować okno New QSO w układzie Standard: pola łączności z lokatorem korespondenta, rozwijana sekcja danych stacji z podpowiedziami z aktywnego profilu (pola o pełnej szerokości), wybór aktywnego Profilu QSO z listy. Weryfikacja: ręcznie scenariusze „Pola okna New QSO” i „Zmiana profilu na SOTA”.
+- [x] 6.2 Zapewnić pracę z klawiatury i czyszczenie pól po zapisie: Tab, Enter zapisuje, Esc czyści, kursor wraca do znaku, zachowane częstotliwość, pasmo i emisja. Weryfikacja: ręcznie scenariusze „Zapis Enterem” i „Kolejne QSO na tej samej częstotliwości”.
+- [x] 6.3 Obsłużyć brak aktywnego Profilu QSO: informacja w oknie i wskazanie karty Profile QSO. Weryfikacja: ręcznie scenariusz „Próba zapisu bez profilu”.
 
 ## 7. Okna Log, Last QSO i Edycja QSO (log-view)
 

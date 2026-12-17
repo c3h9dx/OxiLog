@@ -102,3 +102,15 @@ Pomiar (przykład `load_rows`, release, ten komputer z macOS, log ze 100 000 QSO
 
 Pierwsza wersja przekraczała limit 150 MB, bo trzymała naraz wszystkie surowe wiersze bazy;
 odczyt strumieniowy (`futures-util`, już w drzewie zależności przez sqlx) mieści się z zapasem.
+
+## Grupa 6: okno New QSO
+
+- 6.3 „Próba zapisu bez profilu”: okno pokazuje informację o braku profilu i przycisk „Profile QSO w Ustawieniach…”;
+  zapis jest odrzucony, Ustawienia otwierają się na karcie Profile QSO, pasek stanu pokazuje komunikat.
+- 6.1: pola łączności w dwóch wierszach (znak, częstotliwość, pasmo, emisja / RST, lokator korespondenta, Zapisz),
+  wybór aktywnego profilu z listy; po ustawieniu profilu SOTA sekcja danych stacji pokazuje jego wartości
+  jako podpowiedzi (SP9XYZ/P, SP/BZ-001, 5 W).
+- Sprawdzone ręcznie przez użytkownika: wybór profilu z listy w New QSO („Zmiana profilu na SOTA”),
+  „Zapis Enterem” (Tab, Enter, kursor wraca do znaku), „Kolejne QSO na tej samej częstotliwości”, Esc.
+- Poprawka w trakcie: pola danych stacji liczone w `Grid` poszerzały okno New QSO z każdą klatką;
+  wiersze mają teraz stałą kolumnę nazwy, a pole zajmuje resztę wiersza.

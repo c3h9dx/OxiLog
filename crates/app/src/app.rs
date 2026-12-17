@@ -118,10 +118,26 @@ pub struct Entry {
     pub mode: String,
     pub rst_sent: String,
     pub rst_rcvd: String,
+    /// Lokator korespondenta.
+    pub grid: String,
     /// Nadpisania pól stacji (kolumna → tekst); pusty tekst = dziedziczenie z profilu.
     pub overrides: BTreeMap<&'static str, String>,
     pub show_station: bool,
     pub focus_call: bool,
+}
+
+impl Entry {
+    /// Czyści pola łączności tak jak po zapisie QSO: częstotliwość, pasmo i emisja zostają,
+    /// a kursor wraca do pola znaku (qso-entry).
+    pub fn clear_contact(&mut self) {
+        *self = Entry {
+            freq_khz: std::mem::take(&mut self.freq_khz),
+            band: std::mem::take(&mut self.band),
+            mode: std::mem::take(&mut self.mode),
+            show_station: self.show_station,
+            ..Entry::default()
+        };
+    }
 }
 
 impl Default for Entry {
@@ -133,6 +149,7 @@ impl Default for Entry {
             mode: "CW".into(),
             rst_sent: String::new(),
             rst_rcvd: String::new(),
+            grid: String::new(),
             overrides: empty_fields(),
             show_station: false,
             focus_call: true,
@@ -412,10 +429,7 @@ impl App {
                 let Some(log) = &mut self.log else { return };
                 match kind {
                     Some(Kind::QsoSaved) => {
-                        let mode = std::mem::take(&mut log.entry.mode);
-                        let (freq, band, show) =
-                            (log.entry.freq_khz.clone(), log.entry.band.clone(), log.entry.show_station);
-                        log.entry = Entry { mode, freq_khz: freq, band, show_station: show, ..Entry::default() };
+                        log.entry.clear_contact();
                         log.selected = Some(q.id);
                         log.qsos.push(q);
                     }
@@ -455,6 +469,12 @@ impl App {
         }
     }
 
+    /// Otwiera Ustawienia na karcie Profile QSO.
+    pub fn show_profiles_tab(&mut self) {
+        self.settings_tab = SettingsTab::Profiles;
+        self.ws.open(WindowKind::Settings);
+    }
+
     fn on_error(&mut self, kind: Option<Kind>, err: Error) {
         if let (Error::NeedsConfirmation { affected }, Some(Kind::Confirmable(req))) = (&err, &kind) {
             let affected = *affected;
@@ -477,6 +497,15 @@ impl App {
             };
             log.confirm = Some(ConfirmDialog { message, request });
             return;
+        }
+        if matches!(err, Error::NoActiveProfile) {
+            // Wskazujemy miejsce wyboru profilu (qso-entry: „Próba zapisu bez profilu”).
+            self.show_profiles_tab();
+        }
+        if let Some(log) = &mut self.log
+            && matches!(kind, Some(Kind::QsoSaved))
+        {
+            log.entry.focus_call = true;
         }
         let msg = crate::i18n::core_error(&err);
         if let Some(editor) = self.log.as_mut().and_then(|l| l.editor.as_mut())

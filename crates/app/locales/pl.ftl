@@ -131,6 +131,10 @@ button-confirm = Potwierdź
 ## Wpis QSO
 
 entry-freq = Częst. [kHz]
+entry-profile = Profil QSO
+entry-no-profile = — brak —
+entry-no-profile-hint = Brak aktywnego Profilu QSO: wybierz go z listy albo w Ustawieniach.
+entry-choose-profile = Profile QSO w Ustawieniach…
 entry-rst-sent = RST nad.
 entry-rst-rcvd = RST odb.
 entry-save = Zapisz (Enter)

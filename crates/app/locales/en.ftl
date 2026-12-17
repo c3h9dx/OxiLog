@@ -129,6 +129,10 @@ button-confirm = Confirm
 
 ## QSO entry
 
+entry-profile = QSO Profile
+entry-no-profile = — none —
+entry-no-profile-hint = No active QSO Profile: choose one from the list or in Settings.
+entry-choose-profile = QSO Profiles in Settings…
 entry-freq = Freq. [kHz]
 entry-rst-sent = RST sent
 entry-rst-rcvd = RST rcvd

@@ -467,55 +467,99 @@ impl App {
     // ---- Wpis QSO (qso-logging) -----------------------------------------------------
 
     pub fn entry_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(log) = &mut self.log else { return };
-        let profile_station = log.active_profile().map(|p| p.station.clone()).unwrap_or_default();
-        let e = &mut log.entry;
+        let mut choose_profile = None;
+        let mut show_profiles = false;
         let mut submit = false;
-        ui.horizontal(|ui| {
-            let lbl = ui.label(field_label(hlog_core::field::CALL));
-            let call = ui
-                .add(egui::TextEdit::singleline(&mut e.call).desired_width(110.0).char_limit(15))
-                .labelled_by(lbl.id);
-            if e.focus_call {
-                call.request_focus();
-                e.focus_call = false;
-            }
-            for (label, text, width) in [
-                (tr!("entry-freq"), &mut e.freq_khz, 80.0),
-                (field_label("band"), &mut e.band, 50.0),
-                (field_label(hlog_core::field::MODE), &mut e.mode, 50.0),
-                (tr!("entry-rst-sent"), &mut e.rst_sent, 40.0),
-                (tr!("entry-rst-rcvd"), &mut e.rst_rcvd, 40.0),
-            ] {
-                labelled_edit(ui, &label, text, width);
-            }
-            if ui.button(tr!("entry-save")).clicked() {
-                submit = true;
-            }
-        });
-        if ui.input(|i| i.key_pressed(Key::Enter)) && ui.memory(|m| m.focused().is_some()) {
-            submit = true;
-        }
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            e.call.clear();
-            e.rst_sent.clear();
-            e.rst_rcvd.clear();
-            e.focus_call = true;
-        }
-        ui.collapsing(tr!("entry-station"), |ui| {
-            ui.label(
-                RichText::new(tr!("entry-station-hint"))
-                    .small(),
-            );
-            egui::Grid::new("entry_station").num_columns(3).show(ui, |ui| {
+        {
+            let Some(log) = &mut self.log else { return };
+            let active = log.session.active_profile();
+            let profile_station = log.active_profile().map(|p| p.station.clone()).unwrap_or_default();
+
+            // Szybki wybór aktywnego Profilu QSO (qso-entry).
+            ui.horizontal(|ui| {
+                let lbl = ui.label(tr!("entry-profile"));
+                let current = log.active_profile().map_or_else(|| tr!("entry-no-profile"), |p| p.name.clone());
+                egui::ComboBox::from_id_salt("entry_profile")
+                    .selected_text(current)
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for p in &log.profiles {
+                            if ui.selectable_label(active == Some(p.id), &p.name).clicked() && active != Some(p.id) {
+                                choose_profile = Some(p.id);
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(lbl.id);
+                if active.is_none() {
+                    ui.colored_label(ui.visuals().warn_fg_color, tr!("entry-no-profile-hint"));
+                    if ui.button(tr!("entry-choose-profile")).clicked() {
+                        show_profiles = true;
+                    }
+                }
+            });
+
+            let e = &mut log.entry;
+            let mut fields = Vec::new();
+            // Dwa stałe wiersze pól łączności; kolejność Tab: od znaku do lokatora.
+            ui.horizontal(|ui| {
+                let lbl = ui.label(field_label(hlog_core::field::CALL));
+                let call = ui
+                    .add(egui::TextEdit::singleline(&mut e.call).desired_width(110.0).char_limit(15))
+                    .labelled_by(lbl.id);
+                if e.focus_call {
+                    call.request_focus();
+                    e.focus_call = false;
+                }
+                fields.push(call);
+                for (label, text, width) in [
+                    (tr!("entry-freq"), &mut e.freq_khz, 80.0),
+                    (field_label("band"), &mut e.band, 50.0),
+                    (field_label(hlog_core::field::MODE), &mut e.mode, 50.0),
+                ] {
+                    fields.push(labelled_edit(ui, &label, text, width));
+                }
+            });
+            ui.horizontal(|ui| {
+                for (label, text, width) in [
+                    (tr!("entry-rst-sent"), &mut e.rst_sent, 40.0),
+                    (tr!("entry-rst-rcvd"), &mut e.rst_rcvd, 40.0),
+                    (field_label(hlog_core::field::GRID), &mut e.grid, 80.0),
+                ] {
+                    fields.push(labelled_edit(ui, &label, text, width));
+                }
+                if ui.button(tr!("entry-save")).clicked() {
+                    submit = true;
+                }
+            });
+            ui.collapsing(tr!("entry-station"), |ui| {
+                ui.label(RichText::new(tr!("entry-station-hint")).small());
+                // Pola danych stacji na całą szerokość okna. Każdy wiersz ma stałą kolumnę nazwy,
+                // a pole zajmuje resztę wiersza (bez `Grid`, którego kolumny poszerzałyby okno).
                 for f in STATION_FIELDS {
                     let text = e.overrides.get_mut(f.column).expect("pole z listy");
                     let overridden = !text.trim().is_empty();
-                    station_field_row(ui, f, text, overridden, &format_value(profile_station.get(f.column)), |t| t.clear());
-                    ui.end_row();
+                    let hint = format_value(profile_station.get(f.column));
+                    fields.push(station_field_line(ui, f, text, overridden, &hint));
                 }
             });
-        });
+            // Enter w polu jednowierszowym zdejmuje z niego fokus, więc sprawdzamy utratę fokusu
+            // razem z klawiszem, a nie bieżący fokus.
+            if ui.input(|i| i.key_pressed(Key::Enter)) && fields.iter().any(|r| r.lost_focus()) {
+                submit = true;
+            }
+            if fields.iter().any(|r| r.has_focus() || r.lost_focus())
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                e.clear_contact();
+            }
+        }
+        if let Some(id) = choose_profile {
+            self.send(Request::SetActiveProfile { id }, Kind::Session);
+        }
+        if show_profiles {
+            self.show_profiles_tab();
+        }
         if submit {
             self.submit_qso();
         }
@@ -533,7 +577,7 @@ impl App {
                 mode: e.mode.clone(),
                 rst_sent: Some(e.rst_sent.clone()),
                 rst_rcvd: Some(e.rst_rcvd.clone()),
-                grid: None,
+                grid: Some(e.grid.clone()),
                 overrides,
             })
         })();
@@ -752,6 +796,48 @@ impl App {
 
 /// Wiersz pola stacji: etykieta (kolor = nadpisane), pole edycji z podpowiedzią
 /// wartości dziedziczonej i przycisk cofnięcia nadpisania.
+/// Szerokość kolumny nazw pól danych stacji w oknie New QSO.
+const STATION_LABEL_WIDTH: f32 = 190.0;
+/// Miejsce na przycisk cofnięcia nadpisania na końcu wiersza.
+const UNDO_WIDTH: f32 = 28.0;
+
+/// Wiersz pola danych stacji w oknie New QSO: nazwa, pole na resztę szerokości, cofnięcie.
+fn station_field_line(
+    ui: &mut egui::Ui,
+    f: &StationField,
+    text: &mut String,
+    overridden: bool,
+    inherited_hint: &str,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let height = ui.spacing().interact_size.y;
+        let label = ui
+            .allocate_ui_with_layout(
+                egui::vec2(STATION_LABEL_WIDTH, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(STATION_LABEL_WIDTH);
+                    if overridden {
+                        ui.label(RichText::new(format!("● {}", field_label(f.column))).color(OVERRIDDEN))
+                            .on_hover_text(tr!("field-overridden-hint"))
+                    } else {
+                        ui.label(field_label(f.column)).on_hover_text(tr!("field-inherited-hint"))
+                    }
+                },
+            )
+            .inner;
+        let width = (ui.available_width() - UNDO_WIDTH).max(120.0);
+        let resp = ui
+            .add_sized([width, height], egui::TextEdit::singleline(text).hint_text(inherited_hint))
+            .labelled_by(label.id);
+        if overridden && ui.small_button("↺").on_hover_text(tr!("field-undo")).clicked() {
+            text.clear();
+        }
+        resp
+    })
+    .inner
+}
+
 fn station_field_row(
     ui: &mut egui::Ui,
     f: &StationField,
