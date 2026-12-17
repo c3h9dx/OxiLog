@@ -643,8 +643,11 @@ fn station_field_row(
     } else {
         ui.label(f.label).on_hover_text("Wartość dziedziczona z Profilu QSO")
     };
+    // W `Grid` komórka startuje z minimalną szerokością kolumny, a `desired_width`
+    // jej nie poszerza: rozmiar pola trzeba wymusić.
+    let height = ui.spacing().interact_size.y;
     let resp = ui
-        .add(egui::TextEdit::singleline(text).desired_width(150.0).hint_text(inherited_hint))
+        .add_sized([150.0, height], egui::TextEdit::singleline(text).hint_text(inherited_hint))
         .labelled_by(label.id);
     if overridden {
         if ui.small_button("↺").on_hover_text("Cofnij nadpisanie (dziedzicz z profilu)").clicked() {
