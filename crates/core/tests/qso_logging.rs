@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use hlog_core::{Confirm, Error, NewQso, Value};
+use hlog_core::{Confirm, Error, Invalid, NewQso, QsoEdit, Value};
 
 async fn z_profilem(pairs: &[(&str, &str)]) -> (hlog_core::Logbook, hlog_core::QsoProfile) {
     let mut lb = logbook().await;
@@ -43,7 +43,7 @@ async fn zapis_kompletnego_qso() {
 async fn brak_znaku_korespondenta() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
     let err = lb.save_qso(qso("  ")).await.unwrap_err();
-    assert!(matches!(err, Error::Validation { field: "Znak korespondenta", .. }), "{err:?}");
+    assert!(matches!(err, Error::Validation { field: "call", kind: Invalid::Required }), "{err:?}");
     assert!(lb.qsos().await.unwrap().is_empty());
 }
 
@@ -52,11 +52,11 @@ async fn wymagane_pasmo_lub_czestotliwosc_i_emisja() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
     let mut q = qso("DL1ABC");
     q.freq_hz = None;
-    assert!(matches!(lb.save_qso(q.clone()).await, Err(Error::Validation { field: "Pasmo lub częstotliwość", .. })));
+    assert!(matches!(lb.save_qso(q.clone()).await, Err(Error::Validation { field: "band_or_freq", kind: Invalid::Required })));
     q.band = Some("20m".into());
     assert_eq!(lb.save_qso(q.clone()).await.unwrap().band.as_deref(), Some("20M"));
     q.mode = String::new();
-    assert!(matches!(lb.save_qso(q).await, Err(Error::Validation { field: "Emisja", .. })));
+    assert!(matches!(lb.save_qso(q).await, Err(Error::Validation { field: "mode", kind: Invalid::Required })));
 }
 
 // ---- Dziedziczenie i nadpisywanie (6.2) ----
@@ -138,6 +138,145 @@ async fn cofniecie_nadpisania_bez_profilu_jest_odrzucane() {
     let (mut lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
     let q = save(&lb, "DL1ABC").await;
     lb.delete_profile(p.id, hlog_core::DeleteMode::KeepQsos, Confirm::No).await.unwrap();
-    assert!(matches!(lb.clear_qso_override(q.id, "my_grid").await, Err(Error::Validation { .. })));
+    assert!(matches!(lb.clear_qso_override(q.id, "my_grid").await, Err(Error::Validation { field: "my_grid", kind: Invalid::NoProfileToInherit })));
     assert_eq!(lb.qso(q.id).await.unwrap().station.text("my_grid"), Some("KN09AB"));
+}
+
+// ---- Lokator korespondenta (add-workspace) -------------------------------------------
+
+#[tokio::test]
+async fn zapis_lokatora_korespondenta() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let q = lb.save_qso(NewQso { grid: Some(" jo90ab ".into()), ..qso("DL1ABC") }).await.unwrap();
+    assert_eq!(q.grid.as_deref(), Some("JO90AB"));
+    assert_eq!(lb.qso(q.id).await.unwrap().grid.as_deref(), Some("JO90AB"));
+}
+
+#[tokio::test]
+async fn niepoprawny_lokator() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let err = lb.save_qso(NewQso { grid: Some("JO9".into()), ..qso("DL1ABC") }).await.unwrap_err();
+    assert!(
+        matches!(err, Error::Validation { field: hlog_core::field::GRID, kind: Invalid::NotAGrid }),
+        "{err:?}"
+    );
+    assert!(lb.qsos().await.unwrap().is_empty(), "QSO nie może zostać zapisane");
+}
+
+#[tokio::test]
+async fn dlugosci_lokatora() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    for ok in ["JO", "JO90", "JO90ab", "JO90AB12", ""] {
+        let q = lb.save_qso(NewQso { grid: Some(ok.into()), ..qso("DL1ABC") }).await;
+        assert!(q.is_ok(), "{ok}: {q:?}");
+    }
+    for bad in ["J", "JO9", "JO90A", "JO90AB1", "JO90AB123", "SO90", "JOAA", "JO90YA", "JO90ABCD", "J090"] {
+        let q = lb.save_qso(NewQso { grid: Some(bad.into()), ..qso("DL1ABC") }).await;
+        assert!(matches!(q, Err(Error::Validation { kind: Invalid::NotAGrid, .. })), "{bad}: {q:?}");
+    }
+    let empty = lb.qsos().await.unwrap().into_iter().find(|q| q.grid.is_none());
+    assert!(empty.is_some(), "pusty lokator zapisuje się jako brak wartości");
+}
+
+// ---- Edycja zapisanego QSO (add-workspace) -------------------------------------------
+
+#[tokio::test]
+async fn poprawka_znaku() {
+    let (mut lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    lb.choose_operator(Some("SP9ABC")).await.unwrap();
+    let saved = save(&lb, "DL1ABD").await;
+    let edit = QsoEdit { call: "dl1abc".into(), ..saved.to_edit() };
+    let q = lb.edit_qso(saved.id, edit).await.unwrap();
+    assert_eq!(q.call, "DL1ABC");
+    assert_eq!(q.operator.as_deref(), Some("SP9ABC"), "operator bez zmian");
+    assert_eq!(q.profile_id, Some(p.id), "Profil QSO bez zmian");
+    assert_eq!(q.station, saved.station);
+    assert_eq!(q.qso_time, saved.qso_time);
+}
+
+#[tokio::test]
+async fn edycja_pol_lacznosci() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let saved = save(&lb, "DL1ABC").await;
+    let edit = QsoEdit {
+        qso_time: "2026-01-02T03:04:05Z".into(),
+        freq_hz: Some(7_030_000),
+        band: Some("40m".into()),
+        mode: "ssb".into(),
+        rst_sent: Some("59".into()),
+        rst_rcvd: None,
+        grid: Some("jo90".into()),
+        ..saved.to_edit()
+    };
+    let q = lb.edit_qso(saved.id, edit).await.unwrap();
+    assert_eq!(q.qso_time, "2026-01-02T03:04:05Z");
+    assert_eq!(q.freq_hz, Some(7_030_000));
+    assert_eq!(q.band.as_deref(), Some("40M"));
+    assert_eq!(q.mode, "SSB");
+    assert_eq!(q.rst_sent.as_deref(), Some("59"));
+    assert_eq!(q.rst_rcvd, None);
+    assert_eq!(q.grid.as_deref(), Some("JO90"));
+}
+
+#[tokio::test]
+async fn usuniecie_wymaganego_pola() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let saved = save(&lb, "DL1ABC").await;
+    let err = lb.edit_qso(saved.id, QsoEdit { mode: " ".into(), ..saved.to_edit() }).await.unwrap_err();
+    assert!(matches!(err, Error::Validation { field: hlog_core::field::MODE, kind: Invalid::Required }), "{err:?}");
+    assert_eq!(lb.qso(saved.id).await.unwrap(), saved, "QSO pozostaje bez zmian");
+}
+
+#[tokio::test]
+async fn edycja_odrzuca_bledny_czas_i_lokator() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let saved = save(&lb, "DL1ABC").await;
+    let err = lb.edit_qso(saved.id, QsoEdit { qso_time: "2026-02-30T00:00:00Z".into(), ..saved.to_edit() }).await;
+    assert!(matches!(err, Err(Error::Validation { kind: Invalid::NotAUtcTime, .. })), "{err:?}");
+    let err = lb.edit_qso(saved.id, QsoEdit { grid: Some("XX".into()), ..saved.to_edit() }).await;
+    assert!(matches!(err, Err(Error::Validation { kind: Invalid::NotAGrid, .. })), "{err:?}");
+    let err = lb.edit_qso(saved.id, QsoEdit { freq_hz: None, band: None, ..saved.to_edit() }).await;
+    assert!(matches!(err, Err(Error::Validation { kind: Invalid::Required, .. })), "{err:?}");
+    assert_eq!(lb.qso(saved.id).await.unwrap(), saved);
+    let missing = lb.edit_qso(hlog_core::model::new_id(), saved.to_edit()).await;
+    assert!(matches!(missing, Err(Error::QsoNotFound)), "{missing:?}");
+}
+
+// ---- Lekkie wiersze listy (add-workspace, D6) ------------------------------------------
+
+#[tokio::test]
+async fn wiersze_listy_zgodne_z_rekordem() {
+    let (mut lb, home) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
+    lb.choose_operator(Some("SP9ABC")).await.unwrap();
+    let a = lb.save_qso(NewQso { grid: Some("JO90".into()), ..qso("DL1ABC") }).await.unwrap();
+    let b = lb.save_qso(NewQso { overrides: station(&[("my_grid", "KN09AC")]), ..qso("OK1XYZ") }).await.unwrap();
+    let c = lb.save_qso(NewQso { overrides: station(&[("station_call", "SP9XYZ/P")]), ..qso("SP5AAA") }).await.unwrap();
+
+    let rows = lb.qso_rows().await.unwrap();
+    let qsos = lb.qsos().await.unwrap();
+    assert_eq!(rows.len(), 3);
+    for (r, q) in rows.iter().zip(&qsos) {
+        assert_eq!(r.id, q.id);
+        assert_eq!(r.qso_time, q.qso_time);
+        assert_eq!(r.call, q.call);
+        assert_eq!(r.freq_hz, q.freq_hz);
+        assert_eq!(r.band, q.band);
+        assert_eq!(r.mode, q.mode);
+        assert_eq!(r.rst_sent, q.rst_sent);
+        assert_eq!(r.rst_rcvd, q.rst_rcvd);
+        assert_eq!(r.grid, q.grid);
+        assert_eq!(r.operator, q.operator);
+        assert_eq!(r.station_call.as_deref(), q.station.text("station_call"));
+        assert_eq!(r.my_grid.as_deref(), q.station.text("my_grid"));
+        assert_eq!(r.profile_id, q.profile_id);
+        for col in ["station_call", "my_grid"] {
+            assert_eq!(r.is_overridden(col), q.is_overridden(col), "{} {col}", q.call);
+        }
+        assert_eq!(lb.qso_row(q.id).await.unwrap(), *r);
+    }
+    assert_eq!(rows[0].profile_name.as_deref(), Some("Dom"));
+    assert_eq!(rows[0].profile_id, Some(home.id));
+    assert!(rows[1].is_overridden("my_grid") && !rows[1].is_overridden("station_call"));
+    assert!(rows[2].is_overridden("station_call") && !rows[2].is_overridden("my_grid"));
+    let _ = (a, b, c);
 }

@@ -8,25 +8,51 @@ use hlog_core::station_fields::STATION_FIELDS;
 use hlog_core::{
     Backend, Confirm, DeleteMode, Error, LogInfo, Qso, QsoProfile, Reply, Request, RequestId, Service, Session,
 };
-use serde::{Deserialize, Serialize};
+use crate::i18n::Lang;
+use crate::settings::{SETTINGS_KEY, Settings, WindowKind, WindowMode};
+use crate::windows::Workspace;
 use uuid::Uuid;
 
-/// Ustawienia tej kopii programu, w lokalnym magazynie eframe (nie w logu).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    /// Opcja multi-op (operator-session).
-    pub multi_op: bool,
-    /// Ostatnio otwarty log.
-    pub last_log: Option<PathBuf>,
+/// Karta okna Ustawień (app-settings).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    Profiles,
+    Station,
+    #[default]
+    General,
 }
 
-pub const SETTINGS_KEY: &str = "hlog.settings";
-
-/// Polecenia z natywnego menu i skrótów.
+/// Polecenia programu, wspólne dla menu systemowego macOS, menu w oknie i skrótów (D8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuCommand {
+pub enum Command {
+    NewLog,
+    OpenLog,
+    LogInfo,
+    CloseLog,
     ChangeOperator,
+    Settings,
+    ToggleWindow(WindowKind),
+    SetMode(WindowMode),
+    ToggleMode,
+}
+
+impl Command {
+    /// Pozycje menu Log, w kolejności.
+    pub const LOG_MENU: [(Command, &'static str); 4] = [
+        (Command::NewLog, "menu-new-log"),
+        (Command::OpenLog, "menu-open-log"),
+        (Command::LogInfo, "menu-log-info"),
+        (Command::CloseLog, "menu-close-log"),
+    ];
+
+    /// Polecenie wymaga otwartego logu.
+    pub fn needs_log(self) -> bool {
+        match self {
+            Command::LogInfo | Command::CloseLog | Command::ChangeOperator => true,
+            Command::ToggleWindow(k) => k.needs_log(),
+            _ => false,
+        }
+    }
 }
 
 /// Co zrobić z wynikiem danego polecenia.
@@ -177,23 +203,37 @@ pub struct App {
     pub log: Option<OpenLog>,
     pub start: Start,
     pub status: Option<(String, bool)>,
-    pub show_settings: bool,
-    pub menu_rx: mpsc::Receiver<MenuCommand>,
+    /// Okna programu i ich układ.
+    pub ws: Workspace,
+    /// Ostatnio ustawiony tytuł okna głównego.
+    pub main_title: String,
+    /// Oczekiwany rozmiar okna głównego po przełączeniu trybu i numer klatki, do której czekamy.
+    pub main_settling: Option<(eframe::egui::Vec2, u64)>,
+    pub settings_tab: SettingsTab,
+    /// Tekst pola nazwy stanowiska; zapisywany do ustawień tylko, gdy jest poprawny.
+    pub station_name_edit: String,
+    pub menu_rx: mpsc::Receiver<Command>,
     #[cfg(target_os = "macos")]
-    _menu: Option<muda::Menu>,
+    pub(crate) menu: Option<crate::menu_macos::NativeMenu>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
         let svc = Service::start(move || ctx.request_repaint()).expect("nie udało się uruchomić rdzenia");
-        let settings: Settings =
-            cc.storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
+        let settings = cc
+            .storage
+            .and_then(|s| eframe::get_value::<Settings>(s, SETTINGS_KEY))
+            .unwrap_or_default()
+            .upgraded(Lang::system());
+        crate::i18n::set_lang(settings.lang());
         let (menu_tx, menu_rx) = mpsc::channel();
         #[cfg(target_os = "macos")]
         let menu = crate::menu_macos::install(menu_tx, cc.egui_ctx.clone());
         #[cfg(not(target_os = "macos"))]
         drop(menu_tx);
+        let station_name_edit = settings.station_name.clone();
+        let ws = Workspace::from_settings(&settings);
         let mut app = Self {
             svc,
             pending: HashMap::new(),
@@ -201,10 +241,14 @@ impl App {
             log: None,
             start: Start::default(),
             status: None,
-            show_settings: false,
+            ws,
+            main_title: "HLog".to_owned(),
+            main_settling: None,
+            settings_tab: SettingsTab::default(),
+            station_name_edit,
             menu_rx,
             #[cfg(target_os = "macos")]
-            _menu: menu,
+            menu,
         };
         // `hlog <plik logu>` otwiera log od razu.
         if let Some(path) = std::env::args_os().nth(1) {
@@ -224,6 +268,56 @@ impl App {
 
     pub fn error(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), true));
+    }
+
+    /// Wykonuje polecenie z menu albo skrótu.
+    pub fn run(&mut self, cmd: Command) {
+        if cmd.needs_log() && self.log.is_none() {
+            return;
+        }
+        match cmd {
+            Command::NewLog => {
+                if self.log.is_some() {
+                    self.send(Request::CloseLog, Kind::Close);
+                }
+                self.start.backend = None;
+            }
+            Command::OpenLog => {
+                if let Some(path) = crate::views::file_filter(rfd::FileDialog::new()).pick_file() {
+                    self.open_log(path);
+                }
+            }
+            Command::LogInfo => {
+                if let Some(log) = &mut self.log {
+                    log.show_info = true;
+                }
+            }
+            Command::CloseLog => self.send(Request::CloseLog, Kind::Close),
+            Command::ChangeOperator => self.request_operator_change(),
+            Command::Settings => self.ws.open(WindowKind::Settings),
+            Command::ToggleWindow(kind) => self.ws.toggle(kind),
+            Command::SetMode(mode) => self.set_mode(mode),
+            Command::ToggleMode => self.set_mode(match self.ws.mode() {
+                WindowMode::Single => WindowMode::Multi,
+                WindowMode::Multi => WindowMode::Single,
+            }),
+        }
+    }
+
+    /// Przełącza tryb okien od razu (workspace-windows, app-settings).
+    pub fn set_mode(&mut self, mode: WindowMode) {
+        self.settings.window_mode = mode;
+        self.ws.switch(mode);
+    }
+
+    /// Zmienia język interfejsu od razu, także w menu natywnym (ui-localization).
+    pub fn set_language(&mut self, lang: Lang) {
+        self.settings.lang = Some(lang);
+        crate::i18n::set_lang(lang);
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &self.menu {
+            menu.relabel();
+        }
     }
 
     pub fn create_log(&mut self, path: PathBuf) {
@@ -252,9 +346,11 @@ impl App {
     /// Odbiera wszystkie gotowe wyniki z rdzenia (wywoływane w każdej klatce).
     pub fn poll(&mut self) {
         while let Ok(cmd) = self.menu_rx.try_recv() {
-            match cmd {
-                MenuCommand::ChangeOperator => self.request_operator_change(),
+            #[cfg(target_os = "macos")]
+            if let Some(menu) = &mut self.menu {
+                menu.invalidate();
             }
+            self.run(cmd);
         }
         while let Some((id, result)) = self.svc.try_recv() {
             let kind = self.pending.remove(&id);
@@ -269,13 +365,14 @@ impl App {
         match reply {
             Reply::Opened { info, session } => {
                 self.settings.last_log = info.path.clone();
-                self.info(format!("Otwarto log {}", info.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()));
+                let path = info.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                self.info(tr!("msg-log-opened", path = path));
                 self.log = Some(OpenLog::new(info, session));
                 self.reload();
             }
             Reply::Closed => {
                 self.log = None;
-                self.info("Zamknięto log.");
+                self.info(tr!("msg-log-closed"));
             }
             Reply::Profiles(p) => {
                 if let Some(log) = &mut self.log {
@@ -288,6 +385,8 @@ impl App {
                     log.preview_for = None;
                 }
             }
+            // Lekkie wiersze listy: okno Log przechodzi na nie w grupie 7 zmiany add-workspace.
+            Reply::Rows(_) | Reply::Row(_) => {}
             Reply::Operators(o) => {
                 if let Some(log) = &mut self.log {
                     log.operators = o;
@@ -336,12 +435,12 @@ impl App {
                 }
                 Some(Kind::Confirmable(req)) => {
                     let msg = match req {
-                        Request::EditProfile { .. } => format!("Zapisano Profil QSO (zmienione QSO: {n})."),
-                        Request::RestoreProfileData { .. } => format!("Przywrócono dane z profilu w {n} QSO."),
+                        Request::EditProfile { .. } => tr!("msg-profile-saved", count = n),
+                        Request::RestoreProfileData { .. } => tr!("msg-profile-restored", count = n),
                         Request::DeleteProfile { mode: DeleteMode::WithQsos, .. } => {
-                            format!("Usunięto profil i {n} QSO.")
+                            tr!("msg-profile-deleted-with-qsos", count = n)
                         }
-                        Request::DeleteProfile { .. } => format!("Usunięto profil; zachowano {n} QSO."),
+                        Request::DeleteProfile { .. } => tr!("msg-profile-deleted-keep-qsos", count = n),
                         _ => String::new(),
                     };
                     if let Some(log) = &mut self.log {
@@ -364,33 +463,22 @@ impl App {
             let message = match &mut request {
                 Request::EditProfile { id, confirm, .. } => {
                     *confirm = Confirm::Yes { affected };
-                    format!(
-                        "Zmiana Profilu QSO „{}” zmieni dane stacji w {affected} powiązanych QSO, \
-                         które dziedziczą zmieniane pola. QSO z nadpisanymi wartościami pozostaną bez zmian.",
-                        log.profile_name(*id)
-                    )
+                    tr!("confirm-edit-profile", name = log.profile_name(*id), count = affected)
                 }
                 Request::RestoreProfileData { id, confirm } => {
                     *confirm = Confirm::Yes { affected };
-                    format!(
-                        "Nadpisania pól stacji zostaną usunięte w {affected} QSO profilu „{}”. \
-                         Te QSO znów przejmą dane z profilu.",
-                        log.profile_name(*id)
-                    )
+                    tr!("confirm-restore", name = log.profile_name(*id), count = affected)
                 }
                 Request::DeleteProfile { id, confirm, .. } => {
                     *confirm = Confirm::Yes { affected };
-                    format!(
-                        "Profil QSO „{}” zostanie usunięty razem z {affected} QSO. Tej operacji nie można cofnąć.",
-                        log.profile_name(*id)
-                    )
+                    tr!("confirm-delete-with-qsos", name = log.profile_name(*id), count = affected)
                 }
                 _ => return,
             };
             log.confirm = Some(ConfirmDialog { message, request });
             return;
         }
-        let msg = err.to_string();
+        let msg = crate::i18n::core_error(&err);
         if let Some(editor) = self.log.as_mut().and_then(|l| l.editor.as_mut())
             && matches!(kind, Some(Kind::ProfileCreated) | Some(Kind::Confirmable(Request::EditProfile { .. }))) {
                 editor.error = Some(msg.clone());

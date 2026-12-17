@@ -15,6 +15,32 @@ pub fn format_utc(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s % 3600 / 60, s % 60)
 }
 
+/// Sprawdza, czy tekst jest poprawnym czasem UTC w formacie `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn is_utc(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
+        return false;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<u32> {
+        let part = &s[r];
+        part.bytes().all(|c| c.is_ascii_digit()).then(|| part.parse().ok()).flatten()
+    };
+    let (Some(y), Some(m), Some(d), Some(h), Some(mi), Some(se)) =
+        (num(0..4), num(5..7), num(8..10), num(11..13), num(14..16), num(17..19))
+    else {
+        return false;
+    };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days_in_month = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days_in_month).contains(&d) && h < 24 && mi < 60 && se < 60
+}
+
 /// Data kalendarza gregoriańskiego z liczby dni od 1970-01-01 (algorytm H. Hinnanta).
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
@@ -38,6 +64,18 @@ mod tests {
         assert_eq!(format_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_utc(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(format_utc(1_766_000_000), "2025-12-17T19:33:20Z");
+    }
+
+    #[test]
+    fn sprawdzanie_czasu_utc() {
+        assert!(is_utc("2026-12-17T16:29:34Z"));
+        assert!(is_utc("2024-02-29T00:00:00Z"));
+        assert!(!is_utc("2025-02-29T00:00:00Z"), "rok nieprzestępny");
+        assert!(!is_utc("2026-13-01T00:00:00Z"));
+        assert!(!is_utc("2026-12-17T24:00:00Z"));
+        assert!(!is_utc("2026-12-17 16:29:34Z"));
+        assert!(!is_utc("2026-12-17T16:29:34"));
+        assert!(!is_utc("2026-1a-17T16:29:34Z"));
     }
 
     #[test]

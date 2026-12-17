@@ -113,7 +113,7 @@ fn normalize(field: &'static StationField, value: Value) -> Result<Option<Value>
         (FieldType::Integer, Value::Integer(v)) => Some(Value::Integer(v)),
         (FieldType::Real, Value::Real(v)) if v.is_finite() => Some(Value::Real(v)),
         (FieldType::Real, Value::Integer(v)) => Some(Value::Real(v as f64)),
-        _ => return Err(Error::WrongType(field.label)),
+        _ => return Err(Error::WrongType(field.column)),
     })
 }
 

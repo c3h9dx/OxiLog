@@ -1,10 +1,10 @@
 # Schemat bazy logu (kontrakt)
 
-Ten dokument opisuje schemat bazy logu w **wersji 1**. Schemat jest kontraktem z innymi projektami korzystającymi z tej samej bazy, na przykład z projektem WWW. Zmiana schematu wymaga nowej migracji i aktualizacji tego dokumentu.
+Ten dokument opisuje schemat bazy logu w **wersji 2**. Schemat jest kontraktem z innymi projektami korzystającymi z tej samej bazy, na przykład z projektem WWW. Zmiana schematu wymaga nowej migracji i aktualizacji tego dokumentu.
 
 - Migracje SQLite: `crates/core/migrations/sqlite/`
 - Migracje PostgreSQL (planowane): `crates/core/migrations/postgres/`, z tą samą numeracją
-- Uzasadnienie decyzji: `openspec/changes/add-log-core/design.md` (D4, D5, D7, D8)
+- Uzasadnienie decyzji: `openspec/changes/archive/2026-12-17-add-log-core/design.md` (D4, D5, D7, D8) i `openspec/changes/add-workspace/design.md` (D7, wersja 2)
 
 ## Konwencje typów
 
@@ -29,6 +29,13 @@ Zasady migracji:
 - Jeśli `version` jest większa niż najnowsza wersja znana programowi, program **odmawia pracy** z logiem i nic w nim nie zmienia. Inne projekty powinny postępować tak samo.
 - Baza bez `schema_meta`, która zawiera inne tabele, nie jest logiem i nie jest migrowana.
 - Migracje prowadzi wyłącznie ta tabela. Mechanizm migracji nie tworzy innych tabel pomocniczych.
+
+## Historia wersji
+
+| Wersja | Migracja | Zmiany |
+|---|---|---|
+| 1 | `0001_init.sql` | schemat początkowy |
+| 2 | `0002_grid.sql` | kolumna `qso.grid` (lokator korespondenta); widok `qso_effective` odtworzony z tą kolumną |
 
 ## Metadane logu: `log_meta`
 
@@ -62,6 +69,7 @@ Zasady migracji:
 | `rst_sent` | `TEXT` | RST nadany |
 | `rst_rcvd` | `TEXT` | RST odebrany |
 | `operator` | `TEXT` | operator; NULL = brak operatora (ADIF: operatorem jest stacja) |
+| `grid` | `TEXT` | lokator korespondenta (ADIF `GRIDSQUARE`): Maidenhead, 2, 4, 6 albo 8 znaków, wielkimi literami; NULL = brak. Od wersji 2 |
 | pola stacji | (niżej) | **nadpisania**: NULL oznacza „dziedzicz z profilu” |
 
 Indeksy: `qso_profile_id` (`profile_id`), `qso_time` (`qso_time`), `qso_call` (`call`).
@@ -120,3 +128,5 @@ Te reguły nie są wymuszane przez bazę (poza kluczem obcym). Projekty, które 
   - **razem z QSO**: usunąć QSO profilu, potem profil;
   - **z zachowaniem QSO**: dla każdego pola stacji ustawić `qso.<pole> = COALESCE(qso.<pole>, profil.<pole>)`, ustawić `profile_id = NULL`, potem usunąć profil.
 - Przywracanie danych z profilu: ustawić wszystkie pola stacji na NULL w QSO tego profilu.
+- `grid` jest pusty (NULL) albo jest lokatorem Maidenhead: pary znaków `A–R`, `0–9`, `A–X`, `0–9`, czyli 2, 4, 6 albo 8 znaków, wielkimi literami.
+- Edycja zapisanego QSO nie zmienia `operator` ani `profile_id`.

@@ -43,7 +43,7 @@ fn assert_station_columns(name: &str, cols: &BTreeMap<String, String>, base: &[&
 }
 
 const QSO_BASE: &[&str] = &[
-    "id", "profile_id", "call", "qso_time", "freq_hz", "band", "mode", "rst_sent", "rst_rcvd", "operator",
+    "id", "profile_id", "call", "qso_time", "freq_hz", "band", "mode", "rst_sent", "rst_rcvd", "operator", "grid",
 ];
 
 #[tokio::test]

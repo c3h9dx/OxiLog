@@ -1,42 +1,187 @@
-//! Natywny pasek menu macOS (muda) na górze ekranu.
+//! Natywny pasek menu macOS (muda) na górze ekranu (design.md D8).
 
 use eframe::egui;
+use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::app::MenuCommand;
+use crate::app::{App, Command};
+use crate::settings::{WindowKind, WindowMode};
+
+/// Pozycja menu z tekstem z tłumaczeń.
+enum Item {
+    Plain(MenuItem),
+    Check(CheckMenuItem),
+    Predefined(PredefinedMenuItem),
+    Sub(Submenu),
+}
+
+impl Item {
+    fn set_text(&self, text: &str) {
+        match self {
+            Item::Plain(i) => i.set_text(text),
+            Item::Check(i) => i.set_text(text),
+            Item::Predefined(i) => i.set_text(text),
+            Item::Sub(i) => i.set_text(text),
+        }
+    }
+}
+
+/// Stan menu odzwierciedlany w zaznaczeniach i dostępności pozycji.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuState {
+    has_log: bool,
+    mode: WindowMode,
+    open: Vec<bool>,
+}
+
+/// Menu programu. Musi żyć tak długo jak aplikacja.
+pub struct NativeMenu {
+    _menu: Menu,
+    /// Pozycje z kluczem tłumaczenia (teksty zmieniane po zmianie języka, D5).
+    labels: Vec<(Item, &'static str)>,
+    /// Pozycje zależne od otwartego logu.
+    needs_log: Vec<(MenuItem, Command)>,
+    windows: Vec<(CheckMenuItem, WindowKind)>,
+    separate: CheckMenuItem,
+    last: Option<MenuState>,
+}
+
+impl NativeMenu {
+    /// Wymusza ponowne ustawienie zaznaczeń: muda przełącza je sam po kliknięciu.
+    pub fn invalidate(&mut self) {
+        self.last = None;
+    }
+
+    pub fn relabel(&self) {
+        for (item, key) in &self.labels {
+            item.set_text(&tr!(key));
+        }
+    }
+
+    /// Ustawia zaznaczenia i dostępność pozycji według stanu programu.
+    fn sync(&mut self, state: MenuState) {
+        if self.last.as_ref() == Some(&state) {
+            return;
+        }
+        for (item, cmd) in &self.needs_log {
+            item.set_enabled(state.has_log || !cmd.needs_log());
+        }
+        for ((item, kind), open) in self.windows.iter().zip(&state.open) {
+            let main = *kind == WindowKind::NewQso && state.mode == WindowMode::Multi;
+            item.set_checked(*open || main);
+            item.set_enabled(state.has_log && !main);
+        }
+        self.separate.set_checked(state.mode == WindowMode::Multi);
+        self.last = Some(state);
+    }
+}
+
+impl App {
+    pub fn sync_native_menu(&mut self) {
+        let state = MenuState {
+            has_log: self.log.is_some(),
+            mode: self.ws.mode(),
+            open: WindowKind::MENU.iter().map(|k| self.ws.is_open(*k)).collect(),
+        };
+        if let Some(menu) = &mut self.menu {
+            menu.sync(state);
+        }
+    }
+}
+
+fn accel(code: Code) -> Option<Accelerator> {
+    Some(Accelerator::new(Modifiers::META, code))
+}
 
 /// Instaluje menu aplikacji. Polecenia trafiają kanałem do UI, które jest wybudzane.
-/// Zwrócone menu musi żyć tak długo jak aplikacja.
-pub fn install(tx: mpsc::Sender<MenuCommand>, ctx: egui::Context) -> Option<Menu> {
-    let menu = Menu::new();
+pub fn install(tx: mpsc::Sender<Command>, ctx: egui::Context) -> Option<NativeMenu> {
+    let mut labels: Vec<(Item, &'static str)> = Vec::new();
+    let mut commands: HashMap<MenuId, Command> = HashMap::new();
+    let mut plain = |key: &'static str, cmd: Command, accel: Option<Accelerator>| {
+        let item = MenuItem::new(tr!(key), true, accel);
+        commands.insert(item.id().clone(), cmd);
+        labels.push((Item::Plain(item.clone()), key));
+        item
+    };
+
+    let settings = plain("menu-settings-mac", Command::Settings, accel(Code::Comma));
+    let log_items: Vec<(MenuItem, Command)> =
+        Command::LOG_MENU.iter().map(|(cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
+    let change_operator = plain("menu-change-operator", Command::ChangeOperator, accel(Code::KeyO));
+
+    let predefined = |item: PredefinedMenuItem, key: &'static str, labels: &mut Vec<(Item, &'static str)>| {
+        labels.push((Item::Predefined(item.clone()), key));
+        item
+    };
+    let about = predefined(PredefinedMenuItem::about(Some(tr!("menu-about").as_str()), None), "menu-about", &mut labels);
+    let hide = predefined(PredefinedMenuItem::hide(Some(tr!("menu-hide").as_str())), "menu-hide", &mut labels);
+    let hide_others = predefined(
+        PredefinedMenuItem::hide_others(Some(tr!("menu-hide-others").as_str())),
+        "menu-hide-others",
+        &mut labels,
+    );
+    let show_all =
+        predefined(PredefinedMenuItem::show_all(Some(tr!("menu-show-all").as_str())), "menu-show-all", &mut labels);
+    let quit = predefined(PredefinedMenuItem::quit(Some(tr!("menu-quit").as_str())), "menu-quit", &mut labels);
+
+    let mut windows = Vec::new();
+    for kind in WindowKind::MENU {
+        let item = CheckMenuItem::new(tr!(kind.title_key()), true, false, None);
+        commands.insert(item.id().clone(), Command::ToggleWindow(kind));
+        labels.push((Item::Check(item.clone()), kind.title_key()));
+        windows.push((item, kind));
+    }
+    let separate = CheckMenuItem::new(tr!("menu-separate-windows"), true, false, None);
+    labels.push((Item::Check(separate.clone()), "menu-separate-windows"));
+    let separate_id = separate.id().clone();
+
     let app = Submenu::with_items(
         "HLog",
         true,
         &[
-            &PredefinedMenuItem::about(Some("O programie HLog"), None),
+            &about,
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::hide(Some("Ukryj HLog")),
-            &PredefinedMenuItem::hide_others(Some("Ukryj pozostałe")),
-            &PredefinedMenuItem::show_all(Some("Pokaż wszystkie")),
+            &settings,
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(Some("Zakończ HLog")),
+            &hide,
+            &hide_others,
+            &show_all,
+            &PredefinedMenuItem::separator(),
+            &quit,
         ],
     )
     .ok()?;
-    let change_operator =
-        MenuItem::new("Zmień operatora…", true, Some(Accelerator::new(Modifiers::META, Code::KeyO)));
-    let operator = Submenu::with_items("Operator", true, &[&change_operator]).ok()?;
-    menu.append_items(&[&app, &operator]).ok()?;
-    menu.init_for_nsapp();
+    let log_refs: Vec<&dyn muda::IsMenuItem> = log_items.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
+    let log = Submenu::with_items(tr!("menu-log"), true, &log_refs).ok()?;
+    let operator = Submenu::with_items(tr!("menu-operator"), true, &[&change_operator]).ok()?;
+    let mut window_refs: Vec<&dyn muda::IsMenuItem> =
+        windows.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
+    let sep = PredefinedMenuItem::separator();
+    window_refs.push(&sep);
+    window_refs.push(&separate);
+    let window = Submenu::with_items(tr!("menu-window"), true, &window_refs).ok()?;
+    labels.push((Item::Sub(log.clone()), "menu-log"));
+    labels.push((Item::Sub(operator.clone()), "menu-operator"));
+    labels.push((Item::Sub(window.clone()), "menu-window"));
 
-    let id = change_operator.id().clone();
+    let menu = Menu::new();
+    menu.append_items(&[&app, &log, &operator, &window]).ok()?;
+    menu.init_for_nsapp();
+    window.set_as_windows_menu_for_nsapp();
+
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        if event.id == id && tx.send(MenuCommand::ChangeOperator).is_ok() {
+        let cmd = if event.id == separate_id { Some(Command::ToggleMode) } else { commands.get(&event.id).copied() };
+        if let Some(cmd) = cmd
+            && tx.send(cmd).is_ok()
+        {
             ctx.request_repaint();
         }
     })));
-    Some(menu)
+
+    let mut needs_log = log_items;
+    needs_log.push((change_operator, Command::ChangeOperator));
+    Some(NativeMenu { _menu: menu, labels, needs_log, windows, separate, last: None })
 }

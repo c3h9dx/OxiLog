@@ -29,19 +29,12 @@ impl Backend {
         }
     }
 
-    /// Nazwa backendu dla użytkownika.
-    pub fn label(self) -> &'static str {
-        match self {
-            Backend::Sqlite => "SQLite (log samodzielny)",
-            Backend::Postgres => "PostgreSQL (log rozproszony)",
-        }
-    }
 
     fn parse(s: &str) -> Result<Self> {
         match s {
             "sqlite" => Ok(Backend::Sqlite),
             "postgres" => Ok(Backend::Postgres),
-            other => Err(Error::Corrupt(format!("nieznany backend {other}"))),
+            other => Err(Error::Corrupt(format!("unknown backend {other}"))),
         }
     }
 }
@@ -128,7 +121,7 @@ async fn read_info(pool: &SqlitePool, path: Option<PathBuf>) -> Result<LogInfo> 
         .ok_or(Error::NotALog)?;
     let id: String = row.try_get("log_id")?;
     Ok(LogInfo {
-        log_id: Uuid::parse_str(&id).map_err(|_| Error::Corrupt(format!("niepoprawny identyfikator logu {id}")))?,
+        log_id: Uuid::parse_str(&id).map_err(|_| Error::Corrupt(format!("invalid log id {id}")))?,
         backend: Backend::parse(row.try_get("backend")?)?,
         created_at: row.try_get("created_at")?,
         path,

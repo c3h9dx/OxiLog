@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use hlog_core::{Confirm, DeleteMode, Error, Value};
+use hlog_core::{Confirm, DeleteMode, Error, Invalid, Value};
 
 // ---- Pola Profilu QSO (5.1) ----
 
@@ -38,7 +38,7 @@ async fn profil_qso_nie_zawiera_operatora() {
 async fn brak_znaku_stacji() {
     let lb = logbook().await;
     let err = lb.create_profile("Bez znaku", station(&[("my_grid", "KN09AB")])).await.unwrap_err();
-    assert!(matches!(err, Error::Validation { field: "Znak stacji", .. }), "{err:?}");
+    assert!(matches!(err, Error::Validation { field: "station_call", kind: Invalid::Required }), "{err:?}");
     assert!(lb.profiles().await.unwrap().is_empty());
 }
 
@@ -142,8 +142,7 @@ async fn proba_edycji_zablokowanego_profilu() {
     let st = station(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AC")]);
 
     let err = lb.edit_profile(p.id, "Dom", st, Confirm::Yes { affected: 0 }).await.unwrap_err();
-    assert!(matches!(err, Error::ProfileLocked));
-    assert!(err.to_string().contains("zablokowany"));
+    assert!(matches!(err, Error::ProfileLocked), "{err:?}");
     assert!(matches!(lb.restore_profile_data(p.id, Confirm::No).await, Err(Error::ProfileLocked)));
     assert!(matches!(lb.delete_profile(p.id, DeleteMode::KeepQsos, Confirm::No).await, Err(Error::ProfileLocked)));
     assert!(matches!(lb.delete_profile(p.id, DeleteMode::WithQsos, Confirm::No).await, Err(Error::ProfileLocked)));

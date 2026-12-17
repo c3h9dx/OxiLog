@@ -17,11 +17,10 @@ pub struct Migration {
 }
 
 /// Migracje SQLite, w kolejności wersji.
-pub const SQLITE_MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "init",
-    sql: include_str!("../migrations/sqlite/0001_init.sql"),
-}];
+pub const SQLITE_MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, name: "init", sql: include_str!("../migrations/sqlite/0001_init.sql") },
+    Migration { version: 2, name: "grid", sql: include_str!("../migrations/sqlite/0002_grid.sql") },
+];
 
 /// Najnowsza wersja schematu znana programowi.
 pub fn known_version() -> i64 {
@@ -94,20 +93,57 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pusta_baza_dostaje_wersje_1() {
+    async fn pusta_baza_dostaje_najnowsza_wersje() {
         let pool = connect_sqlite_memory().await.unwrap();
         assert_eq!(version(&pool).await, 0);
-        assert_eq!(migrate(&pool).await.unwrap(), 1);
-        assert_eq!(version(&pool).await, 1);
+        assert_eq!(migrate(&pool).await.unwrap(), 2);
+        assert_eq!(version(&pool).await, 2);
+    }
+
+    /// Stosuje migracje do podanej wersji włącznie (stan logu ze starszej wersji programu).
+    async fn migrate_to(pool: &SqlitePool, upto: i64) {
+        for m in SQLITE_MIGRATIONS.iter().filter(|m| m.version <= upto) {
+            sqlx::raw_sql(m.sql).execute(pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO schema_meta (id, version) VALUES (1, ?)").bind(upto).execute(pool).await.unwrap();
     }
 
     #[tokio::test]
-    async fn baza_w_wersji_1_pozostaje_bez_zmian() {
+    async fn baza_w_wersji_1_z_qso_przechodzi_do_wersji_2_bez_utraty_danych() {
+        let pool = connect_sqlite_memory().await.unwrap();
+        migrate_to(&pool, 1).await;
+        sqlx::query("INSERT INTO qso_profile (id, name, station_call, my_grid) VALUES ('p1', 'Domyślny', 'SP9XYZ', 'KN09AB')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, mode, my_city)
+             VALUES ('q1', 'p1', 'DL1ABC', '2026-01-01T10:00:00Z', 7030000, 'CW', 'Kraków')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(migrate(&pool).await.unwrap(), 2);
+        assert_eq!(version(&pool).await, 2);
+        let row = sqlx::query("SELECT call, freq_hz, my_grid, my_city, grid FROM qso_effective WHERE id = 'q1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        use sqlx::Row;
+        assert_eq!(row.get::<String, _>("call"), "DL1ABC");
+        assert_eq!(row.get::<i64, _>("freq_hz"), 7_030_000);
+        assert_eq!(row.get::<String, _>("my_grid"), "KN09AB", "dziedziczenie z profilu działa po migracji");
+        assert_eq!(row.get::<String, _>("my_city"), "Kraków");
+        assert_eq!(row.get::<Option<String>, _>("grid"), None);
+    }
+
+    #[tokio::test]
+    async fn baza_w_najnowszej_wersji_pozostaje_bez_zmian() {
         let pool = connect_sqlite_memory().await.unwrap();
         migrate(&pool).await.unwrap();
         sqlx::query("INSERT INTO operator (call) VALUES ('SP9XYZ')").execute(&pool).await.unwrap();
-        assert_eq!(migrate(&pool).await.unwrap(), 1);
-        assert_eq!(version(&pool).await, 1);
+        assert_eq!(migrate(&pool).await.unwrap(), 2);
+        assert_eq!(version(&pool).await, 2);
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operator").fetch_one(&pool).await.unwrap();
         assert_eq!(n, 1, "ponowna migracja nie może ruszać danych");
     }
@@ -118,8 +154,7 @@ mod tests {
         migrate(&pool).await.unwrap();
         sqlx::query("UPDATE schema_meta SET version = 99").execute(&pool).await.unwrap();
         let err = migrate(&pool).await.unwrap_err();
-        assert!(matches!(err, Error::SchemaTooNew { found: 99, known: 1 }), "{err:?}");
-        assert!(err.to_string().contains("nowszą wersję schematu"));
+        assert!(matches!(err, Error::SchemaTooNew { found: 99, known: 2 }), "{err:?}");
         assert_eq!(version(&pool).await, 99, "odmowa nie może zmieniać bazy");
     }
 

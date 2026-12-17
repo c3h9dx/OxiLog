@@ -16,7 +16,14 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "macros", "ti
 uuid = { version = "1.29", features = ["v7", "serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0"
+# Już w drzewie zależności przez sqlx; strumieniowy odczyt wierszy listy QSO.
+futures-util = { version = "0.3", default-features = false }
 eframe = { version = "~0.38.1", features = ["persistence"] }
 egui_extras = "~0.38.1"
 muda = "~0.22.3"
 rfd = "0.18"
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
+ron = "0.12"
+unic-langid = "0.9"
+sys-locale = "0.3"

@@ -24,14 +24,14 @@ pub fn parse_value(field: &StationField, text: &str) -> Result<Option<Value>, St
         FieldType::Integer => t
             .parse::<i64>()
             .map(|v| Some(Value::Integer(v)))
-            .map_err(|_| format!("Pole „{}”: wpisz liczbę całkowitą.", field.label)),
+            .map_err(|_| tr!("error-integer", field = crate::i18n::field_label(field.column))),
         FieldType::Real => t
             .replace(',', ".")
             .parse::<f64>()
             .ok()
             .filter(|v| v.is_finite())
             .map(|v| Some(Value::Real(v)))
-            .ok_or_else(|| format!("Pole „{}”: wpisz liczbę.", field.label)),
+            .ok_or_else(|| tr!("error-number", field = crate::i18n::field_label(field.column))),
     }
 }
 
@@ -42,7 +42,7 @@ pub fn parse_station<'a>(
     let mut v = StationValues::new();
     for (field, text) in texts {
         if let Some(value) = parse_value(field, text)? {
-            v.set(field.column, value).map_err(|e| e.to_string())?;
+            v.set(field.column, value).map_err(|e| crate::i18n::core_error(&e))?;
         }
     }
     Ok(v)
@@ -59,7 +59,7 @@ pub fn parse_khz(text: &str) -> Result<Option<i64>, String> {
         .ok()
         .filter(|v| v.is_finite() && *v > 0.0)
         .map(|khz| Some((khz * 1000.0).round() as i64))
-        .ok_or_else(|| "Częstotliwość: wpisz liczbę kHz, np. 14025.".to_owned())
+        .ok_or_else(|| tr!("error-freq"))
 }
 
 /// Częstotliwość w Hz jako tekst w kHz.

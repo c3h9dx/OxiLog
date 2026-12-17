@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::error::{Error, Result};
 use crate::log::{Log, LogInfo};
 use crate::logbook::{Confirm, DeleteMode, Logbook};
-use crate::model::{NewQso, Qso, QsoProfile};
+use crate::model::{NewQso, Qso, QsoEdit, QsoProfile, QsoRow};
 use crate::session::Session;
 use crate::values::{StationValues, Value};
 
@@ -37,7 +37,14 @@ pub enum Request {
     ProfileQsoCount { id: Uuid },
     SetActiveProfile { id: Uuid },
     ListQsos,
+    /// Lekkie wiersze wszystkich QSO (okna Log i Last QSO).
+    ListQsoRows,
+    /// Lekki wiersz jednego QSO.
+    QsoRow { id: Uuid },
+    /// Pełny rekord QSO (okno Edycja QSO).
+    GetQso { id: Uuid },
     SaveQso(NewQso),
+    EditQso { id: Uuid, edit: QsoEdit },
     SetQsoOverride { id: Uuid, column: String, value: Value },
     ClearQsoOverride { id: Uuid, column: String },
     RequestOperatorChange,
@@ -60,6 +67,8 @@ pub enum Reply {
     Count(u64),
     Qsos(Vec<Qso>),
     Qso(Qso),
+    Rows(Vec<QsoRow>),
+    Row(QsoRow),
     Operators(Vec<String>),
     /// Stan sesji po zmianie (aktywny profil, operator, multi-op).
     Session(Session),
@@ -162,7 +171,11 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                     Ok(Reply::Session(b.session().clone()))
                 }
                 R::ListQsos => Ok(Reply::Qsos(b.qsos().await?)),
+                R::ListQsoRows => Ok(Reply::Rows(b.qso_rows().await?)),
+                R::QsoRow { id } => Ok(Reply::Row(b.qso_row(id).await?)),
+                R::GetQso { id } => Ok(Reply::Qso(b.qso(id).await?)),
                 R::SaveQso(q) => Ok(Reply::Qso(b.save_qso(q).await?)),
+                R::EditQso { id, edit } => Ok(Reply::Qso(b.edit_qso(id, edit).await?)),
                 R::SetQsoOverride { id, column, value } => Ok(Reply::Qso(b.set_qso_override(id, &column, value).await?)),
                 R::ClearQsoOverride { id, column } => Ok(Reply::Qso(b.clear_qso_override(id, &column).await?)),
                 R::RequestOperatorChange => {

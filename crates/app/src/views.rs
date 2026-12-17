@@ -6,13 +6,16 @@ use egui_extras::{Column, TableBuilder};
 use hlog_core::station_fields::{STATION_FIELDS, StationField};
 use hlog_core::{Backend, Confirm, DeleteMode, NewQso, Request};
 
-use crate::app::{App, DeleteDialog, Kind, ProfileEditor};
+use crate::app::{App, Command, DeleteDialog, Kind, ProfileEditor, SettingsTab};
 use crate::fields::{format_khz, format_value, parse_khz, parse_station, parse_value};
+use crate::i18n::{Lang, backend_label, field_label};
+use crate::settings::{STATION_NAME_MAX, WindowKind, WindowMode, validate_station_name};
 
 /// Kolor oznaczający pole nadpisane w QSO.
 const OVERRIDDEN: Color32 = Color32::from_rgb(230, 140, 20);
 
 pub const CHANGE_OPERATOR: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+pub const OPEN_SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 
 /// Pole tekstowe z etykietą powiązaną dla czytników ekranu (design.md, Risks).
 /// Nadaje panelowi, w którym jest `ui`, rolę grupy i nazwę dla czytnika ekranu.
@@ -34,69 +37,80 @@ fn labelled_edit(ui: &mut egui::Ui, label: &str, text: &mut String, width: f32) 
     ui.add(egui::TextEdit::singleline(text).desired_width(width)).labelled_by(lbl.id)
 }
 
-fn file_filter(d: rfd::FileDialog) -> rfd::FileDialog {
-    d.add_filter("Log HLog (SQLite)", &["hlog", "sqlite"])
+pub fn file_filter(d: rfd::FileDialog) -> rfd::FileDialog {
+    d.add_filter(tr!("file-filter"), &["hlog", "sqlite"])
 }
 
 impl App {
     // ---- Menu w oknie i pasek stanu ---------------------------------------------
 
+    /// Menu programu w oknie głównym (Windows i Linux, D8).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let mut run = None;
+        let has_log = self.log.is_some();
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("Log", |ui| {
-                if ui.button("Nowy log…").clicked() {
-                    ui.close();
-                    self.send(Request::CloseLog, Kind::Close);
-                    self.start.backend = None;
-                }
-                if ui.button("Otwórz log…").clicked() {
-                    ui.close();
-                    if let Some(path) = file_filter(rfd::FileDialog::new()).pick_file() {
-                        self.open_log(path);
+            ui.menu_button(tr!("menu-log"), |ui| {
+                for (cmd, key) in Command::LOG_MENU {
+                    if ui.add_enabled(has_log || !cmd.needs_log(), egui::Button::new(tr!(key))).clicked() {
+                        ui.close();
+                        run = Some(cmd);
                     }
-                }
-                let open = self.log.is_some();
-                if ui.add_enabled(open, egui::Button::new("Informacje o logu")).clicked() {
-                    ui.close();
-                    if let Some(log) = &mut self.log {
-                        log.show_info = true;
-                    }
-                }
-                if ui.add_enabled(open, egui::Button::new("Zamknij log")).clicked() {
-                    ui.close();
-                    self.send(Request::CloseLog, Kind::Close);
                 }
             });
-            ui.menu_button("Operator", |ui| {
+            ui.menu_button(tr!("menu-operator"), |ui| {
                 let shortcut = ui.ctx().format_shortcut(&CHANGE_OPERATOR);
                 if ui
-                    .add_enabled(self.log.is_some(), egui::Button::new("Zmień operatora…").shortcut_text(shortcut))
+                    .add_enabled(has_log, egui::Button::new(tr!("menu-change-operator")).shortcut_text(shortcut))
                     .clicked()
                 {
                     ui.close();
-                    self.request_operator_change();
+                    run = Some(Command::ChangeOperator);
                 }
             });
-            if ui.button("Ustawienia").clicked() {
-                self.show_settings = true;
+            ui.menu_button(tr!("menu-window"), |ui| {
+                for kind in WindowKind::MENU {
+                    let main = kind == WindowKind::NewQso && self.ws.mode() == WindowMode::Multi;
+                    let mut on = self.ws.is_open(kind) || main;
+                    if ui.add_enabled(has_log && !main, egui::Checkbox::new(&mut on, tr!(kind.title_key()))).clicked() {
+                        run = Some(Command::ToggleWindow(kind));
+                    }
+                }
+                ui.separator();
+                let mut multi = self.ws.mode() == WindowMode::Multi;
+                if ui.checkbox(&mut multi, tr!("menu-separate-windows")).clicked() {
+                    run = Some(Command::SetMode(if multi { WindowMode::Multi } else { WindowMode::Single }));
+                }
+            });
+            let shortcut = ui.ctx().format_shortcut(&OPEN_SETTINGS);
+            if ui.add(egui::Button::new(tr!("menu-settings")).shortcut_text(shortcut)).clicked() {
+                run = Some(Command::Settings);
             }
         });
+        if let Some(cmd) = run {
+            self.run(cmd);
+        }
     }
 
     pub fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if let Some(log) = &self.log {
-                ui.label(format!("Backend: {}", log.info.backend.label()));
+                ui.label(tr!("status-backend", backend = backend_label(log.info.backend)));
                 ui.separator();
-                let profile = log.active_profile().map_or("— brak —".to_owned(), |p| p.name.clone());
-                ui.label(format!("Profil QSO: {profile}"));
+                let profile = log.active_profile().map_or_else(|| tr!("value-none"), |p| p.name.clone());
+                ui.label(tr!("status-profile", profile = profile));
                 ui.separator();
-                ui.label(format!("Operator: {}", log.session.operator().unwrap_or("— brak —")));
+                let operator = log.session.operator().map_or_else(|| tr!("value-none"), str::to_owned);
+                ui.label(tr!("status-operator", operator = operator));
                 if log.session.multi_op() {
-                    ui.label(RichText::new("multi-op").strong());
+                    ui.label(RichText::new(tr!("status-multi-op")).strong());
+                }
+                if !self.settings.station_name.is_empty() {
+                    ui.separator();
+                    ui.label(tr!("status-station", station = self.settings.station_name.as_str()));
                 }
                 ui.separator();
-                ui.label(format!("QSO: {}", log.qsos.len()));
+                ui.label(tr!("status-qso-count", count = log.qsos.len()));
                 ui.separator();
             }
             if let Some((msg, err)) = &self.status {
@@ -106,18 +120,87 @@ impl App {
         });
     }
 
-    pub fn settings_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_settings;
-        egui::Window::new("Ustawienia").open(&mut open).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label("Ustawienia tej kopii programu (nie są zapisywane w logu).");
-            if ui.checkbox(&mut self.settings.multi_op, "Multi-op: wymagaj wyboru operatora").changed() {
-                let on = self.settings.multi_op;
-                if self.log.is_some() {
-                    self.send(Request::SetMultiOp(on), Kind::Session);
-                }
+    /// Zawartość okna Ustawień z kartami (app-settings).
+    pub fn settings_contents(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (tab, key) in [
+                (SettingsTab::Profiles, "settings-tab-profiles"),
+                (SettingsTab::Station, "settings-tab-station"),
+                (SettingsTab::General, "settings-tab-general"),
+            ] {
+                ui.selectable_value(&mut self.settings_tab, tab, tr!(key));
             }
         });
-        self.show_settings = open;
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| match self.settings_tab {
+            SettingsTab::Profiles => self.profiles_tab(ui),
+            SettingsTab::Station => self.station_tab(ui),
+            SettingsTab::General => self.general_tab(ui),
+        });
+    }
+
+    /// Okna dialogowe otwierane z karty Profile QSO.
+    pub fn settings_dialogs(&mut self, ctx: &egui::Context) {
+        self.profile_editor(ctx);
+        self.delete_dialog(ctx);
+        self.confirm_dialog(ctx);
+    }
+
+    fn station_tab(&mut self, ui: &mut egui::Ui) {
+        let resp = ui
+            .horizontal(|ui| {
+                let lbl = ui.label(tr!("settings-station-name"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.station_name_edit)
+                        .desired_width(200.0)
+                        .hint_text(tr!("settings-station-name-hint")),
+                )
+                .labelled_by(lbl.id)
+            })
+            .inner;
+        match validate_station_name(&self.station_name_edit) {
+            Ok(name) => {
+                if resp.changed() {
+                    self.settings.station_name = name;
+                }
+            }
+            Err(_) => {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    tr!("settings-station-name-too-long", max = STATION_NAME_MAX),
+                );
+            }
+        }
+        ui.label(RichText::new(tr!("settings-station-name-note")).small().weak());
+    }
+
+    fn general_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(tr!("settings-local-note")).small().weak());
+        ui.add_space(6.0);
+        ui.strong(tr!("settings-language"));
+        let mut lang = self.settings.lang();
+        for l in Lang::ALL {
+            ui.radio_value(&mut lang, l, l.native_name());
+        }
+        if lang != self.settings.lang() {
+            self.set_language(lang);
+        }
+        ui.add_space(6.0);
+        ui.strong(tr!("settings-window-mode"));
+        let mut mode = self.ws.mode();
+        ui.radio_value(&mut mode, WindowMode::Single, tr!("settings-mode-single"));
+        ui.radio_value(&mut mode, WindowMode::Multi, tr!("settings-mode-multi"));
+        if mode != self.ws.mode() {
+            self.set_mode(mode);
+        }
+        ui.label(RichText::new(tr!("settings-mode-multi-a11y")).small().weak());
+        ui.add_space(6.0);
+        if ui.checkbox(&mut self.settings.multi_op, tr!("settings-multi-op")).changed() {
+            let on = self.settings.multi_op;
+            if self.log.is_some() {
+                self.send(Request::SetMultiOp(on), Kind::Session);
+            }
+        }
     }
 
     // ---- Ekran startowy (log-storage) ---------------------------------------------
@@ -126,13 +209,13 @@ impl App {
         ui.heading("HLog");
         ui.add_space(12.0);
         ui.group(|ui| {
-            ui.strong("Nowy log");
-            ui.label("Wybierz backend logu. Backendu nie można później zmienić.");
-            ui.radio_value(&mut self.start.backend, Some(Backend::Sqlite), Backend::Sqlite.label());
-            ui.add_enabled(false, egui::RadioButton::new(false, Backend::Postgres.label()))
-                .on_disabled_hover_text("Dostępny w kolejnej wersji programu.");
+            ui.strong(tr!("start-new-log"));
+            ui.label(tr!("start-choose-backend"));
+            ui.radio_value(&mut self.start.backend, Some(Backend::Sqlite), backend_label(Backend::Sqlite));
+            ui.add_enabled(false, egui::RadioButton::new(false, backend_label(Backend::Postgres)))
+                .on_disabled_hover_text(tr!("start-backend-later"));
             let chosen = self.start.backend;
-            if ui.add_enabled(chosen.is_some(), egui::Button::new("Utwórz log…")).clicked()
+            if ui.add_enabled(chosen.is_some(), egui::Button::new(tr!("start-create-log"))).clicked()
                 && let Some(path) = file_filter(rfd::FileDialog::new()).set_file_name("log.hlog").save_file() {
                     // Okno zapisu pyta o nadpisanie, ale rdzeń i tak nie nadpisze istniejącego pliku.
                     self.create_log(path);
@@ -140,13 +223,13 @@ impl App {
         });
         ui.add_space(12.0);
         ui.group(|ui| {
-            ui.strong("Istniejący log");
-            if ui.button("Otwórz log…").clicked()
+            ui.strong(tr!("start-existing-log"));
+            if ui.button(tr!("menu-open-log")).clicked()
                 && let Some(path) = file_filter(rfd::FileDialog::new()).pick_file() {
                     self.open_log(path);
                 }
             if let Some(last) = self.settings.last_log.clone()
-                && ui.button(format!("Otwórz ostatni: {}", last.display())).clicked() {
+                && ui.button(tr!("start-open-last", path = last.display().to_string())).clicked() {
                     self.open_log(last);
                 }
         });
@@ -155,19 +238,19 @@ impl App {
     pub fn log_info_window(&mut self, ctx: &egui::Context) {
         let Some(log) = &mut self.log else { return };
         let mut open = log.show_info;
-        egui::Window::new("Informacje o logu").open(&mut open).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).collapsible(false).show(ctx, |ui| {
+        egui::Window::new(tr!("log-info-title")).open(&mut open).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).collapsible(false).show(ctx, |ui| {
             egui::Grid::new("log_info").num_columns(2).show(ui, |ui| {
-                ui.label("Backend:");
+                ui.label(tr!("log-info-backend"));
                 // Tylko informacja: backendu logu nie można zmienić (log-storage).
-                ui.label(log.info.backend.label());
+                ui.label(backend_label(log.info.backend));
                 ui.end_row();
-                ui.label("Plik:");
+                ui.label(tr!("log-info-file"));
                 ui.label(log.info.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
                 ui.end_row();
-                ui.label("Utworzony:");
+                ui.label(tr!("log-info-created"));
                 ui.label(&log.info.created_at);
                 ui.end_row();
-                ui.label("Identyfikator:");
+                ui.label(tr!("log-info-id"));
                 ui.label(log.info.log_id.to_string());
                 ui.end_row();
             });
@@ -177,9 +260,13 @@ impl App {
 
     // ---- Profile QSO (qso-profiles) -------------------------------------------------
 
-    pub fn profiles_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Profile QSO");
-        if ui.button("Nowy Profil QSO…").clicked()
+    /// Karta Profile QSO w Ustawieniach (app-settings).
+    fn profiles_tab(&mut self, ui: &mut egui::Ui) {
+        if self.log.is_none() {
+            ui.label(tr!("settings-profiles-need-log"));
+            return;
+        }
+        if ui.button(tr!("profiles-new")).clicked()
             && let Some(log) = &mut self.log {
                 log.editor = Some(ProfileEditor::new_profile());
             }
@@ -192,9 +279,9 @@ impl App {
                 ui.horizontal(|ui| {
                     let radio = ui.radio(active == Some(p.id), "");
                     // Nazwa dla czytnika ekranu musi wskazywać profil, a nie tylko rolę przycisku.
-                    let name = format!("Aktywny Profil QSO: {}", p.name);
+                    let name = tr!("profiles-active-radio", name = p.name.as_str());
                     ui.ctx().accesskit_node_builder(radio.id, |node| node.set_label(name.as_str()));
-                    if radio.on_hover_text("Aktywny Profil QSO").clicked() {
+                    if radio.on_hover_text(tr!("profiles-active-hint")).clicked() {
                         actions.push((p.id, "activate"));
                     }
                     let mut text = RichText::new(&p.name);
@@ -205,16 +292,16 @@ impl App {
                         actions.push((p.id, "edit"));
                     }
                     if p.locked {
-                        ui.label("🔒").on_hover_text("Profil zablokowany");
+                        ui.label("🔒").on_hover_text(tr!("profiles-locked"));
                     }
                 });
                 ui.label(RichText::new(p.station.text("station_call").unwrap_or_default()).small().weak());
             }
         });
         if log.profiles.is_empty() {
-            ui.label("Utwórz pierwszy Profil QSO, żeby zapisywać QSO.");
+            ui.label(tr!("profiles-create-first"));
         } else if active.is_none() {
-            ui.colored_label(ui.visuals().warn_fg_color, "Wybierz aktywny Profil QSO.");
+            ui.colored_label(ui.visuals().warn_fg_color, tr!("profiles-choose-active"));
         }
         for (id, action) in actions {
             match action {
@@ -232,21 +319,31 @@ impl App {
     pub fn profile_editor(&mut self, ctx: &egui::Context) {
         let Some(log) = &mut self.log else { return };
         let Some(ed) = &mut log.editor else { return };
-        let title = if ed.id.is_some() { "Profil QSO" } else { "Nowy Profil QSO" };
+        let title = if ed.id.is_some() { tr!("profile-editor-title") } else { tr!("profile-editor-new-title") };
         let mut open = true;
         let mut send: Option<(Request, Kind)> = None;
         let mut delete: Option<DeleteDialog> = None;
-        egui::Window::new(title).id(Id::unique("profile_editor")).open(&mut open).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).default_width(420.0).show(ctx, |ui| {
+        // Edytor mieści się w oknie, w którym jest rysowany (w trybie wielookienkowym: w oknie Ustawień).
+        let area = ctx.content_rect();
+        let fields_height = (area.height() - 160.0).clamp(120.0, 420.0);
+        egui::Window::new(title)
+            .id(Id::unique("profile_editor"))
+            .open(&mut open)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(area.center())
+            .default_width(420.0_f32.min(area.width() - 20.0))
+            .constrain(true)
+            .show(ctx, |ui| {
             if ed.locked {
-                ui.colored_label(ui.visuals().warn_fg_color, "🔒 Profil zablokowany: pola są tylko do odczytu.");
+                ui.colored_label(ui.visuals().warn_fg_color, tr!("profile-editor-locked"));
             }
             ui.add_enabled_ui(!ed.locked, |ui| {
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(fields_height).show(ui, |ui| {
                     egui::Grid::new("profile_fields").num_columns(2).striped(true).show(ui, |ui| {
-                        labelled_edit(ui, "Nazwa *", &mut ed.name, 240.0);
+                        labelled_edit(ui, &format!("{} *", field_label(hlog_core::field::PROFILE_NAME)), &mut ed.name, 240.0);
                         ui.end_row();
                         for f in STATION_FIELDS {
-                            let label = if f.column == "station_call" { format!("{} *", f.label) } else { f.label.to_owned() };
+                            let label = if f.column == "station_call" { format!("{} *", field_label(f.column)) } else { field_label(f.column) };
                             let text = ed.fields.get_mut(f.column).expect("pole z listy");
                             labelled_edit(ui, &label, text, 240.0);
                             ui.end_row();
@@ -259,7 +356,7 @@ impl App {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.add_enabled(!ed.locked, egui::Button::new("Zapisz")).clicked() {
+                if ui.add_enabled(!ed.locked, egui::Button::new(tr!("button-save"))).clicked() {
                     match parse_station(STATION_FIELDS.iter().map(|f| (f, &ed.fields[f.column]))) {
                         Err(e) => ed.error = Some(e),
                         Ok(station) => {
@@ -276,16 +373,16 @@ impl App {
                     }
                 }
                 if let Some(id) = ed.id {
-                    let lock_text = if ed.locked { "Zdejmij blokadę" } else { "Zablokuj" };
+                    let lock_text = if ed.locked { tr!("profile-unlock") } else { tr!("profile-lock") };
                     if ui.button(lock_text).clicked() {
                         ed.locked = !ed.locked;
                         send = Some((Request::SetProfileLocked { id, locked: ed.locked }, Kind::Load));
                     }
-                    if ui.add_enabled(!ed.locked, egui::Button::new("Przywróć dane z profilu w QSO…")).clicked() {
+                    if ui.add_enabled(!ed.locked, egui::Button::new(tr!("profile-restore"))).clicked() {
                         let req = Request::RestoreProfileData { id, confirm: Confirm::No };
                         send = Some((req.clone(), Kind::Confirmable(req)));
                     }
-                    if ui.add_enabled(!ed.locked, egui::Button::new("Usuń profil…")).clicked() {
+                    if ui.add_enabled(!ed.locked, egui::Button::new(tr!("profile-delete"))).clicked() {
                         delete = Some(DeleteDialog { id, name: ed.name.clone(), qso_count: None });
                     }
                 }
@@ -310,21 +407,21 @@ impl App {
         let mut close = false;
         let mut send = None;
         egui::Modal::new(Id::unique("delete_profile")).show(ctx, |ui| {
-            ui.heading(format!("Usuń Profil QSO „{}”", d.name));
+            ui.heading(tr!("delete-title", name = d.name.as_str()));
             match d.qso_count {
                 None => ui.spinner(),
-                Some(n) => ui.label(format!("Z profilem jest powiązanych {n} QSO.")),
+                Some(n) => ui.label(tr!("delete-linked", count = n)),
             };
             ui.add_space(8.0);
-            if ui.button("Usuń profil razem z jego QSO…").clicked() {
+            if ui.button(tr!("delete-with-qsos")).clicked() {
                 let req = Request::DeleteProfile { id: d.id, mode: DeleteMode::WithQsos, confirm: Confirm::No };
                 send = Some(req);
             }
-            if ui.button("Usuń profil, zachowaj QSO z jego danymi stacji").clicked() {
+            if ui.button(tr!("delete-keep-qsos")).clicked() {
                 let req = Request::DeleteProfile { id: d.id, mode: DeleteMode::KeepQsos, confirm: Confirm::No };
                 send = Some(req);
             }
-            if ui.button("Anuluj").clicked() {
+            if ui.button(tr!("button-cancel")).clicked() {
                 close = true;
             }
         });
@@ -342,14 +439,14 @@ impl App {
         let mut answer = None;
         egui::Modal::new(Id::unique("confirm")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading("Potwierdź zmianę");
+            ui.heading(tr!("confirm-title"));
             ui.label(&c.message);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Potwierdź").clicked() {
+                if ui.button(tr!("button-confirm")).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Anuluj").clicked() {
+                if ui.button(tr!("button-cancel")).clicked() {
                     answer = Some(false);
                 }
             });
@@ -375,7 +472,7 @@ impl App {
         let e = &mut log.entry;
         let mut submit = false;
         ui.horizontal(|ui| {
-            let lbl = ui.label("Znak");
+            let lbl = ui.label(field_label(hlog_core::field::CALL));
             let call = ui
                 .add(egui::TextEdit::singleline(&mut e.call).desired_width(110.0).char_limit(15))
                 .labelled_by(lbl.id);
@@ -384,15 +481,15 @@ impl App {
                 e.focus_call = false;
             }
             for (label, text, width) in [
-                ("Częst. [kHz]", &mut e.freq_khz, 80.0),
-                ("Pasmo", &mut e.band, 50.0),
-                ("Emisja", &mut e.mode, 50.0),
-                ("RST nad.", &mut e.rst_sent, 40.0),
-                ("RST odb.", &mut e.rst_rcvd, 40.0),
+                (tr!("entry-freq"), &mut e.freq_khz, 80.0),
+                (field_label("band"), &mut e.band, 50.0),
+                (field_label(hlog_core::field::MODE), &mut e.mode, 50.0),
+                (tr!("entry-rst-sent"), &mut e.rst_sent, 40.0),
+                (tr!("entry-rst-rcvd"), &mut e.rst_rcvd, 40.0),
             ] {
-                labelled_edit(ui, label, text, width);
+                labelled_edit(ui, &label, text, width);
             }
-            if ui.button("Zapisz (Enter)").clicked() {
+            if ui.button(tr!("entry-save")).clicked() {
                 submit = true;
             }
         });
@@ -405,9 +502,9 @@ impl App {
             e.rst_rcvd.clear();
             e.focus_call = true;
         }
-        ui.collapsing("Dane stacji w tym QSO", |ui| {
+        ui.collapsing(tr!("entry-station"), |ui| {
             ui.label(
-                RichText::new("Puste pole dziedziczy wartość z aktywnego Profilu QSO (szary tekst). Wpisana wartość nadpisuje ją tylko w tym QSO.")
+                RichText::new(tr!("entry-station-hint"))
                     .small(),
             );
             egui::Grid::new("entry_station").num_columns(3).show(ui, |ui| {
@@ -436,6 +533,7 @@ impl App {
                 mode: e.mode.clone(),
                 rst_sent: Some(e.rst_sent.clone()),
                 rst_rcvd: Some(e.rst_rcvd.clone()),
+                grid: None,
                 overrides,
             })
         })();
@@ -447,17 +545,41 @@ impl App {
 
     // ---- Tabela QSO -------------------------------------------------------------------
 
-    pub fn qso_table(&mut self, ui: &mut egui::Ui) {
+    /// Tabela QSO; `call` ogranicza ją do łączności z tym znakiem (Last QSO).
+    pub fn qso_table(&mut self, ui: &mut egui::Ui, call: Option<&str>) {
         let Some(log) = &mut self.log else { return };
+        let rows: Vec<usize> = match call {
+            None => (0..log.qsos.len()).collect(),
+            Some(c) => (0..log.qsos.len()).filter(|&i| log.qsos[i].call == c).rev().collect(),
+        };
         let mut clicked = None;
-        let cols = ["Czas UTC", "Znak", "kHz", "Pasmo", "Emisja", "RST n.", "RST o.", "Operator", "Znak stacji", "Lokator", "SOTA", "POTA"];
+        let cols = [
+            tr!("col-time-utc"),
+            field_label(hlog_core::field::CALL),
+            tr!("col-khz"),
+            field_label("band"),
+            field_label(hlog_core::field::MODE),
+            tr!("col-rst-sent"),
+            tr!("col-rst-rcvd"),
+            tr!("col-operator"),
+            field_label("station_call"),
+            field_label("my_grid"),
+            tr!("col-sota"),
+            tr!("col-pota"),
+        ];
         let mut table = TableBuilder::new(ui)
+            .id_salt(if call.is_some() { "last_qso_table" } else { "log_table" })
             .striped(true)
-            .stick_to_bottom(true)
+            .stick_to_bottom(call.is_none())
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
         for (i, _) in cols.iter().enumerate() {
-            table = table.column(if i == 0 { Column::initial(150.0) } else { Column::initial(80.0).resizable(true) });
+            // Minimalne szerokości: w podoknie egui tabela startuje z najmniejszych możliwych kolumn.
+            table = table.column(if i == 0 {
+                Column::initial(150.0).at_least(140.0)
+            } else {
+                Column::initial(80.0).at_least(60.0).resizable(true)
+            });
         }
         table
             .header(20.0, |mut header| {
@@ -468,8 +590,8 @@ impl App {
                 }
             })
             .body(|body| {
-                body.rows(18.0, log.qsos.len(), |mut row| {
-                    let q = &log.qsos[row.index()];
+                body.rows(18.0, rows.len(), |mut row| {
+                    let q = &log.qsos[rows[row.index()]];
                     row.set_selected(log.selected == Some(q.id));
                     let station = |c: &str| {
                         let v = format_value(q.station.get(c));
@@ -509,9 +631,9 @@ impl App {
 
     pub fn qso_preview(&mut self, ui: &mut egui::Ui) {
         let Some(log) = &mut self.log else { return };
-        ui.heading("Podgląd QSO");
+        ui.heading(tr!("preview-title"));
         let Some(q) = log.selected.and_then(|id| log.qsos.iter().find(|q| q.id == id)).cloned() else {
-            ui.label("Wybierz QSO w tabeli.");
+            ui.label(tr!("preview-select"));
             return;
         };
         if log.preview_for != Some(q.id) {
@@ -522,14 +644,14 @@ impl App {
         }
         egui::Grid::new("preview_qso").num_columns(2).show(ui, |ui| {
             for (k, v) in [
-                ("Znak", q.call.clone()),
-                ("Czas UTC", q.qso_time.clone()),
-                ("Częstotliwość [kHz]", format_khz(q.freq_hz)),
-                ("Pasmo", q.band.clone().unwrap_or_default()),
-                ("Emisja", q.mode.clone()),
-                ("RST", format!("{} / {}", q.rst_sent.as_deref().unwrap_or("—"), q.rst_rcvd.as_deref().unwrap_or("—"))),
-                ("Operator", q.operator.clone().unwrap_or_else(|| "— brak —".into())),
-                ("Profil QSO", q.profile_id.map_or("— brak (profil usunięty) —".into(), |id| log.profile_name(id))),
+                (field_label(hlog_core::field::CALL), q.call.clone()),
+                (tr!("col-time-utc"), q.qso_time.clone()),
+                (tr!("preview-freq"), format_khz(q.freq_hz)),
+                (field_label("band"), q.band.clone().unwrap_or_default()),
+                (field_label(hlog_core::field::MODE), q.mode.clone()),
+                (tr!("preview-rst"), format!("{} / {}", q.rst_sent.as_deref().unwrap_or("—"), q.rst_rcvd.as_deref().unwrap_or("—"))),
+                (tr!("col-operator"), q.operator.clone().unwrap_or_else(|| tr!("value-none"))),
+                (tr!("preview-profile"), q.profile_id.map_or_else(|| tr!("preview-profile-deleted"), |id| log.profile_name(id))),
             ] {
                 ui.label(k);
                 ui.label(v);
@@ -537,10 +659,10 @@ impl App {
             }
         });
         ui.separator();
-        ui.label(RichText::new("Dane stacji: ").small().weak());
+        ui.label(RichText::new(tr!("preview-station")).small().weak());
         ui.horizontal(|ui| {
-            ui.label(RichText::new("● nadpisane w tym QSO").small().color(OVERRIDDEN));
-            ui.label(RichText::new("dziedziczone z profilu").small());
+            ui.label(RichText::new(tr!("preview-overridden")).small().color(OVERRIDDEN));
+            ui.label(RichText::new(tr!("preview-inherited")).small());
         });
         let mut send = None;
         let mut parse_error = None;
@@ -590,26 +712,27 @@ impl App {
         // bo okna nie można zamknąć bez jawnego wyboru.
         let _ = egui::Modal::new(Id::unique("operator")).show(ctx, |ui| {
             ui.set_min_width(280.0);
-            ui.heading("Wybierz operatora");
-            ui.label(format!("Obecnie: {}", log.session.operator().unwrap_or("— brak —")));
+            ui.heading(tr!("operator-title"));
+            let current = log.session.operator().map_or_else(|| tr!("value-none"), str::to_owned);
+            ui.label(tr!("operator-current", operator = current));
             ui.add_space(6.0);
             for op in &log.operators {
                 if ui.button(op).clicked() {
                     choice = Some(Some(op.clone()));
                 }
             }
-            if log.session.allows_no_operator() && ui.button("Brak operatora").clicked() {
+            if log.session.allows_no_operator() && ui.button(tr!("operator-none")).clicked() {
                 choice = Some(None);
             }
             ui.separator();
             ui.horizontal(|ui| {
-                let lbl = ui.label("Nowy znak:");
+                let lbl = ui.label(tr!("operator-new-call"));
                 let r = ui
-                    .add(egui::TextEdit::singleline(&mut log.new_operator).desired_width(110.0).hint_text("np. SP9XYZ"))
+                    .add(egui::TextEdit::singleline(&mut log.new_operator).desired_width(110.0).hint_text(tr!("operator-hint")))
                     .labelled_by(lbl.id);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let ok = !log.new_operator.trim().is_empty();
-                if (ui.add_enabled(ok, egui::Button::new("Wybierz")).clicked() || enter) && ok {
+                if (ui.add_enabled(ok, egui::Button::new(tr!("operator-choose"))).clicked() || enter) && ok {
                     choice = Some(Some(std::mem::take(&mut log.new_operator)));
                 }
                 if log.operators.is_empty() && !r.has_focus() {
@@ -617,7 +740,7 @@ impl App {
                 }
             });
             if log.session.multi_op() {
-                ui.label(RichText::new("Multi-op: operator jest wymagany.").small().weak());
+                ui.label(RichText::new(tr!("operator-multi-op-required")).small().weak());
             }
         });
         if let Some(call) = choice {
@@ -638,10 +761,10 @@ fn station_field_row(
     on_undo: impl FnOnce(&mut String),
 ) -> egui::Response {
     let label = if overridden {
-        ui.label(RichText::new(format!("● {}", f.label)).color(OVERRIDDEN))
-            .on_hover_text("Wartość nadpisana w tym QSO")
+        ui.label(RichText::new(format!("● {}", field_label(f.column))).color(OVERRIDDEN))
+            .on_hover_text(tr!("field-overridden-hint"))
     } else {
-        ui.label(f.label).on_hover_text("Wartość dziedziczona z Profilu QSO")
+        ui.label(field_label(f.column)).on_hover_text(tr!("field-inherited-hint"))
     };
     // W `Grid` komórka startuje z minimalną szerokością kolumny, a `desired_width`
     // jej nie poszerza: rozmiar pola trzeba wymusić.
@@ -650,7 +773,7 @@ fn station_field_row(
         .add_sized([150.0, height], egui::TextEdit::singleline(text).hint_text(inherited_hint))
         .labelled_by(label.id);
     if overridden {
-        if ui.small_button("↺").on_hover_text("Cofnij nadpisanie (dziedzicz z profilu)").clicked() {
+        if ui.small_button("↺").on_hover_text(tr!("field-undo")).clicked() {
             on_undo(text);
         }
     } else {

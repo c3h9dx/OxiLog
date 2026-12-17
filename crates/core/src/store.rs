@@ -5,12 +5,13 @@
 
 use std::future::Future;
 
+use futures_util::TryStreamExt;
 use sqlx::sqlite::{SqliteArguments, SqliteRow};
 use sqlx::{AssertSqlSafe, Row, Sqlite, SqlitePool};
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
-use crate::model::{Qso, QsoProfile, QsoRecord};
+use crate::model::{Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
 
@@ -45,6 +46,11 @@ pub trait QsoRepository {
     fn get_qso(&self, id: Uuid) -> impl Future<Output = Result<Option<Qso>>> + Send;
     /// Wszystkie QSO, od najstarszego.
     fn list_qsos(&self) -> impl Future<Output = Result<Vec<Qso>>> + Send;
+    /// Zapisuje pola łączności QSO (bez operatora, profilu i pól stacji). `false`, gdy QSO nie istnieje.
+    fn update_qso(&self, id: Uuid, e: &QsoEdit) -> impl Future<Output = Result<bool>> + Send;
+    /// Lekkie wiersze wszystkich QSO, od najstarszego.
+    fn list_qso_rows(&self) -> impl Future<Output = Result<Vec<QsoRow>>> + Send;
+    fn get_qso_row(&self, id: Uuid) -> impl Future<Output = Result<Option<QsoRow>>> + Send;
     /// Ustawia (`Some`) albo usuwa (`None`) nadpisanie pola stacji. `false`, gdy QSO nie istnieje.
     fn set_qso_override(
         &self,
@@ -112,7 +118,7 @@ fn read_station(row: &SqliteRow) -> Result<StationValues> {
 }
 
 fn parse_id(s: &str) -> Result<Uuid> {
-    Uuid::parse_str(s).map_err(|_| Error::Corrupt(format!("niepoprawny identyfikator {s}")))
+    Uuid::parse_str(s).map_err(|_| Error::Corrupt(format!("invalid id {s}")))
 }
 
 fn read_profile(row: &SqliteRow) -> Result<QsoProfile> {
@@ -141,6 +147,7 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
         mode: row.try_get("mode")?,
         rst_sent: row.try_get("rst_sent")?,
         rst_rcvd: row.try_get("rst_rcvd")?,
+        grid: row.try_get("grid")?,
         operator: row.try_get("operator")?,
         station: read_station(row)?,
         overridden,
@@ -155,6 +162,46 @@ fn qso_select(where_order: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("SELECT e.*, {flags} FROM qso_effective AS e JOIN qso AS q ON q.id = e.id {where_order}")
+}
+
+/// Zapytanie o lekkie wiersze listy QSO.
+fn row_select(where_order: &str) -> String {
+    format!(
+        "SELECT e.id, e.qso_time, e.call, e.freq_hz, e.band, e.mode, e.rst_sent, e.rst_rcvd, e.grid,
+                e.operator, e.station_call, e.my_grid, e.profile_id, p.name AS profile_name,
+                (q.station_call IS NOT NULL) AS o_station_call, (q.my_grid IS NOT NULL) AS o_my_grid
+         FROM qso_effective AS e
+         JOIN qso AS q ON q.id = e.id
+         LEFT JOIN qso_profile AS p ON p.id = e.profile_id
+         {where_order}"
+    )
+}
+
+fn read_row(row: &SqliteRow) -> Result<QsoRow> {
+    let mut overridden = 0;
+    if row.try_get::<i64, _>("o_station_call")? != 0 {
+        overridden |= QsoRow::OVR_STATION_CALL;
+    }
+    if row.try_get::<i64, _>("o_my_grid")? != 0 {
+        overridden |= QsoRow::OVR_MY_GRID;
+    }
+    Ok(QsoRow {
+        id: parse_id(row.try_get("id")?)?,
+        qso_time: row.try_get("qso_time")?,
+        call: row.try_get("call")?,
+        freq_hz: row.try_get("freq_hz")?,
+        band: row.try_get("band")?,
+        mode: row.try_get("mode")?,
+        rst_sent: row.try_get("rst_sent")?,
+        rst_rcvd: row.try_get("rst_rcvd")?,
+        grid: row.try_get("grid")?,
+        operator: row.try_get("operator")?,
+        station_call: row.try_get("station_call")?,
+        my_grid: row.try_get("my_grid")?,
+        profile_id: row.try_get::<Option<String>, _>("profile_id")?.as_deref().map(parse_id).transpose()?,
+        profile_name: row.try_get("profile_name")?,
+        overridden,
+    })
 }
 
 impl SqliteStore {
@@ -271,8 +318,8 @@ impl ProfileRepository for SqliteStore {
 impl QsoRepository for SqliteStore {
     async fn insert_qso(&self, r: &QsoRecord) -> Result<()> {
         let sql = format!(
-            "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, operator, {})
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+            "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, operator, {})
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
             cols(""),
             ", ?".repeat(STATION_FIELDS.len())
         );
@@ -286,6 +333,7 @@ impl QsoRepository for SqliteStore {
             .bind(r.qso.mode.clone())
             .bind(r.qso.rst_sent.clone())
             .bind(r.qso.rst_rcvd.clone())
+            .bind(r.qso.grid.clone())
             .bind(r.operator.clone());
         bind_station(q, &r.qso.overrides).execute(&self.pool).await?;
         Ok(())
@@ -302,6 +350,44 @@ impl QsoRepository for SqliteStore {
     async fn list_qsos(&self) -> Result<Vec<Qso>> {
         let rows = sqlx::query(AssertSqlSafe(qso_select("ORDER BY e.qso_time, e.id"))).fetch_all(&self.pool).await?;
         rows.iter().map(read_qso).collect()
+    }
+
+    async fn update_qso(&self, id: Uuid, e: &QsoEdit) -> Result<bool> {
+        let r = sqlx::query(
+            "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?
+             WHERE id = ?",
+        )
+        .bind(e.call.clone())
+        .bind(e.qso_time.clone())
+        .bind(e.freq_hz)
+        .bind(e.band.clone())
+        .bind(e.mode.clone())
+        .bind(e.rst_sent.clone())
+        .bind(e.rst_rcvd.clone())
+        .bind(e.grid.clone())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    async fn list_qso_rows(&self) -> Result<Vec<QsoRow>> {
+        // Strumieniowo: surowe wiersze bazy nie są trzymane w pamięci wszystkie naraz (D6).
+        let mut out = Vec::new();
+        let mut rows = sqlx::query(AssertSqlSafe(row_select("ORDER BY e.qso_time, e.id"))).fetch(&self.pool);
+        while let Some(row) = rows.try_next().await? {
+            out.push(read_row(&row)?);
+        }
+        out.shrink_to_fit();
+        Ok(out)
+    }
+
+    async fn get_qso_row(&self, id: Uuid) -> Result<Option<QsoRow>> {
+        let row = sqlx::query(AssertSqlSafe(row_select("WHERE e.id = ?")))
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(read_row).transpose()
     }
 
     async fn set_qso_override(&self, id: Uuid, column: &'static str, value: Option<Value>) -> Result<bool> {

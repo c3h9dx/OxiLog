@@ -16,6 +16,13 @@ egui_extras.workspace = true
 serde.workspace = true
 rfd.workspace = true
 uuid.workspace = true
+fluent-bundle.workspace = true
+unic-langid.workspace = true
+sys-locale.workspace = true
+
+[dev-dependencies]
+fluent-syntax.workspace = true
+ron.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true

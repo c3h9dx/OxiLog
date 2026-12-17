@@ -10,3 +10,4 @@ sqlx.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
+futures-util.workspace = true

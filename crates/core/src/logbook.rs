@@ -4,13 +4,13 @@
 
 use uuid::Uuid;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Invalid, Result, field};
 use crate::log::{Log, LogInfo};
-use crate::model::{NewQso, Qso, QsoProfile, QsoRecord, new_id};
+use crate::model::{NewQso, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, new_id};
 use crate::session::Session;
 use crate::station_fields::by_column;
 use crate::store::{OperatorRepository, ProfileRepository, QsoRepository};
-use crate::time::now_utc;
+use crate::time::{is_utc, now_utc};
 use crate::values::{StationValues, Value};
 
 /// Potwierdzenie operacji, która zmienia powiązane QSO.
@@ -45,7 +45,7 @@ fn check_confirm(affected: u64, confirm: Confirm) -> Result<()> {
 fn required(value: &str, field: &'static str, upper: bool) -> Result<String> {
     let v = value.trim();
     if v.is_empty() {
-        return Err(Error::Validation { field, message: "pole jest wymagane" });
+        return Err(Error::Validation { field, kind: Invalid::Required });
     }
     Ok(if upper { v.to_uppercase() } else { v.to_owned() })
 }
@@ -55,23 +55,47 @@ fn optional(value: Option<&str>, upper: bool) -> Option<String> {
 }
 
 fn validate_profile(name: &str, station: &StationValues) -> Result<String> {
-    let name = required(name, "Nazwa", false)?;
+    let name = required(name, field::PROFILE_NAME, false)?;
     if station.text("station_call").is_none() {
-        return Err(Error::Validation { field: "Znak stacji", message: "pole jest wymagane" });
+        return Err(Error::Validation { field: "station_call", kind: Invalid::Required });
     }
     Ok(name)
 }
 
+/// Czy tekst (wielkimi literami) jest lokatorem Maidenhead: pary `A–R`, `0–9`, `A–X`, `0–9`.
+pub fn is_maidenhead(grid: &str) -> bool {
+    let b = grid.as_bytes();
+    if !matches!(b.len(), 2 | 4 | 6 | 8) {
+        return false;
+    }
+    b.chunks(2).enumerate().all(|(i, pair)| {
+        let ok = |c: u8| match i {
+            0 => (b'A'..=b'R').contains(&c),
+            2 => (b'A'..=b'X').contains(&c),
+            _ => c.is_ascii_digit(),
+        };
+        ok(pair[0]) && ok(pair[1])
+    })
+}
+
+fn validate_grid(grid: Option<&str>) -> Result<Option<String>> {
+    let grid = optional(grid, true);
+    if grid.as_deref().is_some_and(|g| !is_maidenhead(g)) {
+        return Err(Error::Validation { field: field::GRID, kind: Invalid::NotAGrid });
+    }
+    Ok(grid)
+}
+
 fn validate_qso(q: NewQso) -> Result<NewQso> {
-    let call = required(&q.call, "Znak korespondenta", true)?;
+    let call = required(&q.call, field::CALL, true)?;
     let band = optional(q.band.as_deref(), true);
     if q.freq_hz.is_some_and(|f| f <= 0) {
-        return Err(Error::Validation { field: "Częstotliwość", message: "musi być większa od zera" });
+        return Err(Error::Validation { field: field::FREQ, kind: Invalid::NotPositive });
     }
     if q.freq_hz.is_none() && band.is_none() {
-        return Err(Error::Validation { field: "Pasmo lub częstotliwość", message: "pole jest wymagane" });
+        return Err(Error::Validation { field: field::BAND_OR_FREQ, kind: Invalid::Required });
     }
-    let mode = required(&q.mode, "Emisja", true)?;
+    let mode = required(&q.mode, field::MODE, true)?;
     Ok(NewQso {
         call,
         freq_hz: q.freq_hz,
@@ -79,7 +103,38 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         mode,
         rst_sent: optional(q.rst_sent.as_deref(), true),
         rst_rcvd: optional(q.rst_rcvd.as_deref(), true),
+        grid: validate_grid(q.grid.as_deref())?,
         overrides: q.overrides,
+    })
+}
+
+fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
+    let qso_time = e.qso_time.trim().to_uppercase();
+    if qso_time.is_empty() {
+        return Err(Error::Validation { field: field::QSO_TIME, kind: Invalid::Required });
+    }
+    if !is_utc(&qso_time) {
+        return Err(Error::Validation { field: field::QSO_TIME, kind: Invalid::NotAUtcTime });
+    }
+    let q = validate_qso(NewQso {
+        call: e.call,
+        freq_hz: e.freq_hz,
+        band: e.band,
+        mode: e.mode,
+        rst_sent: e.rst_sent,
+        rst_rcvd: e.rst_rcvd,
+        grid: e.grid,
+        overrides: StationValues::new(),
+    })?;
+    Ok(QsoEdit {
+        call: q.call,
+        qso_time,
+        freq_hz: q.freq_hz,
+        band: q.band,
+        mode: q.mode,
+        rst_sent: q.rst_sent,
+        rst_rcvd: q.rst_rcvd,
+        grid: q.grid,
     })
 }
 
@@ -222,6 +277,26 @@ impl Logbook {
         self.log.store().list_qsos().await
     }
 
+    /// Zmienia pola łączności zapisanego QSO, z walidacją jak przy zapisie.
+    /// Operator, Profil QSO i pola stacji zostają bez zmian.
+    pub async fn edit_qso(&self, id: Uuid, edit: QsoEdit) -> Result<Qso> {
+        let edit = validate_edit(edit)?;
+        if !self.log.store().update_qso(id, &edit).await? {
+            return Err(Error::QsoNotFound);
+        }
+        self.qso(id).await
+    }
+
+    /// Lekkie wiersze wszystkich QSO do list, od najstarszego.
+    pub async fn qso_rows(&self) -> Result<Vec<QsoRow>> {
+        self.log.store().list_qso_rows().await
+    }
+
+    /// Lekki wiersz jednego QSO (do dopisania albo podmiany na liście).
+    pub async fn qso_row(&self, id: Uuid) -> Result<QsoRow> {
+        self.log.store().get_qso_row(id).await?.ok_or(Error::QsoNotFound)
+    }
+
     /// Nadpisuje pole stacji w jednym QSO. Pusta wartość tekstowa cofa nadpisanie.
     pub async fn set_qso_override(&self, id: Uuid, column: &str, value: impl Into<Value>) -> Result<Qso> {
         let mut v = StationValues::new();
@@ -238,7 +313,7 @@ impl Logbook {
         let field = by_column(column).ok_or_else(|| Error::UnknownField(column.to_owned()))?;
         if self.qso(id).await?.profile_id.is_none() {
             // Bez profilu pole straciłoby wartość zamiast ją odziedziczyć.
-            return Err(Error::Validation { field: field.label, message: "QSO nie jest powiązane z Profilem QSO" });
+            return Err(Error::Validation { field: field.column, kind: Invalid::NoProfileToInherit });
         }
         self.write_override(id, field.column, None).await
     }

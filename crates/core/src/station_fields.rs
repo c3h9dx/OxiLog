@@ -3,6 +3,7 @@
 //! Te same kolumny są w `qso_profile` i w `qso`. W profilu przechowują dane stacji,
 //! a w QSO nadpisania, gdzie NULL oznacza „dziedzicz z profilu”. Lista steruje
 //! widokiem `qso_effective`, propagacją i obiema ścieżkami usuwania profilu.
+//! Nazwy pól w interfejsie są w tłumaczeniach aplikacji (klucze `field-<kolumna>`).
 //! Dodanie pola wymaga zmiany tutaj i nowej migracji. Testy zgodności pilnują,
 //! żeby migracje i ta lista się nie rozjechały.
 
@@ -25,45 +26,43 @@ pub struct StationField {
     /// Odpowiadające pole ADIF (do przyszłego eksportu).
     pub adif: &'static str,
     pub ty: FieldType,
-    /// Nazwa pola w interfejsie.
-    pub label: &'static str,
     /// Wartość zapisywana wielkimi literami (znaki, lokatory, referencje; design.md, D4).
     pub uppercase: bool,
 }
 
-const fn f(column: &'static str, adif: &'static str, ty: FieldType, label: &'static str) -> StationField {
-    StationField { column, adif, ty, label, uppercase: false }
+const fn f(column: &'static str, adif: &'static str, ty: FieldType) -> StationField {
+    StationField { column, adif, ty, uppercase: false }
 }
 
 /// Pole tekstowe zapisywane wielkimi literami.
-const fn up(column: &'static str, adif: &'static str, label: &'static str) -> StationField {
-    StationField { column, adif, ty: FieldType::Text, label, uppercase: true }
+const fn up(column: &'static str, adif: &'static str) -> StationField {
+    StationField { column, adif, ty: FieldType::Text, uppercase: true }
 }
 
 use FieldType::{Integer, Real, Text};
 
 /// Wszystkie pola stacji, w kolejności kolumn w schemacie.
 pub const STATION_FIELDS: &[StationField] = &[
-    up("station_call", "STATION_CALLSIGN", "Znak stacji"),
-    up("my_grid", "MY_GRIDSQUARE", "Lokator"),
-    f("my_city", "MY_CITY", Text, "QTH"),
-    f("my_dxcc", "MY_DXCC", Integer, "DXCC"),
-    f("my_cq_zone", "MY_CQ_ZONE", Integer, "Strefa CQ"),
-    f("my_itu_zone", "MY_ITU_ZONE", Integer, "Strefa ITU"),
-    f("my_state", "MY_STATE", Text, "Województwo"),
-    f("my_cnty", "MY_CNTY", Text, "Powiat"),
-    f("my_lat", "MY_LAT", Real, "Szerokość geograficzna"),
-    f("my_lon", "MY_LON", Real, "Długość geograficzna"),
-    f("my_altitude", "MY_ALTITUDE", Real, "Wysokość n.p.m. [m]"),
-    up("my_sota_ref", "MY_SOTA_REF", "Referencja SOTA"),
-    up("my_pota_ref", "MY_POTA_REF", "Referencja POTA"),
-    up("my_wwff_ref", "MY_WWFF_REF", "Referencja WWFF"),
-    up("my_iota", "MY_IOTA", "Referencja IOTA"),
-    up("my_sig", "MY_SIG", "Inny program dyplomowy"),
-    up("my_sig_info", "MY_SIG_INFO", "Referencja innego programu"),
-    f("my_rig", "MY_RIG", Text, "Sprzęt"),
-    f("my_antenna", "MY_ANTENNA", Text, "Antena"),
-    f("tx_pwr", "TX_PWR", Real, "Moc [W]"),
+    up("station_call", "STATION_CALLSIGN"),
+    up("my_grid", "MY_GRIDSQUARE"),
+    f("my_city", "MY_CITY", Text),
+    f("my_dxcc", "MY_DXCC", Integer),
+    f("my_cq_zone", "MY_CQ_ZONE", Integer),
+    f("my_itu_zone", "MY_ITU_ZONE", Integer),
+    f("my_state", "MY_STATE", Text),
+    f("my_cnty", "MY_CNTY", Text),
+    f("my_lat", "MY_LAT", Real),
+    f("my_lon", "MY_LON", Real),
+    f("my_altitude", "MY_ALTITUDE", Real),
+    up("my_sota_ref", "MY_SOTA_REF"),
+    up("my_pota_ref", "MY_POTA_REF"),
+    up("my_wwff_ref", "MY_WWFF_REF"),
+    up("my_iota", "MY_IOTA"),
+    up("my_sig", "MY_SIG"),
+    up("my_sig_info", "MY_SIG_INFO"),
+    f("my_rig", "MY_RIG", Text),
+    f("my_antenna", "MY_ANTENNA", Text),
+    f("tx_pwr", "TX_PWR", Real),
 ];
 
 /// Pole stacji o podanej nazwie kolumny.

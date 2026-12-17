@@ -1,65 +1,27 @@
 //! Aplikacja desktopowa logu krótkofalarskiego.
 
 use eframe::egui;
+#[macro_use]
+mod i18n;
 mod app;
 mod fields;
+mod host;
 #[cfg(target_os = "macos")]
 mod menu_macos;
+mod settings;
 mod views;
+mod windows;
 
-use app::{App, SETTINGS_KEY};
+use app::App;
+use settings::SETTINGS_KEY;
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.poll();
-        let ctx = ui.ctx().clone();
-        // Ctrl/Cmd+O (na macOS skrót obsługuje też natywne menu).
-        if ctx.input_mut(|i| i.consume_shortcut(&views::CHANGE_OPERATOR)) {
-            self.request_operator_change();
-        }
-        egui::Panel::top("menu").show(ui, |ui| {
-            views::name_panel(ui, "Menu");
-            self.menu_bar(ui);
-        });
-        egui::Panel::bottom("status").show(ui, |ui| {
-            views::name_panel(ui, "Pasek stanu");
-            self.status_bar(ui);
-        });
-        if self.log.is_none() {
-            egui::CentralPanel::default().show(ui, |ui| {
-                views::name_panel(ui, "Otwieranie logu");
-                self.start_screen(ui);
-            });
-        } else {
-            // Wpis QSO na całą szerokość okna, nad panelami bocznymi.
-            egui::Panel::top("entry").show(ui, |ui| {
-                views::name_panel(ui, "Wpis QSO");
-                ui.add_space(4.0);
-                self.entry_panel(ui);
-                ui.add_space(4.0);
-            });
-            egui::Panel::left("profiles").resizable(true).default_size(220.0).show(ui, |ui| {
-                views::name_panel(ui, "Profile QSO");
-                self.profiles_panel(ui);
-            });
-            egui::Panel::right("preview").resizable(true).default_size(400.0).show(ui, |ui| {
-                views::name_panel(ui, "Podgląd QSO");
-                self.qso_preview(ui);
-            });
-            egui::CentralPanel::default().show(ui, |ui| {
-                views::name_panel(ui, "Lista QSO");
-                self.qso_table(ui);
-            });
-            self.profile_editor(&ctx);
-            self.log_info_window(&ctx);
-            self.delete_dialog(&ctx);
-            self.confirm_dialog(&ctx);
-            self.operator_modal(&ctx);
-        }
-        self.settings_window(&ctx);
+        self.draw(ui);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.ws.save_into(&mut self.settings);
         eframe::set_value(storage, SETTINGS_KEY, &self.settings);
     }
 }
@@ -69,9 +31,9 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("HLog")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([900.0, 500.0]),
-        // Położenie i rozmiar okna są zapamiętywane między uruchomieniami.
-        persist_window: true,
+            .with_min_inner_size([520.0, 180.0]),
+        // Położenie i rozmiar okna głównego zapisujemy sami, osobno dla każdego trybu (D3).
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native("hlog", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))

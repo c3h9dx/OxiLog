@@ -19,10 +19,10 @@ pub mod values;
 #[cfg(test)]
 mod schema_tests;
 
-pub use error::{Error, Result};
+pub use error::{Error, Invalid, Result, field};
 pub use log::{Backend, Log, LogInfo};
 pub use logbook::{Confirm, DeleteMode, Logbook};
-pub use model::{NewQso, Qso, QsoProfile};
+pub use model::{NewQso, Qso, QsoEdit, QsoProfile, QsoRow};
 pub use service::{Reply, Request, RequestId, Service};
 pub use session::Session;
 pub use values::{StationValues, Value};

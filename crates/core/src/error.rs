@@ -1,70 +1,102 @@
-//! Błędy rdzenia. Komunikaty są gotowe do pokazania użytkownikowi.
+//! Błędy rdzenia.
+//!
+//! Rdzeń nie zawiera tekstów dla użytkownika (design.md D5 zmiany `add-workspace`):
+//! błąd niesie rodzaj i identyfikator pola, a komunikat składa aplikacja z tłumaczeń.
+//! `Display` jest po angielsku i służy tylko do logów diagnostycznych.
 
 use std::path::PathBuf;
 
 /// Wynik operacji rdzenia.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Rodzaj błędu walidacji pola.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Invalid {
+    /// Pole jest wymagane, a jest puste.
+    Required,
+    /// Liczba musi być większa od zera.
+    NotPositive,
+    /// QSO nie jest powiązane z Profilem QSO, więc pole nie ma skąd dziedziczyć.
+    NoProfileToInherit,
+    /// Wartość nie jest lokatorem Maidenhead o długości 2, 4, 6 albo 8 znaków.
+    NotAGrid,
+    /// Czas nie jest poprawnym czasem UTC w formacie `YYYY-MM-DDTHH:MM:SSZ`.
+    NotAUtcTime,
+}
+
+/// Identyfikatory pól spoza listy pól stacji, używane w [`Error::Validation`].
+/// Pola stacji mają za identyfikator nazwę kolumny (`station_call`, `my_grid`, …).
+pub mod field {
+    pub const PROFILE_NAME: &str = "profile_name";
+    pub const CALL: &str = "call";
+    pub const FREQ: &str = "freq_hz";
+    pub const BAND_OR_FREQ: &str = "band_or_freq";
+    pub const MODE: &str = "mode";
+    /// Lokator korespondenta (kolumna `qso.grid`).
+    pub const GRID: &str = "grid";
+    /// Czas QSO (kolumna `qso.qso_time`).
+    pub const QSO_TIME: &str = "qso_time";
+}
+
 /// Błąd operacji rdzenia.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Schemat logu jest nowszy niż ten, który zna program (design.md, D8).
-    #[error(
-        "Log ma nowszą wersję schematu ({found}) niż obsługiwana przez program ({known}). \
-         Zaktualizuj program, żeby pracować na tym logu."
-    )]
+    #[error("log schema version {found} is newer than supported version {known}")]
     SchemaTooNew { found: i64, known: i64 },
 
     /// Plik bazy nie jest logiem tego programu.
-    #[error("Plik nie jest logiem tego programu.")]
+    #[error("file is not a log of this program")]
     NotALog,
 
-    #[error("Plik {0} już istnieje. Wybierz inną nazwę nowego logu.")]
+    #[error("file {0} already exists")]
     LogExists(PathBuf),
 
-    #[error("Nie znaleziono pliku logu {0}.")]
+    #[error("log file {0} not found")]
     LogNotFound(PathBuf),
 
-    /// Brak wymaganego albo niepoprawne pole; `field` to nazwa pola w interfejsie.
-    #[error("Pole „{field}”: {message}")]
-    Validation { field: &'static str, message: &'static str },
+    /// Brak wymaganego albo niepoprawne pole; `field` to nazwa kolumny pola stacji
+    /// albo identyfikator z [`field`].
+    #[error("field {field}: {kind:?}")]
+    Validation { field: &'static str, kind: Invalid },
 
-    #[error("Nieznane pole stacji: {0}")]
+    #[error("unknown station field: {0}")]
     UnknownField(String),
 
-    #[error("Niepoprawny typ wartości pola „{0}”.")]
+    /// Niepoprawny typ wartości pola stacji o podanej kolumnie.
+    #[error("wrong value type for field {0}")]
     WrongType(&'static str),
 
-    #[error("Nie znaleziono Profilu QSO.")]
+    #[error("QSO profile not found")]
     ProfileNotFound,
 
-    #[error("Nie znaleziono QSO.")]
+    #[error("QSO not found")]
     QsoNotFound,
 
-    #[error("Profil QSO jest zablokowany. Zdejmij blokadę, żeby go zmienić albo usunąć.")]
+    #[error("QSO profile is locked")]
     ProfileLocked,
 
     /// Operacja zmieni `affected` QSO i wymaga potwierdzenia użytkownika.
     /// Ponów ją z [`crate::Confirm::Yes`] i tą samą liczbą.
-    #[error("Zmiana dotyczy {affected} QSO i wymaga potwierdzenia.")]
+    #[error("change affects {affected} QSOs and needs confirmation")]
     NeedsConfirmation { affected: u64 },
 
-    #[error("Wybierz aktywny Profil QSO przed zapisem QSO.")]
+    #[error("no active QSO profile")]
     NoActiveProfile,
 
-    #[error("Wybierz operatora przed zapisem QSO.")]
+    #[error("operator not chosen")]
     OperatorNotChosen,
 
-    #[error("Przy włączonej opcji multi-op operator jest wymagany.")]
+    #[error("operator is required in multi-op mode")]
     OperatorRequired,
 
-    #[error("Żaden log nie jest otwarty.")]
+    #[error("no log is open")]
     NoLogOpen,
 
-    #[error("Uszkodzone dane w logu: {0}")]
+    #[error("corrupt log data: {0}")]
     Corrupt(String),
 
     /// Błąd bazy danych.
-    #[error("Błąd bazy danych: {0}")]
+    #[error("database error: {0}")]
     Db(#[from] sqlx::Error),
 }
