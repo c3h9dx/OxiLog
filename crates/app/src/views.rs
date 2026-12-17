@@ -445,7 +445,7 @@ impl App {
             .header(20.0, |mut header| {
                 for c in cols {
                     header.col(|ui| {
-                        ui.strong(c);
+                        ui.add(egui::Label::new(RichText::new(c).strong()).selectable(false));
                     });
                 }
             })
@@ -473,7 +473,8 @@ impl App {
                     ];
                     for c in cells {
                         row.col(|ui| {
-                            ui.label(c);
+                            // Bez zaznaczania tekstu: kliknięcie i najechanie trafiają do całego wiersza.
+                            ui.add(egui::Label::new(c).selectable(false).truncate());
                         });
                     }
                     if row.response().clicked() {
