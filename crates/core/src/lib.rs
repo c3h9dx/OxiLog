@@ -1,0 +1,28 @@
+//! Rdzeń logu krótkofalarskiego: model domeny, dostęp do danych, migracje i reguły.
+//!
+//! Ten crate nie zależy od biblioteki UI (design.md, D2). Punktem wejścia jest
+//! [`Log`] (tworzenie i otwieranie logu) i [`Logbook`] (reguły ze specyfikacji).
+
+pub mod db;
+pub mod error;
+pub mod log;
+pub mod logbook;
+pub mod migrate;
+pub mod model;
+pub mod service;
+pub mod session;
+pub mod station_fields;
+pub mod store;
+pub mod time;
+pub mod values;
+
+#[cfg(test)]
+mod schema_tests;
+
+pub use error::{Error, Result};
+pub use log::{Backend, Log, LogInfo};
+pub use logbook::{Confirm, DeleteMode, Logbook};
+pub use model::{NewQso, Qso, QsoProfile};
+pub use service::{Reply, Request, RequestId, Service};
+pub use session::Session;
+pub use values::{StationValues, Value};

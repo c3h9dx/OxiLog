@@ -1,0 +1,119 @@
+//! Testy zgodności schematu z listą pól stacji (zadanie 3.2) i ustawień SQLite (3.4).
+
+use std::collections::BTreeMap;
+
+use sqlx::{Row, SqlitePool};
+
+use crate::db::{connect_sqlite_file, connect_sqlite_memory};
+use crate::migrate::migrate;
+use crate::station_fields::{FieldType, STATION_FIELDS};
+
+/// Kolumny tabeli albo widoku: nazwa → zadeklarowany typ.
+async fn columns(pool: &SqlitePool, table: &str) -> BTreeMap<String, String> {
+    sqlx::query("SELECT name, type FROM pragma_table_info(?)")
+        .bind(table)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
+        .collect()
+}
+
+fn sql_type(t: FieldType) -> &'static str {
+    match t {
+        FieldType::Text => "TEXT",
+        FieldType::Integer => "INTEGER",
+        FieldType::Real => "REAL",
+    }
+}
+
+/// Sprawdza, że kolumny obiektu to dokładnie `base` plus wszystkie pola stacji.
+fn assert_station_columns(name: &str, cols: &BTreeMap<String, String>, base: &[&str], check_types: bool) {
+    let mut expected: Vec<&str> = base.to_vec();
+    expected.extend(STATION_FIELDS.iter().map(|f| f.column));
+    expected.sort_unstable();
+    let actual: Vec<&str> = cols.keys().map(String::as_str).collect();
+    assert_eq!(actual, expected, "kolumny {name} nie zgadzają się z listą pól stacji");
+    if check_types {
+        for f in STATION_FIELDS {
+            assert_eq!(cols[f.column], sql_type(f.ty), "typ {name}.{}", f.column);
+        }
+    }
+}
+
+const QSO_BASE: &[&str] = &[
+    "id", "profile_id", "call", "qso_time", "freq_hz", "band", "mode", "rst_sent", "rst_rcvd", "operator",
+];
+
+#[tokio::test]
+async fn pola_stacji_w_schemacie_odpowiadaja_liscie() {
+    let pool = connect_sqlite_memory().await.unwrap();
+    migrate(&pool).await.unwrap();
+    assert_station_columns("qso_profile", &columns(&pool, "qso_profile").await, &["id", "name", "locked"], true);
+    assert_station_columns("qso", &columns(&pool, "qso").await, QSO_BASE, true);
+    // Widok nie ma zadeklarowanych typów, więc sprawdzamy tylko nazwy.
+    assert_station_columns("qso_effective", &columns(&pool, "qso_effective").await, QSO_BASE, false);
+}
+
+#[tokio::test]
+async fn widok_laczy_nadpisania_z_profilem() {
+    let pool = connect_sqlite_memory().await.unwrap();
+    migrate(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO qso_profile (id, name, station_call, my_grid) VALUES ('p', 'Dom', 'SP9XYZ', 'KN09AB');
+         INSERT INTO qso (id, profile_id, call, qso_time, band, mode, my_grid)
+             VALUES ('q', 'p', 'DL1ABC', '2026-12-17T10:00:00Z', '20M', 'CW', 'KN09AC');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let r = sqlx::query("SELECT station_call, my_grid FROM qso_effective WHERE id = 'q'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(r.get::<String, _>(0), "SP9XYZ");
+    assert_eq!(r.get::<String, _>(1), "KN09AC");
+}
+
+#[tokio::test]
+async fn usuniecie_profilu_z_qso_bez_wyboru_sciezki_jest_bledem() {
+    let pool = connect_sqlite_memory().await.unwrap();
+    migrate(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO qso_profile (id, name, station_call) VALUES ('p', 'Dom', 'SP9XYZ');
+         INSERT INTO qso (id, profile_id, call, qso_time, band, mode)
+             VALUES ('q', 'p', 'DL1ABC', '2026-12-17T10:00:00Z', '20M', 'CW');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let err = sqlx::query("DELETE FROM qso_profile WHERE id = 'p'").execute(&pool).await.unwrap_err();
+    assert!(err.to_string().contains("FOREIGN KEY"), "{err}");
+}
+
+#[tokio::test]
+async fn plik_logu_jest_w_trybie_wal() {
+    let path = std::env::temp_dir().join(format!("hamlog-test-{}.sqlite", uuid::Uuid::now_v7()));
+    let pool = connect_sqlite_file(&path, true).await.unwrap();
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode").fetch_one(&pool).await.unwrap();
+    let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys").fetch_one(&pool).await.unwrap();
+    pool.close().await;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    assert_eq!(mode, "wal");
+    assert_eq!(fk, 1);
+}
+
+#[tokio::test]
+async fn backend_logu_jest_tylko_do_odczytu() {
+    let pool = connect_sqlite_memory().await.unwrap();
+    migrate(&pool).await.unwrap();
+    sqlx::query("INSERT INTO log_meta (id, log_id, backend, created_at) VALUES (1, 'x', 'sqlite', '2026-12-17T10:00:00Z')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = sqlx::query("UPDATE log_meta SET backend = 'postgres'").execute(&pool).await.unwrap_err();
+    assert!(err.to_string().contains("backend logu"), "{err}");
+}

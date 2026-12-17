@@ -1,0 +1,133 @@
+//! Własny mechanizm migracji schematu (design.md, D8).
+//!
+//! Wersja schematu jest w tabeli `schema_meta` (część kontraktu). Migracje to pliki
+//! SQL osadzone w programie, z jedną numeracją dla wszystkich dialektów.
+
+use sqlx::{SqliteConnection, SqlitePool};
+
+use crate::error::{Error, Result};
+
+/// Jedna migracja schematu.
+#[derive(Debug, Clone, Copy)]
+pub struct Migration {
+    /// Wersja schematu po zastosowaniu migracji.
+    pub version: i64,
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+/// Migracje SQLite, w kolejności wersji.
+pub const SQLITE_MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "init",
+    sql: include_str!("../migrations/sqlite/0001_init.sql"),
+}];
+
+/// Najnowsza wersja schematu znana programowi.
+pub fn known_version() -> i64 {
+    SQLITE_MIGRATIONS.last().map_or(0, |m| m.version)
+}
+
+/// Bieżąca wersja schematu; 0, gdy baza nie ma jeszcze schematu logu.
+pub async fn current_version(conn: &mut SqliteConnection) -> Result<i64> {
+    let has_meta: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if !has_meta {
+        return Ok(0);
+    }
+    let v: Option<i64> = sqlx::query_scalar("SELECT version FROM schema_meta WHERE id = 1")
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(v.unwrap_or(0))
+}
+
+/// Doprowadza schemat do najnowszej znanej wersji i zwraca tę wersję.
+///
+/// Brakujące migracje są stosowane w jednej transakcji (wszystkie albo żadna).
+/// Schemat nowszy od znanego kończy się błędem [`Error::SchemaTooNew`], bez zmian w bazie.
+pub async fn migrate(pool: &SqlitePool) -> Result<i64> {
+    // IMMEDIATE: blokada zapisu od początku, żeby dwie kopie programu otwierające
+    // ten sam nowy log nie stosowały migracji jednocześnie.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let version = current_version(&mut tx).await?;
+    let known = known_version();
+    if version > known {
+        return Err(Error::SchemaTooNew { found: version, known });
+    }
+    if version == 0 {
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if tables > 0 {
+            return Err(Error::NotALog);
+        }
+    }
+    if version == known {
+        return Ok(version);
+    }
+    for m in SQLITE_MIGRATIONS.iter().filter(|m| m.version > version) {
+        sqlx::raw_sql(m.sql).execute(&mut *tx).await?;
+    }
+    sqlx::query(
+        "INSERT INTO schema_meta (id, version) VALUES (1, ?)
+         ON CONFLICT (id) DO UPDATE SET version = excluded.version",
+    )
+    .bind(known)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(known)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::connect_sqlite_memory;
+
+    async fn version(pool: &SqlitePool) -> i64 {
+        current_version(&mut pool.acquire().await.unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn pusta_baza_dostaje_wersje_1() {
+        let pool = connect_sqlite_memory().await.unwrap();
+        assert_eq!(version(&pool).await, 0);
+        assert_eq!(migrate(&pool).await.unwrap(), 1);
+        assert_eq!(version(&pool).await, 1);
+    }
+
+    #[tokio::test]
+    async fn baza_w_wersji_1_pozostaje_bez_zmian() {
+        let pool = connect_sqlite_memory().await.unwrap();
+        migrate(&pool).await.unwrap();
+        sqlx::query("INSERT INTO operator (call) VALUES ('SP9XYZ')").execute(&pool).await.unwrap();
+        assert_eq!(migrate(&pool).await.unwrap(), 1);
+        assert_eq!(version(&pool).await, 1);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operator").fetch_one(&pool).await.unwrap();
+        assert_eq!(n, 1, "ponowna migracja nie może ruszać danych");
+    }
+
+    #[tokio::test]
+    async fn nowsza_wersja_schematu_jest_odrzucana() {
+        let pool = connect_sqlite_memory().await.unwrap();
+        migrate(&pool).await.unwrap();
+        sqlx::query("UPDATE schema_meta SET version = 99").execute(&pool).await.unwrap();
+        let err = migrate(&pool).await.unwrap_err();
+        assert!(matches!(err, Error::SchemaTooNew { found: 99, known: 1 }), "{err:?}");
+        assert!(err.to_string().contains("nowszą wersję schematu"));
+        assert_eq!(version(&pool).await, 99, "odmowa nie może zmieniać bazy");
+    }
+
+    #[tokio::test]
+    async fn obca_baza_nie_jest_migrowana() {
+        let pool = connect_sqlite_memory().await.unwrap();
+        sqlx::query("CREATE TABLE cos (x)").execute(&pool).await.unwrap();
+        assert!(matches!(migrate(&pool).await.unwrap_err(), Error::NotALog));
+        assert_eq!(version(&pool).await, 0);
+    }
+}

@@ -1,0 +1,328 @@
+//! Repozytoria (design.md, D3): cechy niezależne od bazy i implementacja dla SQLite.
+//!
+//! Repozytoria tylko zapisują i czytają dane. Reguły ze specyfikacji (walidacja,
+//! potwierdzenia, sesja) są w [`crate::logbook`].
+
+use std::future::Future;
+
+use sqlx::sqlite::{SqliteArguments, SqliteRow};
+use sqlx::{AssertSqlSafe, Row, Sqlite, SqlitePool};
+use uuid::Uuid;
+
+use crate::error::{Error, Result};
+use crate::model::{Qso, QsoProfile, QsoRecord};
+use crate::station_fields::{FieldType, STATION_FIELDS};
+use crate::values::{StationValues, Value};
+
+/// Profile QSO.
+pub trait ProfileRepository {
+    fn insert_profile(&self, p: &QsoProfile) -> impl Future<Output = Result<()>> + Send;
+    fn get_profile(&self, id: Uuid) -> impl Future<Output = Result<Option<QsoProfile>>> + Send;
+    /// Wszystkie profile, posortowane po nazwie.
+    fn list_profiles(&self) -> impl Future<Output = Result<Vec<QsoProfile>>> + Send;
+    /// Zapisuje nazwę i pola stacji niezablokowanego profilu. `false`, gdy profil
+    /// nie istnieje albo jest zablokowany.
+    fn update_profile(&self, p: &QsoProfile) -> impl Future<Output = Result<bool>> + Send;
+    /// `false`, gdy profil nie istnieje.
+    fn set_profile_locked(&self, id: Uuid, locked: bool) -> impl Future<Output = Result<bool>> + Send;
+    fn count_profile_qsos(&self, id: Uuid) -> impl Future<Output = Result<u64>> + Send;
+    /// QSO profilu, które dziedziczą co najmniej jedno z podanych pól stacji.
+    fn count_qsos_inheriting(&self, id: Uuid, columns: &[&'static str]) -> impl Future<Output = Result<u64>> + Send;
+    /// QSO profilu z co najmniej jednym nadpisanym polem stacji.
+    fn count_qsos_with_overrides(&self, id: Uuid) -> impl Future<Output = Result<u64>> + Send;
+    /// Usuwa nadpisania pól stacji we wszystkich QSO profilu; zwraca liczbę zmienionych QSO.
+    fn clear_overrides(&self, id: Uuid) -> impl Future<Output = Result<u64>> + Send;
+    /// Usuwa profil razem z jego QSO w jednej transakcji; zwraca liczbę usuniętych QSO.
+    fn delete_profile_with_qsos(&self, id: Uuid) -> impl Future<Output = Result<u64>> + Send;
+    /// Przepisuje wartości efektywne do QSO profilu, odłącza je i usuwa profil,
+    /// w jednej transakcji; zwraca liczbę zachowanych QSO.
+    fn delete_profile_keep_qsos(&self, id: Uuid) -> impl Future<Output = Result<u64>> + Send;
+}
+
+/// QSO.
+pub trait QsoRepository {
+    fn insert_qso(&self, q: &QsoRecord) -> impl Future<Output = Result<()>> + Send;
+    fn get_qso(&self, id: Uuid) -> impl Future<Output = Result<Option<Qso>>> + Send;
+    /// Wszystkie QSO, od najstarszego.
+    fn list_qsos(&self) -> impl Future<Output = Result<Vec<Qso>>> + Send;
+    /// Ustawia (`Some`) albo usuwa (`None`) nadpisanie pola stacji. `false`, gdy QSO nie istnieje.
+    fn set_qso_override(
+        &self,
+        id: Uuid,
+        column: &'static str,
+        value: Option<Value>,
+    ) -> impl Future<Output = Result<bool>> + Send;
+}
+
+/// Znani operatorzy logu.
+pub trait OperatorRepository {
+    /// Dodaje operatora; istniejący znak pozostaje bez zmian.
+    fn add_operator(&self, call: &str) -> impl Future<Output = Result<()>> + Send;
+    /// Znaki operatorów, alfabetycznie.
+    fn list_operators(&self) -> impl Future<Output = Result<Vec<String>>> + Send;
+}
+
+/// Repozytoria na bazie SQLite.
+#[derive(Debug, Clone)]
+pub struct SqliteStore {
+    pool: SqlitePool,
+}
+
+type Q<'q> = sqlx::query::Query<'q, Sqlite, SqliteArguments>;
+
+/// Lista kolumn pól stacji z prefiksem, np. `p.my_grid, p.my_city`.
+fn cols(prefix: &str) -> String {
+    STATION_FIELDS.iter().map(|f| format!("{prefix}{}", f.column)).collect::<Vec<_>>().join(", ")
+}
+
+/// Dołącza wartości wszystkich pól stacji w kolejności z listy.
+fn bind_station<'q>(mut q: Q<'q>, v: &StationValues) -> Q<'q> {
+    for f in STATION_FIELDS {
+        q = bind_value(q, f.ty, v.get(f.column).cloned());
+    }
+    q
+}
+
+fn bind_value<'q>(q: Q<'q>, ty: FieldType, v: Option<Value>) -> Q<'q> {
+    match ty {
+        FieldType::Text => q.bind(v.and_then(|v| v.as_text().map(str::to_owned))),
+        FieldType::Integer => q.bind(v.and_then(|v| if let Value::Integer(i) = v { Some(i) } else { None })),
+        FieldType::Real => q.bind(v.and_then(|v| match v {
+            Value::Real(r) => Some(r),
+            Value::Integer(i) => Some(i as f64),
+            Value::Text(_) => None,
+        })),
+    }
+}
+
+/// Odczytuje pola stacji z kolumn o tych samych nazwach.
+fn read_station(row: &SqliteRow) -> Result<StationValues> {
+    let mut v = StationValues::new();
+    for f in STATION_FIELDS {
+        let value = match f.ty {
+            FieldType::Text => row.try_get::<Option<String>, _>(f.column)?.map(Value::Text),
+            FieldType::Integer => row.try_get::<Option<i64>, _>(f.column)?.map(Value::Integer),
+            FieldType::Real => row.try_get::<Option<f64>, _>(f.column)?.map(Value::Real),
+        };
+        if let Some(value) = value {
+            v.insert_raw(f.column, value);
+        }
+    }
+    Ok(v)
+}
+
+fn parse_id(s: &str) -> Result<Uuid> {
+    Uuid::parse_str(s).map_err(|_| Error::Corrupt(format!("niepoprawny identyfikator {s}")))
+}
+
+fn read_profile(row: &SqliteRow) -> Result<QsoProfile> {
+    Ok(QsoProfile {
+        id: parse_id(row.try_get("id")?)?,
+        name: row.try_get("name")?,
+        locked: row.try_get::<i64, _>("locked")? != 0,
+        station: read_station(row)?,
+    })
+}
+
+fn read_qso(row: &SqliteRow) -> Result<Qso> {
+    let mut overridden = std::collections::BTreeSet::new();
+    for f in STATION_FIELDS {
+        if row.try_get::<i64, _>(format!("o_{}", f.column).as_str())? != 0 {
+            overridden.insert(f.column);
+        }
+    }
+    Ok(Qso {
+        id: parse_id(row.try_get("id")?)?,
+        profile_id: row.try_get::<Option<String>, _>("profile_id")?.as_deref().map(parse_id).transpose()?,
+        call: row.try_get("call")?,
+        qso_time: row.try_get("qso_time")?,
+        freq_hz: row.try_get("freq_hz")?,
+        band: row.try_get("band")?,
+        mode: row.try_get("mode")?,
+        rst_sent: row.try_get("rst_sent")?,
+        rst_rcvd: row.try_get("rst_rcvd")?,
+        operator: row.try_get("operator")?,
+        station: read_station(row)?,
+        overridden,
+    })
+}
+
+/// Zapytanie o QSO: wartości efektywne z `qso_effective` i flagi nadpisań z `qso`.
+fn qso_select(where_order: &str) -> String {
+    let flags = STATION_FIELDS
+        .iter()
+        .map(|f| format!("(q.{0} IS NOT NULL) AS o_{0}", f.column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("SELECT e.*, {flags} FROM qso_effective AS e JOIN qso AS q ON q.id = e.id {where_order}")
+}
+
+impl SqliteStore {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+}
+
+impl ProfileRepository for SqliteStore {
+    async fn insert_profile(&self, p: &QsoProfile) -> Result<()> {
+        let n = STATION_FIELDS.len();
+        let sql = format!(
+            "INSERT INTO qso_profile (id, name, locked, {}) VALUES (?, ?, ?{})",
+            cols(""),
+            ", ?".repeat(n)
+        );
+        let q = sqlx::query(AssertSqlSafe(sql)).bind(p.id.to_string()).bind(p.name.clone()).bind(i64::from(p.locked));
+        bind_station(q, &p.station).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    async fn get_profile(&self, id: Uuid) -> Result<Option<QsoProfile>> {
+        let row = sqlx::query("SELECT * FROM qso_profile WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(read_profile).transpose()
+    }
+
+    async fn list_profiles(&self) -> Result<Vec<QsoProfile>> {
+        let rows = sqlx::query("SELECT * FROM qso_profile ORDER BY name, id").fetch_all(&self.pool).await?;
+        rows.iter().map(read_profile).collect()
+    }
+
+    async fn update_profile(&self, p: &QsoProfile) -> Result<bool> {
+        let set = STATION_FIELDS.iter().map(|f| format!("{} = ?", f.column)).collect::<Vec<_>>().join(", ");
+        let sql = format!("UPDATE qso_profile SET name = ?, {set} WHERE id = ? AND locked = 0");
+        let q = sqlx::query(AssertSqlSafe(sql)).bind(p.name.clone());
+        let r = bind_station(q, &p.station).bind(p.id.to_string()).execute(&self.pool).await?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    async fn set_profile_locked(&self, id: Uuid, locked: bool) -> Result<bool> {
+        let r = sqlx::query("UPDATE qso_profile SET locked = ? WHERE id = ?")
+            .bind(i64::from(locked))
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    async fn count_profile_qsos(&self, id: Uuid) -> Result<u64> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM qso WHERE profile_id = ?")
+            .bind(id.to_string())
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n as u64)
+    }
+
+    async fn count_qsos_inheriting(&self, id: Uuid, columns: &[&'static str]) -> Result<u64> {
+        if columns.is_empty() {
+            return Ok(0);
+        }
+        // Nazwy kolumn pochodzą wyłącznie z listy pól stacji.
+        debug_assert!(columns.iter().all(|c| crate::station_fields::by_column(c).is_some()));
+        let any_null = columns.iter().map(|c| format!("{c} IS NULL")).collect::<Vec<_>>().join(" OR ");
+        let sql = format!("SELECT COUNT(*) FROM qso WHERE profile_id = ? AND ({any_null})");
+        let n: i64 = sqlx::query_scalar(AssertSqlSafe(sql)).bind(id.to_string()).fetch_one(&self.pool).await?;
+        Ok(n as u64)
+    }
+
+    async fn count_qsos_with_overrides(&self, id: Uuid) -> Result<u64> {
+        let any = STATION_FIELDS.iter().map(|f| format!("{} IS NOT NULL", f.column)).collect::<Vec<_>>().join(" OR ");
+        let sql = format!("SELECT COUNT(*) FROM qso WHERE profile_id = ? AND ({any})");
+        let n: i64 = sqlx::query_scalar(AssertSqlSafe(sql)).bind(id.to_string()).fetch_one(&self.pool).await?;
+        Ok(n as u64)
+    }
+
+    async fn clear_overrides(&self, id: Uuid) -> Result<u64> {
+        let set = STATION_FIELDS.iter().map(|f| format!("{} = NULL", f.column)).collect::<Vec<_>>().join(", ");
+        let any = STATION_FIELDS.iter().map(|f| format!("{} IS NOT NULL", f.column)).collect::<Vec<_>>().join(" OR ");
+        let sql = format!("UPDATE qso SET {set} WHERE profile_id = ? AND ({any})");
+        let r = sqlx::query(AssertSqlSafe(sql)).bind(id.to_string()).execute(&self.pool).await?;
+        Ok(r.rows_affected())
+    }
+
+    async fn delete_profile_with_qsos(&self, id: Uuid) -> Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        let r = sqlx::query("DELETE FROM qso WHERE profile_id = ?").bind(id.to_string()).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM qso_profile WHERE id = ?").bind(id.to_string()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(r.rows_affected())
+    }
+
+    async fn delete_profile_keep_qsos(&self, id: Uuid) -> Result<u64> {
+        let set = STATION_FIELDS
+            .iter()
+            .map(|f| format!("{0} = COALESCE({0}, (SELECT p.{0} FROM qso_profile AS p WHERE p.id = qso.profile_id))", f.column))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!("UPDATE qso SET {set}, profile_id = NULL WHERE profile_id = ?");
+        let mut tx = self.pool.begin().await?;
+        let r = sqlx::query(AssertSqlSafe(sql)).bind(id.to_string()).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM qso_profile WHERE id = ?").bind(id.to_string()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(r.rows_affected())
+    }
+}
+
+impl QsoRepository for SqliteStore {
+    async fn insert_qso(&self, r: &QsoRecord) -> Result<()> {
+        let sql = format!(
+            "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, operator, {})
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+            cols(""),
+            ", ?".repeat(STATION_FIELDS.len())
+        );
+        let q = sqlx::query(AssertSqlSafe(sql))
+            .bind(r.id.to_string())
+            .bind(r.profile_id.map(|p| p.to_string()))
+            .bind(r.qso.call.clone())
+            .bind(r.qso_time.clone())
+            .bind(r.qso.freq_hz)
+            .bind(r.qso.band.clone())
+            .bind(r.qso.mode.clone())
+            .bind(r.qso.rst_sent.clone())
+            .bind(r.qso.rst_rcvd.clone())
+            .bind(r.operator.clone());
+        bind_station(q, &r.qso.overrides).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    async fn get_qso(&self, id: Uuid) -> Result<Option<Qso>> {
+        let row = sqlx::query(AssertSqlSafe(qso_select("WHERE e.id = ?")))
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(read_qso).transpose()
+    }
+
+    async fn list_qsos(&self) -> Result<Vec<Qso>> {
+        let rows = sqlx::query(AssertSqlSafe(qso_select("ORDER BY e.qso_time, e.id"))).fetch_all(&self.pool).await?;
+        rows.iter().map(read_qso).collect()
+    }
+
+    async fn set_qso_override(&self, id: Uuid, column: &'static str, value: Option<Value>) -> Result<bool> {
+        let field = crate::station_fields::by_column(column).ok_or_else(|| Error::UnknownField(column.to_owned()))?;
+        let sql = format!("UPDATE qso SET {} = ? WHERE id = ?", field.column);
+        let q = bind_value(sqlx::query(AssertSqlSafe(sql)), field.ty, value);
+        let r = q.bind(id.to_string()).execute(&self.pool).await?;
+        Ok(r.rows_affected() == 1)
+    }
+}
+
+impl OperatorRepository for SqliteStore {
+    async fn add_operator(&self, call: &str) -> Result<()> {
+        sqlx::query("INSERT INTO operator (call) VALUES (?) ON CONFLICT (call) DO NOTHING")
+            .bind(call.to_owned())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn list_operators(&self) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar("SELECT call FROM operator ORDER BY call").fetch_all(&self.pool).await?)
+    }
+}

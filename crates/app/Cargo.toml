@@ -1,0 +1,19 @@
+[package]
+name = "hamlog-app"
+description = "Aplikacja desktopowa logu (eframe/egui)"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hamlog"
+path = "src/main.rs"
+
+[dependencies]
+hamlog-core.workspace = true
+eframe.workspace = true
+egui_extras.workspace = true
+serde.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda.workspace = true

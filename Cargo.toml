@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+# Wersje przypięte do wersji pomocniczej (design.md, D1). egui, eframe i egui_extras
+# aktualizujemy razem i świadomie, bo zmieniają API między wersjami 0.x.
+[workspace.dependencies]
+hamlog-core = { path = "crates/core" }
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "derive"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "macros", "time"] }
+uuid = { version = "1.29", features = ["v7", "serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0"
+eframe = { version = "~0.38.1", features = ["persistence"] }
+egui_extras = "~0.38.1"
+muda = "~0.22.3"

@@ -1,0 +1,193 @@
+//! Usługa rdzenia dla UI (design.md, D2).
+//!
+//! Rdzeń działa na środowisku tokio w osobnym wątku. UI wysyła polecenia przez
+//! kanał i nigdy nie czeka na bazę. Wyniki wracają w kolejności poleceń, a po
+//! każdym wyniku usługa wywołuje funkcję wybudzającą UI (w eframe:
+//! `ctx.request_repaint()`).
+
+use std::path::PathBuf;
+use std::sync::mpsc as std_mpsc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::error::{Error, Result};
+use crate::log::{Log, LogInfo};
+use crate::logbook::{Confirm, DeleteMode, Logbook};
+use crate::model::{NewQso, Qso, QsoProfile};
+use crate::session::Session;
+use crate::values::{StationValues, Value};
+
+/// Polecenie dla rdzenia.
+#[derive(Debug, Clone)]
+pub enum Request {
+    /// Tworzy log SQLite i otwiera go (zamykając poprzedni).
+    CreateLog { path: PathBuf, multi_op: bool },
+    /// Otwiera istniejący log (zamykając poprzedni).
+    OpenLog { path: PathBuf, multi_op: bool },
+    CloseLog,
+    ListProfiles,
+    CreateProfile { name: String, station: StationValues },
+    EditProfile { id: Uuid, name: String, station: StationValues, confirm: Confirm },
+    RestoreProfileData { id: Uuid, confirm: Confirm },
+    SetProfileLocked { id: Uuid, locked: bool },
+    DeleteProfile { id: Uuid, mode: DeleteMode, confirm: Confirm },
+    ProfileQsoCount { id: Uuid },
+    SetActiveProfile { id: Uuid },
+    ListQsos,
+    SaveQso(NewQso),
+    SetQsoOverride { id: Uuid, column: String, value: Value },
+    ClearQsoOverride { id: Uuid, column: String },
+    RequestOperatorChange,
+    ChooseOperator(Option<String>),
+    KnownOperators,
+    SetMultiOp(bool),
+}
+
+/// Wynik polecenia.
+#[derive(Debug, Clone)]
+pub enum Reply {
+    /// Log otwarty; sesja zaczyna się od nowa.
+    Opened { info: LogInfo, session: Session },
+    Closed,
+    Profiles(Vec<QsoProfile>),
+    Profile(QsoProfile),
+    /// Liczba QSO, których dotyczyła operacja.
+    Count(u64),
+    Qsos(Vec<Qso>),
+    Qso(Qso),
+    Operators(Vec<String>),
+    /// Stan sesji po zmianie (aktywny profil, operator, multi-op).
+    Session(Session),
+}
+
+/// Identyfikator polecenia, powtarzany w jego wyniku.
+pub type RequestId = u64;
+
+/// Uchwyt usługi po stronie UI. Zatrzymanie: upuszczenie uchwytu
+/// (otwarty log zostaje zamknięty, a wątek kończy pracę).
+pub struct Service {
+    tx: Option<mpsc::UnboundedSender<(RequestId, Request)>>,
+    rx: std_mpsc::Receiver<(RequestId, Result<Reply>)>,
+    next_id: RequestId,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Service {
+    /// Uruchamia rdzeń w osobnym wątku. `wake` jest wywoływane po każdym wyniku.
+    pub fn start(wake: impl Fn() + Send + 'static) -> std::io::Result<Service> {
+        let (tx, mut cmd_rx) = mpsc::unbounded_channel::<(RequestId, Request)>();
+        let (out_tx, rx) = std_mpsc::channel();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let thread = std::thread::Builder::new().name("hamlog-core".into()).spawn(move || {
+            runtime.block_on(async move {
+                let mut book: Option<Logbook> = None;
+                while let Some((id, req)) = cmd_rx.recv().await {
+                    let reply = handle(&mut book, req).await;
+                    if out_tx.send((id, reply)).is_err() {
+                        break;
+                    }
+                    wake();
+                }
+                if let Some(b) = book.take() {
+                    b.close().await;
+                }
+            });
+        })?;
+        Ok(Service { tx: Some(tx), rx, next_id: 0, thread: Some(thread) })
+    }
+
+    /// Wysyła polecenie bez czekania na wynik.
+    pub fn send(&mut self, req: Request) -> RequestId {
+        self.next_id += 1;
+        if let Some(tx) = &self.tx {
+            // Błąd oznacza zakończony wątek rdzenia; wynik po prostu nie przyjdzie.
+            let _ = tx.send((self.next_id, req));
+        }
+        self.next_id
+    }
+
+    /// Następny gotowy wynik, bez czekania (do wywołania w każdej klatce UI).
+    pub fn try_recv(&self) -> Option<(RequestId, Result<Reply>)> {
+        self.rx.try_recv().ok()
+    }
+
+    /// Następny wynik, z czekaniem najwyżej `timeout` (do testów i zamykania programu).
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<(RequestId, Result<Reply>)> {
+        self.rx.recv_timeout(timeout).ok()
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
+    use Request as R;
+    match req {
+        R::CreateLog { path, multi_op } => open(book, Log::create_sqlite(&path).await?, multi_op).await,
+        R::OpenLog { path, multi_op } => open(book, Log::open_sqlite(&path).await?, multi_op).await,
+        R::CloseLog => {
+            if let Some(b) = book.take() {
+                b.close().await;
+            }
+            Ok(Reply::Closed)
+        }
+        req => {
+            let b = book.as_mut().ok_or(Error::NoLogOpen)?;
+            match req {
+                R::ListProfiles => Ok(Reply::Profiles(b.profiles().await?)),
+                R::CreateProfile { name, station } => Ok(Reply::Profile(b.create_profile(&name, station).await?)),
+                R::EditProfile { id, name, station, confirm } => {
+                    Ok(Reply::Count(b.edit_profile(id, &name, station, confirm).await?))
+                }
+                R::RestoreProfileData { id, confirm } => Ok(Reply::Count(b.restore_profile_data(id, confirm).await?)),
+                R::SetProfileLocked { id, locked } => {
+                    b.set_profile_locked(id, locked).await?;
+                    Ok(Reply::Profile(b.profile(id).await?))
+                }
+                R::DeleteProfile { id, mode, confirm } => Ok(Reply::Count(b.delete_profile(id, mode, confirm).await?)),
+                R::ProfileQsoCount { id } => Ok(Reply::Count(b.profile_qso_count(id).await?)),
+                R::SetActiveProfile { id } => {
+                    b.set_active_profile(id).await?;
+                    Ok(Reply::Session(b.session().clone()))
+                }
+                R::ListQsos => Ok(Reply::Qsos(b.qsos().await?)),
+                R::SaveQso(q) => Ok(Reply::Qso(b.save_qso(q).await?)),
+                R::SetQsoOverride { id, column, value } => Ok(Reply::Qso(b.set_qso_override(id, &column, value).await?)),
+                R::ClearQsoOverride { id, column } => Ok(Reply::Qso(b.clear_qso_override(id, &column).await?)),
+                R::RequestOperatorChange => {
+                    b.request_operator_change();
+                    Ok(Reply::Session(b.session().clone()))
+                }
+                R::ChooseOperator(call) => {
+                    b.choose_operator(call.as_deref()).await?;
+                    Ok(Reply::Session(b.session().clone()))
+                }
+                R::KnownOperators => Ok(Reply::Operators(b.known_operators().await?)),
+                R::SetMultiOp(on) => {
+                    b.set_multi_op(on);
+                    Ok(Reply::Session(b.session().clone()))
+                }
+                R::CreateLog { .. } | R::OpenLog { .. } | R::CloseLog => unreachable!("obsłużone wyżej"),
+            }
+        }
+    }
+}
+
+async fn open(book: &mut Option<Logbook>, log: Log, multi_op: bool) -> Result<Reply> {
+    if let Some(b) = book.take() {
+        b.close().await;
+    }
+    let b = Logbook::new(log, multi_op);
+    let reply = Reply::Opened { info: b.info().clone(), session: b.session().clone() };
+    *book = Some(b);
+    Ok(reply)
+}
