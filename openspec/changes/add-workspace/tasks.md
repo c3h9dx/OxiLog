@@ -39,10 +39,10 @@
 
 ## 7. Okna Log, Last QSO i Edycja QSO (log-view)
 
-- [ ] 7.1 Zbudować okno Log na wspólnej liście wierszy (D6): tabela z kolumnami ze specyfikacji, wyróżnienie nadpisań, liczba QSO z odmianą, aktualizacja po zapisie QSO. Weryfikacja: ręcznie scenariusz „Nowe QSO na liście”.
-- [ ] 7.2 Dodać sortowanie po kolumnach, wyszukiwanie po fragmencie znaku i filtry (pasmo, emisja, Profil QSO, operator, zakres dat) z czyszczeniem jednym poleceniem; logikę umieścić w module testowalnym bez UI. Weryfikacja: testy jednostkowe scenariuszy „Sortowanie według znaku”, „Wyszukanie fragmentu znaku”, „Filtr pasma i emisji”, „Wyczyszczenie filtrów”; test wydajności: sortowanie i filtr na 100 000 wierszy poniżej 0,5 s w wersji release.
-- [ ] 7.3 Zbudować okno Last QSO z dokładnym dopasowaniem znaku wpisanego w New QSO, aktualizowane podczas pisania. Weryfikacja: test jednostkowy doboru wierszy; ręcznie scenariusz „Wcześniejsze łączności ze stacją”.
-- [ ] 7.4 Zbudować okno Edycja QSO otwierane dwukrotnym kliknięciem w Log i Last QSO: pola łączności, nadpisania danych stacji, cofnięcie nadpisania. Weryfikacja: ręcznie scenariusze „Cofnięcie nadpisania w Edycji QSO” i „Poprawka znaku” z poziomu UI.
+- [x] 7.1 Zbudować okno Log na wspólnej liście wierszy (D6): tabela z kolumnami ze specyfikacji, wyróżnienie nadpisań, liczba QSO z odmianą, aktualizacja po zapisie QSO. Weryfikacja: ręcznie scenariusz „Nowe QSO na liście”.
+- [x] 7.2 Dodać sortowanie po kolumnach, wyszukiwanie po fragmencie znaku i filtry (pasmo, emisja, Profil QSO, operator, zakres dat) z czyszczeniem jednym poleceniem; logikę umieścić w module testowalnym bez UI. Weryfikacja: testy jednostkowe scenariuszy „Sortowanie według znaku”, „Wyszukanie fragmentu znaku”, „Filtr pasma i emisji”, „Wyczyszczenie filtrów”; test wydajności: sortowanie i filtr na 100 000 wierszy poniżej 0,5 s w wersji release.
+- [x] 7.3 Zbudować okno Last QSO z dokładnym dopasowaniem znaku wpisanego w New QSO, aktualizowane podczas pisania. Weryfikacja: test jednostkowy doboru wierszy; ręcznie scenariusz „Wcześniejsze łączności ze stacją”.
+- [x] 7.4 Zbudować okno Edycja QSO otwierane dwukrotnym kliknięciem w Log i Last QSO: pola łączności, nadpisania danych stacji, cofnięcie nadpisania. Weryfikacja: ręcznie scenariusze „Cofnięcie nadpisania w Edycji QSO” i „Poprawka znaku” z poziomu UI.
 
 ## 8. Start z ostatnim logiem (log-storage)
 

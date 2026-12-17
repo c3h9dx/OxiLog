@@ -6,6 +6,7 @@ mod i18n;
 mod app;
 mod fields;
 mod host;
+mod listview;
 #[cfg(target_os = "macos")]
 mod menu_macos;
 mod settings;

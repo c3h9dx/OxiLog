@@ -25,3 +25,18 @@ Program SHALL pozwalać zmienić w zapisanym QSO znak korespondenta, datę i cza
 - **GIVEN** zapisane QSO
 - **WHEN** użytkownik czyści emisję i próbuje zapisać QSO
 - **THEN** program odmawia zapisu, a QSO pozostaje bez zmian
+
+## MODIFIED Requirements
+
+### Requirement: Wartość efektywna pola
+Wartością efektywną pola danych stacji SHALL być wartość nadpisana w QSO, a gdy jej brak — wartość z powiązanego Profilu QSO. Program MUST pokazywać wartości efektywne i odróżniać wizualnie pola nadpisane od dziedziczonych.
+
+#### Scenario: Rozróżnienie pól w podglądzie QSO
+- **GIVEN** QSO z nadpisanym lokatorem i dziedziczonym znakiem stacji
+- **WHEN** użytkownik otwiera to QSO w oknie Edycja QSO
+- **THEN** program pokazuje lokator jako nadpisany, a znak stacji jako pusty z podpowiedzią wartości dziedziczonej z profilu
+
+#### Scenario: Wyróżnienie nadpisań na liście QSO
+- **GIVEN** QSO z nadpisanym lokatorem i dziedziczonym znakiem stacji
+- **WHEN** użytkownik ogląda to QSO w oknie Log
+- **THEN** lista pokazuje wartości efektywne obu pól i wyróżnia lokator jako nadpisany

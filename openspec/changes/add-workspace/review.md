@@ -114,3 +114,26 @@ odczyt strumieniowy (`futures-util`, już w drzewie zależności przez sqlx) mie
   „Zapis Enterem” (Tab, Enter, kursor wraca do znaku), „Kolejne QSO na tej samej częstotliwości”, Esc.
 - Poprawka w trakcie: pola danych stacji liczone w `Grid` poszerzały okno New QSO z każdą klatką;
   wiersze mają teraz stałą kolumnę nazwy, a pole zajmuje resztę wiersza.
+
+## Grupa 7: okna Log, Last QSO i Edycja QSO
+
+- Okna Log i Last QSO pracują na wspólnej liście lekkich wierszy (`QsoRow`); okno Log trzyma tylko indeksy
+  po filtrze i sortowaniu, przeliczane po zmianie listy, filtra albo sortowania (moduł `listview`, bez UI).
+- 7.1 „Nowe QSO na liście”: po zapisie w New QSO licznik 40 → 41 łączności, nowe QSO pojawia się w tabeli
+  bez odświeżania (zaznaczone). Kolumny jak w specyfikacji, nadpisane pola stacji wyróżnione.
+- 7.2: sortowanie kliknięciem nagłówka (▲/▼), wyszukiwanie fragmentu znaku, filtry pasma, emisji, Profilu QSO,
+  operatora i zakresu dat, „Wyczyść filtry”, licznik „10 łączności z 40”. Testy jednostkowe scenariuszy;
+  wydajność (release): sortowanie i filtr na 100 000 wierszy 27 ms (limit 0,5 s).
+- 7.3 „Wcześniejsze łączności ze stacją”: znak `dl1def` w New QSO → Last QSO pokazuje 2 QSO z DL1DEF,
+  od najnowszych; test jednostkowy doboru wierszy (dokładny znak, pusty znak = pusta lista).
+- 7.4: okno Edycja QSO (dwuklik w Log i Last QSO): pola łączności, nadpisania danych stacji z podpowiedzią
+  wartości z profilu, ↺ cofa nadpisanie; zapis pól łączności, potem zmian nadpisań, potem odświeżenie wiersza.
+  Dwukliku nie da się wykonać narzędziem w tle (wiersze tabeli nie mają akcji dostępności): sprawdzone ręcznie
+  przez użytkownika.
+- Decyzja użytkownika: panel podglądu QSO po prawej stronie okna Log usunięty jako zbędny; nadpisania pól
+  stacji widać w kolumnach listy i w oknie Edycja QSO. Scenariusz „Rozróżnienie pól w podglądzie QSO”
+  (qso-logging) przeniesiony na okno Edycja QSO i uzupełniony o wyróżnienie na liście (MODIFIED w delcie).
+
+Uwaga: przy pierwszym uruchomieniu w tej rundzie drzewo dostępności okna głównego było puste
+(tylko przyciski systemowe okna) i pozostało takie do ponownego uruchomienia; po ponownym uruchomieniu
+działało poprawnie przy otwartych oknach Log, Last QSO i Ustawienia. Do obserwacji przy 9.2.

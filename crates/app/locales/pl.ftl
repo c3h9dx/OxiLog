@@ -34,7 +34,6 @@ panel-menu = Menu
 panel-status = Pasek stanu
 panel-start = Otwieranie logu
 panel-entry = Wpis QSO
-panel-preview = Podgląd QSO
 panel-qso-list = Lista QSO
 panel-workspace = Obszar roboczy
 
@@ -150,15 +149,25 @@ col-rst-rcvd = RST o.
 col-operator = Operator
 col-sota = SOTA
 col-pota = POTA
-preview-title = Podgląd QSO
-preview-select = Wybierz QSO w tabeli.
-preview-freq = Częstotliwość [kHz]
-preview-rst = RST
-preview-profile = Profil QSO
-preview-profile-deleted = — brak (profil usunięty) —
-preview-station = Dane stacji:
-preview-overridden = ● nadpisane w tym QSO
-preview-inherited = dziedziczone z profilu
+col-grid = Lokator
+col-my-grid = Lok. stacji
+col-profile = Profil QSO
+col-sort-hint = Kliknij, żeby sortować; ponowne kliknięcie odwraca kierunek.
+filter-search = Szukaj
+filter-search-hint = fragment znaku
+filter-all = wszystkie
+filter-no-profile = — bez profilu —
+filter-date-from = Od
+filter-date-to = do
+filter-date-hint = RRRR-MM-DD
+filter-clear = Wyczyść filtry
+filter-of-total = z { $total }
+edit-loading = Wczytywanie…
+edit-save = Zapisz zmiany
+edit-cancel = Anuluj
+edit-station-hint = Dane stacji: puste pole dziedziczy wartość z Profilu QSO (szary tekst); ↺ cofa nadpisanie.
+msg-qso-edited = Zapisano zmiany QSO z { $call }.
+panel-filters = Filtry
 
 ## Wiersze pól stacji
 

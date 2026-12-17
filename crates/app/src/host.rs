@@ -120,7 +120,7 @@ impl App {
         let id = ViewportId::from_hash_of(("hlog-window", kind));
         ctx.show_viewport_immediate(id, builder, |ui, _class| {
             let vctx = ui.ctx().clone();
-            if kind == WindowKind::Log {
+            if matches!(kind, WindowKind::Log | WindowKind::EditQso) {
                 // Log składa się z własnych paneli; zagnieżdżony panel centralny psuje nagłówek tabeli.
                 self.window_contents(kind, ui);
             } else {
@@ -147,13 +147,13 @@ impl App {
         match kind {
             WindowKind::NewQso => self.entry_panel(ui),
             WindowKind::Log => {
-                egui::Panel::right("log_preview").resizable(true).default_size(360.0).show(ui, |ui| {
-                    views::name_panel(ui, &tr!("panel-preview"));
-                    self.qso_preview(ui);
+                egui::Panel::top("log_filters").show(ui, |ui| {
+                    views::name_panel(ui, &tr!("panel-filters"));
+                    self.log_filters(ui);
                 });
                 egui::CentralPanel::default().show(ui, |ui| {
                     views::name_panel(ui, &tr!("panel-qso-list"));
-                    self.qso_table(ui, None);
+                    self.qso_table(ui, false);
                 });
             }
             WindowKind::LastQso => {
@@ -161,11 +161,11 @@ impl App {
                 if call.is_empty() {
                     ui.label(tr!("last-qso-empty"));
                 } else {
-                    self.qso_table(ui, Some(&call));
+                    self.qso_table(ui, true);
                 }
             }
             WindowKind::Settings => self.settings_contents(ui),
-            WindowKind::EditQso => {}
+            WindowKind::EditQso => self.edit_qso_window(ui),
         }
     }
 

@@ -6,8 +6,10 @@ use std::sync::mpsc;
 
 use hlog_core::station_fields::STATION_FIELDS;
 use hlog_core::{
-    Backend, Confirm, DeleteMode, Error, LogInfo, Qso, QsoProfile, Reply, Request, RequestId, Service, Session,
+    Backend, Confirm, DeleteMode, Error, LogInfo, Qso, QsoProfile, QsoRow, Reply, Request, RequestId, Service, Session,
 };
+use crate::fields::format_value;
+use crate::listview::{Filter, Sort};
 use crate::i18n::Lang;
 use crate::settings::{SETTINGS_KEY, Settings, WindowKind, WindowMode};
 use crate::windows::Workspace;
@@ -67,7 +69,79 @@ pub enum Kind {
     DeleteCount(Uuid),
     Session,
     QsoSaved,
-    QsoUpdated,
+    /// Lekki wiersz QSO do podmiany albo dopisania na liście.
+    Row,
+    /// Pełny rekord QSO do okna Edycja QSO.
+    EditLoaded,
+    /// Zapis pól łączności w oknie Edycja QSO.
+    EditSaved,
+    /// Zmiana nadpisania pola stacji z okna Edycja QSO.
+    EditOverride,
+}
+
+/// Okno Edycja QSO (log-view).
+pub struct EditQso {
+    pub id: Uuid,
+    /// Rekord QSO; `None` do czasu odpowiedzi rdzenia.
+    pub qso: Option<Qso>,
+    pub call: String,
+    pub qso_time: String,
+    pub freq_khz: String,
+    pub band: String,
+    pub mode: String,
+    pub rst_sent: String,
+    pub rst_rcvd: String,
+    pub grid: String,
+    /// Nadpisania pól stacji (kolumna → tekst); pusty tekst = dziedziczenie z profilu.
+    pub overrides: BTreeMap<&'static str, String>,
+    /// Zmiany nadpisań do wysłania po udanym zapisie pól łączności.
+    pub pending: Vec<Request>,
+    pub error: Option<String>,
+}
+
+impl EditQso {
+    pub fn new(id: Uuid) -> Self {
+        Self {
+            id,
+            qso: None,
+            call: String::new(),
+            qso_time: String::new(),
+            freq_khz: String::new(),
+            band: String::new(),
+            mode: String::new(),
+            rst_sent: String::new(),
+            rst_rcvd: String::new(),
+            grid: String::new(),
+            overrides: empty_fields(),
+            pending: Vec::new(),
+            error: None,
+        }
+    }
+
+    pub fn load(&mut self, q: Qso) {
+        self.call = q.call.clone();
+        self.qso_time = q.qso_time.clone();
+        self.freq_khz = crate::fields::format_khz(q.freq_hz);
+        self.band = q.band.clone().unwrap_or_default();
+        self.mode = q.mode.clone();
+        self.rst_sent = q.rst_sent.clone().unwrap_or_default();
+        self.rst_rcvd = q.rst_rcvd.clone().unwrap_or_default();
+        self.grid = q.grid.clone().unwrap_or_default();
+        for f in STATION_FIELDS {
+            let text = if q.is_overridden(f.column) { format_value(q.station.get(f.column)) } else { String::new() };
+            self.overrides.insert(f.column, text);
+        }
+        self.qso = Some(q);
+    }
+
+    /// Tekst nadpisania pola zapisany w QSO (pusty, gdy pole dziedziczy).
+    pub fn saved_override(&self, column: &str) -> String {
+        self.qso
+            .as_ref()
+            .filter(|q| q.is_overridden(column))
+            .map(|q| format_value(q.station.get(column)))
+            .unwrap_or_default()
+    }
 }
 
 /// Okno potwierdzenia operacji zmieniającej QSO.
@@ -162,12 +236,17 @@ pub struct OpenLog {
     pub info: LogInfo,
     pub session: Session,
     pub profiles: Vec<QsoProfile>,
-    pub qsos: Vec<Qso>,
+    /// Wspólna lista wierszy QSO (okna Log i Last QSO), od najstarszego.
+    pub rows: Vec<QsoRow>,
+    pub filter: Filter,
+    pub sort: Sort,
+    /// Indeksy wierszy okna Log po filtrze i sortowaniu; `None` = do przeliczenia.
+    pub view: Option<Vec<usize>>,
+    /// Wiersze Last QSO dla znaku; `None` = do przeliczenia.
+    pub last: Option<(String, Vec<usize>)>,
     pub operators: Vec<String>,
     pub selected: Option<Uuid>,
-    /// Bufory edycji pól stacji w podglądzie wybranego QSO.
-    pub preview: BTreeMap<&'static str, String>,
-    pub preview_for: Option<Uuid>,
+    pub edit: Option<EditQso>,
     pub entry: Entry,
     pub editor: Option<ProfileEditor>,
     pub confirm: Option<ConfirmDialog>,
@@ -182,11 +261,14 @@ impl OpenLog {
             info,
             session,
             profiles: Vec::new(),
-            qsos: Vec::new(),
+            rows: Vec::new(),
+            filter: Filter::default(),
+            sort: Sort::default(),
+            view: None,
+            last: None,
             operators: Vec::new(),
             selected: None,
-            preview: empty_fields(),
-            preview_for: None,
+            edit: None,
             entry: Entry::default(),
             editor: None,
             confirm: None,
@@ -194,6 +276,21 @@ impl OpenLog {
             new_operator: String::new(),
             show_info: false,
         }
+    }
+
+    /// Lista wierszy się zmieniła: widoki do przeliczenia.
+    pub fn rows_changed(&mut self) {
+        self.view = None;
+        self.last = None;
+    }
+
+    /// Podmienia wiersz o tym samym identyfikatorze albo dopisuje nowy.
+    pub fn upsert_row(&mut self, row: QsoRow) {
+        match self.rows.iter_mut().find(|r| r.id == row.id) {
+            Some(slot) => *slot = row,
+            None => self.rows.push(row),
+        }
+        self.rows_changed();
     }
 
     pub fn active_profile(&self) -> Option<&QsoProfile> {
@@ -349,7 +446,7 @@ impl App {
 
     pub fn reload(&mut self) {
         self.send(Request::ListProfiles, Kind::Load);
-        self.send(Request::ListQsos, Kind::Load);
+        self.send(Request::ListQsoRows, Kind::Load);
         self.send(Request::KnownOperators, Kind::Load);
         self.send(Request::GetSession, Kind::Session);
     }
@@ -396,14 +493,19 @@ impl App {
                     log.profiles = p;
                 }
             }
-            Reply::Qsos(q) => {
+            // Okna listy używają lekkich wierszy (D6); pełnej listy rekordów nie pobieramy.
+            Reply::Qsos(_) => {}
+            Reply::Rows(rows) => {
                 if let Some(log) = &mut self.log {
-                    log.qsos = q;
-                    log.preview_for = None;
+                    log.rows = rows;
+                    log.rows_changed();
                 }
             }
-            // Lekkie wiersze listy: okno Log przechodzi na nie w grupie 7 zmiany add-workspace.
-            Reply::Rows(_) | Reply::Row(_) => {}
+            Reply::Row(row) => {
+                if let Some(log) = &mut self.log {
+                    log.upsert_row(row);
+                }
+            }
             Reply::Operators(o) => {
                 if let Some(log) = &mut self.log {
                     log.operators = o;
@@ -425,22 +527,7 @@ impl App {
                     }
                 self.send(Request::ListProfiles, Kind::Load);
             }
-            Reply::Qso(q) => {
-                let Some(log) = &mut self.log else { return };
-                match kind {
-                    Some(Kind::QsoSaved) => {
-                        log.entry.clear_contact();
-                        log.selected = Some(q.id);
-                        log.qsos.push(q);
-                    }
-                    _ => {
-                        if let Some(slot) = log.qsos.iter_mut().find(|x| x.id == q.id) {
-                            *slot = q;
-                        }
-                        log.preview_for = None;
-                    }
-                }
-            }
+            Reply::Qso(q) => self.on_qso(kind, q),
             Reply::Count(n) => match kind {
                 Some(Kind::DeleteCount(id)) => {
                     if let Some(d) = self.log.as_mut().and_then(|l| l.delete.as_mut()).filter(|d| d.id == id) {
@@ -467,6 +554,43 @@ impl App {
                 _ => {}
             },
         }
+    }
+
+    fn on_qso(&mut self, kind: Option<Kind>, q: Qso) {
+        let Some(log) = &mut self.log else { return };
+        let id = q.id;
+        match kind {
+            Some(Kind::QsoSaved) => {
+                log.entry.clear_contact();
+                log.selected = Some(id);
+                self.send(Request::QsoRow { id }, Kind::Row);
+            }
+            Some(Kind::EditLoaded) => {
+                if let Some(edit) = log.edit.as_mut().filter(|e| e.id == id) {
+                    edit.load(q);
+                }
+            }
+            Some(Kind::EditSaved) => {
+                let pending = log.edit.as_mut().filter(|e| e.id == id).map(|e| std::mem::take(&mut e.pending));
+                log.edit = None;
+                self.ws.close(WindowKind::EditQso);
+                for req in pending.unwrap_or_default() {
+                    self.send(req, Kind::EditOverride);
+                }
+                // Rdzeń wykonuje polecenia po kolei: wiersz odczytamy po wszystkich zmianach.
+                self.send(Request::QsoRow { id }, Kind::Row);
+                self.info(tr!("msg-qso-edited", call = q.call.as_str()));
+            }
+            _ => self.send(Request::QsoRow { id }, Kind::Row),
+        }
+    }
+
+    /// Otwiera okno Edycja QSO dla zapisanego QSO (log-view).
+    pub fn open_edit(&mut self, id: Uuid) {
+        let Some(log) = &mut self.log else { return };
+        log.edit = Some(EditQso::new(id));
+        self.send(Request::GetQso { id }, Kind::EditLoaded);
+        self.ws.open(WindowKind::EditQso);
     }
 
     /// Otwiera Ustawienia na karcie Profile QSO.
@@ -508,6 +632,11 @@ impl App {
             log.entry.focus_call = true;
         }
         let msg = crate::i18n::core_error(&err);
+        if matches!(kind, Some(Kind::EditSaved) | Some(Kind::EditOverride) | Some(Kind::EditLoaded))
+            && let Some(edit) = self.log.as_mut().and_then(|l| l.edit.as_mut())
+        {
+            edit.error = Some(msg.clone());
+        }
         if let Some(editor) = self.log.as_mut().and_then(|l| l.editor.as_mut())
             && matches!(kind, Some(Kind::ProfileCreated) | Some(Kind::Confirmable(Request::EditProfile { .. }))) {
                 editor.error = Some(msg.clone());

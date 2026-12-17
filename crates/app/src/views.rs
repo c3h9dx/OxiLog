@@ -4,9 +4,10 @@ use eframe::egui;
 use egui::{Color32, Id, Key, KeyboardShortcut, Modifiers, RichText};
 use egui_extras::{Column, TableBuilder};
 use hlog_core::station_fields::{STATION_FIELDS, StationField};
-use hlog_core::{Backend, Confirm, DeleteMode, NewQso, Request};
+use hlog_core::{Backend, Confirm, DeleteMode, NewQso, QsoEdit, Request};
 
 use crate::app::{App, Command, DeleteDialog, Kind, ProfileEditor, SettingsTab};
+use crate::listview::{self, SortColumn};
 use crate::fields::{format_khz, format_value, parse_khz, parse_station, parse_value};
 use crate::i18n::{Lang, backend_label, field_label};
 use crate::settings::{STATION_NAME_MAX, WindowKind, WindowMode, validate_station_name};
@@ -110,7 +111,7 @@ impl App {
                     ui.label(tr!("status-station", station = self.settings.station_name.as_str()));
                 }
                 ui.separator();
-                ui.label(tr!("status-qso-count", count = log.qsos.len()));
+                ui.label(tr!("status-qso-count", count = log.rows.len()));
                 ui.separator();
             }
             if let Some((msg, err)) = &self.status {
@@ -589,32 +590,42 @@ impl App {
 
     // ---- Tabela QSO -------------------------------------------------------------------
 
-    /// Tabela QSO; `call` ogranicza ją do łączności z tym znakiem (Last QSO).
-    pub fn qso_table(&mut self, ui: &mut egui::Ui, call: Option<&str>) {
+    /// Tabela QSO okna Log (`last == false`) albo Last QSO (`last == true`).
+    pub fn qso_table(&mut self, ui: &mut egui::Ui, last: bool) {
         let Some(log) = &mut self.log else { return };
-        let rows: Vec<usize> = match call {
-            None => (0..log.qsos.len()).collect(),
-            Some(c) => (0..log.qsos.len()).filter(|&i| log.qsos[i].call == c).rev().collect(),
+        let idx = if last {
+            let call = log.entry.call.trim().to_uppercase();
+            match log.last.take() {
+                Some((c, v)) if c == call => (c, v),
+                _ => {
+                    let v = listview::last_qso(&log.rows, &call);
+                    (call, v)
+                }
+            }
+            .1
+        } else {
+            log.view.take().unwrap_or_else(|| listview::view(&log.rows, &log.filter, log.sort))
         };
         let mut clicked = None;
-        let cols = [
-            tr!("col-time-utc"),
-            field_label(hlog_core::field::CALL),
-            tr!("col-khz"),
-            field_label("band"),
-            field_label(hlog_core::field::MODE),
-            tr!("col-rst-sent"),
-            tr!("col-rst-rcvd"),
-            tr!("col-operator"),
-            field_label("station_call"),
-            field_label("my_grid"),
-            tr!("col-sota"),
-            tr!("col-pota"),
+        let mut double = None;
+        let mut sort_by = None;
+        let cols: [(String, SortColumn); 12] = [
+            (tr!("col-time-utc"), SortColumn::Time),
+            (field_label(hlog_core::field::CALL), SortColumn::Call),
+            (tr!("col-khz"), SortColumn::Freq),
+            (field_label("band"), SortColumn::Band),
+            (field_label(hlog_core::field::MODE), SortColumn::Mode),
+            (tr!("col-rst-sent"), SortColumn::RstSent),
+            (tr!("col-rst-rcvd"), SortColumn::RstRcvd),
+            (tr!("col-grid"), SortColumn::Grid),
+            (tr!("col-operator"), SortColumn::Operator),
+            (field_label("station_call"), SortColumn::StationCall),
+            (tr!("col-my-grid"), SortColumn::MyGrid),
+            (tr!("col-profile"), SortColumn::Profile),
         ];
         let mut table = TableBuilder::new(ui)
-            .id_salt(if call.is_some() { "last_qso_table" } else { "log_table" })
+            .id_salt(if last { "last_qso_table" } else { "log_table" })
             .striped(true)
-            .stick_to_bottom(call.is_none())
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
         for (i, _) in cols.iter().enumerate() {
@@ -625,35 +636,52 @@ impl App {
                 Column::initial(80.0).at_least(60.0).resizable(true)
             });
         }
+        let sort = log.sort;
+        let none = tr!("value-none");
         table
             .header(20.0, |mut header| {
-                for c in cols {
+                for (name, col) in &cols {
                     header.col(|ui| {
-                        ui.add(egui::Label::new(RichText::new(c).strong()).selectable(false));
+                        if last {
+                            ui.add(egui::Label::new(RichText::new(name).strong()).selectable(false));
+                            return;
+                        }
+                        let text = if sort.column == *col {
+                            format!("{name} {}", if sort.ascending { "▲" } else { "▼" })
+                        } else {
+                            name.clone()
+                        };
+                        let r = ui
+                            .add(egui::Button::new(RichText::new(text).strong()).frame(false))
+                            .on_hover_text(tr!("col-sort-hint"));
+                        if r.clicked() {
+                            sort_by = Some(*col);
+                        }
                     });
                 }
             })
             .body(|body| {
-                body.rows(18.0, rows.len(), |mut row| {
-                    let q = &log.qsos[rows[row.index()]];
+                body.rows(18.0, idx.len(), |mut row| {
+                    let q = &log.rows[idx[row.index()]];
                     row.set_selected(log.selected == Some(q.id));
-                    let station = |c: &str| {
-                        let v = format_value(q.station.get(c));
-                        if q.is_overridden(c) { RichText::new(v).color(OVERRIDDEN) } else { RichText::new(v) }
+                    let opt = |v: &Option<String>| RichText::new(v.as_deref().unwrap_or_default());
+                    let station = |v: &Option<String>, column: &str| {
+                        let t = opt(v);
+                        if q.is_overridden(column) { t.color(OVERRIDDEN) } else { t }
                     };
                     let cells = [
                         RichText::new(&q.qso_time),
                         RichText::new(&q.call).strong(),
                         RichText::new(format_khz(q.freq_hz)),
-                        RichText::new(q.band.as_deref().unwrap_or_default()),
+                        opt(&q.band),
                         RichText::new(&q.mode),
-                        RichText::new(q.rst_sent.as_deref().unwrap_or_default()),
-                        RichText::new(q.rst_rcvd.as_deref().unwrap_or_default()),
-                        RichText::new(q.operator.as_deref().unwrap_or_default()),
-                        station("station_call"),
-                        station("my_grid"),
-                        station("my_sota_ref"),
-                        station("my_pota_ref"),
+                        opt(&q.rst_sent),
+                        opt(&q.rst_rcvd),
+                        opt(&q.grid),
+                        opt(&q.operator),
+                        station(&q.station_call, "station_call"),
+                        station(&q.my_grid, "my_grid"),
+                        RichText::new(q.profile_name.as_deref().unwrap_or(&none)),
                     ];
                     for c in cells {
                         row.col(|ui| {
@@ -661,86 +689,223 @@ impl App {
                             ui.add(egui::Label::new(c).selectable(false).truncate());
                         });
                     }
-                    if row.response().clicked() {
+                    let r = row.response();
+                    if r.clicked() {
                         clicked = Some(q.id);
+                    }
+                    if r.double_clicked() {
+                        double = Some(q.id);
                     }
                 });
             });
+        if last {
+            log.last = Some((log.entry.call.trim().to_uppercase(), idx));
+        } else if let Some(col) = sort_by {
+            log.sort.click(col);
+        } else {
+            log.view = Some(idx);
+        }
         if let Some(id) = clicked {
             log.selected = Some(id);
         }
+        if let Some(id) = double {
+            self.open_edit(id);
+        }
     }
 
-    // ---- Podgląd wybranego QSO ----------------------------------------------------
-
-    pub fn qso_preview(&mut self, ui: &mut egui::Ui) {
+    /// Wyszukiwanie, filtry i liczba QSO okna Log (log-view).
+    pub fn log_filters(&mut self, ui: &mut egui::Ui) {
         let Some(log) = &mut self.log else { return };
-        ui.heading(tr!("preview-title"));
-        let Some(q) = log.selected.and_then(|id| log.qsos.iter().find(|q| q.id == id)).cloned() else {
-            ui.label(tr!("preview-select"));
+        let before = log.filter.clone();
+        let all = tr!("filter-all");
+        ui.horizontal_wrapped(|ui| {
+            let lbl = ui.label(tr!("filter-search"));
+            ui.add(egui::TextEdit::singleline(&mut log.filter.search).desired_width(100.0).hint_text(tr!("filter-search-hint")))
+                .labelled_by(lbl.id);
+            let combo = |ui: &mut egui::Ui, id: &str, label: String, value: &mut Option<String>, options: Vec<String>| {
+                ui.horizontal(|ui| {
+                    let lbl = ui.label(label);
+                    egui::ComboBox::from_id_salt(id)
+                        .selected_text(value.clone().unwrap_or_else(|| all.clone()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(value, None, &all);
+                            for o in options {
+                                ui.selectable_value(value, Some(o.clone()), o);
+                            }
+                        })
+                        .response
+                        .labelled_by(lbl.id);
+                });
+            };
+            combo(ui, "filter_band", field_label("band"), &mut log.filter.band, listview::distinct(&log.rows, |r| r.band.as_deref()));
+            combo(ui, "filter_mode", field_label(hlog_core::field::MODE), &mut log.filter.mode, listview::distinct(&log.rows, |r| Some(r.mode.as_str())));
+            ui.horizontal(|ui| {
+                let lbl = ui.label(tr!("col-profile"));
+                let current = match log.filter.profile {
+                    None => all.clone(),
+                    Some(None) => tr!("filter-no-profile"),
+                    Some(Some(id)) => log.profile_name(id),
+                };
+                egui::ComboBox::from_id_salt("filter_profile")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut log.filter.profile, None, &all);
+                        for p in &log.profiles {
+                            ui.selectable_value(&mut log.filter.profile, Some(Some(p.id)), &p.name);
+                        }
+                        ui.selectable_value(&mut log.filter.profile, Some(None), tr!("filter-no-profile"));
+                    })
+                    .response
+                    .labelled_by(lbl.id);
+            });
+            ui.horizontal(|ui| {
+                let lbl = ui.label(tr!("col-operator"));
+                let current = match &log.filter.operator {
+                    None => all.clone(),
+                    Some(None) => tr!("value-none"),
+                    Some(Some(op)) => op.clone(),
+                };
+                let ops = listview::distinct(&log.rows, |r| r.operator.as_deref());
+                egui::ComboBox::from_id_salt("filter_operator")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut log.filter.operator, None, &all);
+                        for op in ops {
+                            ui.selectable_value(&mut log.filter.operator, Some(Some(op.clone())), op);
+                        }
+                        ui.selectable_value(&mut log.filter.operator, Some(None), tr!("value-none"));
+                    })
+                    .response
+                    .labelled_by(lbl.id);
+            });
+            ui.horizontal(|ui| {
+                let lbl = ui.label(tr!("filter-date-from"));
+                ui.add(egui::TextEdit::singleline(&mut log.filter.date_from).desired_width(82.0).hint_text(tr!("filter-date-hint")))
+                    .labelled_by(lbl.id);
+                let lbl = ui.label(tr!("filter-date-to"));
+                ui.add(egui::TextEdit::singleline(&mut log.filter.date_to).desired_width(82.0).hint_text(tr!("filter-date-hint")))
+                    .labelled_by(lbl.id);
+            });
+            if ui.add_enabled(!log.filter.is_empty(), egui::Button::new(tr!("filter-clear"))).clicked() {
+                log.filter.clear();
+            }
+        });
+        if log.filter != before {
+            log.view = None;
+        }
+        let shown = log.view.as_ref().map(Vec::len);
+        let shown = shown.unwrap_or_else(|| {
+            let v = listview::view(&log.rows, &log.filter, log.sort);
+            let n = v.len();
+            log.view = Some(v);
+            n
+        });
+        let mut count = tr!("qso-count", count = shown);
+        if !log.filter.is_empty() {
+            count = format!("{count} {}", tr!("filter-of-total", total = log.rows.len()));
+        }
+        ui.label(RichText::new(count).strong());
+    }
+
+    // ---- Okno Edycja QSO (log-view) ----------------------------------------------------
+
+    pub fn edit_qso_window(&mut self, ui: &mut egui::Ui) {
+        let Some(log) = &mut self.log else { return };
+        let Some(edit) = &mut log.edit else {
+            self.ws.close(WindowKind::EditQso);
             return;
         };
-        if log.preview_for != Some(q.id) {
-            for f in STATION_FIELDS {
-                log.preview.insert(f.column, format_value(q.station.get(f.column)));
+        let Some(qso) = edit.qso.clone() else {
+            match &edit.error {
+                Some(err) => ui.colored_label(ui.visuals().error_fg_color, err),
+                None => ui.label(tr!("edit-loading")),
+            };
+            return;
+        };
+        let mut save = false;
+        let mut cancel = false;
+        egui::Panel::bottom("edit_buttons").show(ui, |ui| {
+            if let Some(err) = &edit.error {
+                ui.colored_label(ui.visuals().error_fg_color, err);
             }
-            log.preview_for = Some(q.id);
-        }
-        egui::Grid::new("preview_qso").num_columns(2).show(ui, |ui| {
-            for (k, v) in [
-                (field_label(hlog_core::field::CALL), q.call.clone()),
-                (tr!("col-time-utc"), q.qso_time.clone()),
-                (tr!("preview-freq"), format_khz(q.freq_hz)),
-                (field_label("band"), q.band.clone().unwrap_or_default()),
-                (field_label(hlog_core::field::MODE), q.mode.clone()),
-                (tr!("preview-rst"), format!("{} / {}", q.rst_sent.as_deref().unwrap_or("—"), q.rst_rcvd.as_deref().unwrap_or("—"))),
-                (tr!("col-operator"), q.operator.clone().unwrap_or_else(|| tr!("value-none"))),
-                (tr!("preview-profile"), q.profile_id.map_or_else(|| tr!("preview-profile-deleted"), |id| log.profile_name(id))),
-            ] {
-                ui.label(k);
-                ui.label(v);
-                ui.end_row();
-            }
+            ui.horizontal(|ui| {
+                save = ui.button(tr!("edit-save")).clicked();
+                cancel = ui.button(tr!("edit-cancel")).clicked();
+            });
         });
-        ui.separator();
-        ui.label(RichText::new(tr!("preview-station")).small().weak());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr!("preview-overridden")).small().color(OVERRIDDEN));
-            ui.label(RichText::new(tr!("preview-inherited")).small());
-        });
-        let mut send = None;
-        let mut parse_error = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("preview_station").num_columns(3).show(ui, |ui| {
-                for f in STATION_FIELDS {
-                    let overridden = q.is_overridden(f.column);
-                    let text = log.preview.get_mut(f.column).expect("pole z listy");
-                    let mut undo = false;
-                    let resp = station_field_row(ui, f, text, overridden, "", |_| undo = true);
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::Grid::new("edit_contact").num_columns(2).show(ui, |ui| {
+                    for (label, text) in [
+                        (field_label(hlog_core::field::CALL), &mut edit.call),
+                        (field_label(hlog_core::field::QSO_TIME), &mut edit.qso_time),
+                        (tr!("entry-freq"), &mut edit.freq_khz),
+                        (field_label("band"), &mut edit.band),
+                        (field_label(hlog_core::field::MODE), &mut edit.mode),
+                        (tr!("entry-rst-sent"), &mut edit.rst_sent),
+                        (tr!("entry-rst-rcvd"), &mut edit.rst_rcvd),
+                        (field_label(hlog_core::field::GRID), &mut edit.grid),
+                    ] {
+                        let lbl = ui.label(label);
+                        ui.add(egui::TextEdit::singleline(text).desired_width(200.0)).labelled_by(lbl.id);
+                        ui.end_row();
+                    }
+                    let lbl = ui.label(tr!("col-operator"));
+                    ui.label(qso.operator.clone().unwrap_or_else(|| tr!("value-none"))).labelled_by(lbl.id);
                     ui.end_row();
-                    if undo && q.profile_id.is_some() {
-                        send = Some(Request::ClearQsoOverride { id: q.id, column: f.column.to_owned() });
-                    }
-                    let changed = *text != format_value(q.station.get(f.column));
-                    if resp.lost_focus() && changed {
-                        send = Some(match parse_value(f, text) {
-                            Ok(Some(value)) => Request::SetQsoOverride { id: q.id, column: f.column.to_owned(), value },
-                            Ok(None) => Request::ClearQsoOverride { id: q.id, column: f.column.to_owned() },
-                            Err(msg) => {
-                                *text = format_value(q.station.get(f.column));
-                                parse_error = Some(msg);
-                                continue;
-                            }
-                        });
-                    }
+                });
+                ui.separator();
+                ui.label(RichText::new(tr!("edit-station-hint")).small());
+                for f in STATION_FIELDS {
+                    let text = edit.overrides.get_mut(f.column).expect("pole z listy");
+                    let overridden = !text.trim().is_empty();
+                    // Pole bez nadpisania pokazuje wartość dziedziczoną z profilu jako podpowiedź.
+                    let hint = if qso.is_overridden(f.column) { String::new() } else { format_value(qso.station.get(f.column)) };
+                    station_field_line(ui, f, text, overridden, &hint);
                 }
             });
         });
-        if let Some(msg) = parse_error {
-            self.error(msg);
+        if cancel {
+            log.edit = None;
+            self.ws.close(WindowKind::EditQso);
+            return;
         }
-        if let Some(req) = send {
-            self.send(req, Kind::QsoUpdated);
+        if !save {
+            return;
+        }
+        let result = (|| {
+            let mut ops = Vec::new();
+            for f in STATION_FIELDS {
+                let text = &edit.overrides[f.column];
+                if text.trim() == edit.saved_override(f.column).trim() {
+                    continue;
+                }
+                let column = f.column.to_owned();
+                ops.push(match parse_value(f, text)? {
+                    Some(value) => Request::SetQsoOverride { id: edit.id, column, value },
+                    None => Request::ClearQsoOverride { id: edit.id, column },
+                });
+            }
+            let changes = QsoEdit {
+                call: edit.call.clone(),
+                qso_time: edit.qso_time.clone(),
+                freq_hz: parse_khz(&edit.freq_khz)?,
+                band: Some(edit.band.clone()),
+                mode: edit.mode.clone(),
+                rst_sent: Some(edit.rst_sent.clone()),
+                rst_rcvd: Some(edit.rst_rcvd.clone()),
+                grid: Some(edit.grid.clone()),
+            };
+            Ok::<_, String>((changes, ops))
+        })();
+        match result {
+            Ok((changes, ops)) => {
+                edit.error = None;
+                edit.pending = ops;
+                let id = edit.id;
+                self.send(Request::EditQso { id, edit: changes }, Kind::EditSaved);
+            }
+            Err(msg) => edit.error = Some(msg),
         }
     }
 
@@ -794,14 +959,13 @@ impl App {
     }
 }
 
-/// Wiersz pola stacji: etykieta (kolor = nadpisane), pole edycji z podpowiedzią
-/// wartości dziedziczonej i przycisk cofnięcia nadpisania.
 /// Szerokość kolumny nazw pól danych stacji w oknie New QSO.
 const STATION_LABEL_WIDTH: f32 = 190.0;
 /// Miejsce na przycisk cofnięcia nadpisania na końcu wiersza.
 const UNDO_WIDTH: f32 = 28.0;
 
-/// Wiersz pola danych stacji w oknie New QSO: nazwa, pole na resztę szerokości, cofnięcie.
+/// Wiersz pola danych stacji (New QSO, Edycja QSO): nazwa (kolor = nadpisane), pole na resztę
+/// szerokości z podpowiedzią wartości dziedziczonej i przycisk cofnięcia nadpisania.
 fn station_field_line(
     ui: &mut egui::Ui,
     f: &StationField,
@@ -838,32 +1002,3 @@ fn station_field_line(
     .inner
 }
 
-fn station_field_row(
-    ui: &mut egui::Ui,
-    f: &StationField,
-    text: &mut String,
-    overridden: bool,
-    inherited_hint: &str,
-    on_undo: impl FnOnce(&mut String),
-) -> egui::Response {
-    let label = if overridden {
-        ui.label(RichText::new(format!("● {}", field_label(f.column))).color(OVERRIDDEN))
-            .on_hover_text(tr!("field-overridden-hint"))
-    } else {
-        ui.label(field_label(f.column)).on_hover_text(tr!("field-inherited-hint"))
-    };
-    // W `Grid` komórka startuje z minimalną szerokością kolumny, a `desired_width`
-    // jej nie poszerza: rozmiar pola trzeba wymusić.
-    let height = ui.spacing().interact_size.y;
-    let resp = ui
-        .add_sized([150.0, height], egui::TextEdit::singleline(text).hint_text(inherited_hint))
-        .labelled_by(label.id);
-    if overridden {
-        if ui.small_button("↺").on_hover_text(tr!("field-undo")).clicked() {
-            on_undo(text);
-        }
-    } else {
-        ui.label("");
-    }
-    resp
-}

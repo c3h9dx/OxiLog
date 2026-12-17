@@ -34,7 +34,6 @@ panel-menu = Menu
 panel-status = Status bar
 panel-start = Open a log
 panel-entry = QSO entry
-panel-preview = QSO preview
 panel-qso-list = QSO list
 panel-workspace = Workspace
 
@@ -140,7 +139,7 @@ entry-save = Save (Enter)
 entry-station = Station data for this QSO
 entry-station-hint = An empty field inherits the value from the active QSO Profile (grey text). A typed value overrides it in this QSO only.
 
-## QSO table and preview
+## QSO table
 
 col-time-utc = UTC time
 col-khz = kHz
@@ -149,15 +148,25 @@ col-rst-rcvd = RST r.
 col-operator = Operator
 col-sota = SOTA
 col-pota = POTA
-preview-title = QSO preview
-preview-select = Select a QSO in the table.
-preview-freq = Frequency [kHz]
-preview-rst = RST
-preview-profile = QSO Profile
-preview-profile-deleted = — none (profile deleted) —
-preview-station = Station data:
-preview-overridden = ● overridden in this QSO
-preview-inherited = inherited from the profile
+col-grid = Grid
+col-my-grid = My grid
+col-profile = QSO Profile
+col-sort-hint = Click to sort; click again to reverse the order.
+filter-search = Search
+filter-search-hint = part of a call
+filter-all = all
+filter-no-profile = — no profile —
+filter-date-from = From
+filter-date-to = to
+filter-date-hint = YYYY-MM-DD
+filter-clear = Clear filters
+filter-of-total = of { $total }
+edit-loading = Loading…
+edit-save = Save changes
+edit-cancel = Cancel
+edit-station-hint = Station data: an empty field inherits the QSO Profile value (grey text); ↺ removes the override.
+msg-qso-edited = Saved changes to the QSO with { $call }.
+panel-filters = Filters
 
 ## Station field rows
 
