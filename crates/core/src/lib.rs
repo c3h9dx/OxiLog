@@ -5,6 +5,7 @@
 
 pub mod db;
 pub mod error;
+pub mod geo;
 pub mod log;
 pub mod logbook;
 pub mod migrate;

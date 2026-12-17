@@ -1,0 +1,15 @@
+[package]
+name = "hlog-mapdata"
+description = "Narzędzie: dane mapy Natural Earth → format binarny okna Mapa (add-map, design.md D1)"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hlog-mapdata"
+path = "src/main.rs"
+
+# Zależności tylko narzędzia; aplikacja ich nie dostaje (design.md D1, D2).
+[dependencies]
+serde_json = "1.0"
+earcutr = "0.5"

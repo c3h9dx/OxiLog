@@ -7,6 +7,7 @@ mod app;
 mod fields;
 mod host;
 mod listview;
+mod worldmap;
 #[cfg(target_os = "macos")]
 mod menu_macos;
 mod settings;
