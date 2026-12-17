@@ -1,0 +1,67 @@
+# log-view Specification
+
+## Purpose
+
+Określa okna przeglądania łączności: Log z sortowaniem, wyszukiwaniem i filtrowaniem, Last QSO dla stacji wpisanej w New QSO oraz Edycję QSO otwieraną z tych okien.
+
+## Requirements
+
+### Requirement: Lista QSO w oknie Log
+Okno Log SHALL pokazywać QSO otwartego logu w tabeli z kolumnami: czas UTC, znak, częstotliwość, pasmo, emisja, RST nadany, RST odebrany, lokator korespondenta, operator, znak stacji, lokator stacji, Profil QSO. Pola nadpisane w QSO MUST być wyróżnione. Okno MUST pokazywać liczbę QSO spełniających bieżące kryteria.
+
+#### Scenario: Nowe QSO na liście
+- **GIVEN** otwarte okno Log
+- **WHEN** użytkownik zapisuje QSO w New QSO
+- **THEN** QSO pojawia się w oknie Log bez ręcznego odświeżania, a liczba QSO rośnie o jeden
+
+### Requirement: Sortowanie po kolumnach
+Kliknięcie nagłówka kolumny w oknie Log SHALL sortować listę według tej kolumny; ponowne kliknięcie MUST odwracać kierunek. Domyślnie lista jest posortowana według czasu UTC, od najnowszych.
+
+#### Scenario: Sortowanie według znaku
+- **WHEN** użytkownik klika nagłówek kolumny Znak
+- **THEN** QSO są ułożone alfabetycznie według znaku, a nagłówek pokazuje kierunek sortowania
+
+### Requirement: Wyszukiwanie
+Okno Log SHALL mieć pole wyszukiwania, które zawęża listę do QSO, których znak korespondenta zawiera wpisany tekst, bez względu na wielkość liter.
+
+#### Scenario: Wyszukanie fragmentu znaku
+- **GIVEN** log z QSO ze stacjami DL1ABC, SP9ABC i OK1XYZ
+- **WHEN** użytkownik wpisuje „abc” w pole wyszukiwania
+- **THEN** lista pokazuje QSO z DL1ABC i SP9ABC
+
+### Requirement: Filtrowanie
+Okno Log SHALL pozwalać filtrować QSO według pasma, emisji, Profilu QSO, operatora i zakresu dat UTC. Filtry MUST łączyć się ze sobą i z wyszukiwaniem (wszystkie warunki naraz) i MUST dać się wyczyścić jednym poleceniem.
+
+#### Scenario: Filtr pasma i emisji
+- **GIVEN** log z QSO na 20M i 40M w CW i SSB
+- **WHEN** użytkownik ustawia filtr pasma 20M i emisji CW
+- **THEN** lista pokazuje tylko QSO na 20M w CW
+
+#### Scenario: Wyczyszczenie filtrów
+- **GIVEN** ustawione filtry i tekst wyszukiwania
+- **WHEN** użytkownik wybiera polecenie czyszczenia filtrów
+- **THEN** lista pokazuje wszystkie QSO logu
+
+### Requirement: Wydajność listy
+Okno Log SHALL płynnie przewijać, sortować i filtrować log zawierający 100 000 QSO.
+
+#### Scenario: Duży log
+- **GIVEN** log ze 100 000 QSO
+- **WHEN** użytkownik zmienia sortowanie albo wpisuje tekst wyszukiwania
+- **THEN** lista odświeża się w czasie krótszym niż 0,5 s, a przewijanie pozostaje płynne
+
+### Requirement: Okno Last QSO
+Okno Last QSO SHALL pokazywać, w takim samym układzie kolumn jak Log, wyłącznie QSO ze stacją, której znak jest wpisany w New QSO, od najnowszych. Lista MUST aktualizować się podczas wpisywania znaku; dla pustego znaku okno MUST być puste.
+
+#### Scenario: Wcześniejsze łączności ze stacją
+- **GIVEN** log z trzema QSO ze stacją DL1ABC
+- **WHEN** użytkownik wpisuje DL1ABC w New QSO
+- **THEN** okno Last QSO pokazuje te trzy QSO
+
+### Requirement: Edycja QSO z listy
+Dwukrotne kliknięcie QSO w oknie Log albo Last QSO SHALL otwierać okno Edycja QSO, w którym można zmienić pola łączności i nadpisania danych stacji oraz cofnąć nadpisanie. Edycja MUST stosować reguły zapisu QSO i nadpisań danych stacji.
+
+#### Scenario: Cofnięcie nadpisania w Edycji QSO
+- **GIVEN** QSO z nadpisanym lokatorem stacji
+- **WHEN** użytkownik otwiera Edycję QSO i cofa nadpisanie lokatora
+- **THEN** QSO znów dziedziczy lokator z Profilu QSO, a wyróżnienie znika w oknie Log
