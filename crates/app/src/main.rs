@@ -17,20 +17,39 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_shortcut(&views::CHANGE_OPERATOR)) {
             self.request_operator_change();
         }
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::top("menu").show(ui, |ui| {
+            views::name_panel(ui, "Menu");
+            self.menu_bar(ui);
+        });
+        egui::Panel::bottom("status").show(ui, |ui| {
+            views::name_panel(ui, "Pasek stanu");
+            self.status_bar(ui);
+        });
         if self.log.is_none() {
-            egui::CentralPanel::default().show(ui, |ui| self.start_screen(ui));
+            egui::CentralPanel::default().show(ui, |ui| {
+                views::name_panel(ui, "Otwieranie logu");
+                self.start_screen(ui);
+            });
         } else {
             // Wpis QSO na całą szerokość okna, nad panelami bocznymi.
             egui::Panel::top("entry").show(ui, |ui| {
+                views::name_panel(ui, "Wpis QSO");
                 ui.add_space(4.0);
                 self.entry_panel(ui);
                 ui.add_space(4.0);
             });
-            egui::Panel::left("profiles").resizable(true).default_size(220.0).show(ui, |ui| self.profiles_panel(ui));
-            egui::Panel::right("preview").resizable(true).default_size(400.0).show(ui, |ui| self.qso_preview(ui));
-            egui::CentralPanel::default().show(ui, |ui| self.qso_table(ui));
+            egui::Panel::left("profiles").resizable(true).default_size(220.0).show(ui, |ui| {
+                views::name_panel(ui, "Profile QSO");
+                self.profiles_panel(ui);
+            });
+            egui::Panel::right("preview").resizable(true).default_size(400.0).show(ui, |ui| {
+                views::name_panel(ui, "Podgląd QSO");
+                self.qso_preview(ui);
+            });
+            egui::CentralPanel::default().show(ui, |ui| {
+                views::name_panel(ui, "Lista QSO");
+                self.qso_table(ui);
+            });
             self.profile_editor(&ctx);
             self.log_info_window(&ctx);
             self.delete_dialog(&ctx);

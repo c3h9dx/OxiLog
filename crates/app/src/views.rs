@@ -15,6 +15,20 @@ const OVERRIDDEN: Color32 = Color32::from_rgb(230, 140, 20);
 pub const CHANGE_OPERATOR: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 
 /// Pole tekstowe z etykietą powiązaną dla czytników ekranu (design.md, Risks).
+/// Nadaje panelowi, w którym jest `ui`, rolę grupy i nazwę dla czytnika ekranu.
+///
+/// egui oznacza panele rolą `Pane`, którą AccessKit na macOS wystawia jako
+/// `AXUnknown`: VoiceOver czyta wtedy każdy panel jako „unknown”.
+pub fn name_panel(ui: &egui::Ui, name: &str) {
+    let panel = ui.stack().iter().find(|s| s.kind().is_some_and(|k| k.is_panel()));
+    if let Some(panel) = panel {
+        ui.ctx().accesskit_node_builder(panel.unique_id, |node| {
+            node.set_role(egui::accesskit::Role::Group);
+            node.set_label(name);
+        });
+    }
+}
+
 fn labelled_edit(ui: &mut egui::Ui, label: &str, text: &mut String, width: f32) -> egui::Response {
     let lbl = ui.label(label);
     ui.add(egui::TextEdit::singleline(text).desired_width(width)).labelled_by(lbl.id)
@@ -176,7 +190,11 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for p in &log.profiles {
                 ui.horizontal(|ui| {
-                    if ui.radio(active == Some(p.id), "").on_hover_text("Aktywny Profil QSO").clicked() {
+                    let radio = ui.radio(active == Some(p.id), "");
+                    // Nazwa dla czytnika ekranu musi wskazywać profil, a nie tylko rolę przycisku.
+                    let name = format!("Aktywny Profil QSO: {}", p.name);
+                    ui.ctx().accesskit_node_builder(radio.id, |node| node.set_label(name.as_str()));
+                    if radio.on_hover_text("Aktywny Profil QSO").clicked() {
                         actions.push((p.id, "activate"));
                     }
                     let mut text = RichText::new(&p.name);

@@ -13,6 +13,10 @@ Wyniki sprawdzeń ręcznych, do przeniesienia do opisu przeglądu (PR).
 
 Dokowanie paneli i okna pływające: poza zakresem (przyszła zmiana „Środowisko pracy”).
 
+## 9.7 Czytnik ekranu (VoiceOver, macOS)
+
+Spełnione po poprawce. Pierwsze sprawdzenie: VoiceOver czytał panele jako „unknown” (rola `Pane` z egui wystawiana przez AccessKit jako `AXUnknown`). Po nadaniu panelom roli grupy i nazw („Wpis QSO”, „Profile QSO”, „Podgląd QSO”, „Lista QSO”, „Menu”, „Pasek stanu”) oraz nazw przyciskom wyboru profilu VoiceOver odczytuje etykiety i wartości pól wpisu, panelu Profili QSO i okna operatora.
+
 ## 10.1 Pakowanie
 
 `cargo packager --release -p hamlog-app` tworzy `target/release/hamlog.app` (identyfikator `pl.hamlog.desktop`); menu aplikacji nazywa się „hamlog”. Obraz `.dmg` nie jest tworzony: wymaga uprawnień do sterowania Finderem.
