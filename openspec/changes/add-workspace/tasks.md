@@ -46,7 +46,7 @@
 
 ## 8. Start z ostatnim logiem (log-storage)
 
-- [ ] 8.1 Przy starcie otwierać ostatnio używany log; przy braku pliku albo błędzie pokazać ekran wyboru logu z przyczyną; log z argumentu ma pierwszeństwo i zostaje zapamiętany. Weryfikacja: ręcznie trzy scenariusze wymagania „Otwieranie ostatnio używanego logu przy starcie”.
+- [x] 8.1 Przy starcie otwierać ostatnio używany log; przy braku pliku albo błędzie pokazać ekran wyboru logu z przyczyną; log z argumentu ma pierwszeństwo i zostaje zapamiętany. Weryfikacja: ręcznie trzy scenariusze wymagania „Otwieranie ostatnio używanego logu przy starcie”.
 
 ## 9. Integracja na macOS
 

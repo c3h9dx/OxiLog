@@ -308,6 +308,8 @@ impl OpenLog {
 pub struct Start {
     /// Backend wybrany przez użytkownika; brak wyboru domyślnego (log-storage).
     pub backend: Option<Backend>,
+    /// Dlaczego program pokazuje ekran wyboru logu zamiast otworzyć ostatni (log-storage).
+    pub reason: Option<String>,
 }
 
 pub struct App {
@@ -364,11 +366,26 @@ impl App {
             #[cfg(target_os = "macos")]
             menu,
         };
-        // `hlog <plik logu>` otwiera log od razu.
-        if let Some(path) = std::env::args_os().nth(1) {
-            app.open_log(PathBuf::from(path));
-        }
+        app.open_at_start(std::env::args_os().nth(1).map(PathBuf::from));
         app
+    }
+
+    /// Start programu (log-storage): log z argumentu ma pierwszeństwo przed ostatnio używanym;
+    /// gdy żadnego nie da się otworzyć, ekran wyboru logu podaje przyczynę.
+    fn open_at_start(&mut self, arg: Option<PathBuf>) {
+        let path = match (arg, self.settings.last_log.clone()) {
+            (Some(path), _) => path,
+            (None, Some(last)) if last.is_file() => last,
+            (None, Some(last)) => {
+                self.start.reason = Some(tr!("start-last-missing", path = last.display().to_string()));
+                return;
+            }
+            (None, None) => {
+                self.start.reason = Some(tr!("start-no-log-yet"));
+                return;
+            }
+        };
+        self.open_log(path);
     }
 
     pub fn send(&mut self, req: Request, kind: Kind) {
@@ -479,6 +496,7 @@ impl App {
         match reply {
             Reply::Opened { info, session } => {
                 self.settings.last_log = info.path.clone();
+                self.start.reason = None;
                 let path = info.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
                 self.info(tr!("msg-log-opened", path = path));
                 self.log = Some(OpenLog::new(info, session));
@@ -632,6 +650,9 @@ impl App {
             log.entry.focus_call = true;
         }
         let msg = crate::i18n::core_error(&err);
+        if matches!(kind, Some(Kind::Open)) && self.log.is_none() {
+            self.start.reason = Some(tr!("start-open-failed", error = msg.as_str()));
+        }
         if matches!(kind, Some(Kind::EditSaved) | Some(Kind::EditOverride) | Some(Kind::EditLoaded))
             && let Some(edit) = self.log.as_mut().and_then(|l| l.edit.as_mut())
         {

@@ -137,3 +137,16 @@ odczyt strumieniowy (`futures-util`, już w drzewie zależności przez sqlx) mie
 Uwaga: przy pierwszym uruchomieniu w tej rundzie drzewo dostępności okna głównego było puste
 (tylko przyciski systemowe okna) i pozostało takie do ponownego uruchomienia; po ponownym uruchomieniu
 działało poprawnie przy otwartych oknach Log, Last QSO i Ustawienia. Do obserwacji przy 9.2.
+
+## Grupa 8: start z ostatnim logiem
+
+Sprawdzone na HLog.app z kopią ustawień (ustawienia użytkownika przywrócone po teście):
+
+- „Log wskazany przy uruchomieniu”: start z `codzienny.hlog` w argumencie → log otwarty, w app.ron
+  `last_log` = codzienny.hlog.
+- „Start z ostatnim logiem”: start bez argumentu → otwarty codzienny.hlog (7 QSO), bez pytań.
+- „Ostatni log usunięty z dysku”: plik usunięty → ekran wyboru logu z komunikatem „Nie znaleziono ostatnio
+  używanego logu: …”; przycisk „Otwórz ostatni” ukryty, bo pliku nie ma.
+- Dodatkowo błąd otwarcia (plik, który nie jest bazą) → ekran wyboru logu z przyczyną z rdzenia;
+  przycisk „Otwórz ostatni” zostaje do ponowienia próby.
+- Pierwsze uruchomienie bez żadnego logu: komunikat, że ta kopia programu nie pracowała jeszcze z logiem.

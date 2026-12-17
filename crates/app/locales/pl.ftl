@@ -79,6 +79,9 @@ start-choose-backend = Wybierz backend logu. Backendu nie można później zmien
 start-backend-later = Dostępny w kolejnej wersji programu.
 start-create-log = Utwórz log…
 start-existing-log = Istniejący log
+start-last-missing = Nie znaleziono ostatnio używanego logu: { $path }. Wybierz albo utwórz log.
+start-no-log-yet = Ta kopia programu nie pracowała jeszcze z żadnym logiem. Utwórz nowy albo otwórz istniejący.
+start-open-failed = Nie udało się otworzyć logu: { $error }
 start-open-last = Otwórz ostatni: { $path }
 file-filter = Log HLog (SQLite)
 

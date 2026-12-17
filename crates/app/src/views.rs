@@ -208,6 +208,10 @@ impl App {
 
     pub fn start_screen(&mut self, ui: &mut egui::Ui) {
         ui.heading("HLog");
+        if let Some(reason) = &self.start.reason {
+            ui.add_space(6.0);
+            ui.label(RichText::new(reason).color(ui.visuals().warn_fg_color));
+        }
         ui.add_space(12.0);
         ui.group(|ui| {
             ui.strong(tr!("start-new-log"));
@@ -229,7 +233,8 @@ impl App {
                 && let Some(path) = file_filter(rfd::FileDialog::new()).pick_file() {
                     self.open_log(path);
                 }
-            if let Some(last) = self.settings.last_log.clone()
+            // Przycisk tylko dla istniejącego pliku: brak pliku opisuje komunikat nad ekranem.
+            if let Some(last) = self.settings.last_log.clone().filter(|p| p.is_file())
                 && ui.button(tr!("start-open-last", path = last.display().to_string())).clicked() {
                     self.open_log(last);
                 }
