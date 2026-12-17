@@ -38,4 +38,4 @@
   Mapa sama prosi o przerysowanie raz na minutę; pozostałe klatki pochodzą ze zdarzeń wejścia
   (egui podaje je jako przyczynę). Pierwszy pomiar w tej rundzie (2,09 s w 65 s) nie powtórzył się.
 - Praca bez sieci: okno nie ma kodu sieciowego, dane są wbudowane (`include_bytes!`), aplikacja nie ma
-  zależności sieciowych. Próba z wyłączonym Wi-Fi czeka na użytkownika.
+  zależności sieciowych. Użytkownik sprawdził ręcznie: przy wyłączonym Wi-Fi mapa działa.
