@@ -19,3 +19,17 @@ uuid.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true
+
+# Pakowanie: `cargo packager --release -p hamlog-app` (design.md, D9).
+[package.metadata.packager]
+product-name = "hamlog"
+identifier = "pl.hamlog.desktop"
+description = "Log łączności krótkofalarskich"
+category = "Utility"
+before-packaging-command = "cargo build --release -p hamlog-app"
+out-dir = "../../target/release"
+binaries = [{ path = "hamlog", main = true }]
+formats = ["app"]
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"

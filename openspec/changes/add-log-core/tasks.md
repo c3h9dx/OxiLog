@@ -64,7 +64,7 @@
 
 ## 10. Pakowanie i integracja
 
-- [ ] 10.1 Skonfigurować pakowanie (`cargo-packager`) do `.app` na macOS. Weryfikacja: paczka się uruchamia, a menu aplikacji ma nazwę programu.
+- [x] 10.1 Skonfigurować pakowanie (`cargo-packager`) do `.app` na macOS. Weryfikacja: paczka się uruchamia, a menu aplikacji ma nazwę programu.
 - [ ] 10.2 Przeprowadzić test integracyjny całej zmiany z paczki na macOS: utworzenie logu, Profile QSO (z aktywacją SOTA), QSO z nadpisaniami, edycja i blokada profilu, obie ścieżki usuwania, zmiana operatora, ponowne otwarcie logu. Weryfikacja: wszystkie kroki przechodzą, a wynik jest zapisany w opisie przeglądu zmiany.
 
 ## 11. Windows i Linux (później, po macOS)

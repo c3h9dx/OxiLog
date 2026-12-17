@@ -27,6 +27,15 @@ cargo run -p hamlog-app --release  # uruchomienie wersji zoptymalizowanej
 
 Do oceny wydajności i zużycia procesora używaj wersji `--release`. Wersja debug interfejsu egui jest kilkanaście razy wolniejsza.
 
+## Pakowanie (macOS)
+
+```bash
+cargo install cargo-packager --locked   # jednorazowo
+cargo packager --release -p hamlog-app  # tworzy target/release/hamlog.app
+```
+
+Konfiguracja paczki jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`). Tylko w paczce `.app` menu aplikacji ma nazwę programu.
+
 ## Testy i kontrola jakości
 
 ```bash
