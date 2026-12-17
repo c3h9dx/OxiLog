@@ -54,8 +54,11 @@ impl Drop for TempLog {
     }
 }
 
+/// Unikalna nazwa w obrębie procesu (testy biegną równolegle) i między procesami.
 fn uuid_like() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    format!("{n}-{}", std::process::id())
+    format!("{n}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }

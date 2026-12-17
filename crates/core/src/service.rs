@@ -44,6 +44,8 @@ pub enum Request {
     ChooseOperator(Option<String>),
     KnownOperators,
     SetMultiOp(bool),
+    /// Bieżący stan sesji (np. po usunięciu aktywnego profilu).
+    GetSession,
 }
 
 /// Wynik polecenia.
@@ -176,6 +178,7 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                     b.set_multi_op(on);
                     Ok(Reply::Session(b.session().clone()))
                 }
+                R::GetSession => Ok(Reply::Session(b.session().clone())),
                 R::CreateLog { .. } | R::OpenLog { .. } | R::CloseLog => unreachable!("obsłużone wyżej"),
             }
         }

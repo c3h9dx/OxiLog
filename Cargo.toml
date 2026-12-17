@@ -19,3 +19,4 @@ thiserror = "2.0"
 eframe = { version = "~0.38.1", features = ["persistence"] }
 egui_extras = "~0.38.1"
 muda = "~0.22.3"
+rfd = "0.18"
