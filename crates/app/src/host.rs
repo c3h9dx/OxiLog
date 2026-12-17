@@ -164,6 +164,7 @@ impl App {
                     self.qso_table(ui, true);
                 }
             }
+            WindowKind::Map => self.map_window(ui),
             WindowKind::Settings => self.settings_contents(ui),
             WindowKind::EditQso => self.edit_qso_window(ui),
         }

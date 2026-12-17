@@ -25,6 +25,13 @@ menu-settings-mac = Ustawienia…
 window-new-qso = New QSO
 window-log = Log
 window-last-qso = Last QSO
+window-map = Mapa
+map-name = Mapa świata
+map-me = Moja stacja ({ $profile }): { $position }
+map-me-unknown = Pozycja stacji nieznana: ustaw lokator albo współrzędne w aktywnym Profilu QSO.
+map-dx = Korespondent: { $grid } ({ $position })
+map-dx-none = Wpisz lokator korespondenta w New QSO, żeby zobaczyć go na mapie.
+map-path = Azymut { $azimuth }°, odległość { $distance } km
 window-edit-qso = Edycja QSO
 last-qso-empty = Wpisz znak w New QSO, żeby zobaczyć wcześniejsze łączności z tą stacją.
 

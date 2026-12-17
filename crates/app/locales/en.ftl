@@ -25,6 +25,13 @@ menu-settings-mac = Settings…
 window-new-qso = New QSO
 window-log = Log
 window-last-qso = Last QSO
+window-map = Map
+map-name = World map
+map-me = My station ({ $profile }): { $position }
+map-me-unknown = Station position unknown: set the locator or coordinates in the active QSO Profile.
+map-dx = Other station: { $grid } ({ $position })
+map-dx-none = Type the other station's locator in New QSO to see it on the map.
+map-path = Azimuth { $azimuth }°, distance { $distance } km
 window-edit-qso = Edit QSO
 last-qso-empty = Type a call in New QSO to see earlier QSOs with that station.
 

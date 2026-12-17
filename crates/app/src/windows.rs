@@ -11,7 +11,7 @@ use crate::settings::{Layout, Settings, WindowKind, WindowMode};
 
 impl WindowKind {
     /// Okna dostępne z menu okien, w kolejności menu.
-    pub const MENU: [WindowKind; 3] = [WindowKind::NewQso, WindowKind::Log, WindowKind::LastQso];
+    pub const MENU: [WindowKind; 4] = [WindowKind::NewQso, WindowKind::Log, WindowKind::LastQso, WindowKind::Map];
 
     /// Klucz tłumaczenia tytułu okna.
     pub fn title_key(self) -> &'static str {
@@ -19,6 +19,7 @@ impl WindowKind {
             WindowKind::NewQso => "window-new-qso",
             WindowKind::Log => "window-log",
             WindowKind::LastQso => "window-last-qso",
+            WindowKind::Map => "window-map",
             WindowKind::Settings => "settings-title",
             WindowKind::EditQso => "window-edit-qso",
         }
@@ -35,6 +36,7 @@ impl WindowKind {
             WindowKind::NewQso => Vec2::new(760.0, 150.0),
             WindowKind::Log => Vec2::new(900.0, 420.0),
             WindowKind::LastQso => Vec2::new(700.0, 200.0),
+            WindowKind::Map => Vec2::new(720.0, 440.0),
             WindowKind::Settings => Vec2::new(520.0, 560.0),
             WindowKind::EditQso => Vec2::new(480.0, 520.0),
         }

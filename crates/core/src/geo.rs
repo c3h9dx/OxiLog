@@ -72,6 +72,30 @@ pub fn bearing_distance(from: LatLon, to: LatLon) -> (f64, f64) {
     (az, dist)
 }
 
+/// Punkty drogi po kole wielkim z `from` do `to` (krótka droga), `segments` + 1 punktów
+/// razem z końcami. Dla punktów pokrywających się albo antypodalnych (droga nieokreślona)
+/// zwraca same końce.
+pub fn great_circle(from: LatLon, to: LatLon, segments: usize) -> Vec<LatLon> {
+    let vec = |p: LatLon| {
+        let (f, l) = (p.lat.to_radians(), p.lon.to_radians());
+        [f.cos() * l.cos(), f.cos() * l.sin(), f.sin()]
+    };
+    let (a, b) = (vec(from), vec(to));
+    let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0);
+    let d = dot.acos();
+    if segments == 0 || d < 1e-9 || d > std::f64::consts::PI - 1e-9 {
+        return vec![from, to];
+    }
+    (0..=segments)
+        .map(|i| {
+            let f = i as f64 / segments as f64;
+            let (ka, kb) = (((1.0 - f) * d).sin() / d.sin(), (f * d).sin() / d.sin());
+            let v = [0, 1, 2].map(|k| ka * a[k] + kb * b[k]);
+            LatLon::new(v[2].atan2(v[0].hypot(v[1])).to_degrees(), v[1].atan2(v[0]).to_degrees())
+        })
+        .collect()
+}
+
 /// Położenie Słońca: deklinacja i punkt podsłoneczny.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sun {
@@ -173,6 +197,27 @@ mod tests {
         assert!(near(anti, std::f64::consts::PI * EARTH_RADIUS_KM, 1e-6));
         assert!(near(bearing_distance(o, LatLon::new(10.0, 0.0)).0, 0.0, 1e-9));
         assert!(near(bearing_distance(o, LatLon::new(0.0, 10.0)).0, 90.0, 1e-9));
+    }
+
+    #[test]
+    fn droga_po_kole_wielkim() {
+        let p = great_circle(LatLon::new(0.0, 0.0), LatLon::new(0.0, 90.0), 2);
+        assert_eq!(p.len(), 3);
+        assert!(near(p[1].lat, 0.0, 1e-9) && near(p[1].lon, 45.0, 1e-9));
+        assert!(near(p[2].lon, 90.0, 1e-9));
+        // Europa → wschodnie wybrzeże USA: droga wznosi się na północ ponad oba końce.
+        let (krk, w1) = (grid_center("KN09").unwrap(), grid_center("FN42").unwrap());
+        let path = great_circle(krk, w1, 64);
+        assert_eq!(path.len(), 65);
+        assert!(path.iter().map(|p| p.lat).fold(f64::MIN, f64::max) > 55.0);
+        // Każdy punkt leży na drodze: suma odległości od końców równa długości drogi.
+        let total = bearing_distance(krk, w1).1;
+        for p in &path {
+            assert!(near(bearing_distance(krk, *p).1 + bearing_distance(*p, w1).1, total, 1e-6));
+        }
+        let o = LatLon::new(0.0, 0.0);
+        assert_eq!(great_circle(o, o, 8), vec![o, o]);
+        assert_eq!(great_circle(o, LatLon::new(0.0, 180.0), 8).len(), 2, "antypody");
     }
 
     #[test]

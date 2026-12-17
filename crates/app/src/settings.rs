@@ -36,6 +36,7 @@ pub enum WindowKind {
     NewQso,
     Log,
     LastQso,
+    Map,
     Settings,
     EditQso,
 }

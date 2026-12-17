@@ -314,6 +314,8 @@ pub struct Start {
 
 pub struct App {
     pub svc: Service,
+    /// Siatka mapy przeliczona dla bieżącego rozmiaru okna Mapa.
+    pub map: crate::mapview::MapCache,
     pending: HashMap<RequestId, Kind>,
     pub settings: Settings,
     pub log: Option<OpenLog>,
@@ -356,6 +358,7 @@ impl App {
             settings,
             log: None,
             start: Start::default(),
+            map: Default::default(),
             status: None,
             ws,
             main_title: "HLog".to_owned(),

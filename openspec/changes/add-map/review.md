@@ -21,3 +21,21 @@
   dopuszczony; earcut dawał trójkąty o zerowym polu po zaokrągleniu do 0,01°, pomijane (72 trójkąty).
 - Odczyt w aplikacji `crates/app/src/worldmap.rs`, 2 testy: dane wbudowane (nagłówek, zakresy, Kraków
   na lądzie, środek Atlantyku nie) i odrzucenie błędnych danych.
+
+## Grupa 3: okno Mapa
+
+- Tryb jednookienkowy (podokno) i wielookienkowy (okno systemowe „Mapa – HLog”): okno z menu Okno,
+  ląd i granice, terminator (trapezy co 1°), mapa w całości w proporcji 2:1 przy dwóch różnych rozmiarach
+  okna (około 500 px i około 1000 px szerokości mapy).
+- Znaczniki: własna stacja KN09AB z profilu „Domyślny”, korespondent JO62 z New QSO, droga po kole
+  wielkim, opis „Azymut 310°, odległość 625 km”; profil SOTA bez pozycji → „Pozycja stacji nieznana”;
+  po zapisie QSO znacznik korespondenta znika (licznik 20 → 21).
+- Dostępność: węzeł AXImage „Mapa świata”, opisy pod mapą jako tekst; kropki znaczników rysowane,
+  więc czytnik nie czyta „●”.
+- Naprawione artefakty: „szpilki” egui na punktach zerowej odległości i ostrych zawróceniach obrysu
+  (usuwanie punktów bliższych niż 0,5 px, podział obrysu na łamane w miejscach zawróceń); testy.
+- Procesor: bez okna Mapa 0 ms w 10 s; tryb wielookienkowy, wszystkie okna otwarte z Mapą: 60 ms w 65 s.
+  Mapa sama prosi o przerysowanie raz na minutę; pozostałe klatki pochodzą ze zdarzeń wejścia
+  (egui podaje je jako przyczynę). Pierwszy pomiar w tej rundzie (2,09 s w 65 s) nie powtórzył się.
+- Praca bez sieci: okno nie ma kodu sieciowego, dane są wbudowane (`include_bytes!`), aplikacja nie ma
+  zależności sieciowych. Próba z wyłączonym Wi-Fi czeka na użytkownika.

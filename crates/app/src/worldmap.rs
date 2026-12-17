@@ -2,8 +2,6 @@
 //! `assets/world-110m.bin` przygotowanego narzędziem `hlog-mapdata`.
 //! Format opisuje `crates/mapdata/src/lib.rs`.
 
-#![expect(dead_code, reason = "okno Mapa korzysta z danych od grupy 3 zmiany add-map")]
-
 use std::ops::Range;
 use std::sync::OnceLock;
 
