@@ -3,8 +3,8 @@
 use eframe::egui;
 use egui::{Color32, Id, Key, KeyboardShortcut, Modifiers, RichText};
 use egui_extras::{Column, TableBuilder};
-use hamlog_core::station_fields::{STATION_FIELDS, StationField};
-use hamlog_core::{Backend, Confirm, DeleteMode, NewQso, Request};
+use hlog_core::station_fields::{STATION_FIELDS, StationField};
+use hlog_core::{Backend, Confirm, DeleteMode, NewQso, Request};
 
 use crate::app::{App, DeleteDialog, Kind, ProfileEditor};
 use crate::fields::{format_khz, format_value, parse_khz, parse_station, parse_value};
@@ -35,7 +35,7 @@ fn labelled_edit(ui: &mut egui::Ui, label: &str, text: &mut String, width: f32) 
 }
 
 fn file_filter(d: rfd::FileDialog) -> rfd::FileDialog {
-    d.add_filter("Log hamlog (SQLite)", &["hamlog", "sqlite"])
+    d.add_filter("Log HLog (SQLite)", &["hlog", "sqlite"])
 }
 
 impl App {
@@ -123,7 +123,7 @@ impl App {
     // ---- Ekran startowy (log-storage) ---------------------------------------------
 
     pub fn start_screen(&mut self, ui: &mut egui::Ui) {
-        ui.heading("hamlog");
+        ui.heading("HLog");
         ui.add_space(12.0);
         ui.group(|ui| {
             ui.strong("Nowy log");
@@ -133,7 +133,7 @@ impl App {
                 .on_disabled_hover_text("Dostępny w kolejnej wersji programu.");
             let chosen = self.start.backend;
             if ui.add_enabled(chosen.is_some(), egui::Button::new("Utwórz log…")).clicked()
-                && let Some(path) = file_filter(rfd::FileDialog::new()).set_file_name("log.hamlog").save_file() {
+                && let Some(path) = file_filter(rfd::FileDialog::new()).set_file_name("log.hlog").save_file() {
                     // Okno zapisu pyta o nadpisanie, ale rdzeń i tak nie nadpisze istniejącego pliku.
                     self.create_log(path);
                 }

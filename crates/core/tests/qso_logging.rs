@@ -2,9 +2,9 @@
 
 mod common;
 use common::*;
-use hamlog_core::{Confirm, Error, NewQso, Value};
+use hlog_core::{Confirm, Error, NewQso, Value};
 
-async fn z_profilem(pairs: &[(&str, &str)]) -> (hamlog_core::Logbook, hamlog_core::QsoProfile) {
+async fn z_profilem(pairs: &[(&str, &str)]) -> (hlog_core::Logbook, hlog_core::QsoProfile) {
     let mut lb = logbook().await;
     let p = profile(&lb, "Dom", pairs).await;
     lb.set_active_profile(p.id).await.unwrap();
@@ -16,7 +16,7 @@ async fn z_profilem(pairs: &[(&str, &str)]) -> (hamlog_core::Logbook, hamlog_cor
 #[tokio::test]
 async fn zapis_kompletnego_qso() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
-    let before = hamlog_core::time::now_utc();
+    let before = hlog_core::time::now_utc();
     let q = lb
         .save_qso(NewQso {
             call: "dl1abc".into(),
@@ -28,7 +28,7 @@ async fn zapis_kompletnego_qso() {
         })
         .await
         .unwrap();
-    let after = hamlog_core::time::now_utc();
+    let after = hlog_core::time::now_utc();
     assert_eq!(q.call, "DL1ABC");
     assert_eq!(q.freq_hz, Some(14_025_000));
     assert_eq!(q.mode, "CW");
@@ -137,7 +137,7 @@ async fn powrot_do_wartosci_z_profilu() {
 async fn cofniecie_nadpisania_bez_profilu_jest_odrzucane() {
     let (mut lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
     let q = save(&lb, "DL1ABC").await;
-    lb.delete_profile(p.id, hamlog_core::DeleteMode::KeepQsos, Confirm::No).await.unwrap();
+    lb.delete_profile(p.id, hlog_core::DeleteMode::KeepQsos, Confirm::No).await.unwrap();
     assert!(matches!(lb.clear_qso_override(q.id, "my_grid").await, Err(Error::Validation { .. })));
     assert_eq!(lb.qso(q.id).await.unwrap().station.text("my_grid"), Some("KN09AB"));
 }

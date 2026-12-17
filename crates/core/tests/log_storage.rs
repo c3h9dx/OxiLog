@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use hamlog_core::{Backend, Error, Log, Logbook};
+use hlog_core::{Backend, Error, Log, Logbook};
 
 // ---- Tworzenie logu (4.1) ----
 
@@ -33,7 +33,7 @@ async fn brak_zmiany_backendu() {
     let tmp = TempLog::new();
     let log = Log::create_sqlite(&tmp.0).await.unwrap();
     log.close().await;
-    let pool = hamlog_core::db::connect_sqlite_file(&tmp.0, false).await.unwrap();
+    let pool = hlog_core::db::connect_sqlite_file(&tmp.0, false).await.unwrap();
     assert!(sqlx::query("UPDATE log_meta SET backend = 'postgres'").execute(&pool).await.is_err());
     pool.close().await;
     assert_eq!(Log::open_sqlite(&tmp.0).await.unwrap().info().backend, Backend::Sqlite);
@@ -98,7 +98,7 @@ async fn identyfikator_nie_zmienia_sie_przy_edycji() {
     let edited = lb.set_qso_override(q.id, "my_grid", "KN09AC").await.unwrap();
     assert_eq!(edited.id, q.id);
     let st = station(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AD")]);
-    lb.edit_profile(p.id, "Dom 2", st, hamlog_core::Confirm::No).await.unwrap();
+    lb.edit_profile(p.id, "Dom 2", st, hlog_core::Confirm::No).await.unwrap();
     assert_eq!(lb.profile(p.id).await.unwrap().id, p.id);
     assert_eq!(lb.qsos().await.unwrap()[0].id, q.id);
 }

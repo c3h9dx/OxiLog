@@ -1,16 +1,16 @@
 [package]
-name = "hamlog-app"
+name = "hlog-app"
 description = "Aplikacja desktopowa logu (eframe/egui)"
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "hamlog"
+name = "hlog"
 path = "src/main.rs"
 
 [dependencies]
-hamlog-core.workspace = true
+hlog-core.workspace = true
 eframe.workspace = true
 egui_extras.workspace = true
 serde.workspace = true
@@ -20,15 +20,15 @@ uuid.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true
 
-# Pakowanie: `cargo packager --release -p hamlog-app` (design.md, D9).
+# Pakowanie: `cargo packager --release -p hlog-app` (design.md, D9).
 [package.metadata.packager]
-product-name = "hamlog"
-identifier = "pl.hamlog.desktop"
+product-name = "HLog"
+identifier = "pl.hlog.desktop"
 description = "Log łączności krótkofalarskich"
 category = "Utility"
-before-packaging-command = "cargo build --release -p hamlog-app"
+before-packaging-command = "cargo build --release -p hlog-app"
 out-dir = "../../target/release"
-binaries = [{ path = "hamlog", main = true }]
+binaries = [{ path = "hlog", main = true }]
 formats = ["app"]
 
 [package.metadata.packager.macos]

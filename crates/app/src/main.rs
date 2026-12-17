@@ -67,12 +67,12 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("hamlog")
+            .with_title("HLog")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 500.0]),
         // Położenie i rozmiar okna są zapamiętywane między uruchomieniami.
         persist_window: true,
         ..Default::default()
     };
-    eframe::run_native("hamlog", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("hlog", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }

@@ -83,7 +83,7 @@ impl Service {
         let (tx, mut cmd_rx) = mpsc::unbounded_channel::<(RequestId, Request)>();
         let (out_tx, rx) = std_mpsc::channel();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let thread = std::thread::Builder::new().name("hamlog-core".into()).spawn(move || {
+        let thread = std::thread::Builder::new().name("hlog-core".into()).spawn(move || {
             runtime.block_on(async move {
                 let mut book: Option<Logbook> = None;
                 while let Some((id, req)) = cmd_rx.recv().await {

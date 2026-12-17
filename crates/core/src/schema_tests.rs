@@ -94,7 +94,7 @@ async fn usuniecie_profilu_z_qso_bez_wyboru_sciezki_jest_bledem() {
 
 #[tokio::test]
 async fn plik_logu_jest_w_trybie_wal() {
-    let path = std::env::temp_dir().join(format!("hamlog-test-{}.sqlite", uuid::Uuid::now_v7()));
+    let path = std::env::temp_dir().join(format!("hlog-test-{}.sqlite", uuid::Uuid::now_v7()));
     let pool = connect_sqlite_file(&path, true).await.unwrap();
     let mode: String = sqlx::query_scalar("PRAGMA journal_mode").fetch_one(&pool).await.unwrap();
     let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys").fetch_one(&pool).await.unwrap();

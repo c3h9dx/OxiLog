@@ -1,5 +1,5 @@
 [package]
-name = "hamlog-core"
+name = "hlog-core"
 description = "Rdzeń logu: domena, repozytoria, migracje i reguły (bez zależności od UI)"
 edition.workspace = true
 version.workspace = true

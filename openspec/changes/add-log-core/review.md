@@ -19,4 +19,4 @@ Spełnione po poprawce. Pierwsze sprawdzenie: VoiceOver czytał panele jako „u
 
 ## 10.1 Pakowanie
 
-`cargo packager --release -p hamlog-app` tworzy `target/release/hamlog.app` (identyfikator `pl.hamlog.desktop`); menu aplikacji nazywa się „hamlog”. Obraz `.dmg` nie jest tworzony: wymaga uprawnień do sterowania Finderem.
+`cargo packager --release -p hlog-app` tworzy `target/release/HLog.app` (identyfikator `pl.hlog.desktop`); menu aplikacji nazywa się „HLog”. Obraz `.dmg` nie jest tworzony: wymaga uprawnień do sterowania Finderem.

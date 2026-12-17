@@ -1847,29 +1847,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hamlog-app"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui_extras",
- "hamlog-core",
- "muda",
- "rfd",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "hamlog-core"
-version = "0.1.0"
-dependencies = [
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "harfrust"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1937,6 +1914,29 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hlog-app"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui_extras",
+ "hlog-core",
+ "muda",
+ "rfd",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "hlog-core"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "hybrid-array"

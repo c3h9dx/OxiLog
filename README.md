@@ -1,4 +1,4 @@
-# hamlog
+# HLog
 
 Program do logowania łączności krótkofalarskich na desktop. Na razie powstaje wersja na macOS. Windows i Linux dojdą później.
 
@@ -14,15 +14,15 @@ Plan prac i specyfikacje są w `openspec/` (zmiana `openspec/changes/add-log-cor
 
 | Katalog | Pakiet | Zawartość |
 |---|---|---|
-| `crates/core` | `hamlog-core` | rdzeń: domena, dostęp do danych (sqlx), migracje, reguły; bez zależności od UI |
-| `crates/app` | `hamlog-app` (program `hamlog`) | aplikacja desktopowa (eframe/egui) |
+| `crates/core` | `hlog-core` | rdzeń: domena, dostęp do danych (sqlx), migracje, reguły; bez zależności od UI |
+| `crates/app` | `hlog-app` (program `hlog`) | aplikacja desktopowa (eframe/egui) |
 
 ## Budowanie i uruchamianie
 
 ```bash
 cargo build --workspace            # budowanie
-cargo run -p hamlog-app            # uruchomienie aplikacji (wersja debug)
-cargo run -p hamlog-app --release  # uruchomienie wersji zoptymalizowanej
+cargo run -p hlog-app            # uruchomienie aplikacji (wersja debug)
+cargo run -p hlog-app --release  # uruchomienie wersji zoptymalizowanej
 ```
 
 Do oceny wydajności i zużycia procesora używaj wersji `--release`. Wersja debug interfejsu egui jest kilkanaście razy wolniejsza.
@@ -31,10 +31,10 @@ Do oceny wydajności i zużycia procesora używaj wersji `--release`. Wersja deb
 
 ```bash
 cargo install cargo-packager --locked   # jednorazowo
-cargo packager --release -p hamlog-app  # tworzy target/release/hamlog.app
+cargo packager --release -p hlog-app  # tworzy target/release/HLog.app
 ```
 
-Konfiguracja paczki jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`). Tylko w paczce `.app` menu aplikacji ma nazwę programu.
+Konfiguracja paczki jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`). Tylko w paczce `.app` menu aplikacji ma nazwę programu (HLog).
 
 ## Testy i kontrola jakości
 

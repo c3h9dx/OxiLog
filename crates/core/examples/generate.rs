@@ -1,13 +1,13 @@
 //! Tworzy log testowy z wieloma QSO (do sprawdzania wydajności UI, zadanie 9.4).
 //!
-//! Użycie: `cargo run --release -p hamlog-core --example generate -- <plik.hamlog> [liczba_qso]`
+//! Użycie: `cargo run --release -p hlog-core --example generate -- <plik.hlog> [liczba_qso]`
 
 use std::path::PathBuf;
 
-use hamlog_core::{Log, Logbook, NewQso, StationValues};
+use hlog_core::{Log, Logbook, NewQso, StationValues};
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> hamlog_core::Result<()> {
+async fn main() -> hlog_core::Result<()> {
     let mut args = std::env::args().skip(1);
     let path = PathBuf::from(args.next().expect("podaj ścieżkę nowego logu"));
     let count: usize = args.next().map_or(100_000, |n| n.parse().expect("liczba QSO"));

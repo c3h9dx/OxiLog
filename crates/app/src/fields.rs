@@ -1,7 +1,7 @@
 //! Zamiana wartości pól stacji na tekst w polach edycji i z powrotem.
 
-use hamlog_core::station_fields::{FieldType, StationField};
-use hamlog_core::{StationValues, Value};
+use hlog_core::station_fields::{FieldType, StationField};
+use hlog_core::{StationValues, Value};
 
 /// Tekst wartości do pokazania w polu edycji.
 pub fn format_value(v: Option<&Value>) -> String {
@@ -74,7 +74,7 @@ pub fn format_khz(hz: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hamlog_core::station_fields::by_column;
+    use hlog_core::station_fields::by_column;
 
     #[test]
     fn parsowanie_wartosci() {

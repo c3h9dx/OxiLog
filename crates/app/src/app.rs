@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use hamlog_core::station_fields::STATION_FIELDS;
-use hamlog_core::{
+use hlog_core::station_fields::STATION_FIELDS;
+use hlog_core::{
     Backend, Confirm, DeleteMode, Error, LogInfo, Qso, QsoProfile, Reply, Request, RequestId, Service, Session,
 };
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ pub struct Settings {
     pub last_log: Option<PathBuf>,
 }
 
-pub const SETTINGS_KEY: &str = "hamlog.settings";
+pub const SETTINGS_KEY: &str = "hlog.settings";
 
 /// Polecenia z natywnego menu i skrótów.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,7 +206,7 @@ impl App {
             #[cfg(target_os = "macos")]
             _menu: menu,
         };
-        // `hamlog <plik logu>` otwiera log od razu.
+        // `hlog <plik logu>` otwiera log od razu.
         if let Some(path) = std::env::args_os().nth(1) {
             app.open_log(PathBuf::from(path));
         }

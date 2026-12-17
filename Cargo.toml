@@ -10,7 +10,7 @@ publish = false
 # Wersje przypięte do wersji pomocniczej (design.md, D1). egui, eframe i egui_extras
 # aktualizujemy razem i świadomie, bo zmieniają API między wersjami 0.x.
 [workspace.dependencies]
-hamlog-core = { path = "crates/core" }
+hlog-core = { path = "crates/core" }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "macros", "time"] }
 uuid = { version = "1.29", features = ["v7", "serde"] }

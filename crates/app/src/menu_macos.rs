@@ -13,16 +13,16 @@ use crate::app::MenuCommand;
 pub fn install(tx: mpsc::Sender<MenuCommand>, ctx: egui::Context) -> Option<Menu> {
     let menu = Menu::new();
     let app = Submenu::with_items(
-        "hamlog",
+        "HLog",
         true,
         &[
-            &PredefinedMenuItem::about(Some("O programie hamlog"), None),
+            &PredefinedMenuItem::about(Some("O programie HLog"), None),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::hide(Some("Ukryj hamlog")),
+            &PredefinedMenuItem::hide(Some("Ukryj HLog")),
             &PredefinedMenuItem::hide_others(Some("Ukryj pozostałe")),
             &PredefinedMenuItem::show_all(Some("Pokaż wszystkie")),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(Some("Zakończ hamlog")),
+            &PredefinedMenuItem::quit(Some("Zakończ HLog")),
         ],
     )
     .ok()?;
