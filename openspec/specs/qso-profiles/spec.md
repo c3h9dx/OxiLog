@@ -1,0 +1,89 @@
+# qso-profiles Specification
+
+## Purpose
+
+Profil QSO opisuje konfigurację i lokalizację stacji (znak stacji, lokalizacja, referencje programów dyplomowych, sprzęt, moc) i dostarcza tych danych wszystkim QSO, które są z nim powiązane.
+
+## Requirements
+
+### Requirement: Pola Profilu QSO
+Profil QSO SHALL zawierać nazwę, znak stacji oraz pola stacji: lokator, QTH, DXCC, strefę CQ, strefę ITU, województwo, powiat, szerokość i długość geograficzną, wysokość n.p.m., referencje SOTA, POTA, WWFF i IOTA, inny program dyplomowy (nazwa i referencja), sprzęt, antenę i moc. Pola stacji MAY pozostać puste.
+
+#### Scenario: Utworzenie Profilu QSO aktywacji
+- **WHEN** użytkownik tworzy Profil QSO o nazwie „SOTA SP/BZ-001” ze znakiem SP9XYZ/P, lokatorem KN09ab, referencją SOTA SP/BZ-001 i mocą 5 W
+- **THEN** program zapisuje Profil QSO z tymi wartościami i pokazuje go na liście Profili QSO
+
+#### Scenario: Profil QSO nie zawiera operatora
+- **WHEN** użytkownik tworzy albo edytuje Profil QSO
+- **THEN** program nie pokazuje pola operatora, a wybór Profilu QSO nie zmienia operatora sesji
+
+#### Scenario: Brak znaku stacji
+- **WHEN** użytkownik próbuje zapisać Profil QSO bez znaku stacji
+- **THEN** program odmawia zapisu i wskazuje brakujące pole
+
+### Requirement: Aktywny Profil QSO
+Program SHALL pozwalać wskazać jeden aktywny Profil QSO. Każde nowo zapisane QSO MUST zostać powiązane z Profilem QSO, który był aktywny w chwili zapisu.
+
+#### Scenario: Przełączenie na Profil QSO aktywacji i z powrotem
+- **GIVEN** aktywny Profil QSO „Domyślny”
+- **WHEN** użytkownik wybiera Profil QSO „SOTA SP/BZ-001”, zapisuje QSO, a potem wraca do „Domyślny” i zapisuje kolejne QSO
+- **THEN** pierwsze QSO jest powiązane z „SOTA SP/BZ-001”, a drugie z „Domyślny”
+
+### Requirement: Edycja Profilu QSO zmienia powiązane QSO
+Edycja pola Profilu QSO SHALL zmienić wartość efektywną tego pola we wszystkich powiązanych QSO, które go nie nadpisały. Gdy z profilem są powiązane QSO, program MUST przed zapisem ostrzec, ilu QSO dotyczy zmiana, i wymagać potwierdzenia.
+
+#### Scenario: Poprawka lokatora po aktywacji
+- **GIVEN** Profil QSO z lokatorem KN09ab i 30 powiązanych QSO, z których 2 mają nadpisany lokator
+- **WHEN** użytkownik zmienia lokator profilu na KN09ac i potwierdza ostrzeżenie
+- **THEN** 28 QSO ma lokator KN09ac, a 2 QSO zachowują swoje nadpisane wartości
+
+#### Scenario: Rezygnacja po ostrzeżeniu
+- **WHEN** użytkownik edytuje Profil QSO z powiązanymi QSO i nie potwierdza ostrzeżenia
+- **THEN** Profil QSO i powiązane QSO pozostają bez zmian
+
+### Requirement: Przywracanie danych z Profilu QSO
+Program SHALL udostępniać jedną akcję, która usuwa nadpisania pól Profilu QSO we wszystkich powiązanych QSO, tak że ich wartości efektywne znów pochodzą z profilu. Przed wykonaniem program MUST ostrzec, ilu QSO dotyczy akcja, i wymagać potwierdzenia.
+
+#### Scenario: Usunięcie nadpisań
+- **GIVEN** Profil QSO z referencją SOTA SP/BZ-001 i QSO, w którym referencję nadpisano na SP/BZ-002
+- **WHEN** użytkownik wykonuje akcję przywracania danych z profilu i ją potwierdza
+- **THEN** QSO ma referencję SOTA SP/BZ-001
+
+### Requirement: Blokada Profilu QSO
+Program SHALL pozwalać zablokować Profil QSO przed edycją i zawsze tę blokadę zdjąć. Dopóki profil jest zablokowany, program MUST odmawiać zmiany jego pól, akcji przywracania danych z profilu i usunięcia profilu.
+
+#### Scenario: Próba edycji zablokowanego profilu
+- **GIVEN** zablokowany Profil QSO
+- **WHEN** użytkownik próbuje zmienić jego lokator
+- **THEN** program odmawia zmiany i informuje o blokadzie
+
+#### Scenario: Zdjęcie blokady
+- **GIVEN** zablokowany Profil QSO
+- **WHEN** użytkownik zdejmuje blokadę i zmienia lokator
+- **THEN** program zapisuje zmianę zgodnie z zasadami edycji Profilu QSO
+
+#### Scenario: Logowanie na zablokowanym profilu
+- **GIVEN** aktywny, zablokowany Profil QSO
+- **WHEN** użytkownik zapisuje nowe QSO
+- **THEN** QSO zostaje zapisane i powiązane z tym profilem
+
+### Requirement: Usuwanie Profilu QSO razem z QSO
+Program SHALL pozwalać usunąć Profil QSO razem ze wszystkimi powiązanymi QSO. Przed usunięciem program MUST pokazać, ile QSO zostanie usuniętych, i wymagać potwierdzenia.
+
+#### Scenario: Usunięcie profilu testowego
+- **GIVEN** Profil QSO z 5 powiązanymi QSO
+- **WHEN** użytkownik wybiera usunięcie profilu razem z QSO i potwierdza
+- **THEN** profil i jego 5 QSO znikają z logu
+
+### Requirement: Usuwanie Profilu QSO z zachowaniem QSO
+Program SHALL pozwalać usunąć Profil QSO z zachowaniem QSO. Każde powiązane QSO MUST wtedy otrzymać na stałe wartości efektywne pól profilu z chwili usunięcia i przestać być powiązane z jakimkolwiek profilem.
+
+#### Scenario: QSO zachowują dane usuniętego profilu
+- **GIVEN** Profil QSO ze znakiem SP9XYZ/P i lokatorem KN09ab oraz QSO z nadpisanym lokatorem KN09ac
+- **WHEN** użytkownik usuwa profil z zachowaniem QSO
+- **THEN** QSO ma znak SP9XYZ/P i lokator KN09ac, nie jest powiązane z żadnym profilem, a profil nie istnieje
+
+#### Scenario: Profil nie może być aktywny po usunięciu
+- **GIVEN** aktywny Profil QSO
+- **WHEN** użytkownik usuwa go dowolną ścieżką
+- **THEN** program wymaga wskazania innego aktywnego Profilu QSO przed zapisem kolejnego QSO

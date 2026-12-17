@@ -9,7 +9,6 @@
 
 - [x] 2.1 Utworzyć cargo workspace w katalogu głównym projektu z crate'ami `crates/core` (biblioteka, bez zależności od egui) i `crates/app` (binarka). Weryfikacja: `cargo build --workspace` przechodzi, a `cargo tree -p core` nie zawiera egui ani eframe.
 - [x] 2.2 Dodać przypięte zależności z D1: w `core` sqlx (sqlite, runtime tokio), tokio, uuid (v7), serde; w `app` eframe 0.38, egui_extras 0.38, serde, a na macOS muda. Weryfikacja: `cargo build --workspace` przechodzi, a wersje są przypięte w `Cargo.toml` (bez zakresów pozwalających na nową wersję główną egui).
-- [ ] 2.3 Skonfigurować CI (GitHub Actions; do zmiany, jeśli repozytorium będzie gdzie indziej) na macOS: budowanie, `cargo test --workspace`, `cargo clippy -- -D warnings`. Weryfikacja: przebieg CI kończy się sukcesem.
 - [x] 2.4 Napisać `README.md` projektu: wymagania, budowanie i uruchamianie testów na macOS. Weryfikacja: polecenia z README wykonane na czystym klonie dają działającą aplikację i przechodzące testy.
 
 ## 3. Schemat bazy i migracje (core)
@@ -67,15 +66,8 @@
 - [x] 10.1 Skonfigurować pakowanie (`cargo-packager`) do `.app` na macOS. Weryfikacja: paczka się uruchamia, a menu aplikacji ma nazwę programu.
 - [x] 10.2 Przeprowadzić test integracyjny całej zmiany z paczki na macOS: utworzenie logu, Profile QSO (z aktywacją SOTA), QSO z nadpisaniami, edycja i blokada profilu, obie ścieżki usuwania, zmiana operatora, ponowne otwarcie logu. Weryfikacja: wszystkie kroki przechodzą, a wynik jest zapisany w opisie przeglądu zmiany.
 
-## 11. Windows i Linux (później, po macOS)
-
-- [ ] 11.1 Sprawdzić aplikację na Windows, Linux X11 i Linux Wayland według kryteriów z 9.8. Weryfikacja: wynik każdego kryterium dla tych platform wpisany do `design.md` (D1, Risks).
-- [ ] 11.2 Sprawdzić panel wpisu, panel Profili QSO i okno operatora czytnikiem NVDA na Windows (interfejs UI Automation). Weryfikacja: NVDA odczytuje etykiety i wartości pól oraz przyciski okna operatora.
-- [ ] 11.3 Rozszerzyć CI o Windows i Linux (na Linuksie z bibliotekami systemowymi winit/wgpu) i dopisać je do `README.md`. Weryfikacja: przebieg CI kończy się sukcesem na trzech systemach.
-- [ ] 11.4 Rozszerzyć pakowanie o `.msi` (Windows) i AppImage (Linux). Weryfikacja: każda paczka instaluje się i uruchamia na swoim systemie.
-- [ ] 11.5 Powtórzyć test integracyjny z 10.2 na Windows i Linuksie. Weryfikacja: wszystkie kroki przechodzą na obu systemach.
-
 ## Workflow follow-up
 
+- Uruchomienie CI na GitHubie (dawne 2.3) oraz Windows i Linux (dawna grupa 11) przeniesiono do zmiany `add-platforms`.
 - Po przeglądzie sprawdzić zgodność kodu ze zmianą (`openspec-verify-change`, jeśli zostanie zainstalowany).
 - Zarchiwizować zmianę `add-log-core` po spełnieniu wymagań przeglądu i sprawdzić, że specyfikacje trafiły do `openspec/specs/`.

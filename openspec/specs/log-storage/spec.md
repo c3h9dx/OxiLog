@@ -1,0 +1,45 @@
+# log-storage Specification
+
+## Purpose
+
+Określa, jak użytkownik tworzy i otwiera log oraz jak log jest związany ze swoim backendem (bazą danych), tak żeby dane dało się w przyszłości przenosić między logami i synchronizować.
+
+## Requirements
+
+### Requirement: Tworzenie logu z wyborem backendu
+Program SHALL pozwalać utworzyć nowy log i przy jego tworzeniu wymagać wyboru backendu. W tej zmianie dostępny jest backend SQLite (log samodzielny).
+
+#### Scenario: Utworzenie logu SQLite
+- **WHEN** użytkownik tworzy nowy log i wybiera backend SQLite
+- **THEN** program tworzy pusty log w pliku bazy SQLite i otwiera go do pracy
+
+#### Scenario: Backend nie jest wybierany domyślnie bez wiedzy użytkownika
+- **WHEN** użytkownik tworzy nowy log
+- **THEN** program pokazuje wybór backendu, zanim log zostanie utworzony
+
+### Requirement: Backend logu jest stały
+Backend wybrany przy tworzeniu logu MUST pozostać przypisany do tego logu na zawsze. Program SHALL NOT oferować zmiany backendu istniejącego logu.
+
+#### Scenario: Brak zmiany backendu
+- **WHEN** użytkownik przegląda ustawienia istniejącego logu SQLite
+- **THEN** program pokazuje backend logu jako informację, bez możliwości jego zmiany
+
+### Requirement: Otwieranie istniejącego logu
+Program SHALL pozwalać otworzyć istniejący log i pracować na jego QSO i Profilach QSO.
+
+#### Scenario: Ponowne otwarcie logu
+- **GIVEN** log SQLite z zapisanymi QSO i Profilami QSO
+- **WHEN** użytkownik zamyka program i otwiera ten log ponownie
+- **THEN** wszystkie QSO i Profile QSO są dostępne w niezmienionej postaci
+
+### Requirement: Globalnie unikalne identyfikatory rekordów
+Każde QSO i każdy Profil QSO MUST otrzymać przy utworzeniu identyfikator globalnie unikalny, niezależny od logu i backendu. Identyfikator MUST pozostać niezmienny przez cały czas życia rekordu.
+
+#### Scenario: Identyfikatory nie kolidują między logami
+- **GIVEN** dwa niezależnie utworzone logi
+- **WHEN** w każdym z nich zostaje zapisane QSO
+- **THEN** identyfikatory tych QSO są różne
+
+#### Scenario: Identyfikator nie zmienia się przy edycji
+- **WHEN** użytkownik edytuje zapisane QSO
+- **THEN** QSO zachowuje swój pierwotny identyfikator

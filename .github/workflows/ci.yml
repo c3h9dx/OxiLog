@@ -9,7 +9,7 @@ env:
 
 jobs:
   macos:
-    # Na razie tylko macOS; Windows i Linux dochodzą w grupie 11 zadań add-log-core.
+    # Na razie tylko macOS; Windows i Linux dochodzą w zmianie add-platforms.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
