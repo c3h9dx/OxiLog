@@ -1,43 +1,29 @@
-//! Aplikacja desktopowa logu krótkofalarskiego.
+//! Aplikacja desktopowa logu krótkofalarskiego (iced; design.md D1 zmiany `switch-to-iced`).
 
-use eframe::egui;
 #[macro_use]
 mod i18n;
 mod app;
+mod dock;
 mod fields;
-mod host;
+mod geom;
 mod listview;
-mod mapview;
-mod worldmap;
+mod map;
 #[cfg(target_os = "macos")]
 mod menu_macos;
+mod menubar;
 mod settings;
-mod views;
+mod state;
+mod store;
+mod style;
+mod table;
+mod ui;
 mod windows;
+mod worldmap;
 
-use app::App;
-use settings::SETTINGS_KEY;
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.draw(ui);
-    }
-
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.ws.save_into(&mut self.settings);
-        eframe::set_value(storage, SETTINGS_KEY, &self.settings);
-    }
-}
-
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("HLog")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([520.0, 180.0]),
-        // Położenie i rozmiar okna głównego zapisujemy sami, osobno dla każdego trybu (D3).
-        persist_window: false,
-        ..Default::default()
-    };
-    eframe::run_native("hlog", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+fn main() -> iced::Result {
+    iced::daemon(app::App::boot, app::App::update, app::App::view)
+        .title(app::App::title)
+        .subscription(app::App::subscription)
+        .default_font(table::UI_FONT)
+        .run()
 }

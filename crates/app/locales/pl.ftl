@@ -75,9 +75,10 @@ settings-station-name-note = Pokazywana w pasku stanu. Zapisywana tylko w tej ko
 settings-station-name-too-long = Nazwa stanowiska może mieć najwyżej { $max } znaków. Nie została zapisana.
 settings-language = Język
 settings-window-mode = Tryb okien
-settings-mode-single = Jedno okno (podokna wewnątrz okna głównego)
+settings-mode-single = Jedno okno (ramki obok siebie w oknie głównym)
+frames-empty = Wszystkie ramki są zamknięte. Otwórz je z menu Okno.
+settings-save-failed = Nie udało się zapisać ustawień: { $error }
 settings-mode-multi = Osobne okna
-settings-mode-multi-a11y = W trybie osobnych okien czytnik ekranu (VoiceOver) widzi tylko okno główne New QSO. Z czytnikiem ekranu używaj trybu jednego okna.
 
 ## Ekran startowy i pliki logu
 

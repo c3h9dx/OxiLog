@@ -4,8 +4,9 @@
 
 - **CI:** przebieg dla macOS jest napisany (`.github/workflows/ci.yml`), ale jeszcze nie działał, bo repozytorium nie jest na GitHubie.
 - **Pakowanie:** `cargo-packager` buduje dziś `.app` (`crates/app/Cargo.toml`).
-- **Kod tylko dla macOS:** natywne menu (`menu_macos.rs`, `muda`). Na Windows i Linuksie menu rysuje egui w oknie głównym.
-- **Dostępność:** obejścia sprawdzone na macOS: `labelled_by` dla pól, rola grupy z nazwą dla paneli i okien (`add-log-core`, `design.md`, Risks).
+- **Kod tylko dla macOS:** natywne menu (`menu_macos.rs`, `muda`). Na Windows i Linuksie program ma pasek menu rysowany przez iced w oknie głównym (`menubar.rs`, zmiana `switch-to-iced`, D8). Na macOS ten pasek włącza zmienna `HLOG_MENU_BAR=1`.
+- **Interfejs:** iced 0.14 na winit i wgpu (zmiana `switch-to-iced`). Tryb jednookienkowy ma ramki dokowane obok siebie, Ustawienia i Edycja QSO są w nim oknami dialogowymi.
+- **Dostępność:** iced nie obsługuje jeszcze czytników ekranu. Zmiana `switch-to-iced` odłożyła dostępność na później, więc sprawdzenie czytnikami jest wstrzymane (D3).
 
 ## Goals / Non-Goals
 
@@ -29,12 +30,13 @@ Najpierw uruchamiamy CI na macOS, potem dodajemy Windows i Linux do macierzy. Bu
 
 winit obsługuje oba systemy okien, ale zachowanie okien systemowych (położenie, wiele viewportów) różni się na Wayland: kompozytor może nie pozwalać programowi ustawić położenia okna. Wynik kryterium „zapamiętanie położenia okien” zapisujemy dla każdego z nich osobno. Ograniczenie Waylanda opisujemy jako ryzyko, nie jako błąd programu.
 
-### D3. Czytniki ekranu
+### D3. Czytniki ekranu: wstrzymane
 
-- **Windows:** NVDA przez UI Automation.
-- **Linux:** Orca przez AT-SPI.
+Sprawdzenie NVDA (Windows, UI Automation) i Orca (Linux, AT-SPI) czeka, aż iced dostanie obsługę dostępności. Do tego czasu zadanie 2.2 pozostaje otwarte i nie blokuje pozostałych zadań tej zmiany.
 
-Obejścia z macOS (nazwy pól i grup) działają w AccessKit na poziomie drzewa, więc powinny przenieść się na inne systemy. Sprawdzamy to, zamiast zakładać.
+### D4. Linux: biblioteki systemowe
+
+iced korzysta z winit i wgpu. Na Linuksie CI i budowanie potrzebują bibliotek X11, Wayland i xkbcommon (pakiety typu `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`) oraz sterownika Vulkan albo OpenGL do uruchomienia. Dokładną listę pakietów ustalamy w zadaniu 1.2 na obrazie Ubuntu w CI i zapisujemy w `README.md`.
 
 ## Risks / Trade-offs
 

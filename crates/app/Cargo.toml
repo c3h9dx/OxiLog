@@ -1,6 +1,6 @@
 [package]
 name = "hlog-app"
-description = "Aplikacja desktopowa logu (eframe/egui)"
+description = "Aplikacja desktopowa logu (iced)"
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -11,8 +11,10 @@ path = "src/main.rs"
 
 [dependencies]
 hlog-core.workspace = true
-eframe.workspace = true
-egui_extras.workspace = true
+iced.workspace = true
+tokio.workspace = true
+dirs.workspace = true
+ron.workspace = true
 serde.workspace = true
 rfd.workspace = true
 uuid.workspace = true
@@ -22,7 +24,6 @@ sys-locale.workspace = true
 
 [dev-dependencies]
 fluent-syntax.workspace = true
-ron.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true

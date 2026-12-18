@@ -1,13 +1,13 @@
-//! Natywny pasek menu macOS (muda) na górze ekranu (design.md D8).
+//! Natywny pasek menu macOS (muda): przeniesione z `crates/app/src/menu_macos.rs`;
+//! zamiast kontekstu egui menu budzi pętlę iced funkcją `wake`.
 
-use eframe::egui;
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::app::{App, Command};
+use crate::state::Command;
 use crate::settings::{WindowKind, WindowMode};
 
 /// Pozycja menu z tekstem z tłumaczeń.
@@ -79,16 +79,10 @@ impl NativeMenu {
     }
 }
 
-impl App {
-    pub fn sync_native_menu(&mut self) {
-        let state = MenuState {
-            has_log: self.log.is_some(),
-            mode: self.ws.mode(),
-            open: WindowKind::MENU.iter().map(|k| self.ws.is_open(*k)).collect(),
-        };
-        if let Some(menu) = &mut self.menu {
-            menu.sync(state);
-        }
+impl NativeMenu {
+    /// Stan programu do odzwierciedlenia w menu.
+    pub fn update(&mut self, has_log: bool, mode: WindowMode, open: Vec<bool>) {
+        self.sync(MenuState { has_log, mode, open });
     }
 }
 
@@ -97,7 +91,7 @@ fn accel(code: Code) -> Option<Accelerator> {
 }
 
 /// Instaluje menu aplikacji. Polecenia trafiają kanałem do UI, które jest wybudzane.
-pub fn install(tx: mpsc::Sender<Command>, ctx: egui::Context) -> Option<NativeMenu> {
+pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'static) -> Option<NativeMenu> {
     let mut labels: Vec<(Item, &'static str)> = Vec::new();
     let mut commands: HashMap<MenuId, Command> = HashMap::new();
     let mut plain = |key: &'static str, cmd: Command, accel: Option<Accelerator>| {
@@ -177,7 +171,7 @@ pub fn install(tx: mpsc::Sender<Command>, ctx: egui::Context) -> Option<NativeMe
         if let Some(cmd) = cmd
             && tx.send(cmd).is_ok()
         {
-            ctx.request_repaint();
+            wake();
         }
     })));
 

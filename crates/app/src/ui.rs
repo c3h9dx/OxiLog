@@ -1,0 +1,730 @@
+//! Widoki iced: okno główne z ramkami (D2), okna dialogowe (D3), okna systemowe i zawartość okien.
+
+use std::fmt;
+
+use iced::widget::{
+    Space, button, center, checkbox, column, container, mouse_area, opaque, pane_grid, pick_list, pin, radio, row,
+    rule, scrollable, stack, text, text_input, tooltip,
+};
+use iced::{Alignment, Color, Element, Fill, Length, Theme, window};
+
+use hlog_core::Backend;
+use hlog_core::station_fields::{STATION_FIELDS, StationField};
+use uuid::Uuid;
+
+use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, Message, OPERATOR_ID, TableId};
+use crate::fields::format_value;
+use crate::i18n::{Lang, backend_label, field_label};
+use crate::settings::{WindowKind, WindowMode};
+use crate::state::SettingsTab;
+use crate::table::{OVERRIDDEN, bold, table};
+use crate::style::{self, WINDOW_RADIUS, rounded};
+
+type El<'a> = Element<'a, Message>;
+
+const SIZE: u32 = 13;
+const STATION_LABEL_WIDTH: f32 = 190.0;
+const UNDO_WIDTH: f32 = 28.0;
+
+/// Pozycja listy rozwijanej: tekst i wartość.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick<T> {
+    label: String,
+    value: T,
+}
+
+impl<T> fmt::Display for Pick<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn pick<T>(label: impl Into<String>, value: T) -> Pick<T> {
+    Pick { label: label.into(), value }
+}
+
+fn label(s: impl Into<String>) -> El<'static> {
+    text(s.into()).size(SIZE).into()
+}
+
+fn strong(s: impl Into<String>) -> El<'static> {
+    text(s.into()).size(SIZE).font(bold()).into()
+}
+
+fn weak(s: impl Into<String>) -> El<'static> {
+    text(s.into())
+        .size(11)
+        .style(|t: &Theme| text::Style { color: Some(Color { a: 0.6, ..t.palette().text }) })
+        .into()
+}
+
+fn warn(s: impl Into<String>) -> El<'static> {
+    text(s.into()).size(SIZE).color(Color::from_rgb8(205, 120, 0)).into()
+}
+
+fn error(s: impl Into<String>) -> El<'static> {
+    text(s.into()).size(SIZE).style(|t: &Theme| text::Style { color: Some(t.palette().danger) }).into()
+}
+
+fn input<'a>(placeholder: &str, value: &str, width: f32, on_input: impl Fn(String) -> Message + 'a) -> text_input::TextInput<'a, Message> {
+    text_input(placeholder, value).on_input(on_input).width(width).size(SIZE).padding(4).style(style::field)
+}
+
+fn labelled<'a>(name: String, field: impl Into<El<'a>>) -> El<'a> {
+    row![label(name), field.into()].spacing(4).align_y(Alignment::Center).into()
+}
+
+fn btn(s: impl Into<String>, msg: Option<Message>) -> button::Button<'static, Message> {
+    button(text(s.into()).size(SIZE)).padding([4, 10]).on_press_maybe(msg).style(rounded(button::primary))
+}
+
+fn tip<'a>(content: impl Into<El<'a>>, hint: String) -> El<'a> {
+    tooltip(content, container(text(hint).size(12)).padding(4).style(container::rounded_box), tooltip::Position::Bottom).into()
+}
+
+/// Warstwa okna dialogowego nad zawartością okna (tło przyciemnione, kliknięcie obok nic nie robi).
+/// Warstwa jest zawsze, najwyżej pusta: inaczej pojawienie się dialogu zmieniałoby budowę drzewa
+/// widżetów i kasowało stan okna pod spodem (fokus, przewinięcie).
+fn modal<'a>(base: El<'a>, dialog: Option<El<'a>>, width: f32) -> El<'a> {
+    let Some(dialog) = dialog else { return stack![base, Space::new()].into() };
+    let card = container(dialog).padding(16).width(width).style(|t: &Theme| container::Style {
+        shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.3), offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
+        border: iced::Border { radius: (WINDOW_RADIUS + 2.0).into(), ..container::bordered_box(t).border },
+        ..container::bordered_box(t)
+    });
+    let backdrop = container(center(card))
+        .width(Fill)
+        .height(Fill)
+        .style(|_| container::Style { background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.25).into()), ..Default::default() });
+    stack![base, opaque(backdrop)].into()
+}
+
+/// Wiersz pola danych stacji (New QSO, Edycja QSO): nazwa (kolor = nadpisane), pole
+/// z podpowiedzią wartości dziedziczonej i przycisk cofnięcia nadpisania.
+fn station_field_line<'a>(
+    f: &'static StationField,
+    value: &str,
+    hint: &str,
+    on_input: impl Fn(String) -> Message + Clone + 'a,
+    submit: Option<Message>,
+) -> El<'a> {
+    let overridden = !value.trim().is_empty();
+    let name: El<'a> = if overridden {
+        tip(text(format!("● {}", field_label(f.column))).size(SIZE).color(OVERRIDDEN), tr!("field-overridden-hint"))
+    } else {
+        tip(label(field_label(f.column)), tr!("field-inherited-hint"))
+    };
+    let mut field = text_input(hint, value).on_input(on_input.clone()).width(Fill).size(SIZE).padding(4).style(style::field);
+    if let Some(m) = submit {
+        field = field.on_submit(m);
+    }
+    let undo: El<'a> = if overridden {
+        tip(button(text("↺").size(SIZE)).padding([2, 6]).style(button::text).on_press(on_input(String::new())), tr!("field-undo"))
+    } else {
+        Space::new().width(UNDO_WIDTH).into()
+    };
+    row![container(name).width(STATION_LABEL_WIDTH), field, container(undo).width(UNDO_WIDTH)]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+impl App {
+    pub fn view(&self, id: window::Id) -> El<'_> {
+        if id == self.main_id {
+            return self.main_view();
+        }
+        match self.os_kind(id) {
+            Some(k) => {
+                let body = container(self.contents(k)).padding(8).width(Fill).height(Fill);
+                if k == WindowKind::Settings { self.settings_dialogs(body.into()) } else { body.into() }
+            }
+            None => Space::new().into(),
+        }
+    }
+
+    fn main_view(&self) -> El<'_> {
+        let mode = self.ws.mode();
+        let body: El<'_> = if self.core.log.is_none() {
+            scrollable(container(self.start_screen()).padding(16)).width(Fill).height(Fill).into()
+        } else if mode == WindowMode::Multi {
+            container(self.contents(WindowKind::NewQso)).padding(8).width(Fill).height(Fill).into()
+        } else {
+            self.frames()
+        };
+        let mut col = column![];
+        if self.menu_bar {
+            col = col.push(self.menu_bar_view());
+        }
+        let mut view: El<'_> = col.push(container(body).width(Fill).height(Fill)).push(self.status_bar()).into();
+        if self.menu_bar {
+            view = self.menu_dropdown(view);
+        }
+        // Okna dialogowe nad ramkami (D3). Warstwy są zawsze, także w trybie wielookienkowym,
+        // żeby przełączenie trybu nie przebudowywało drzewa widżetów okna głównego.
+        let single = mode == WindowMode::Single;
+        let settings = single && self.ws.is_open(WindowKind::Settings);
+        view = modal(view, settings.then(|| self.window_dialog(WindowKind::Settings)), 620.0);
+        let edit = single && self.ws.is_open(WindowKind::EditQso) && self.core.log.as_ref().is_some_and(|l| l.edit.is_some());
+        view = modal(view, edit.then(|| self.window_dialog(WindowKind::EditQso)), 560.0);
+        if single {
+            view = self.settings_dialogs(view);
+        } else {
+            view = modal(modal(modal(view, None, 0.0), None, 0.0), None, 0.0);
+        }
+        let log = self.core.log.as_ref();
+        view = modal(view, log.filter(|l| l.show_info).map(|_| self.log_info()), 460.0);
+        view = modal(view, log.filter(|l| l.session.operator_pending()).map(|_| self.operator_dialog()), 340.0);
+        view
+    }
+
+    /// Okno dialogowe z tytułem i przyciskiem zamknięcia, z zawartością okna (Ustawienia, Edycja QSO).
+    fn window_dialog(&self, k: WindowKind) -> El<'_> {
+        let height = (self.main_size.height - 120.0).clamp(240.0, 640.0);
+        column![
+            row![
+                text(tr!(k.title_key())).size(17).font(bold()),
+                Space::new().width(Fill),
+                button(text("×").size(15)).padding([2, 8]).style(button::text).on_press(Message::Close(k)),
+            ]
+            .align_y(Alignment::Center),
+            container(self.contents(k)).height(height),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// Ramki trybu jednookienkowego (D2).
+    fn frames(&self) -> El<'_> {
+        let Some(state) = &self.panes else {
+            return center(weak(tr!("frames-empty"))).into();
+        };
+        let grid = pane_grid(state, |_, kind, _| {
+            let k = *kind;
+            let close = button(text("×").size(15)).padding([0, 8]).style(button::text).on_press(Message::Close(k));
+            let title = pane_grid::TitleBar::new(text(tr!(k.title_key())).size(SIZE).font(bold()))
+                .controls(pane_grid::Controls::new(close))
+                .always_show_controls()
+                .padding([4, 8])
+                .style(|t: &Theme| {
+                    let p = t.extended_palette();
+                    container::Style {
+                        background: Some(p.background.weak.color.into()),
+                        text_color: Some(p.background.weak.text),
+                        border: iced::Border { radius: style::title_radius(), ..Default::default() },
+                        ..Default::default()
+                    }
+                });
+            pane_grid::Content::new(container(self.contents(k)).padding(6).width(Fill).height(Fill))
+                .title_bar(title)
+                .style(|t: &Theme| {
+                    let mut s = container::bordered_box(t);
+                    s.border.radius = WINDOW_RADIUS.into();
+                    s
+                })
+        })
+        .spacing(6)
+        .min_size(FRAME_MIN)
+        .on_click(Message::PaneClick)
+        .on_drag(Message::PaneDrag)
+        .on_resize(8, Message::PaneResize)
+        .style(|t: &Theme| {
+            let p = t.extended_palette();
+            pane_grid::Style {
+                // Podgląd miejsca upuszczenia ramki (workspace-windows, „Przestawianie ramek”).
+                hovered_region: pane_grid::Highlight {
+                    background: Color { a: 0.3, ..p.primary.base.color }.into(),
+                    border: iced::Border { width: 2.0, color: p.primary.base.color, radius: WINDOW_RADIUS.into() },
+                },
+                picked_split: pane_grid::Line { color: p.primary.strong.color, width: 2.0 },
+                hovered_split: pane_grid::Line { color: p.primary.base.color, width: 2.0 },
+            }
+        });
+        container(grid).padding(6).width(Fill).height(Fill).into()
+    }
+
+    /// Pasek menu w oknie głównym (Windows, Linux; D8).
+    fn menu_bar_view(&self) -> El<'_> {
+        let items = crate::menubar::MENUS.iter().enumerate().map(|(i, m)| {
+            let open = self.menu_bar_open == Some(i);
+            let msg = Message::MenuBar(if open { None } else { Some(i) });
+            button(text(tr!(m.title)).size(SIZE))
+                .padding([3, 10])
+                .style(move |t: &Theme, s| if open { button::primary(t, s) } else { button::text(t, s) })
+                .on_press(msg)
+                .into()
+        });
+        container(row(items).spacing(2))
+            .padding([2, 6])
+            .width(Fill)
+            .style(|t: &Theme| container::Style {
+                background: Some(t.extended_palette().background.weak.color.into()),
+                ..Default::default()
+            })
+            .into()
+    }
+
+    /// Rozwinięte menu paska w oknie: lista poleceń jako nakładka, kliknięcie obok zamyka.
+    fn menu_dropdown<'a>(&'a self, base: El<'a>) -> El<'a> {
+        let Some(i) = self.menu_bar_open else { return stack![base, Space::new()].into() };
+        let entries = crate::menubar::entries(self, i);
+        let list = column(entries.into_iter().map(|e| {
+            let label = row![text(e.label).size(SIZE).width(Fill), weak(e.shortcut.unwrap_or_default())].spacing(16);
+            button(label)
+                .width(260)
+                .padding([4, 10])
+                .style(button::text)
+                .on_press_maybe(e.enabled.then_some(Message::Cmd(e.command)))
+                .into()
+        }));
+        let menu = container(list).padding(4).style(|t: &Theme| {
+            let mut s = container::bordered_box(t);
+            s.border.radius = 6.0.into();
+            s.shadow = iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.25), offset: iced::Vector::new(0.0, 3.0), blur_radius: 10.0 };
+            s
+        });
+        let x = crate::menubar::offset(i);
+        let catcher = mouse_area(Space::new().width(Fill).height(Fill)).on_press(Message::MenuBar(None));
+        stack![base, catcher, pin(menu).x(x).y(28.0)].into()
+    }
+
+    /// Zawartość okna, wspólna dla podokna i okna systemowego (D1).
+    fn contents(&self, kind: WindowKind) -> El<'_> {
+        match kind {
+            WindowKind::NewQso => self.entry_panel(),
+            WindowKind::Log => column![self.log_filters(), table(self, TableId::Log)].spacing(6).into(),
+            WindowKind::LastQso => {
+                let call = self.core.log.as_ref().map(|l| l.entry.call.trim().to_uppercase()).unwrap_or_default();
+                if call.is_empty() { label(tr!("last-qso-empty")) } else { table(self, TableId::Last) }
+            }
+            WindowKind::Map => crate::map::map_window(self),
+            WindowKind::Settings => self.settings_contents(),
+            WindowKind::EditQso => self.edit_qso_window(),
+        }
+    }
+
+    fn status_bar(&self) -> El<'_> {
+        let mut items: Vec<El<'_>> = Vec::new();
+        let sep = || -> El<'_> { rule::vertical(1).into() };
+        if let Some(log) = &self.core.log {
+            items.push(label(tr!("status-backend", backend = backend_label(log.info.backend))));
+            items.push(sep());
+            let profile = log.active_profile().map_or_else(|| tr!("value-none"), |p| p.name.clone());
+            items.push(label(tr!("status-profile", profile = profile)));
+            items.push(sep());
+            let operator = log.session.operator().map_or_else(|| tr!("value-none"), str::to_owned);
+            items.push(label(tr!("status-operator", operator = operator)));
+            if log.session.multi_op() {
+                items.push(strong(tr!("status-multi-op")));
+            }
+            if !self.settings.station_name.is_empty() {
+                items.push(sep());
+                items.push(label(tr!("status-station", station = self.settings.station_name.as_str())));
+            }
+            items.push(sep());
+            items.push(label(tr!("status-qso-count", count = log.rows.len())));
+            items.push(sep());
+        }
+        if let Some((msg, err)) = &self.core.status {
+            items.push(if *err { error(msg.clone()) } else { label(msg.clone()) });
+        }
+        container(row(items).spacing(8).align_y(Alignment::Center).height(Fill))
+            .padding([4, 8])
+            .width(Fill)
+            .height(crate::app::STATUS_H)
+            .clip(true)
+            .style(|t: &Theme| container::Style {
+                background: Some(t.extended_palette().background.weak.color.into()),
+                ..Default::default()
+            })
+            .into()
+    }
+
+    // ---- Ekran startowy -----------------------------------------------------------------
+
+    fn start_screen(&self) -> El<'_> {
+        let start = &self.core.start;
+        let mut col = column![text("HLog").size(26).font(bold())].spacing(8);
+        if let Some(reason) = &start.reason {
+            col = col.push(warn(reason.clone()));
+        }
+        let postgres = tip(
+            text(format!("○ {}", backend_label(Backend::Postgres)))
+                .size(SIZE)
+                .style(|t: &Theme| text::Style { color: Some(Color { a: 0.4, ..t.palette().text }) }),
+            tr!("start-backend-later"),
+        );
+        let new_log = column![
+            strong(tr!("start-new-log")),
+            label(tr!("start-choose-backend")),
+            radio(backend_label(Backend::Sqlite), Backend::Sqlite, start.backend, Message::StartBackend).size(14).text_size(SIZE),
+            postgres,
+            btn(tr!("start-create-log"), start.backend.map(|_| Message::StartCreate)),
+        ]
+        .spacing(6);
+        let mut existing = column![strong(tr!("start-existing-log")), btn(tr!("menu-open-log"), Some(Message::StartOpen))].spacing(6);
+        if let Some(last) = self.settings.last_log.as_ref().filter(|p| p.is_file()) {
+            existing = existing.push(btn(tr!("start-open-last", path = last.display().to_string()), Some(Message::StartOpenLast)));
+        }
+        col.push(container(new_log).padding(10).width(Fill).style(container::bordered_box))
+            .push(container(existing).padding(10).width(Fill).style(container::bordered_box))
+            .max_width(640)
+            .into()
+    }
+
+    fn log_info(&self) -> El<'_> {
+        let Some(log) = &self.core.log else { return Space::new().into() };
+        let line = |k: &str, v: String| row![container(label(tr!(k))).width(140), label(v)].spacing(8);
+        column![
+            row![strong(tr!("log-info-title")), Space::new().width(Fill), button(text("×")).style(button::text).on_press(Message::LogInfoClose)],
+            line("log-info-backend", backend_label(log.info.backend)),
+            line("log-info-file", log.info.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
+            line("log-info-created", log.info.created_at.clone()),
+            line("log-info-id", log.info.log_id.to_string()),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    // ---- Ustawienia -------------------------------------------------------------------------
+
+    fn settings_contents(&self) -> El<'_> {
+        let tabs = row([
+            (SettingsTab::Profiles, "settings-tab-profiles"),
+            (SettingsTab::Station, "settings-tab-station"),
+            (SettingsTab::General, "settings-tab-general"),
+        ]
+        .into_iter()
+        .map(|(tab, key)| {
+            let style = if self.settings_tab == tab { button::primary } else { button::secondary };
+            btn(tr!(key), Some(Message::SettingsTab(tab))).style(rounded(style)).into()
+        }))
+        .spacing(4);
+        let body = match self.settings_tab {
+            SettingsTab::Profiles => self.profiles_tab(),
+            SettingsTab::Station => self.station_tab(),
+            SettingsTab::General => self.general_tab(),
+        };
+        column![tabs, rule::horizontal(1), scrollable(body).height(Fill)].spacing(8).into()
+    }
+
+    fn general_tab(&self) -> El<'_> {
+        let lang = Some(self.settings.lang());
+        let mode = Some(self.ws.mode());
+        let mut col = column![weak(tr!("settings-local-note")), strong(tr!("settings-language"))].spacing(6);
+        for l in Lang::ALL {
+            col = col.push(radio(l.native_name(), l, lang, Message::Lang).size(14).text_size(SIZE));
+        }
+        col.push(strong(tr!("settings-window-mode")))
+            .push(radio(tr!("settings-mode-single"), WindowMode::Single, mode, Message::Mode).size(14).text_size(SIZE))
+            .push(radio(tr!("settings-mode-multi"), WindowMode::Multi, mode, Message::Mode).size(14).text_size(SIZE))
+            .push(checkbox(self.settings.multi_op).label(tr!("settings-multi-op")).on_toggle(Message::MultiOp).style(style::check).size(14).text_size(SIZE))
+            .into()
+    }
+
+    fn station_tab(&self) -> El<'_> {
+        let mut col = column![labelled(
+            tr!("settings-station-name"),
+            input(&tr!("settings-station-name-hint"), &self.station_name_edit, 200.0, Message::StationName)
+        )]
+        .spacing(6);
+        if let Some(e) = self.station_name_error() {
+            col = col.push(error(e));
+        }
+        col.push(weak(tr!("settings-station-name-note"))).into()
+    }
+
+    fn profiles_tab(&self) -> El<'_> {
+        let Some(log) = &self.core.log else { return label(tr!("settings-profiles-need-log")) };
+        let active = log.session.active_profile();
+        let mut col = column![btn(tr!("profiles-new"), Some(Message::NewProfile)), rule::horizontal(1)].spacing(6);
+        for p in &log.profiles {
+            let name = if active == Some(p.id) { strong(p.name.clone()) } else { label(p.name.clone()) };
+            let mut line = row![
+                tip(radio("", p.id, active, Message::Activate).size(14), tr!("profiles-active-hint")),
+                button(name).padding([2, 6]).style(button::text).on_press(Message::EditProfile(p.id)),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+            if p.locked {
+                line = line.push(tip(label("🔒"), tr!("profiles-locked")));
+            }
+            col = col.push(line).push(weak(p.station.text("station_call").unwrap_or_default().to_owned()));
+        }
+        if log.profiles.is_empty() {
+            col = col.push(label(tr!("profiles-create-first")));
+        } else if active.is_none() {
+            col = col.push(warn(tr!("profiles-choose-active")));
+        }
+        col.into()
+    }
+
+    /// Okna dialogowe otwierane z karty Profile QSO, nad oknem z Ustawieniami.
+    fn settings_dialogs<'a>(&'a self, base: El<'a>) -> El<'a> {
+        let log = self.core.log.as_ref();
+        let editor = log.and_then(|l| l.editor.as_ref()).map(|ed| self.profile_editor(ed));
+        let mut view = modal(base, editor, 470.0);
+        let delete = log.and_then(|l| l.delete.as_ref()).map(|d| {
+            let count: El<'_> = match d.qso_count {
+                None => label("…"),
+                Some(n) => label(tr!("delete-linked", count = n)),
+            };
+            column![
+                text(tr!("delete-title", name = d.name.as_str())).size(17).font(bold()),
+                count,
+                btn(tr!("delete-with-qsos"), Some(Message::DelWith)),
+                btn(tr!("delete-keep-qsos"), Some(Message::DelKeep)),
+                btn(tr!("button-cancel"), Some(Message::DelCancel)),
+            ]
+            .spacing(8)
+            .into()
+        });
+        view = modal(view, delete, 380.0);
+        let confirm = log.and_then(|l| l.confirm.as_ref()).map(|c| {
+            column![
+                text(tr!("confirm-title")).size(17).font(bold()),
+                label(c.message.clone()),
+                row![btn(tr!("button-confirm"), Some(Message::ConfirmYes)), btn(tr!("button-cancel"), Some(Message::ConfirmNo))]
+                    .spacing(8),
+            ]
+            .spacing(8)
+            .into()
+        });
+        modal(view, confirm, 420.0)
+    }
+
+    fn profile_editor<'a>(&'a self, ed: &'a crate::state::ProfileEditor) -> El<'a> {
+        let title = if ed.id.is_some() { tr!("profile-editor-title") } else { tr!("profile-editor-new-title") };
+        let mut fields = column![labelled(
+            format!("{} *", field_label(hlog_core::field::PROFILE_NAME)),
+            input("", &ed.name, 240.0, Message::EdName)
+        )]
+        .spacing(4);
+        for f in STATION_FIELDS {
+            let name = if f.column == "station_call" { format!("{} *", field_label(f.column)) } else { field_label(f.column) };
+            let col = f.column;
+            let mut field = text_input("", &ed.fields[f.column]).width(240).size(SIZE).padding(4).style(style::field);
+            if !ed.locked {
+                field = field.on_input(move |s| Message::EdField(col, s));
+            }
+            fields = fields.push(row![container(label(name)).width(Fill), field].spacing(6).align_y(Alignment::Center));
+        }
+        let mut col = column![row![
+            text(title).size(17).font(bold()),
+            Space::new().width(Fill),
+            button(text("×")).style(button::text).on_press(Message::EdClose)
+        ]]
+        .spacing(8);
+        if ed.locked {
+            col = col.push(warn(tr!("profile-editor-locked")));
+        }
+        col = col.push(scrollable(fields).height(Length::Fixed(380.0)));
+        if let Some(err) = &ed.error {
+            col = col.push(error(err.clone()));
+        }
+        let mut buttons = row![btn(tr!("button-save"), (!ed.locked).then_some(Message::EdSave))].spacing(6);
+        if ed.id.is_some() {
+            let lock_text = if ed.locked { tr!("profile-unlock") } else { tr!("profile-lock") };
+            buttons = buttons
+                .push(btn(lock_text, Some(Message::EdLock)))
+                .push(btn(tr!("profile-restore"), (!ed.locked).then_some(Message::EdRestore)))
+                .push(btn(tr!("profile-delete"), (!ed.locked).then_some(Message::EdDelete)));
+        }
+        col.push(rule::horizontal(1)).push(buttons.wrap()).into()
+    }
+
+    // ---- Wpis QSO -----------------------------------------------------------------------------
+
+    fn entry_panel(&self) -> El<'_> {
+        let Some(log) = &self.core.log else { return Space::new().into() };
+        let e = &log.entry;
+        let active = log.session.active_profile();
+        let options: Vec<Pick<Uuid>> = log.profiles.iter().map(|p| pick(p.name.clone(), p.id)).collect();
+        let selected = options.iter().find(|p| Some(p.value) == active).cloned();
+        let mut profile_row = row![
+            label(tr!("entry-profile")),
+            pick_list(options, selected, |p: Pick<Uuid>| Message::PickProfile(p.value))
+                .placeholder(tr!("entry-no-profile"))
+                .style(style::pick)
+                .width(220)
+                .text_size(SIZE),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if active.is_none() {
+            profile_row = profile_row.push(warn(tr!("entry-no-profile-hint"))).push(btn(tr!("entry-choose-profile"), Some(Message::ShowProfiles)));
+        }
+        let field = |name: String, value: &str, width: f32, f: EntryField| {
+            labelled(name, input("", value, width, move |s| Message::Entry(f, s)).on_submit(Message::EntrySubmit))
+        };
+        let call = input("", &e.call, 110.0, |s| Message::Entry(EntryField::Call, s)).id(CALL_ID).on_submit(Message::EntrySubmit);
+        let line1 = row![
+            labelled(field_label(hlog_core::field::CALL), call),
+            field(tr!("entry-freq"), &e.freq_khz, 80.0, EntryField::Freq),
+            field(field_label("band"), &e.band, 50.0, EntryField::Band),
+            field(field_label(hlog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
+        ]
+        .spacing(10);
+        let line2 = row![
+            field(tr!("entry-rst-sent"), &e.rst_sent, 40.0, EntryField::RstSent),
+            field(tr!("entry-rst-rcvd"), &e.rst_rcvd, 40.0, EntryField::RstRcvd),
+            field(field_label(hlog_core::field::GRID), &e.grid, 80.0, EntryField::Grid),
+            btn(tr!("entry-save"), Some(Message::EntrySubmit)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        let arrow = if e.show_station { "▼" } else { "▶" };
+        let mut col = column![
+            profile_row,
+            line1,
+            line2,
+            button(text(format!("{arrow} {}", tr!("entry-station"))).size(SIZE)).style(button::text).padding([2, 0]).on_press(Message::ToggleStation),
+        ]
+        .spacing(8);
+        if e.show_station {
+            col = col.push(weak(tr!("entry-station-hint")));
+            let station = log.active_profile().map(|p| p.station.clone()).unwrap_or_default();
+            for f in STATION_FIELDS {
+                let hint = format_value(station.get(f.column));
+                let column = f.column;
+                col = col.push(station_field_line(
+                    f,
+                    &e.overrides[f.column],
+                    &hint,
+                    move |s| Message::EntryOverride(column, s),
+                    Some(Message::EntrySubmit),
+                ));
+            }
+        }
+        scrollable(col.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Fill).into()
+    }
+
+    // ---- Log -------------------------------------------------------------------------------------
+
+    fn log_filters<'a>(&'a self) -> El<'a> {
+        let Some(log) = &self.core.log else { return Space::new().into() };
+        let f = &log.filter;
+        let all = tr!("filter-all");
+        let strings = |values: Vec<String>, current: &Option<String>| {
+            let mut opts = vec![pick(all.clone(), None)];
+            opts.extend(values.into_iter().map(|v| pick(v.clone(), Some(v))));
+            let sel = opts.iter().find(|p| &p.value == current).cloned();
+            (opts, sel)
+        };
+        let (bands, band) = strings(crate::listview::distinct(&log.rows, |r| r.band.as_deref()), &f.band);
+        let (modes, mode) = strings(crate::listview::distinct(&log.rows, |r| Some(r.mode.as_str())), &f.mode);
+        let mut profiles = vec![pick(all.clone(), None)];
+        profiles.extend(log.profiles.iter().map(|p| pick(p.name.clone(), Some(Some(p.id)))));
+        profiles.push(pick(tr!("filter-no-profile"), Some(None)));
+        let profile = profiles.iter().find(|p| p.value == f.profile).cloned();
+        let mut ops = vec![pick(all.clone(), None)];
+        ops.extend(crate::listview::distinct(&log.rows, |r| r.operator.as_deref()).into_iter().map(|o| pick(o.clone(), Some(Some(o)))));
+        ops.push(pick(tr!("value-none"), Some(None)));
+        let op = ops.iter().find(|p| p.value == f.operator).cloned();
+
+        let combo = |name: String, list: El<'a>| labelled(name, list);
+        let filters = row![
+            labelled(tr!("filter-search"), input(&tr!("filter-search-hint"), &f.search, 100.0, Message::Search)),
+            combo(field_label("band"), pick_list(bands, band, |p: Pick<Option<String>>| Message::FilterBand(p.value)).style(style::pick).text_size(SIZE).into()),
+            combo(
+                field_label(hlog_core::field::MODE),
+                pick_list(modes, mode, |p: Pick<Option<String>>| Message::FilterMode(p.value)).style(style::pick).text_size(SIZE).into()
+            ),
+            combo(
+                tr!("col-profile"),
+                pick_list(profiles, profile, |p: Pick<Option<Option<Uuid>>>| Message::FilterProfile(p.value)).style(style::pick).text_size(SIZE).into()
+            ),
+            combo(
+                tr!("col-operator"),
+                pick_list(ops, op, |p: Pick<Option<Option<String>>>| Message::FilterOperator(p.value)).style(style::pick).text_size(SIZE).into()
+            ),
+            labelled(tr!("filter-date-from"), input(&tr!("filter-date-hint"), &f.date_from, 92.0, Message::DateFrom)),
+            labelled(tr!("filter-date-to"), input(&tr!("filter-date-hint"), &f.date_to, 92.0, Message::DateTo)),
+            btn(tr!("filter-clear"), (!f.is_empty()).then_some(Message::ClearFilters)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .wrap();
+        let mut count = tr!("qso-count", count = log.view.len());
+        if !f.is_empty() {
+            count = format!("{count} {}", tr!("filter-of-total", total = log.rows.len()));
+        }
+        column![filters, strong(count)].spacing(6).into()
+    }
+
+    // ---- Edycja QSO -----------------------------------------------------------------------------
+
+    fn edit_qso_window(&self) -> El<'_> {
+        let Some(edit) = self.core.log.as_ref().and_then(|l| l.edit.as_ref()) else { return Space::new().into() };
+        let Some(qso) = &edit.qso else {
+            return match &edit.error {
+                Some(err) => error(err.clone()),
+                None => label(tr!("edit-loading")),
+            };
+        };
+        let mut form = column![].spacing(4);
+        for (name, value, f) in [
+            (field_label(hlog_core::field::CALL), &edit.call, EditField::Call),
+            (field_label(hlog_core::field::QSO_TIME), &edit.qso_time, EditField::Time),
+            (tr!("entry-freq"), &edit.freq_khz, EditField::Freq),
+            (field_label("band"), &edit.band, EditField::Band),
+            (field_label(hlog_core::field::MODE), &edit.mode, EditField::Mode),
+            (tr!("entry-rst-sent"), &edit.rst_sent, EditField::RstSent),
+            (tr!("entry-rst-rcvd"), &edit.rst_rcvd, EditField::RstRcvd),
+            (field_label(hlog_core::field::GRID), &edit.grid, EditField::Grid),
+        ] {
+            form = form.push(
+                row![container(label(name)).width(150), input("", value, 200.0, move |s| Message::Edit(f, s))]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            );
+        }
+        form = form.push(
+            row![container(label(tr!("col-operator"))).width(150), label(qso.operator.clone().unwrap_or_else(|| tr!("value-none")))]
+                .spacing(6),
+        );
+        form = form.push(rule::horizontal(1)).push(weak(tr!("edit-station-hint")));
+        for f in STATION_FIELDS {
+            // Pole bez nadpisania pokazuje wartość dziedziczoną z profilu jako podpowiedź.
+            let hint = if qso.is_overridden(f.column) { String::new() } else { format_value(qso.station.get(f.column)) };
+            let column = f.column;
+            form = form.push(station_field_line(f, &edit.overrides[f.column], &hint, move |s| Message::EditOverride(column, s), None));
+        }
+        let mut bottom = column![].spacing(6);
+        if let Some(err) = &edit.error {
+            bottom = bottom.push(error(err.clone()));
+        }
+        bottom = bottom.push(row![btn(tr!("edit-save"), Some(Message::EditSave)), btn(tr!("edit-cancel"), Some(Message::EditCancel))].spacing(8));
+        column![scrollable(form.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Fill), rule::horizontal(1), bottom]
+            .spacing(6)
+            .into()
+    }
+
+    // ---- Operator ---------------------------------------------------------------------------------
+
+    fn operator_dialog(&self) -> El<'_> {
+        let Some(log) = &self.core.log else { return Space::new().into() };
+        let current = log.session.operator().map_or_else(|| tr!("value-none"), str::to_owned);
+        let mut col = column![text(tr!("operator-title")).size(17).font(bold()), label(tr!("operator-current", operator = current))].spacing(6);
+        for op in &log.operators {
+            col = col.push(btn(op.clone(), Some(Message::OpChoose(Some(op.clone())))));
+        }
+        if log.session.allows_no_operator() {
+            col = col.push(btn(tr!("operator-none"), Some(Message::OpChoose(None))));
+        }
+        let ok = !log.new_operator.trim().is_empty();
+        col = col.push(rule::horizontal(1)).push(
+            row![
+                label(tr!("operator-new-call")),
+                input(&tr!("operator-hint"), &log.new_operator, 110.0, Message::OpNew).id(OPERATOR_ID).on_submit(Message::OpSubmit),
+                btn(tr!("operator-choose"), ok.then_some(Message::OpSubmit)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+        if log.session.multi_op() {
+            col = col.push(weak(tr!("operator-multi-op-required")));
+        }
+        col.into()
+    }
+}

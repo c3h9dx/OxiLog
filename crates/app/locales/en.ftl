@@ -75,9 +75,10 @@ settings-station-name-note = Shown in the status bar. Stored only in this copy o
 settings-station-name-too-long = The station name can have at most { $max } characters. It was not saved.
 settings-language = Language
 settings-window-mode = Window mode
-settings-mode-single = Single window (subwindows inside the main window)
+settings-mode-single = Single window (frames side by side in the main window)
+frames-empty = All frames are closed. Open them from the Window menu.
+settings-save-failed = Could not save the settings: { $error }
 settings-mode-multi = Separate windows
-settings-mode-multi-a11y = In separate-windows mode the screen reader (VoiceOver) sees only the main New QSO window. Use single-window mode with a screen reader.
 
 ## Start screen and log files
 

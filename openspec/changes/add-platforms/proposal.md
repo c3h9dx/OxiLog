@@ -8,7 +8,7 @@ Program powstaje najpierw na macOS (decyzja w zmianie `add-log-core`, `design.md
 
 - Uruchomienie CI na GitHubie: istniejący przebieg na macOS (`.github/workflows/ci.yml`), a potem macierz Windows, macOS i Linux.
 - Sprawdzenie programu na Windows, Linux X11 i Linux Wayland według kryteriów pracy z oknem z `add-log-core` (zadanie 9.8) oraz obu trybów okien z `add-workspace`.
-- Sprawdzenie czytnikiem NVDA na Windows (interfejs UI Automation) i Orca na Linuksie, z poprawkami dostępności, jeśli obejścia z macOS nie wystarczą.
+- Sprawdzenie czytnikiem NVDA na Windows (interfejs UI Automation) i Orca na Linuksie: wstrzymane do czasu obsługi dostępności w iced (zmiana `switch-to-iced`).
 - Paczki `.msi` (Windows) i AppImage (Linux).
 - Powtórzenie testów integracyjnych z paczek na Windows i Linuksie.
 
@@ -26,7 +26,7 @@ Brak. Poprawki znalezione na Windows i Linuksie realizują istniejące wymagania
 
 ## Impact
 
-- `.github/workflows/ci.yml`: macierz trzech systemów, na Linuksie biblioteki systemowe winit i wgpu.
+- `.github/workflows/ci.yml`: macierz trzech systemów, na Linuksie biblioteki systemowe iced (winit, wgpu).
 - `crates/app/Cargo.toml`: konfiguracja `cargo-packager` dla `.msi` i AppImage.
 - `README.md`: wymagania i budowanie na Windows i Linuksie.
 - Możliwe poprawki w UI, jeśli kod zawiera założenia działające tylko na macOS.

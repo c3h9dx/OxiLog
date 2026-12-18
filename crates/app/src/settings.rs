@@ -1,21 +1,23 @@
-//! Ustawienia tej kopii programu (design.md D4 zmiany `add-workspace`).
+//! Ustawienia tej kopii programu (design.md D4 zmiany `add-workspace`, D5 zmiany `switch-to-iced`).
 //!
-//! Zapisywane w lokalnym magazynie eframe, nigdy w logu. Każde pole ma wartość
-//! domyślną, więc starsze zapisy (np. z `add-log-core`: tylko multi-op i ostatni log)
-//! wczytują się bez utraty danych.
+//! Zapisywane lokalnie (`store`), nigdy w logu. Każde pole ma wartość domyślną, więc
+//! starsze zapisy (np. z `add-log-core`: tylko multi-op i ostatni log) wczytują się bez
+//! utraty danych.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use eframe::egui::Rect;
 use serde::{Deserialize, Serialize};
 
+use crate::dock::Dock;
+use crate::geom::Rect;
 use crate::i18n::Lang;
 
+/// Klucz ustawień w magazynie eframe wersji egui (import, `store`).
 pub const SETTINGS_KEY: &str = "hlog.settings";
 
 /// Bieżąca wersja formatu ustawień.
-pub const SETTINGS_VERSION: u32 = 2;
+pub const SETTINGS_VERSION: u32 = 3;
 
 /// Najdłuższa nazwa stanowiska w znakach (app-settings, „Nazwa stanowiska”).
 pub const STATION_NAME_MAX: usize = 32;
@@ -23,7 +25,7 @@ pub const STATION_NAME_MAX: usize = 32;
 /// Tryb okien programu (workspace-windows).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowMode {
-    /// Podokna wewnątrz okna głównego; tryb domyślny i w pełni dostępny (D9).
+    /// Ramki wewnątrz okna głównego (tryb domyślny).
     #[default]
     Single,
     /// Każde okno jest osobnym oknem systemowym.
@@ -47,8 +49,10 @@ pub enum WindowKind {
 pub struct Layout {
     /// Okna otwarte przy zapisie.
     pub open: BTreeSet<WindowKind>,
-    /// Prostokąty okien: podokien względem okna głównego, okien systemowych w układzie ekranu.
+    /// Prostokąty okien systemowych w układzie ekranu (tryb wielookienkowy).
     pub rects: BTreeMap<WindowKind, Rect>,
+    /// Układ ramek (tryb jednookienkowy).
+    pub dock: Dock,
     /// Prostokąt okna głównego w tym trybie.
     pub main: Option<Rect>,
 }
@@ -135,7 +139,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::pos2;
+    use crate::geom::pos2;
 
     #[test]
     fn ustawienia_z_add_log_core_wczytuja_sie_bez_utraty() {

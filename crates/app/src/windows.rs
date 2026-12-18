@@ -1,11 +1,12 @@
 //! Stan okien programu niezależny od trybu wyświetlania (design.md D1, D3 zmiany `add-workspace`).
 //!
-//! Ten moduł nie rysuje niczego: pamięta, które okna są otwarte, i prostokąty okien
-//! osobno dla każdego trybu. Rysowaniem zajmuje się `host`.
+//! Ten moduł nie rysuje niczego: pamięta, które okna są otwarte, układ ramek trybu
+//! jednookienkowego i prostokąty okien systemowych trybu wielookienkowego.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::{Rect, Vec2, pos2};
+use crate::dock::Dock;
+use crate::geom::{Rect, Vec2, pos2, vec2};
 
 use crate::settings::{Layout, Settings, WindowKind, WindowMode};
 
@@ -25,6 +26,11 @@ impl WindowKind {
         }
     }
 
+    /// Okno robocze, w trybie jednookienkowym ramka (pozostałe są oknami dialogowymi).
+    pub fn is_frame(self) -> bool {
+        Self::MENU.contains(&self)
+    }
+
     /// Okno pokazuje dane logu, więc bez otwartego logu nie jest rysowane.
     pub fn needs_log(self) -> bool {
         !matches!(self, WindowKind::Settings)
@@ -33,12 +39,12 @@ impl WindowKind {
     /// Rozmiar okna, gdy nie ma zapisanego prostokąta.
     pub fn default_size(self) -> Vec2 {
         match self {
-            WindowKind::NewQso => Vec2::new(760.0, 150.0),
-            WindowKind::Log => Vec2::new(900.0, 420.0),
-            WindowKind::LastQso => Vec2::new(700.0, 200.0),
-            WindowKind::Map => Vec2::new(720.0, 440.0),
-            WindowKind::Settings => Vec2::new(520.0, 560.0),
-            WindowKind::EditQso => Vec2::new(480.0, 520.0),
+            WindowKind::NewQso => vec2(760.0, 150.0),
+            WindowKind::Log => vec2(900.0, 420.0),
+            WindowKind::LastQso => vec2(700.0, 200.0),
+            WindowKind::Map => vec2(720.0, 440.0),
+            WindowKind::Settings => vec2(520.0, 560.0),
+            WindowKind::EditQso => vec2(480.0, 520.0),
         }
     }
 }
@@ -47,8 +53,8 @@ impl WindowMode {
     /// Domyślny rozmiar okna głównego: cały pulpit roboczy albo małe okno New QSO (D3).
     pub fn default_main_size(self) -> Vec2 {
         match self {
-            WindowMode::Single => Vec2::new(1280.0, 800.0),
-            WindowMode::Multi => Vec2::new(880.0, 230.0),
+            WindowMode::Single => vec2(1280.0, 800.0),
+            WindowMode::Multi => vec2(880.0, 230.0),
         }
     }
 }
@@ -77,12 +83,36 @@ impl Workspace {
             restore: BTreeMap::new(),
             main_pending: true,
         };
-        if ws.open.is_empty() && ws.layout().rects.is_empty() {
-            // Pierwsze uruchomienie: okna robocze otwarte.
-            ws.open.extend([WindowKind::NewQso, WindowKind::Log]);
+        if ws.open.is_empty() && s.single_layout == Layout::default() && s.multi_layout == Layout::default() {
+            // Pierwsze uruchomienie: okna robocze z układu domyślnego otwarte.
+            ws.open.extend(Dock::default().panes());
         }
         ws.restore = ws.layout().rects.clone();
+        if ws.mode == WindowMode::Single {
+            ws.sync_dock();
+        }
         ws
+    }
+
+    /// Ramki: okna robocze otwarte w trybie jednookienkowym (Ustawienia i Edycja QSO są
+    /// oknami dialogowymi, D3).
+    fn frames(&self) -> Vec<WindowKind> {
+        self.open.iter().copied().filter(|k| k.is_frame()).collect()
+    }
+
+    /// Dopasowuje drzewo ramek do listy otwartych okien.
+    fn sync_dock(&mut self) {
+        let frames = self.frames();
+        self.single.dock.sync(&frames);
+    }
+
+    /// Układ ramek trybu jednookienkowego.
+    pub fn dock(&self) -> &Dock {
+        &self.single.dock
+    }
+
+    pub fn dock_mut(&mut self) -> &mut Dock {
+        &mut self.single.dock
     }
 
     /// Zapisuje układ okien w ustawieniach.
@@ -119,6 +149,9 @@ impl Workspace {
     pub fn open(&mut self, kind: WindowKind) {
         if self.open.insert(kind) {
             self.refresh_restore(kind);
+            if self.mode == WindowMode::Single && kind.is_frame() {
+                self.single.dock.open(kind);
+            }
         }
     }
 
@@ -130,11 +163,15 @@ impl Workspace {
     }
 
     pub fn close(&mut self, kind: WindowKind) {
-        self.open.remove(&kind);
+        if self.open.remove(&kind) && self.mode == WindowMode::Single && kind.is_frame() {
+            self.single.dock.close(kind);
+        }
     }
 
     pub fn toggle(&mut self, kind: WindowKind) {
-        if !self.open.remove(&kind) {
+        if self.is_open(kind) {
+            self.close(kind);
+        } else {
             self.open(kind);
         }
     }
@@ -163,10 +200,6 @@ impl Workspace {
         std::mem::take(&mut self.main_pending).then(|| self.layout().main)
     }
 
-    /// Okno główne czeka na ustawienie prostokąta dla bieżącego trybu.
-    pub fn main_pending(&self) -> bool {
-        self.main_pending
-    }
 
     /// Przełącza tryb: otwarte okna i ich zawartość zostają, prostokąty pochodzą z nowego trybu.
     pub fn switch(&mut self, mode: WindowMode) {
@@ -178,6 +211,9 @@ impl Workspace {
         self.layout_mut().open = self.open.clone();
         self.restore = self.layout().rects.clone();
         self.main_pending = true;
+        if mode == WindowMode::Single {
+            self.sync_dock();
+        }
     }
 }
 
@@ -195,13 +231,15 @@ mod tests {
     use super::*;
 
     fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
-        Rect::from_min_size(pos2(x, y), Vec2::new(w, h))
+        Rect::from_min_size(pos2(x, y), vec2(w, h))
     }
 
     #[test]
     fn otwieranie_i_zamykanie_okien() {
         let mut ws = Workspace::from_settings(&Settings::default());
         assert!(ws.is_open(WindowKind::NewQso) && ws.is_open(WindowKind::Log), "pierwsze uruchomienie");
+        ws.close(WindowKind::LastQso);
+        ws.close(WindowKind::Map);
         ws.close(WindowKind::Log);
         assert!(!ws.is_open(WindowKind::Log));
         ws.toggle(WindowKind::LastQso);
@@ -244,7 +282,9 @@ mod tests {
     #[test]
     fn zapis_i_odczyt_ukladu_z_ustawien() {
         let mut ws = Workspace::from_settings(&Settings::default());
-        ws.close(WindowKind::NewQso);
+        for k in [WindowKind::NewQso, WindowKind::LastQso, WindowKind::Map] {
+            ws.close(k);
+        }
         ws.set_rect(WindowKind::Log, r(5.0, 6.0, 300.0, 200.0));
         ws.switch(WindowMode::Multi);
         ws.set_rect(WindowKind::Log, r(50.0, 60.0, 300.0, 200.0));
@@ -261,6 +301,22 @@ mod tests {
     }
 
     #[test]
+    fn ramki_podazaja_za_otwartymi_oknami() {
+        let mut ws = Workspace::from_settings(&Settings::default());
+        assert_eq!(ws.dock().panes(), Dock::default().panes(), "pierwsze uruchomienie: układ domyślny");
+        ws.close(WindowKind::Map);
+        ws.open(WindowKind::Settings);
+        assert!(!ws.dock().contains(WindowKind::Map));
+        assert!(!ws.dock().contains(WindowKind::Settings), "Ustawienia nie są ramką");
+        // W trybie wielookienkowym drzewo się nie zmienia, a po powrocie dopasowuje do okien.
+        ws.switch(WindowMode::Multi);
+        ws.open(WindowKind::Map);
+        ws.close(WindowKind::LastQso);
+        ws.switch(WindowMode::Single);
+        assert!(ws.dock().contains(WindowKind::Map) && !ws.dock().contains(WindowKind::LastQso));
+    }
+
+    #[test]
     fn przyciecie_prostokata_do_ekranu() {
         let screen = r(0.0, 0.0, 1920.0, 1080.0);
         // Mieści się: bez zmian.
@@ -271,5 +327,16 @@ mod tests {
         assert_eq!(clamp_rect(r(-300.0, -50.0, 400.0, 300.0), screen), r(0.0, 0.0, 400.0, 300.0));
         // Większy niż ekran: zmniejszony do ekranu.
         assert_eq!(clamp_rect(r(10.0, 10.0, 3000.0, 2000.0), screen), screen);
+    }
+
+    #[test]
+    fn przelaczenie_z_menu_zamyka_i_otwiera_ramke() {
+        let mut ws = Workspace::from_settings(&Settings::default());
+        assert!(ws.dock().contains(WindowKind::LastQso));
+        ws.toggle(WindowKind::LastQso);
+        assert!(!ws.is_open(WindowKind::LastQso));
+        assert!(!ws.dock().contains(WindowKind::LastQso));
+        ws.toggle(WindowKind::LastQso);
+        assert!(ws.dock().contains(WindowKind::LastQso));
     }
 }

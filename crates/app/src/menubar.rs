@@ -1,0 +1,56 @@
+//! Polecenia paska menu w oknie głównym (Windows, Linux; design.md D8). Na macOS te same
+//! polecenia są w menu systemowym (`menu_macos`).
+
+use crate::app::App;
+use crate::settings::{WindowKind, WindowMode};
+use crate::state::Command;
+
+pub struct Menu {
+    pub title: &'static str,
+}
+
+/// Menu paska, w kolejności.
+pub const MENUS: [Menu; 4] =
+    [Menu { title: "menu-log" }, Menu { title: "menu-operator" }, Menu { title: "menu-window" }, Menu { title: "menu-settings" }];
+
+/// Pozycja rozwiniętego menu.
+pub struct Entry {
+    pub label: String,
+    pub shortcut: Option<String>,
+    pub enabled: bool,
+    pub command: Command,
+}
+
+fn entry(label: String, command: Command, enabled: bool) -> Entry {
+    Entry { label, shortcut: None, enabled, command }
+}
+
+/// Pozycje menu o indeksie `i` dla bieżącego stanu programu.
+pub fn entries(app: &App, i: usize) -> Vec<Entry> {
+    let has_log = app.core.log.is_some();
+    match i {
+        0 => Command::LOG_MENU.iter().map(|(cmd, key)| entry(tr!(key), *cmd, has_log || !cmd.needs_log())).collect(),
+        1 => vec![Entry { shortcut: Some("Ctrl+O".into()), ..entry(tr!("menu-change-operator"), Command::ChangeOperator, has_log) }],
+        2 => {
+            let mode = app.ws.mode();
+            let mut out: Vec<Entry> = WindowKind::MENU
+                .iter()
+                .map(|k| {
+                    // W trybie wielookienkowym New QSO jest oknem głównym i nie da się go zamknąć.
+                    let main = *k == WindowKind::NewQso && mode == WindowMode::Multi;
+                    let mark = if app.ws.is_open(*k) || main { "✓" } else { "\u{2003}" };
+                    entry(format!("{mark} {}", tr!(k.title_key())), Command::ToggleWindow(*k), has_log && !main)
+                })
+                .collect();
+            let mark = if mode == WindowMode::Multi { "✓" } else { "\u{2003}" };
+            out.push(entry(format!("{mark} {}", tr!("menu-separate-windows")), Command::ToggleMode, true));
+            out
+        }
+        _ => vec![Entry { shortcut: Some("Ctrl+,".into()), ..entry(tr!("menu-settings"), Command::Settings, true) }],
+    }
+}
+
+/// Przybliżone położenie lewej krawędzi przycisku menu `i` (rozwinięta lista pod nim).
+pub fn offset(i: usize) -> f32 {
+    MENUS[..i].iter().map(|m| tr!(m.title).chars().count() as f32 * 7.5 + 22.0).sum::<f32>() + 6.0
+}
