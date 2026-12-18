@@ -142,7 +142,6 @@ pub fn set_lang(lang: Lang) {
     });
 }
 
-#[allow(dead_code)] // używane od zadania 3.2
 pub fn lang() -> Lang {
     CURRENT.with(|c| c.borrow().lang())
 }
@@ -187,11 +186,18 @@ pub fn core_error(err: &Error) -> String {
                 Invalid::NoProfileToInherit => "error-no-profile-to-inherit",
                 Invalid::NotAGrid => "error-not-a-grid",
                 Invalid::NotAUtcTime => "error-not-a-utc-time",
+                Invalid::OutOfRange => "error-out-of-range",
+                Invalid::NotADate => "error-not-a-date",
+                Invalid::NotAReference => {
+                    let example = crate::state::RefKind::ALL.into_iter().find(|k| k.column() == *field).map_or("", |k| k.example());
+                    return tr!("error-not-a-reference", field = field_label(field), example = example);
+                }
             };
             tr!(key, field = field_label(field))
         }
         Error::UnknownField(c) => tr!("error-unknown-field", field = c.as_str()),
         Error::WrongType(c) => tr!("error-wrong-type", field = field_label(c)),
+        Error::NotAdif => tr("error-not-adif"),
         Error::ProfileNotFound => tr("error-profile-not-found"),
         Error::QsoNotFound => tr("error-qso-not-found"),
         Error::ProfileLocked => tr("error-profile-locked"),
@@ -232,6 +238,29 @@ mod tests {
         assert_eq!(en.symmetric_difference(&pl).collect::<Vec<_>>(), Vec::<&String>::new());
     }
 
+    /// Każdy klucz (poza nazwami pól, składanymi w `field_label`) występuje w kodzie jako napis.
+    #[test]
+    fn brak_nieuzywanych_kluczy() {
+        // Klucze nieużywane już przed zmianą `rework-map-window`; zostają do osobnego przeglądu.
+        const KNOWN_UNUSED: [&str; 11] = [
+            "col-pota", "col-sota", "map-name", "panel-entry", "panel-filters", "panel-menu",
+            "panel-qso-list", "panel-start", "panel-status", "panel-workspace", "profiles-active-radio",
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut code = String::new();
+        for entry in std::fs::read_dir(dir).expect("katalog src") {
+            let src = std::fs::read_to_string(entry.expect("plik").path()).expect("plik źródłowy");
+            // Bez testów, żeby napisy w testach (także lista wyżej) nie liczyły się jako użycie.
+            code.push_str(src.split("#[cfg(test)]").next().unwrap_or_default());
+        }
+        let unused: Vec<String> = keys(EN_FTL)
+            .into_iter()
+            .filter(|k| !k.starts_with("field-") && !KNOWN_UNUSED.contains(&k.as_str()))
+            .filter(|k| !code.contains(&format!("\"{k}\"")))
+            .collect();
+        assert_eq!(unused, Vec::<String>::new());
+    }
+
     #[test]
     fn kazde_pole_ma_nazwe() {
         let en = keys(EN_FTL);
@@ -241,6 +270,14 @@ mod tests {
             hlog_core::field::FREQ,
             hlog_core::field::BAND_OR_FREQ,
             hlog_core::field::MODE,
+            hlog_core::field::DXCC,
+            "country",
+            hlog_core::field::CONT,
+            hlog_core::field::CQZ,
+            hlog_core::field::ITUZ,
+            hlog_core::field::LOTW_QSLRDATE,
+            hlog_core::field::EQSL_QSLRDATE,
+            hlog_core::field::QSLRDATE,
         ];
         for column in hlog_core::station_fields::STATION_FIELDS.iter().map(|f| f.column).chain(core) {
             assert!(en.contains(&format!("field-{column}")), "brak nazwy pola {column}");

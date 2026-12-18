@@ -2,6 +2,7 @@
 
 mod common;
 use common::*;
+use hlog_core::model::ContactedRefs;
 use hlog_core::{Confirm, Error, Invalid, NewQso, QsoEdit, Value};
 
 async fn z_profilem(pairs: &[(&str, &str)]) -> (hlog_core::Logbook, hlog_core::QsoProfile) {
@@ -279,4 +280,52 @@ async fn wiersze_listy_zgodne_z_rekordem() {
     assert!(rows[1].is_overridden("my_grid") && !rows[1].is_overridden("station_call"));
     assert!(rows[2].is_overridden("station_call") && !rows[2].is_overridden("my_grid"));
     let _ = (a, b, c);
+}
+
+// ---- Referencje korespondenta (add-dx-cluster 1.1) ----
+
+fn refs(sota: &str, pota: &str, wwff: &str, iota: &str) -> ContactedRefs {
+    let o = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+    ContactedRefs { sota_ref: o(sota), pota_ref: o(pota), wwff_ref: o(wwff), iota: o(iota) }
+}
+
+#[tokio::test]
+async fn lacznosc_z_aktywatorem_sota() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let q = lb.save_qso(NewQso { refs: refs("ok/kr-001", " sp-0001 , sp-0002 ", "spff-0001", "eu-024"), ..qso("OK1ABC/P") }).await.unwrap();
+    assert_eq!(q.refs, refs("OK/KR-001", "SP-0001,SP-0002", "SPFF-0001", "EU-024"));
+    // Odczyt z bazy: te same wartości.
+    assert_eq!(lb.qso(q.id).await.unwrap().refs, q.refs);
+    // Puste pola to brak referencji.
+    let q2 = lb.save_qso(NewQso { refs: refs(" ", "", "", ""), ..qso("DL1ABC") }).await.unwrap();
+    assert_eq!(q2.refs, ContactedRefs::default());
+}
+
+#[tokio::test]
+async fn niepoprawna_referencja() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let cases = [
+        (refs("OKKR001", "", "", ""), "sota_ref"),
+        (refs("", "SP-001", "", ""), "pota_ref"),
+        (refs("", "SP-0001;SP-0002", "", ""), "pota_ref"),
+        (refs("", "", "SPF-0001", ""), "wwff_ref"),
+        (refs("", "", "", "XX-001"), "iota"),
+    ];
+    for (r, field) in cases {
+        let err = lb.save_qso(NewQso { refs: r, ..qso("OK1ABC/P") }).await.unwrap_err();
+        assert!(matches!(err, Error::Validation { field: f, kind: Invalid::NotAReference } if f == field), "{field}: {err:?}");
+    }
+    assert!(lb.qsos().await.unwrap().is_empty(), "odrzucone QSO nie są zapisane");
+}
+
+#[tokio::test]
+async fn dopisanie_referencji_sota() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let saved = save(&lb, "OK1ABC/P").await;
+    assert_eq!(saved.refs, ContactedRefs::default());
+    let q = lb.edit_qso(saved.id, QsoEdit { refs: refs("ok/kr-001", "", "", ""), ..saved.to_edit() }).await.unwrap();
+    assert_eq!(q.refs.sota_ref.as_deref(), Some("OK/KR-001"));
+    assert_eq!(lb.qso(q.id).await.unwrap().refs.sota_ref.as_deref(), Some("OK/KR-001"));
+    let err = lb.edit_qso(saved.id, QsoEdit { refs: refs("OKKR001", "", "", ""), ..saved.to_edit() }).await.unwrap_err();
+    assert!(matches!(err, Error::Validation { field: "sota_ref", kind: Invalid::NotAReference }));
 }

@@ -53,10 +53,18 @@ pub enum Request {
     SetMultiOp(bool),
     /// Bieżący stan sesji (np. po usunięciu aktywnego profilu).
     GetSession,
+    /// Uzupełnia kraj DXCC w QSO bez kraju według podanej listy (add-dxcc D3).
+    RecalcDxcc(std::sync::Arc<crate::dxcc::CtyList>),
+    /// Import potwierdzeń z zawartości pliku ADIF (add-dxcc D5).
+    ImportConfirmations { source: crate::qsl::QslSource, data: Vec<u8> },
+    /// Zestawienie „zrobione/potwierdzone” (add-dxcc D4).
+    WorkedSummary,
 }
 
-/// Wynik polecenia.
+/// Wynik polecenia. Pełny rekord QSO (z DXCC i potwierdzeniami) jest największym wariantem;
+/// odpowiedzi są rzadkie, więc nie opłaca się go pakować w `Box`.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum Reply {
     /// Log otwarty; sesja zaczyna się od nowa.
     Opened { info: LogInfo, session: Session },
@@ -72,6 +80,11 @@ pub enum Reply {
     Operators(Vec<String>),
     /// Stan sesji po zmianie (aktywny profil, operator, multi-op).
     Session(Session),
+    /// Wynik przeliczenia DXCC.
+    DxccRecalc(crate::logbook::DxccRecalc),
+    /// Raport z importu potwierdzeń.
+    Imported(crate::qsl::ImportReport),
+    Worked(Vec<crate::model::WorkedRow>),
 }
 
 /// Identyfikator polecenia, powtarzany w jego wyniku.
@@ -192,6 +205,9 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                     Ok(Reply::Session(b.session().clone()))
                 }
                 R::GetSession => Ok(Reply::Session(b.session().clone())),
+                R::WorkedSummary => Ok(Reply::Worked(b.worked_summary().await?)),
+                R::ImportConfirmations { source, data } => Ok(Reply::Imported(b.import_confirmations(source, &data).await?)),
+                R::RecalcDxcc(list) => Ok(Reply::DxccRecalc(b.recalc_dxcc(&list).await?)),
                 R::CreateLog { .. } | R::OpenLog { .. } | R::CloseLog => unreachable!("obsłużone wyżej"),
             }
         }

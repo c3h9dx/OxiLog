@@ -3,19 +3,63 @@
 //! w pamięci podręcznej (przerysowanie tylko przy zmianie rozmiaru), noc i znaczniki przy
 //! każdym rysowaniu, które przy otwartej Mapie następuje najrzadziej co minutę (D6).
 
+use iced::advanced::text::{self as atext, Paragraph as _};
 use iced::widget::canvas::{self, Cache, Frame, Geometry, LineJoin, Path, Stroke, fill};
-use iced::widget::{column, row, text};
-use iced::{Color, Element, Fill, Point, Rectangle, Renderer, Size, Theme, mouse};
+use iced::{Color, Element, Fill, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse};
 
+use hlog_core::StationValues;
 use hlog_core::geo::{self, LatLon};
 
 use crate::app::{App, Message, unix_now};
 use crate::worldmap;
 
-/// Największy prostokąt 2:1 w obszarze, wyśrodkowany w poziomie, przy górnej krawędzi.
+/// Najmniejsza mapa: mieści napis z azymutem i odległością (D4).
+pub const MAP_MIN: Size = Size::new(300.0, 150.0);
+/// Odstęp napisu od krawędzi mapy i wewnętrzny margines jego tła.
+const LABEL_GAP: f32 = 6.0;
+const LABEL_PAD: f32 = 3.0;
+const LABEL_SIZE: f32 = 13.0;
+
+/// Największy prostokąt 2:1 w obszarze, wyśrodkowany w obu osiach (D1).
 fn fit_2_to_1(area: Size) -> Rectangle {
     let w = area.width.min(area.height * 2.0).max(0.0);
-    Rectangle::new(Point::new((area.width - w) / 2.0, 0.0), Size::new(w, w / 2.0))
+    let h = w / 2.0;
+    Rectangle::new(Point::new((area.width - w) / 2.0, (area.height - h) / 2.0), Size::new(w, h))
+}
+
+/// Pozycja korespondenta; `approx`: środek kraju DXCC zamiast lokatora (add-dxcc D6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DxPos {
+    pub pos: LatLon,
+    pub approx: bool,
+}
+
+/// Pozycja własnej stacji (z wartości aktywnego profilu) i korespondenta: środek lokatora,
+/// a bez poprawnego lokatora środek kraju DXCC ze znaku (przybliżona).
+fn positions_of(station: Option<&StationValues>, dx_grid: &str, entity: Option<LatLon>) -> (Option<LatLon>, Option<DxPos>) {
+    let dx = match geo::grid_center(dx_grid) {
+        Some(pos) => Some(DxPos { pos, approx: false }),
+        None => entity.map(|pos| DxPos { pos, approx: true }),
+    };
+    (station.and_then(geo::station_position), dx)
+}
+
+/// Pozycje własna i korespondenta, wspólne dla Mapy i New QSO (D3).
+pub fn positions(app: &App) -> (Option<LatLon>, Option<DxPos>) {
+    let Some(log) = &app.core.log else { return (None, None) };
+    let entity = app.cty.as_ref().and_then(|c| c.lookup(log.entry.call.trim())).map(|i| i.pos);
+    positions_of(log.active_profile().map(|p| &p.station), &log.entry.grid, entity)
+}
+
+/// Napis z azymutem poprzedzony „≈”, gdy pozycja korespondenta jest przybliżona.
+pub fn approx_label(dx: Option<DxPos>, label: String) -> String {
+    if dx.is_some_and(|d| d.approx) { format!("≈ {label}") } else { label }
+}
+
+/// Azymut w pełnych stopniach (0–359), gdy znane są obie pozycje.
+pub fn azimuth(me: Option<LatLon>, dx: Option<LatLon>) -> Option<u16> {
+    let (az, _) = geo::bearing_distance(me?, dx?);
+    Some((az.round() as u16) % 360)
 }
 
 #[derive(Clone, Copy)]
@@ -34,10 +78,58 @@ impl Projection {
     }
 }
 
+/// Linia drogi po kole wielkim; przejście przez południk 180° dzieli linię.
+fn route(proj: Projection, points: Vec<LatLon>) -> Path {
+    Path::new(|bld| {
+        let mut prev: Option<LatLon> = None;
+        for q in points {
+            match prev {
+                Some(pq) if (pq.lon - q.lon).abs() <= 180.0 => bld.line_to(proj.at(q)),
+                _ => bld.move_to(proj.at(q)),
+            }
+            prev = Some(q);
+        }
+    })
+}
+
 struct MapCanvas<'a> {
     cache: &'a Cache,
     me: Option<LatLon>,
     dx: Option<LatLon>,
+    /// Napis z azymutem i odległością (lewy dolny róg), gdy znane są obie pozycje.
+    path: Option<String>,
+    /// Indeks K i SFI (prawy dolny róg); drugi element: tekst stonowany (dane nieaktualne).
+    weather: Option<(String, bool)>,
+}
+
+/// Napis w dolnym rogu mapy na półprzezroczystym tle (D2): lewym albo prawym (`right`).
+fn draw_label(f: &mut Frame, map: Rectangle, right: bool, label: &str, muted: bool, p: &iced::theme::palette::Extended) {
+    let para = <Renderer as atext::Renderer>::Paragraph::with_text(atext::Text {
+        content: label,
+        bounds: Size::INFINITE,
+        size: Pixels(LABEL_SIZE),
+        line_height: atext::LineHeight::default(),
+        font: Font::DEFAULT,
+        align_x: atext::Alignment::Default,
+        align_y: alignment::Vertical::Top,
+        shaping: atext::Shaping::Advanced,
+        wrapping: atext::Wrapping::None,
+    });
+    let size = para.min_bounds();
+    let bg = Size::new(size.width + 2.0 * LABEL_PAD, size.height + 2.0 * LABEL_PAD);
+    let x = if right { map.x + map.width - LABEL_GAP - bg.width } else { map.x + LABEL_GAP };
+    let at = Point::new(x, map.y + map.height - LABEL_GAP - bg.height);
+    f.fill_rectangle(at, bg, Color { a: 0.75, ..p.background.base.color });
+    let text = p.background.base.text;
+    f.fill_text(canvas::Text {
+        content: label.to_owned(),
+        position: Point::new(at.x + LABEL_PAD, at.y + LABEL_PAD),
+        color: if muted { Color { a: 0.55, ..text } } else { text },
+        size: Pixels(LABEL_SIZE),
+        font: Font::DEFAULT,
+        shaping: atext::Shaping::Advanced,
+        ..Default::default()
+    });
 }
 
 impl canvas::Program<Message> for MapCanvas<'_> {
@@ -95,18 +187,9 @@ impl canvas::Program<Message> for MapCanvas<'_> {
         f.fill(&night, Color { a: night_alpha, ..Color::BLACK });
 
         if let (Some(a), Some(b)) = (self.me, self.dx) {
-            // Droga po kole wielkim; przejście przez południk 180° dzieli linię.
-            let path = Path::new(|bld| {
-                let mut prev: Option<LatLon> = None;
-                for q in geo::great_circle(a, b, 96) {
-                    match prev {
-                        Some(pq) if (pq.lon - q.lon).abs() <= 180.0 => bld.line_to(proj.at(q)),
-                        _ => bld.move_to(proj.at(q)),
-                    }
-                    prev = Some(q);
-                }
-            });
-            f.stroke(&path, Stroke::default().with_width(1.5).with_color(p.danger.base.color));
+            // Long path pod short path, bez napisu (D5).
+            f.stroke(&route(proj, geo::long_path(a, b, 256)), Stroke::default().with_width(1.5).with_color(p.primary.base.color));
+            f.stroke(&route(proj, geo::great_circle(a, b, 96)), Stroke::default().with_width(1.5).with_color(p.danger.base.color));
         }
         for (pos, color) in [(self.me, p.primary.base.color), (self.dx, p.danger.base.color)] {
             if let Some(q) = pos {
@@ -115,51 +198,31 @@ impl canvas::Program<Message> for MapCanvas<'_> {
                 f.stroke(&c, Stroke::default().with_width(1.5).with_color(Color::WHITE));
             }
         }
+        if let Some(label) = self.path.as_deref() {
+            draw_label(&mut f, rect, false, label, false, p);
+        }
+        if let Some((label, muted)) = &self.weather {
+            draw_label(&mut f, rect, true, label, *muted, p);
+        }
         f.stroke_rectangle(rect.position(), rect.size(), Stroke::default().with_width(0.7).with_color(border));
         vec![base, f.into_geometry()]
     }
 }
 
-/// Współrzędne do opisu tekstowego, np. „49.50° N, 21.00° E”.
-fn format_pos(p: LatLon) -> String {
-    let ns = if p.lat >= 0.0 { "N" } else { "S" };
-    let ew = if p.lon >= 0.0 { "E" } else { "W" };
-    format!("{:.2}° {ns}, {:.2}° {ew}", p.lat.abs(), p.lon.abs())
-}
-
+/// Mapa na cały obszar okna; informacje tylko na płótnie (D1).
 pub fn map_window(app: &App) -> Element<'_, Message> {
-    let Some(log) = &app.core.log else { return column![].into() };
-    let profile = log.active_profile();
-    let me = profile.and_then(|p| geo::station_position(&p.station));
-    let dx_grid = log.entry.grid.trim().to_uppercase();
-    let dx = geo::grid_center(&dx_grid);
-
-    let me_text = match (me, profile) {
-        (Some(pos), Some(p)) => {
-            let grid = p.station.text("my_grid").map(|g| format!("{g}, ")).unwrap_or_default();
-            tr!("map-me", profile = p.name.as_str(), position = format!("{grid}{}", format_pos(pos)))
-        }
-        _ => tr!("map-me-unknown"),
-    };
-    let dx_text = dx.map_or_else(|| tr!("map-dx-none"), |p| tr!("map-dx", grid = dx_grid.as_str(), position = format_pos(p)));
-    let dot = |dx: bool| {
-        text("●").style(move |t: &Theme| {
-            let p = t.extended_palette();
-            text::Style { color: Some(if dx { p.danger.base.color } else { p.primary.base.color }) }
-        })
-    };
-    let mut col = column![
-        canvas::Canvas::new(MapCanvas { cache: &app.map_cache, me, dx }).width(Fill).height(Fill),
-        row![dot(false), text(me_text)].spacing(6),
-        row![dot(true), text(dx_text)].spacing(6),
-    ]
-    .spacing(4)
-    .padding(6);
-    if let (Some(a), Some(b)) = (me, dx) {
+    let (me, dx_pos) = positions(app);
+    let dx = dx_pos.map(|d| d.pos);
+    let path = me.zip(dx).map(|(a, b)| {
         let (az, km) = geo::bearing_distance(a, b);
-        col = col.push(text(tr!("map-path", azimuth = format!("{az:.0}"), distance = format!("{km:.0}"))));
-    }
-    col.into()
+        approx_label(dx_pos, tr!("map-path", azimuth = format!("{:.0}", az.round() % 360.0), distance = format!("{km:.0}")))
+    });
+    let weather = app.space_weather.as_ref().map(|sw| {
+        let now = unix_now();
+        let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
+        (crate::space_weather::label(sw, now, lang_pl), sw.is_stale(now))
+    });
+    canvas::Canvas::new(MapCanvas { cache: &app.map_cache, me, dx, path, weather }).width(Fill).height(Fill).into()
 }
 
 #[cfg(test)]
@@ -167,11 +230,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mapa_2_do_1_w_oknie() {
-        let r = fit_2_to_1(Size::new(1000.0, 300.0));
-        assert_eq!(r, Rectangle::new(Point::new(200.0, 0.0), Size::new(600.0, 300.0)));
-        let r = fit_2_to_1(Size::new(400.0, 900.0));
-        assert_eq!(r, Rectangle::new(Point::new(0.0, 0.0), Size::new(400.0, 200.0)));
+    fn szerokie_okno() {
+        // 900 × 300: mapa 600 × 300 na całą wysokość, pasy po 150 px po bokach.
+        let r = fit_2_to_1(Size::new(900.0, 300.0));
+        assert_eq!(r, Rectangle::new(Point::new(150.0, 0.0), Size::new(600.0, 300.0)));
+    }
+
+    #[test]
+    fn wysokie_okno() {
+        // 400 × 400: mapa 400 × 200 na całą szerokość, pasy po 100 px nad i pod.
+        let r = fit_2_to_1(Size::new(400.0, 400.0));
+        assert_eq!(r, Rectangle::new(Point::new(0.0, 100.0), Size::new(400.0, 200.0)));
+    }
+
+    fn station(grid: Option<&str>) -> StationValues {
+        let mut s = StationValues::default();
+        if let Some(g) = grid {
+            s.set("my_grid", g).expect("poprawny lokator");
+        }
+        s
+    }
+
+    #[test]
+    fn pozycje_i_azymut() {
+        let home = station(Some("JO90"));
+        let (me, dx) = positions_of(Some(&home), "jo62", None);
+        let dx = dx.map(|d| d.pos);
+        assert_eq!(me, Some(LatLon::new(50.5, 19.0)));
+        assert_eq!(dx, Some(LatLon::new(52.5, 13.0)));
+        let az = azimuth(me, dx).expect("azymut");
+        assert!((298..=302).contains(&az), "azymut {az}");
+        let (_, km) = geo::bearing_distance(me.unwrap(), dx.unwrap());
+        assert!((km - 471.0).abs() < 5.0, "odległość {km}");
+        // Niepełny lokator: brak korespondenta, brak azymutu.
+        let (me, dx) = positions_of(Some(&home), "JO6", None);
+        let dx = dx.map(|d| d.pos);
+        assert_eq!(dx, None);
+        assert_eq!(azimuth(me, dx), None);
+        // Profil bez pozycji albo brak profilu: brak własnej stacji, brak azymutu.
+        for st in [Some(station(None)), None] {
+            let (me, dx) = positions_of(st.as_ref(), "JO62", None);
+            let dx = dx.map(|d| d.pos);
+            assert_eq!(me, None);
+            assert!(dx.is_some());
+            assert_eq!(azimuth(me, dx), None);
+        }
+    }
+
+    /// Lokator ma pierwszeństwo, potem środek kraju DXCC (przybliżenie „≈”), potem brak.
+    #[test]
+    fn pozycja_z_kraju_dxcc() {
+        let home = station(Some("JO90"));
+        let japan = LatLon::new(36.4, 138.38);
+        let (_, dx) = positions_of(Some(&home), "PM95", Some(japan));
+        assert_eq!(dx.map(|d| d.approx), Some(false), "lokator przed krajem");
+        assert_ne!(dx.map(|d| d.pos), Some(japan));
+        let (me, dx) = positions_of(Some(&home), "", Some(japan));
+        assert_eq!(dx, Some(DxPos { pos: japan, approx: true }));
+        assert!(azimuth(me, dx.map(|d| d.pos)).is_some());
+        assert_eq!(positions_of(Some(&home), "JO6", None).1, None, "ani lokatora, ani kraju");
+        crate::i18n::set_lang(crate::i18n::Lang::Pl);
+        assert_eq!(approx_label(dx, tr!("entry-azimuth", azimuth = 33u16)), "≈ Az 33°");
+        assert_eq!(approx_label(Some(DxPos { pos: japan, approx: false }), "Az 33°".into()), "Az 33°");
+        // Japonia z listy krajów: JA1ABC bez lokatora.
+        let cty = hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
+        let ja = cty.lookup("JA1ABC").map(|i| i.pos);
+        assert_eq!(positions_of(Some(&home), "", ja).1.map(|d| d.approx), Some(true));
+    }
+
+    #[test]
+    fn format_azymutu() {
+        for lang in crate::i18n::Lang::ALL {
+            crate::i18n::set_lang(lang);
+            assert_eq!(tr!("entry-azimuth", azimuth = 300u16), "Az 300°");
+            assert_eq!(tr!("map-path", azimuth = "300", distance = "471"), "300° · 471 km");
+        }
+        // Zaokrąglenie do pełnych stopni, 359,6° to 0°.
+        let north = LatLon::new(0.0, 0.0);
+        assert_eq!(azimuth(Some(north), Some(LatLon::new(10.0, -0.07))), Some(0));
     }
 
     #[test]
@@ -180,11 +316,5 @@ mod tests {
         assert_eq!(p.pos(-180.0, 90.0), Point::new(0.0, 0.0));
         assert_eq!(p.pos(0.0, 0.0), Point::new(180.0, 90.0));
         assert_eq!(p.pos(180.0, -90.0), Point::new(360.0, 180.0));
-    }
-
-    #[test]
-    fn opis_wspolrzednych() {
-        assert_eq!(format_pos(LatLon::new(49.5, 21.0)), "49.50° N, 21.00° E");
-        assert_eq!(format_pos(LatLon::new(-33.9, -70.65)), "33.90° S, 70.65° W");
     }
 }

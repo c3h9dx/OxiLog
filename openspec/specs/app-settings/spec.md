@@ -7,7 +7,7 @@ Określa okno Ustawień z kategoriami na kartach oraz ustawienia tej kopii progr
 ## Requirements
 
 ### Requirement: Kategorie Ustawień na kartach
-Okno Ustawień SHALL dzielić ustawienia na kategorie przełączane kartami u góry okna. W tej zmianie kategoriami są: Profile QSO, Stanowisko, Ogólne.
+Okno Ustawień SHALL dzielić ustawienia na kategorie przełączane kartami u góry okna. Kategoriami są co najmniej: Profile QSO, Stanowisko, Ogólne; funkcje programu MAY dodawać własne karty (na przykład Radio albo Cluster), które działają tak samo jak pozostałe.
 
 #### Scenario: Przełączenie kategorii
 - **GIVEN** otwarte okno Ustawień na karcie Ogólne
@@ -28,12 +28,17 @@ Tworzenie, edycja, blokada, przywracanie danych, usuwanie i wybór aktywnego Pro
 - **THEN** karta informuje, że Profile QSO wymagają otwartego logu, a pozostałe karty działają normalnie
 
 ### Requirement: Ustawienia kopii programu przechowywane lokalnie
-Tryb okien, język interfejsu, nazwa stanowiska, opcja multi-op i ścieżka ostatnio używanego logu SHALL być ustawieniami tej kopii programu. Program MUST przechowywać je lokalnie i MUST NOT zapisywać ich w logu.
+Wszystkie ustawienia z okna Ustawień poza Profilami QSO (między innymi tryb okien, język interfejsu, nazwa stanowiska, opcja multi-op, pobieranie danych z internetu) oraz ścieżka ostatnio używanego logu SHALL być ustawieniami tej kopii programu. Program MUST przechowywać je lokalnie i MUST NOT zapisywać ich w logu.
 
 #### Scenario: Dwie kopie programu na jednym logu
 - **GIVEN** dwie kopie programu pracujące na tym samym logu
 - **WHEN** użytkownik zmienia język w pierwszej kopii
 - **THEN** w drugiej kopii język pozostaje bez zmian
+
+#### Scenario: Wyłączenie pobierania w jednej kopii
+- **GIVEN** dwie kopie programu pracujące na tym samym logu
+- **WHEN** użytkownik wyłącza pobieranie danych z internetu w pierwszej kopii
+- **THEN** druga kopia nadal pobiera dane
 
 ### Requirement: Nazwa stanowiska
 Karta Stanowisko SHALL pozwalać ustawić nazwę stanowiska (na przykład „RUN1”). Nazwa MAY być pusta; nazwa niepusta MUST mieć co najwyżej 32 znaki. Program MUST pokazywać nazwę stanowiska w pasku stanu okna głównego.

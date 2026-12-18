@@ -71,6 +71,23 @@ pub fn format_khz(hz: Option<i64>) -> String {
     .unwrap_or_default()
 }
 
+/// Częstotliwość do pokazania w interfejsie: kHz z jedną cyfrą po przecinku, tysiące
+/// oddzielone spacją, przecinek dziesiętny po polsku („14 025,0”), kropka po angielsku.
+pub fn display_khz(hz: i64, lang: crate::i18n::Lang) -> String {
+    let tenths = (hz + 50).div_euclid(100);
+    let (int, frac) = (tenths / 10, tenths % 10);
+    let digits = int.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            grouped.push(if lang == crate::i18n::Lang::Pl { '\u{a0}' } else { ',' });
+        }
+        grouped.push(c);
+    }
+    let dec = if lang == crate::i18n::Lang::Pl { ',' } else { '.' };
+    format!("{grouped}{dec}{frac}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +109,15 @@ mod tests {
         assert!(parse_khz("abc").is_err());
         assert_eq!(format_khz(Some(14_025_000)), "14025");
         assert_eq!(format_khz(Some(7_030_500)), "7030.5");
+    }
+
+    #[test]
+    fn czestotliwosc_do_pokazania() {
+        use crate::i18n::Lang;
+        assert_eq!(display_khz(14_025_000, Lang::Pl), "14\u{a0}025,0");
+        assert_eq!(display_khz(7_012_500, Lang::En), "7,012.5");
+        assert_eq!(display_khz(144_300_000, Lang::En), "144,300.0");
+        assert_eq!(display_khz(1_836_640, Lang::Pl), "1\u{a0}836,6");
+        assert_eq!(display_khz(500_000, Lang::Pl), "500,0");
     }
 }

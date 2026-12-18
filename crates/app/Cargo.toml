@@ -21,6 +21,9 @@ uuid.workspace = true
 fluent-bundle.workspace = true
 unic-langid.workspace = true
 sys-locale.workspace = true
+socket2.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
 
 [dev-dependencies]
 fluent-syntax.workspace = true

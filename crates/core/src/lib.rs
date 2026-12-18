@@ -3,6 +3,9 @@
 //! Ten crate nie zależy od biblioteki UI (design.md, D2). Punktem wejścia jest
 //! [`Log`] (tworzenie i otwieranie logu) i [`Logbook`] (reguły ze specyfikacji).
 
+pub mod adif;
+pub mod band;
+pub mod dxcc;
 pub mod db;
 pub mod error;
 pub mod geo;
@@ -10,8 +13,11 @@ pub mod log;
 pub mod logbook;
 pub mod migrate;
 pub mod model;
+pub mod qsl;
+pub mod refs;
 pub mod service;
 pub mod session;
+pub mod spot;
 pub mod station_fields;
 pub mod store;
 pub mod time;
@@ -22,7 +28,7 @@ mod schema_tests;
 
 pub use error::{Error, Invalid, Result, field};
 pub use log::{Backend, Log, LogInfo};
-pub use logbook::{Confirm, DeleteMode, Logbook};
+pub use logbook::{Confirm, DeleteMode, DxccRecalc, Logbook};
 pub use model::{NewQso, Qso, QsoEdit, QsoProfile, QsoRow};
 pub use service::{Reply, Request, RequestId, Service};
 pub use session::Session;

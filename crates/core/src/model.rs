@@ -21,6 +21,66 @@ pub struct QsoProfile {
     pub station: StationValues,
 }
 
+/// Referencje programów dyplomowych korespondenta (kolumny ADIF `SOTA_REF`, `POTA_REF`,
+/// `WWFF_REF`, `IOTA`); format sprawdza [`crate::refs`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContactedRefs {
+    pub sota_ref: Option<String>,
+    pub pota_ref: Option<String>,
+    pub wwff_ref: Option<String>,
+    pub iota: Option<String>,
+}
+
+/// Kraj DXCC korespondenta zapisany w QSO (kolumny ADIF `DXCC`, `COUNTRY`, `CONT`, `CQZ`,
+/// `ITUZ`; add-dxcc D3). Ustala go aplikacja z listy krajów w chwili zapisu.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DxccFields {
+    pub dxcc: Option<u16>,
+    pub country: Option<String>,
+    pub cont: Option<String>,
+    pub cqz: Option<u8>,
+    pub ituz: Option<u8>,
+}
+
+impl DxccFields {
+    /// Pola z wyniku wyszukiwania kraju ze znaku.
+    pub fn from_info(i: &crate::dxcc::DxccInfo) -> Self {
+        Self { dxcc: Some(i.dxcc), country: Some(i.name.clone()), cont: Some(i.cont.clone()), cqz: Some(i.cqz), ituz: Some(i.ituz) }
+    }
+}
+
+/// Jedno potwierdzenie otrzymane od korespondenta (`*_QSL_RCVD` = Y i data `*_QSLRDATE`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Confirmation {
+    pub rcvd: bool,
+    /// Data otrzymania `YYYYMMDD` (jak w ADIF).
+    pub date: Option<String>,
+}
+
+/// Potwierdzenia QSO: LoTW, eQSL i karta QSL (add-dxcc, qsl-confirmations).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Confirmations {
+    pub lotw: Confirmation,
+    pub eqsl: Confirmation,
+    pub card: Confirmation,
+}
+
+/// Wiersz zestawienia „zrobione/potwierdzone” (add-dxcc D4): jedna kombinacja kraju,
+/// pasma, emisji, strefy i referencji z logu, z informacją o potwierdzeniach.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkedRow {
+    pub dxcc: Option<u16>,
+    /// Pasmo wielkimi literami (z kolumny `band`, a gdy jej brak, z częstotliwości).
+    pub band: Option<String>,
+    pub mode: String,
+    pub cqz: Option<u8>,
+    pub refs: ContactedRefs,
+    /// Któreś QSO ma potwierdzenie LoTW albo kartą.
+    pub confirmed: bool,
+    /// Któreś QSO ma potwierdzenie eQSL.
+    pub eqsl: bool,
+}
+
 /// Dane nowego QSO wpisane przez użytkownika.
 ///
 /// Czas, operator i Profil QSO uzupełnia rdzeń w chwili zapisu.
@@ -34,6 +94,9 @@ pub struct NewQso {
     pub rst_rcvd: Option<String>,
     /// Lokator korespondenta (Maidenhead).
     pub grid: Option<String>,
+    pub refs: ContactedRefs,
+    /// Kraj DXCC; pusty, gdy lista krajów jest niedostępna albo znak nie ma kraju.
+    pub dxcc: DxccFields,
     /// Pola stacji nadpisane w tym QSO. Pozostałe dziedziczy z profilu.
     pub overrides: StationValues,
 }
@@ -50,6 +113,9 @@ pub struct QsoEdit {
     pub rst_sent: Option<String>,
     pub rst_rcvd: Option<String>,
     pub grid: Option<String>,
+    pub refs: ContactedRefs,
+    pub dxcc: DxccFields,
+    pub qsl: Confirmations,
 }
 
 /// Lekki wiersz listy QSO (okna Log i Last QSO; design.md D6 zmiany `add-workspace`).
@@ -113,6 +179,9 @@ pub struct Qso {
     pub rst_sent: Option<String>,
     pub rst_rcvd: Option<String>,
     pub grid: Option<String>,
+    pub refs: ContactedRefs,
+    pub dxcc: DxccFields,
+    pub qsl: Confirmations,
     pub operator: Option<String>,
     /// Wartości efektywne: nadpisanie z QSO, a gdy go brak, wartość z profilu.
     pub station: StationValues,
@@ -136,6 +205,9 @@ impl Qso {
             rst_sent: self.rst_sent.clone(),
             rst_rcvd: self.rst_rcvd.clone(),
             grid: self.grid.clone(),
+            refs: self.refs.clone(),
+            dxcc: self.dxcc.clone(),
+            qsl: self.qsl.clone(),
         }
     }
 }

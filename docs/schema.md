@@ -1,10 +1,10 @@
 # Schemat bazy logu (kontrakt)
 
-Ten dokument opisuje schemat bazy logu w **wersji 2**. Schemat jest kontraktem z innymi projektami korzystającymi z tej samej bazy, na przykład z projektem WWW. Zmiana schematu wymaga nowej migracji i aktualizacji tego dokumentu.
+Ten dokument opisuje schemat bazy logu w **wersji 4**. Schemat jest kontraktem z innymi projektami korzystającymi z tej samej bazy, na przykład z projektem WWW. Zmiana schematu wymaga nowej migracji i aktualizacji tego dokumentu.
 
 - Migracje SQLite: `crates/core/migrations/sqlite/`
 - Migracje PostgreSQL (planowane): `crates/core/migrations/postgres/`, z tą samą numeracją
-- Uzasadnienie decyzji: `openspec/changes/archive/2026-12-17-add-log-core/design.md` (D4, D5, D7, D8) i `openspec/changes/add-workspace/design.md` (D7, wersja 2)
+- Uzasadnienie decyzji: `openspec/changes/archive/2026-12-17-add-log-core/design.md` (D4, D5, D7, D8) i `openspec/changes/add-workspace/design.md` (D7, wersja 2); wersja 4: `openspec/changes/add-dxcc/design.md` (D3)
 
 ## Konwencje typów
 
@@ -36,6 +36,8 @@ Zasady migracji:
 |---|---|---|
 | 1 | `0001_init.sql` | schemat początkowy |
 | 2 | `0002_grid.sql` | kolumna `qso.grid` (lokator korespondenta); widok `qso_effective` odtworzony z tą kolumną |
+| 3 | `0003_contacted_refs.sql` | kolumny `qso.sota_ref`, `qso.pota_ref`, `qso.wwff_ref`, `qso.iota` (referencje korespondenta); widok `qso_effective` odtworzony z tymi kolumnami |
+| 4 | `0004_dxcc_qsl.sql` | kolumny `qso.dxcc`, `country`, `cont`, `cqz`, `ituz` (kraj DXCC korespondenta) i `lotw_qsl_rcvd`, `lotw_qslrdate`, `eqsl_qsl_rcvd`, `eqsl_qslrdate`, `qsl_rcvd`, `qslrdate` (potwierdzenia); indeksy `qso_dxcc_band`, `qso_cqz`; widok `qso_effective` odtworzony |
 
 ## Metadane logu: `log_meta`
 
@@ -70,9 +72,21 @@ Zasady migracji:
 | `rst_rcvd` | `TEXT` | RST odebrany |
 | `operator` | `TEXT` | operator; NULL = brak operatora (ADIF: operatorem jest stacja) |
 | `grid` | `TEXT` | lokator korespondenta (ADIF `GRIDSQUARE`): Maidenhead, 2, 4, 6 albo 8 znaków, wielkimi literami; NULL = brak. Od wersji 2 |
+| `sota_ref` | `TEXT` | referencja SOTA korespondenta (ADIF `SOTA_REF`), np. `OK/KR-001`; NULL = brak. Od wersji 3 |
+| `pota_ref` | `TEXT` | referencje POTA korespondenta (ADIF `POTA_REF`), np. `SP-0001`, kilka po przecinku bez spacji; NULL = brak. Od wersji 3 |
+| `wwff_ref` | `TEXT` | referencja WWFF korespondenta (ADIF `WWFF_REF`), np. `SPFF-0001`; NULL = brak. Od wersji 3 |
+| `iota` | `TEXT` | referencja IOTA korespondenta (ADIF `IOTA`), np. `EU-024`; NULL = brak. Od wersji 3 |
+| `dxcc` | `INTEGER` | kraj DXCC korespondenta (ADIF `DXCC`), numer 1–999, np. 230 = Niemcy; NULL = nieustalony. Od wersji 4 |
+| `country` | `TEXT` | nazwa kraju (ADIF `COUNTRY`) z listy krajów w chwili zapisu; NULL = brak. Od wersji 4 |
+| `cont` | `TEXT` | kontynent (ADIF `CONT`): `AF`, `AN`, `AS`, `EU`, `NA`, `OC`, `SA`; NULL = brak. Od wersji 4 |
+| `cqz` | `INTEGER` | strefa CQ (ADIF `CQZ`), 1–40; NULL = brak. Od wersji 4 |
+| `ituz` | `INTEGER` | strefa ITU (ADIF `ITUZ`), 1–90; NULL = brak. Od wersji 4 |
+| `lotw_qsl_rcvd`, `lotw_qslrdate` | `TEXT` | potwierdzenie LoTW (ADIF `LOTW_QSL_RCVD`, `LOTW_QSLRDATE`): `Y` i data `YYYYMMDD`; NULL = nieotrzymane. Od wersji 4 |
+| `eqsl_qsl_rcvd`, `eqsl_qslrdate` | `TEXT` | potwierdzenie eQSL (ADIF `EQSL_QSL_RCVD`, `EQSL_QSLRDATE`), jak wyżej. Od wersji 4 |
+| `qsl_rcvd`, `qslrdate` | `TEXT` | karta QSL (ADIF `QSL_RCVD`, `QSLRDATE`), jak wyżej. Od wersji 4 |
 | pola stacji | (niżej) | **nadpisania**: NULL oznacza „dziedzicz z profilu” |
 
-Indeksy: `qso_profile_id` (`profile_id`), `qso_time` (`qso_time`), `qso_call` (`call`).
+Indeksy: `qso_profile_id` (`profile_id`), `qso_time` (`qso_time`), `qso_call` (`call`), `qso_dxcc_band` (`dxcc`, `band`), `qso_cqz` (`cqz`).
 
 ## Znani operatorzy: `operator`
 
@@ -129,4 +143,11 @@ Te reguły nie są wymuszane przez bazę (poza kluczem obcym). Projekty, które 
   - **z zachowaniem QSO**: dla każdego pola stacji ustawić `qso.<pole> = COALESCE(qso.<pole>, profil.<pole>)`, ustawić `profile_id = NULL`, potem usunąć profil.
 - Przywracanie danych z profilu: ustawić wszystkie pola stacji na NULL w QSO tego profilu.
 - `grid` jest pusty (NULL) albo jest lokatorem Maidenhead: pary znaków `A–R`, `0–9`, `A–X`, `0–9`, czyli 2, 4, 6 albo 8 znaków, wielkimi literami.
+- Referencje korespondenta są puste (NULL) albo, wielkimi literami, w formacie:
+  - `sota_ref`: `^[A-Z0-9]{1,4}/[A-Z]{2}-[0-9]{3}$`;
+  - `pota_ref`: jedna albo kilka referencji `^[A-Z0-9]{1,4}-[0-9]{4,5}$` rozdzielonych przecinkiem bez spacji;
+  - `wwff_ref`: `^[A-Z0-9]{1,4}FF-[0-9]{4}$`;
+  - `iota`: `^(AF|AN|AS|EU|NA|OC|SA)-[0-9]{3}$`.
+- Kraj DXCC zapisany w QSO nie zmienia się po aktualizacji listy krajów; przeliczenie uzupełnia tylko QSO z `dxcc` NULL.
+- Potwierdzenie otrzymane ma `*_rcvd = 'Y'` i datę `YYYYMMDD`; nieotrzymane ma obie kolumny NULL (inne programy mogą zapisać `N`, które też znaczy „nieotrzymane”).
 - Edycja zapisanego QSO nie zmienia `operator` ani `profile_id`.

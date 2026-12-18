@@ -1,0 +1,7 @@
+Welcome to the VE7CC CC Cluster
+CC-Cluster Version 4.0.123
+Please enter your call:
+DX de VE7CC-#:   14074.0  JA1XYZ       FT8 -12dB from PM95 1234Hz     1242Z
+DX de N2WQ-#:    10114.0  9A1A         CW 18 dB 24 WPM CQ             1242Z
+DX de VE7CC:     50313.0  EA8TL        FT8 -7 dB                      1243Z IL18
+VE7CC de VE7CC 18-Dec 1243Z >

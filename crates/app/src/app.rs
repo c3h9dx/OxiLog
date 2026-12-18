@@ -1,6 +1,6 @@
 //! Aplikacja iced (design.md D1): wiadomości, aktualizacja stanu, okna (ramki albo okna systemowe).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
@@ -20,7 +20,7 @@ use crate::geom::{Rect, Vec2, pos2, vec2};
 use crate::i18n::Lang;
 use crate::listview::SortColumn;
 use crate::settings::{STATION_NAME_MAX, Settings, WindowKind, WindowMode, validate_station_name};
-use crate::state::{Command, Core, DeleteDialog, EditQso, Effects, Kind, ProfileEditor, SettingsTab};
+use crate::state::{Command, Core, DeleteDialog, EditQso, Effects, Kind, ProfileEditor, RefKind, SettingsTab};
 use crate::windows::{Workspace, clamp_rect};
 
 /// Wysokość paska stanu na dole okna głównego.
@@ -34,9 +34,39 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 const SETTLE: Duration = Duration::from_millis(700);
 /// Minimalny rozmiar ramki (D2).
 pub const FRAME_MIN: f32 = 120.0;
+/// Odstęp między ramkami w `pane_grid`.
+pub const FRAME_SPACING: f32 = 6.0;
+/// Margines wokół obszaru ramek w oknie głównym.
+pub const FRAMES_PAD: f32 = 6.0;
+/// Minimalny rozmiar okna głównego i okien systemowych.
+const MAIN_MIN: Size = Size::new(520.0, 180.0);
+const OS_WINDOW_MIN: Size = Size::new(320.0, 120.0);
+/// Margines zawartości okna systemowego (`ui.rs`, widok okna).
+const OS_WINDOW_PAD: f32 = 8.0;
+/// Ramka Mapy wokół samej mapy: margines zawartości 6 px, obramowanie i pasek tytułu
+/// (rework-map-window D4); z zapasem, żeby mapa nie była mniejsza niż `MAP_MIN`.
+const MAP_FRAME_EXTRA: Size = Size::new(14.0, 46.0);
+
+/// Minimalna zawartość ramki w trybie jednookienkowym: dla Mapy `MAP_MIN` z otoczeniem
+/// ramki, dla pozostałych zero (pilnuje ich `FRAME_MIN` w `pane_grid`).
+fn frame_min(k: WindowKind) -> Vec2 {
+    let m = crate::map::MAP_MIN;
+    if k == WindowKind::Map { vec2(m.width + MAP_FRAME_EXTRA.width, m.height + MAP_FRAME_EXTRA.height) } else { vec2(0.0, 0.0) }
+}
+
+/// Minimalny rozmiar okna systemowego w trybie wielookienkowym (D4 dla Mapy).
+fn os_window_min(k: WindowKind) -> Size {
+    if k == WindowKind::Map {
+        let m = crate::map::MAP_MIN;
+        Size::new(OS_WINDOW_MIN.width.max(m.width + 2.0 * OS_WINDOW_PAD), OS_WINDOW_MIN.height.max(m.height + 2.0 * OS_WINDOW_PAD))
+    } else {
+        OS_WINDOW_MIN
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryField {
+    Ref(RefKind),
     Call,
     Freq,
     Band,
@@ -48,6 +78,7 @@ pub enum EntryField {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditField {
+    Ref(RefKind),
     Call,
     Time,
     Freq,
@@ -56,19 +87,50 @@ pub enum EditField {
     RstSent,
     RstRcvd,
     Grid,
+    /// Kraj DXCC i strefy (add-dxcc 2.3).
+    Dxcc,
+    Country,
+    Cont,
+    Cqz,
+    Ituz,
+    QslDate(crate::state::QslKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableId {
     Log,
     Last,
+    /// Spoty okna Cluster.
+    Spots,
 }
+
+/// Rodzaj filtra pasm wybierany w oknie Cluster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterFilterChoice {
+    All,
+    Current,
+    Selected,
+}
+
+/// Pole serwera na karcie Cluster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerField {
+    Name,
+    Host,
+    Port,
+    Login,
+}
+
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Wake,
     /// Odświeżenie terminatora co minutę przy otwartej Mapie (D6).
     MapTick,
+    /// Nowe wartości indeksu K i SFI z internetu albo z kopii (add-space-weather D3).
+    SpaceWeather(crate::online::Cached<crate::space_weather::SpaceWeather>),
+    /// Lista krajów DXCC z usługi `online` (add-dxcc D1).
+    Cty(crate::online::Cached<String>),
     /// Zapis ustawień po opóźnieniu (D5).
     SaveNow,
     /// Koniec ustalania rozmiaru okna głównego po przełączeniu trybu (D4).
@@ -111,6 +173,38 @@ pub enum Message {
     Lang(Lang),
     Mode(WindowMode),
     MultiOp(bool),
+    /// Pobieranie danych z internetu (add-space-weather D5); wyłączenie usuwa subskrypcje zbiorów.
+    OnlineData(bool),
+    /// Karta Radio (add-rig-control D5).
+    RigEnabled(bool),
+    RigHost(String),
+    RigPort(String),
+    RigPoll(String),
+    /// Karta Cluster (add-dx-cluster D5).
+    ClusterOnStart(bool),
+    /// Serwer wybrany do edycji na karcie Cluster.
+    ClusterEdit(u32),
+    ClusterAdd,
+    ClusterRemove,
+    ClusterField(ServerField, String),
+    // Okno Cluster
+    Cluster(u32, crate::cluster::ClusterEvent),
+    /// Połączenie z serwerem (`true`) albo rozłączenie (`false`).
+    ClusterToggle(u32, bool),
+    /// Serwer, do którego idą polecenia z pola konsoli.
+    ClusterTarget(u32),
+    ClusterInput(String),
+    ClusterSend,
+    /// Wygaszanie starych spotów raz na minutę (D5).
+    ClusterTick,
+    ClusterFilter(ClusterFilterChoice),
+    ClusterBand(&'static str),
+    ClusterConsole,
+    SpotClick(u64),
+    /// Band Map: kółko myszy (`true`: przybliżenie) i kliknięcie w skalę (Hz).
+    BandMapZoom(bool),
+    BandMapTune(i64),
+    SpotOpen(u64),
     StationName(String),
     // Profile QSO
     NewProfile,
@@ -131,6 +225,8 @@ pub enum Message {
     // Edycja QSO
     Edit(EditField, String),
     EditOverride(&'static str, String),
+    /// Potwierdzenie otrzymane albo nie w Edycji QSO.
+    EditQsl(crate::state::QslKind, bool),
     EditSave,
     EditCancel,
     // Operator
@@ -138,11 +234,25 @@ pub enum Message {
     OpNew(String),
     OpSubmit,
     LogInfoClose,
+    ReportClose,
+    /// Okno DXCC: licz eQSL jako potwierdzenie (add-dxcc D4).
+    DxccCountEqsl(bool),
+    /// Wybór rodzaju importu potwierdzeń: plik, potem import (`None`: rezygnacja).
+    ImportQsl(Option<hlog_core::qsl::QslSource>),
+    /// Plik wybrany do importu potwierdzeń (`None`: rezygnacja w oknie wyboru).
+    QslFile(hlog_core::qsl::QslSource, Option<std::path::PathBuf>),
     // Ramki i okna
     Close(WindowKind),
     PaneClick(pane_grid::Pane),
     PaneDrag(pane_grid::DragEvent),
     PaneResize(pane_grid::ResizeEvent),
+    /// Rozmiar obszaru ramek trybu jednookienkowego (do minimum okna głównego).
+    GridSize(Size),
+    /// Zdarzenie zadania radia (add-rig-control).
+    Rig(crate::rig::RigEvent),
+    /// Rozmiar paska menu w oknie (gdy jest) i paska stanu: otoczenie ramek.
+    MenuBarSize(Size),
+    StatusBarSize(Size),
 }
 
 /// Przewinięcie tabeli (do rysowania tylko widocznych wierszy).
@@ -166,6 +276,9 @@ pub struct App {
     pub ws: Workspace,
     pub settings_tab: SettingsTab,
     pub station_name_edit: String,
+    /// Pola karty Radio w trakcie wpisywania (port i odstęp przyjmowane, gdy są poprawne).
+    pub rig_port_edit: String,
+    pub rig_poll_edit: String,
     menu_rx: mpsc::Receiver<Command>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     menu_tx: Option<mpsc::Sender<Command>>,
@@ -183,10 +296,53 @@ pub struct App {
     monitor: Option<Size>,
     /// Ramki trybu jednookienkowego (D2); `None` poza tym trybem albo bez ramek.
     pub panes: Option<pane_grid::State<WindowKind>>,
-    pub scroll: [Scroll; 2],
+    pub scroll: [Scroll; 3],
     /// Fokus w New QSO według D9: Esc czyści wtedy łączność.
     entry_active: bool,
     pub map_cache: iced::widget::canvas::Cache,
+    /// Skala Band Map w pamięci podręcznej i jej klucz (add-band-map D3).
+    pub bandmap_cache: iced::widget::canvas::Cache,
+    pub bandmap_key: std::cell::Cell<Option<crate::bandmap::ScaleKey>>,
+    /// Radio: kanał poleceń zadania, bieżący stan (`None`: brak połączenia) i ostatnia
+    /// wartość z radia dla reguły podążania (add-rig-control D3).
+    rig_cmd: Option<tokio::sync::mpsc::UnboundedSender<crate::rig::RigCommand>>,
+    pub rig_state: Option<crate::rig::RigState>,
+    rig_last: Option<crate::rig::RigState>,
+    /// Obszar ramek ostatnio zmierzony w widoku (`sensor`).
+    grid_size: Option<Size>,
+    /// Wysokości paska menu i paska stanu (stałe przy zmianie rozmiaru okna).
+    menu_bar_h: f32,
+    status_bar_h: f32,
+    /// Minimum okna głównego ostatnio przekazane systemowi.
+    main_min: Size,
+    /// DX Cluster (add-dx-cluster D1, D5): połączenia według numeru serwera (każde to
+    /// subskrypcja), wspólna lista spotów i podgląd konsoli.
+    pub clusters: BTreeMap<u32, crate::cluster::ClusterConn>,
+    /// Serwer edytowany na karcie Cluster i serwer, do którego idą polecenia z konsoli.
+    pub cluster_edit: Option<u32>,
+    pub spots: hlog_core::spot::SpotList,
+    /// Oznaczenia nowości spotów według numeru spotu (add-dxcc D4): dopisywane dla nowych
+    /// spotów, liczone od nowa po zmianie zestawienia, listy krajów albo ustawienia eQSL.
+    pub spot_marks: HashMap<u64, crate::dxcc_state::SpotMarks>,
+    /// Lista spotów zmieniła się od ostatniego liczenia oznaczeń.
+    spots_changed: bool,
+    /// Oznaczenia do przeliczenia w całości.
+    marks_stale: bool,
+    /// Czy przy ostatnim liczeniu oznaczeń był otwarty log.
+    marks_log_open: bool,
+    /// Ostatnie wartości indeksu K i SFI; w stanie aplikacji, więc gotowe przy otwarciu Mapy (D5).
+    pub space_weather: Option<crate::space_weather::SpaceWeather>,
+    /// Lista krajów DXCC; `None`: lista niedostępna (brak kopii i brak pobrania).
+    pub cty: Option<std::sync::Arc<hlog_core::dxcc::CtyList>>,
+    pub console: crate::cluster::Consoles,
+    pub cluster_input: String,
+    pub cluster_error: Option<String>,
+    pub cluster_port_edit: String,
+    pub show_console: bool,
+    pub spot_selected: Option<u64>,
+    /// Ostatnio kliknięto spot: Enter przenosi go do New QSO.
+    spot_armed: bool,
+    cluster_autostart_done: bool,
 }
 
 static WAKE_TX: OnceLock<fmpsc::UnboundedSender<()>> = OnceLock::new();
@@ -231,13 +387,17 @@ impl App {
         let (main_id, open) = window::open(window::Settings {
             size: to_size(size),
             position: main_rect.map_or(window::Position::Default, |r| window::Position::Specific(Point::new(r.min.x, r.min.y))),
-            min_size: Some(Size::new(520.0, 180.0)),
+            min_size: Some(MAIN_MIN),
             exit_on_close_request: false,
             ..window::Settings::default()
         });
         let mut core = Core::new(svc);
         core.last_log = settings.last_log.clone();
+        core.count_eqsl = settings.dxcc.count_eqsl;
         let station_name_edit = settings.station_name.clone();
+        let (rig_port_edit, rig_poll_edit) = (settings.rig.port.to_string(), settings.rig.poll_ms.to_string());
+        let cluster_edit = settings.cluster.servers.first().map(|s| s.id);
+        let cluster_port_edit = settings.cluster.servers.first().map(|s| s.port.to_string()).unwrap_or_default();
         let menu_bar = cfg!(not(target_os = "macos")) || std::env::var_os("HLOG_MENU_BAR").is_some_and(|v| v == "1");
         let mut app = Self {
             core,
@@ -247,6 +407,8 @@ impl App {
             ws,
             settings_tab: SettingsTab::default(),
             station_name_edit,
+            rig_port_edit,
+            rig_poll_edit,
             menu_rx,
             menu_tx: Some(menu_tx),
             #[cfg(target_os = "macos")]
@@ -261,9 +423,39 @@ impl App {
             settling: false,
             monitor: None,
             panes: None,
-            scroll: [Scroll::default(); 2],
+            scroll: [Scroll::default(); 3],
             entry_active: true,
             map_cache: Default::default(),
+            bandmap_cache: Default::default(),
+            bandmap_key: Default::default(),
+            rig_cmd: None,
+            rig_state: None,
+            rig_last: None,
+            grid_size: None,
+            menu_bar_h: 0.0,
+            status_bar_h: 0.0,
+            main_min: MAIN_MIN,
+            clusters: BTreeMap::new(),
+            cluster_edit,
+            spots: Default::default(),
+            spot_marks: HashMap::new(),
+            spots_changed: false,
+            marks_stale: false,
+            marks_log_open: false,
+            // Kopia lokalna od razu, także przy wyłączonym pobieraniu (wymaganie „Wyłącznik
+            // pobierania z internetu”: program korzysta wtedy z lokalnych kopii).
+            cty: crate::cty::load_cached(),
+            space_weather: crate::online::cache_dir()
+                .and_then(|d| crate::online::load::<crate::space_weather::SpaceWeather>(&d, crate::space_weather::DATASET.id))
+                .map(|c| c.data),
+            console: Default::default(),
+            cluster_input: String::new(),
+            cluster_error: None,
+            cluster_port_edit,
+            show_console: false,
+            spot_selected: None,
+            spot_armed: false,
+            cluster_autostart_done: false,
         };
         app.open_at_start(std::env::args_os().nth(1).map(PathBuf::from));
         let monitor = window::monitor_size(main_id).map(Message::Monitor);
@@ -335,6 +527,22 @@ impl App {
             // Terminator przesuwa się z czasem: przerysowanie co minutę, tylko przy otwartej Mapie (D6).
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::MapTick));
         }
+        if self.settings.rig.enabled {
+            // Nowe ustawienia radia to nowe zadanie (D2); wyłączenie kończy zadanie.
+            subs.push(Subscription::run_with(self.settings.rig.clone(), crate::rig::events).map(Message::Rig));
+        }
+        for (id, conn) in &self.clusters {
+            // Nowy cel to nowe zadanie; usunięcie subskrypcji kończy połączenie (D1).
+            subs.push(Subscription::run_with((*id, conn.target.clone()), crate::cluster::events).map(|(id, e)| Message::Cluster(id, e)));
+        }
+        if self.settings.online_data {
+            // Wyłączenie pobierania usuwa subskrypcję, co kończy pętlę zbioru (D3).
+            subs.push(Subscription::run(|| crate::online::stream(&crate::space_weather::DATASET)).map(Message::SpaceWeather));
+            subs.push(Subscription::run(|| crate::online::stream(&crate::cty::DATASET)).map(Message::Cty));
+        }
+        if !self.spots.is_empty() {
+            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::ClusterTick));
+        }
         Subscription::batch(subs)
     }
 
@@ -358,6 +566,13 @@ impl App {
                 }
             }
             Message::MapTick => {}
+            Message::SpaceWeather(c) => self.space_weather = Some(c.data),
+            Message::Cty(c) => {
+                if let Some(l) = crate::cty::list(&c) {
+                    self.cty = Some(l);
+                    self.marks_stale = true;
+                }
+            }
             Message::SaveNow => {
                 self.save_pending = false;
                 self.save_if_changed();
@@ -400,8 +615,20 @@ impl App {
             }
             Message::Entry(f, v) => {
                 self.entry_active = true;
+                self.spot_armed = false;
                 if let Some(log) = &mut self.core.log {
                     let e = &mut log.entry;
+                    match f {
+                        EntryField::Freq => {
+                            e.set_freq(v);
+                            return Task::none();
+                        }
+                        EntryField::Ref(k) => {
+                            e.refs.set(k, v);
+                            return Task::none();
+                        }
+                        _ => {}
+                    }
                     let slot = match f {
                         EntryField::Call => &mut e.call,
                         EntryField::Freq => &mut e.freq_khz,
@@ -410,6 +637,7 @@ impl App {
                         EntryField::RstSent => &mut e.rst_sent,
                         EntryField::RstRcvd => &mut e.rst_rcvd,
                         EntryField::Grid => &mut e.grid,
+                        EntryField::Ref(_) => unreachable!("obsłużone wyżej"),
                     };
                     // Znak: najwyżej 15 znaków.
                     *slot = if f == EntryField::Call { v.chars().take(15).collect() } else { v };
@@ -448,6 +676,7 @@ impl App {
                 }
             }
             Message::RowClick(id) => {
+                self.spot_armed = false;
                 if let Some(log) = &mut self.core.log {
                     log.selected = Some(id);
                 }
@@ -459,6 +688,22 @@ impl App {
             Message::SettingsTab(t) => self.settings_tab = t,
             Message::Lang(l) => self.set_language(l),
             Message::Mode(m) => self.set_mode(m),
+            Message::RigEnabled(on) => self.settings.rig.enabled = on,
+            Message::RigHost(h) => self.settings.rig.host = h.trim().to_owned(),
+            Message::RigPort(p) => {
+                if let Some(port) = p.trim().parse::<u16>().ok().filter(|p| *p > 0) {
+                    self.settings.rig.port = port;
+                }
+                self.rig_port_edit = p;
+            }
+            Message::RigPoll(p) => {
+                let range = crate::rig::RigSettings::POLL_MIN..=crate::rig::RigSettings::POLL_MAX;
+                if let Some(ms) = p.trim().parse::<u64>().ok().filter(|ms| range.contains(ms)) {
+                    self.settings.rig.poll_ms = ms;
+                }
+                self.rig_poll_edit = p;
+            }
+            Message::OnlineData(on) => self.settings.online_data = on,
             Message::MultiOp(on) => {
                 self.settings.multi_op = on;
                 if self.core.log.is_some() {
@@ -506,7 +751,7 @@ impl App {
                 let id = self.core.log.as_ref().and_then(|l| l.editor.as_ref()).and_then(|e| e.id);
                 if let Some(id) = id {
                     let req = Request::RestoreProfileData { id, confirm: Confirm::No };
-                    self.core.send(req.clone(), Kind::Confirmable(req));
+                    self.core.send(req.clone(), Kind::Confirmable(Box::new(req)));
                 }
             }
             Message::EdDelete => {
@@ -533,7 +778,7 @@ impl App {
                 let mode = if matches!(message, Message::DelWith) { DeleteMode::WithQsos } else { DeleteMode::KeepQsos };
                 if let Some(id) = self.core.log.as_ref().and_then(|l| l.delete.as_ref()).map(|d| d.id) {
                     let req = Request::DeleteProfile { id, mode, confirm: Confirm::No };
-                    self.core.send(req.clone(), Kind::Confirmable(req));
+                    self.core.send(req.clone(), Kind::Confirmable(Box::new(req)));
                 }
             }
             Message::DelCancel => {
@@ -544,7 +789,7 @@ impl App {
             Message::ConfirmYes => {
                 if let Some(c) = self.core.log.as_mut().and_then(|l| l.confirm.take()) {
                     let req = c.request;
-                    self.core.send(req.clone(), Kind::Confirmable(req));
+                    self.core.send(req.clone(), Kind::Confirmable(Box::new(req)));
                 }
             }
             Message::ConfirmNo => {
@@ -565,8 +810,23 @@ impl App {
                         EditField::RstSent => &mut e.rst_sent,
                         EditField::RstRcvd => &mut e.rst_rcvd,
                         EditField::Grid => &mut e.grid,
+                        EditField::Dxcc => &mut e.dxcc.dxcc,
+                        EditField::Country => &mut e.dxcc.country,
+                        EditField::Cont => &mut e.dxcc.cont,
+                        EditField::Cqz => &mut e.dxcc.cqz,
+                        EditField::Ituz => &mut e.dxcc.ituz,
+                        EditField::QslDate(k) => &mut e.qsl[k as usize].date,
+                        EditField::Ref(k) => {
+                            e.refs.set(k, v);
+                            return Task::none();
+                        }
                     };
                     *slot = v;
+                }
+            }
+            Message::EditQsl(k, on) => {
+                if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) {
+                    e.qsl[k as usize].rcvd = on;
                 }
             }
             Message::EditOverride(col, v) => {
@@ -598,6 +858,38 @@ impl App {
                     return self.handle(Message::OpChoose(Some(call)));
                 }
             }
+            Message::ImportQsl(source) => {
+                let Some(log) = &mut self.core.log else { return Task::none() };
+                log.import_dialog = false;
+                let Some(source) = source else { return Task::none() };
+                // Okno wyboru pliku asynchronicznie: synchroniczne okno w obsłudze kliknięcia
+                // uruchamia na macOS zagnieżdżoną pętlę zdarzeń, na której winit przerywa program.
+                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]).pick_file();
+                return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, move |path| Message::QslFile(source, path));
+            }
+            Message::QslFile(source, path) => {
+                let Some(path) = path else { return Task::none() };
+                match std::fs::read(&path) {
+                    Ok(data) => {
+                        self.core.info(tr!("msg-qsl-import-running"));
+                        self.core.send(Request::ImportConfirmations { source, data }, Kind::Load);
+                    }
+                    Err(e) => self.core.error(tr!("error-read-file", path = path.display().to_string(), detail = e.to_string())),
+                }
+            }
+            Message::DxccCountEqsl(on) => {
+                self.settings.dxcc.count_eqsl = on;
+                self.core.count_eqsl = on;
+                if let Some(log) = &mut self.core.log {
+                    log.dxcc.set_count_eqsl(on);
+                }
+                self.marks_stale = true;
+            }
+            Message::ReportClose => {
+                if let Some(log) = &mut self.core.log {
+                    log.report = None;
+                }
+            }
             Message::LogInfoClose => {
                 if let Some(log) = &mut self.core.log {
                     log.show_info = false;
@@ -625,10 +917,52 @@ impl App {
             Message::PaneDrag(_) => {}
             Message::PaneResize(pane_grid::ResizeEvent { split, ratio }) => {
                 if let Some(state) = &mut self.panes {
+                    let old = split_ratio(state.layout(), split);
+                    let before = self.ws.dock().min_area(frame_min, FRAME_SPACING);
                     state.resize(split, ratio);
                     self.ws.dock_mut().set_from_grid(state);
+                    // Ramka Mapy nie zmniejsza się poniżej minimum (rework-map-window D4).
+                    let after = self.ws.dock().min_area(frame_min, FRAME_SPACING);
+                    let too_small = |need: f32, prev: f32, have: f32| need > have + 0.5 && need > prev;
+                    if let (Some(grid), Some(old)) = (self.grid_size, old)
+                        && (too_small(after.x, before.x, grid.width) || too_small(after.y, before.y, grid.height))
+                    {
+                        state.resize(split, old);
+                        self.ws.dock_mut().set_from_grid(state);
+                    }
                 }
             }
+            Message::GridSize(s) => self.grid_size = Some(s),
+            Message::Rig(ev) => self.on_rig(ev),
+            Message::BandMapZoom(zoom_in) => {
+                if let Some(freq) = crate::bandmap::my_freq(self)
+                    && let Some((band, lo, hi)) = hlog_core::band::band_range_for_freq(freq)
+                {
+                    self.settings.band_map.zoom(band, hi - lo, zoom_in);
+                }
+            }
+            Message::BandMapTune(hz) => {
+                self.entry_active = true;
+                self.tune(hz, None);
+            }
+            m @ (Message::Cluster(..)
+            | Message::ClusterToggle(..)
+            | Message::ClusterTarget(_)
+            | Message::ClusterInput(_)
+            | Message::ClusterSend
+            | Message::ClusterTick
+            | Message::ClusterFilter(_)
+            | Message::ClusterBand(_)
+            | Message::ClusterConsole
+            | Message::SpotClick(_)
+            | Message::SpotOpen(_)
+            | Message::ClusterOnStart(_)
+            | Message::ClusterEdit(_)
+            | Message::ClusterAdd
+            | Message::ClusterRemove
+            | Message::ClusterField(..)) => return self.on_cluster_message(m),
+            Message::MenuBarSize(s) => self.menu_bar_h = s.height,
+            Message::StatusBarSize(s) => self.status_bar_h = s.height,
         }
         Task::none()
     }
@@ -669,6 +1003,18 @@ impl App {
             Command::LogInfo => {
                 if let Some(log) = &mut self.core.log {
                     log.show_info = true;
+                }
+            }
+            Command::RecalcDxcc => match &self.cty {
+                Some(list) => {
+                    self.core.info(tr!("msg-dxcc-recalc-running"));
+                    self.core.send(Request::RecalcDxcc(list.clone()), Kind::Load);
+                }
+                None => self.core.error(tr!("dxcc-unavailable")),
+            },
+            Command::ImportConfirmations => {
+                if let Some(log) = &mut self.core.log {
+                    log.import_dialog = true;
                 }
             }
             Command::CloseLog => self.core.send(Request::CloseLog, Kind::Close),
@@ -750,6 +1096,14 @@ impl App {
                 rst_sent: Some(e.rst_sent.clone()),
                 rst_rcvd: Some(e.rst_rcvd.clone()),
                 grid: Some(e.grid.clone()),
+                refs: e.refs.to_refs(),
+                // Kraj ze znaku według listy w chwili zapisu; bez listy QSO zapisuje się bez DXCC.
+                dxcc: self
+                    .cty
+                    .as_ref()
+                    .and_then(|l| l.lookup(&e.call))
+                    .map(|i| hlog_core::model::DxccFields::from_info(&i))
+                    .unwrap_or_default(),
                 overrides,
             })
         })();
@@ -773,7 +1127,7 @@ impl App {
                     None => (Request::CreateProfile { name, station }, Kind::ProfileCreated),
                     Some(id) => {
                         let req = Request::EditProfile { id, name, station, confirm: Confirm::No };
-                        (req.clone(), Kind::Confirmable(req))
+                        (req.clone(), Kind::Confirmable(Box::new(req)))
                     }
                 };
                 self.core.send(req, kind);
@@ -805,6 +1159,11 @@ impl App {
                 rst_sent: Some(edit.rst_sent.clone()),
                 rst_rcvd: Some(edit.rst_rcvd.clone()),
                 grid: Some(edit.grid.clone()),
+                refs: edit.refs.to_refs(),
+                dxcc: edit.dxcc.to_fields().map_err(|field| {
+                    crate::i18n::core_error(&hlog_core::Error::Validation { field, kind: hlog_core::Invalid::OutOfRange })
+                })?,
+                qsl: edit.confirmations(),
             };
             Ok::<_, String>((changes, ops))
         })();
@@ -840,6 +1199,10 @@ impl App {
             Message::DelCancel
         } else if log.editor.is_some() {
             Message::EdClose
+        } else if log.import_dialog {
+            Message::ImportQsl(None)
+        } else if log.report.is_some() {
+            Message::ReportClose
         } else if log.show_info {
             Message::LogInfoClose
         } else if single && self.ws.is_open(WindowKind::EditQso) {
@@ -910,6 +1273,12 @@ impl App {
                     }
                 }
                 keyboard::Key::Named(Named::Escape) if !captured => return self.close_top_dialog(),
+                // Enter na wybranym spocie: jak dwuklik (dx-cluster, „Spot do New QSO”).
+                keyboard::Key::Named(Named::Enter) if !captured && self.spot_armed => {
+                    if let Some(id) = self.spot_selected {
+                        return self.open_spot(id);
+                    }
+                }
                 // Skróty z menu na Windows i Linuksie; na macOS obsługuje je menu systemowe (D8).
                 keyboard::Key::Character("o") if cfg!(not(target_os = "macos")) && modifiers.command() => {
                     return self.run(Command::ChangeOperator);
@@ -939,6 +1308,266 @@ impl App {
         {
             self.ws.set_rect(k, Rect::from_min_size(pos2(p.x, p.y), vec2(s.width, s.height)));
         }
+    }
+
+    fn on_rig(&mut self, ev: crate::rig::RigEvent) {
+        use crate::rig::RigEvent;
+        match ev {
+            RigEvent::Ready(tx) => {
+                self.rig_cmd = Some(tx);
+                self.rig_state = None;
+            }
+            RigEvent::State(s) => {
+                if let Some(log) = &mut self.core.log {
+                    log.entry.follow_rig(self.rig_last.as_ref(), &s);
+                }
+                self.rig_last = Some(s.clone());
+                self.rig_state = Some(s);
+            }
+            RigEvent::Disconnected => self.rig_state = None,
+        }
+    }
+
+    /// Przestrojenie radia na prośbę innego okna (rig-control, „Przestrajanie radia z
+    /// programu”): pola New QSO zawsze, radio tylko gdy jest połączone. `mode`: emisja w logu.
+    pub fn tune(&mut self, freq_hz: i64, mode: Option<&str>) {
+        if let Some(log) = &mut self.core.log {
+            log.entry.set_freq(crate::fields::format_khz(Some(freq_hz)));
+            if let Some(m) = mode {
+                log.entry.mode = m.to_owned();
+            }
+        }
+        let cmd = crate::rig::tune_command(self.settings.rig.enabled, self.rig_state.is_some(), freq_hz, mode);
+        if let (Some(cmd), Some(tx)) = (cmd, &self.rig_cmd) {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    // ---- DX Cluster (add-dx-cluster) ------------------------------------------------------------
+
+    /// Oznaczenia nowości spotów (add-dxcc D4): wszystkie od nowa po zmianie zestawienia
+    /// (`all`), listy krajów, eQSL albo otwarciu i zamknięciu logu; poza tym tylko dla
+    /// nowych spotów. Lista ma najwyżej 1000 spotów.
+    fn refresh_spot_marks(&mut self, all: bool) {
+        let open = self.core.log.is_some();
+        let all = all || std::mem::take(&mut self.marks_stale) || open != self.marks_log_open;
+        self.marks_log_open = open;
+        if !all && !std::mem::take(&mut self.spots_changed) {
+            return;
+        }
+        if all {
+            self.spot_marks.clear();
+        }
+        let ids: std::collections::HashSet<u64> = self.spots.spots().iter().map(|s| s.id).collect();
+        self.spot_marks.retain(|id, _| ids.contains(id));
+        let default = crate::dxcc_state::DxccState::default();
+        let state = self.core.log.as_ref().map_or(&default, |l| &l.dxcc);
+        let cty = self.cty.as_deref();
+        for s in self.spots.spots() {
+            self.spot_marks.entry(s.id).or_insert_with(|| state.spot_marks(cty, s));
+        }
+    }
+
+    fn on_cluster(&mut self, id: u32, ev: crate::cluster::ClusterEvent) {
+        use crate::cluster::ClusterEvent;
+        let Some(conn) = self.clusters.get_mut(&id) else { return };
+        match ev {
+            ClusterEvent::Ready(tx) => conn.cmd = Some(tx),
+            ClusterEvent::Status(s) => conn.status = s,
+            ClusterEvent::Received { lines, spots } => {
+                for l in lines {
+                    self.console.push(id, l);
+                }
+                let now = unix_now();
+                for mut s in spots {
+                    s.sources = vec![id];
+                    self.spots_changed |= self.spots.add(s, now);
+                }
+            }
+        }
+    }
+
+    /// Łączenie z serwerem; bez znaku logowania odmowa z komunikatem w oknie. Przy zmianie
+    /// celu (adres, port, znak) połączenie zaczyna się od nowa.
+    fn cluster_connect(&mut self, id: u32) {
+        let Some(server) = self.settings.cluster.server(id) else { return };
+        let call = self.core.log.as_ref().and_then(|l| l.active_profile()).and_then(|p| p.station.text("station_call").map(str::to_owned));
+        match crate::cluster::ClusterTarget::new(server, call.as_deref()) {
+            Ok(t) => {
+                self.cluster_error = None;
+                if self.clusters.get(&id).map(|c| &c.target) != Some(&t) {
+                    self.console.push(id, format!("— {}:{} ({})", t.host, t.port, t.login));
+                    self.clusters.insert(id, crate::cluster::ClusterConn::new(t));
+                }
+                self.console.connected(id);
+            }
+            Err(_) => {
+                let name = server.name.clone();
+                self.cluster_disconnect(id);
+                self.cluster_error = Some(tr!("cluster-no-login", server = name));
+            }
+        }
+    }
+
+    fn cluster_disconnect(&mut self, id: u32) {
+        if let Some(conn) = self.clusters.remove(&id)
+            && let Some(tx) = conn.cmd
+        {
+            let _ = tx.send(crate::cluster::ClusterCommand::Disconnect);
+        }
+        // Historia i wybór w konsoli zostają (improve-cluster-window, D3).
+    }
+
+    /// Zmiana ustawień połączonego serwera: łączymy według nowych.
+    fn cluster_settings_changed(&mut self, id: u32) {
+        if self.clusters.contains_key(&id) {
+            self.cluster_connect(id);
+        }
+    }
+
+    /// Spot do New QSO i do radia (D5): pola łączności od nowa, fokus w polu znaku.
+    fn open_spot(&mut self, id: u64) -> Task<Message> {
+        let Some(spot) = self.spots.get(id).cloned() else { return Task::none() };
+        self.spot_selected = Some(id);
+        self.spot_armed = false;
+        let Some(log) = &mut self.core.log else { return Task::none() };
+        log.entry.apply_spot(&spot);
+        self.entry_active = true;
+        self.tune(spot.freq_hz, spot.mode);
+        match self.ws.mode() {
+            WindowMode::Multi => window::gain_focus(self.main_id),
+            WindowMode::Single => {
+                self.ws.open(WindowKind::NewQso);
+                Task::none()
+            }
+        }
+    }
+
+    fn on_cluster_message(&mut self, message: Message) -> Task<Message> {
+        use crate::cluster::BandFilter;
+        match message {
+            Message::Cluster(id, ev) => self.on_cluster(id, ev),
+            Message::ClusterToggle(id, true) => self.cluster_connect(id),
+            Message::ClusterToggle(id, false) => {
+                self.cluster_disconnect(id);
+                self.cluster_error = None;
+            }
+            Message::ClusterTarget(id) => self.console.select(id),
+            Message::ClusterInput(v) => self.cluster_input = v,
+            Message::ClusterSend => {
+                let cmd = self.cluster_input.trim().to_owned();
+                let target = self.console.target().and_then(|id| Some((id, self.clusters.get(&id)?.cmd.clone()?)));
+                if !cmd.is_empty()
+                    && let Some((id, tx)) = target
+                {
+                    self.console.push(id, format!("> {cmd}"));
+                    let _ = tx.send(crate::cluster::ClusterCommand::Send(cmd));
+                    self.cluster_input.clear();
+                }
+            }
+            Message::ClusterTick => {
+                self.spots_changed |= self.spots.expire(unix_now());
+            }
+            Message::ClusterFilter(choice) => {
+                let c = &mut self.settings.cluster;
+                c.band_filter = match choice {
+                    ClusterFilterChoice::All => BandFilter::All,
+                    ClusterFilterChoice::Current => BandFilter::Current,
+                    ClusterFilterChoice::Selected => match &c.band_filter {
+                        BandFilter::Selected(s) => BandFilter::Selected(s.clone()),
+                        _ => BandFilter::Selected(Default::default()),
+                    },
+                };
+                self.scroll[TableId::Spots as usize].offset = 0.0;
+            }
+            Message::ClusterBand(b) => {
+                if let BandFilter::Selected(set) = &mut self.settings.cluster.band_filter
+                    && !set.remove(b)
+                {
+                    set.insert(b.to_owned());
+                }
+            }
+            Message::ClusterConsole => self.show_console = !self.show_console,
+            Message::SpotClick(id) => {
+                self.spot_selected = Some(id);
+                self.spot_armed = true;
+            }
+            Message::SpotOpen(id) => return self.open_spot(id),
+            Message::ClusterEdit(id) => {
+                self.cluster_edit = Some(id);
+                self.cluster_port_edit = self.settings.cluster.server(id).map(|s| s.port.to_string()).unwrap_or_default();
+            }
+            Message::ClusterAdd => {
+                let id = self.settings.cluster.add(tr!("settings-cluster-new"));
+                self.cluster_edit = Some(id);
+                self.cluster_port_edit = crate::cluster::ClusterServer::default().port.to_string();
+            }
+            Message::ClusterRemove => {
+                if let Some(id) = self.cluster_edit {
+                    self.cluster_disconnect(id);
+                    self.console.remove(id);
+                    let c = &mut self.settings.cluster;
+                    let at = c.servers.iter().position(|s| s.id == id).unwrap_or(0);
+                    c.servers.retain(|s| s.id != id);
+                    let next = c.servers.get(at.min(c.servers.len().saturating_sub(1))).map(|s| (s.id, s.port));
+                    self.cluster_edit = next.map(|n| n.0);
+                    self.cluster_port_edit = next.map(|n| n.1.to_string()).unwrap_or_default();
+                }
+            }
+            Message::ClusterOnStart(v) => {
+                if let Some(s) = self.cluster_edit.and_then(|id| self.settings.cluster.server_mut(id)) {
+                    s.connect_on_start = v;
+                }
+            }
+            Message::ClusterField(f, v) => {
+                let Some(id) = self.cluster_edit else { return Task::none() };
+                let Some(s) = self.settings.cluster.server_mut(id) else { return Task::none() };
+                match f {
+                    ServerField::Name => s.name = v,
+                    ServerField::Host => s.host = v,
+                    ServerField::Login => s.login = v,
+                    ServerField::Port => {
+                        if let Some(p) = v.trim().parse::<u16>().ok().filter(|p| *p > 0) {
+                            s.port = p;
+                        }
+                        self.cluster_port_edit = v;
+                    }
+                }
+                // Nazwa nie zmienia celu połączenia, pozostałe pola tak.
+                if f != ServerField::Name {
+                    self.cluster_settings_changed(id);
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// Minimum okna głównego: w trybie jednookienkowym z ramką Mapy tyle, żeby ramka Mapy
+    /// miała swoje minimum przy obecnych proporcjach (rework-map-window D4).
+    fn sync_main_min(&mut self) -> Option<Task<Message>> {
+        let frames = self.ws.mode() == WindowMode::Single && self.core.log.is_some() && self.panes.is_some();
+        let mut want = MAIN_MIN;
+        if frames {
+            let need = self.ws.dock().min_area(frame_min, FRAME_SPACING);
+            // Otoczenie ramek: margines obszaru ramek, pasek menu (gdy jest) i pasek stanu. Liczone
+            // z wielkości niezależnych od rozmiaru okna, żeby minimum nie zmieniało się w trakcie
+            // przeciągania krawędzi okna (każda zmiana minimum w tym czasie daje migotanie).
+            let menu = if self.menu_bar { self.menu_bar_h } else { 0.0 };
+            let chrome = Size::new(2.0 * FRAMES_PAD, 2.0 * FRAMES_PAD + menu + self.status_bar_h);
+            if need.x > 0.0 {
+                want = Size::new(want.width.max(need.x + chrome.width), want.height.max(need.y + chrome.height));
+            }
+        }
+        if let Some(m) = self.monitor {
+            want = Size::new(want.width.min(m.width), want.height.min(m.height));
+        }
+        let want = Size::new(want.width.ceil(), want.height.ceil());
+        if want == self.main_min {
+            return None;
+        }
+        self.main_min = want;
+        Some(window::set_min_size(self.main_id, Some(want)))
     }
 
     fn clamp_to_monitor(&self, r: Rect) -> Rect {
@@ -977,13 +1606,22 @@ impl App {
         self.core.poll(&mut fx);
         if fx.opened {
             self.settings.last_log = self.core.last_log.clone();
-            self.scroll = [Scroll::default(); 2];
+            self.scroll = [Scroll::default(); 3];
         }
         if fx.close_edit {
             self.ws.close(WindowKind::EditQso);
         }
+        self.refresh_spot_marks(fx.dxcc_changed || fx.opened);
         if fx.show_profiles_tab {
             tasks.push(self.show_profiles_tab());
+        }
+        // Łączenie z clusterem przy starcie, gdy log jest otwarty (znak z aktywnego profilu).
+        if !self.cluster_autostart_done && self.core.log.is_some() {
+            self.cluster_autostart_done = true;
+            let ids: Vec<u32> = self.settings.cluster.servers.iter().filter(|s| s.connect_on_start).map(|s| s.id).collect();
+            for id in ids {
+                self.cluster_connect(id);
+            }
         }
         if let Some(log) = &mut self.core.log {
             log.refresh_views();
@@ -1037,7 +1675,7 @@ impl App {
                         size: to_size(size),
                         position: saved
                             .map_or(window::Position::Default, |r| window::Position::Specific(Point::new(r.min.x, r.min.y))),
-                        min_size: Some(Size::new(320.0, 120.0)),
+                        min_size: Some(os_window_min(k)),
                         exit_on_close_request: false,
                         ..window::Settings::default()
                     });
@@ -1045,6 +1683,10 @@ impl App {
                     tasks.push(open.discard());
                 }
             }
+        }
+
+        if let Some(t) = self.sync_main_min() {
+            tasks.push(t);
         }
 
         #[cfg(target_os = "macos")]
@@ -1087,4 +1729,13 @@ impl App {
 
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Obecna proporcja podziału `split` w drzewie `pane_grid`.
+fn split_ratio(node: &pane_grid::Node, split: pane_grid::Split) -> Option<f32> {
+    match node {
+        pane_grid::Node::Split { id, ratio, .. } if *id == split => Some(*ratio),
+        pane_grid::Node::Split { a, b, .. } => split_ratio(a, split).or_else(|| split_ratio(b, split)),
+        pane_grid::Node::Pane(_) => None,
+    }
 }

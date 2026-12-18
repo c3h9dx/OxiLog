@@ -96,6 +96,33 @@ pub fn great_circle(from: LatLon, to: LatLon, segments: usize) -> Vec<LatLon> {
         .collect()
 }
 
+/// Punkty długiej drogi (long path) po kole wielkim z `from` do `to`: w kierunku przeciwnym
+/// do krótkiej, kąt 2π − d; `segments` + 1 punktów razem z końcami. Dla punktów pokrywających
+/// się albo antypodalnych (droga nieokreślona) zwraca pusty wektor.
+pub fn long_path(from: LatLon, to: LatLon, segments: usize) -> Vec<LatLon> {
+    let vec = |p: LatLon| {
+        let (f, l) = (p.lat.to_radians(), p.lon.to_radians());
+        [f.cos() * l.cos(), f.cos() * l.sin(), f.sin()]
+    };
+    let (a, b) = (vec(from), vec(to));
+    let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0);
+    let d = dot.acos();
+    if segments == 0 || d < 1e-9 || d > std::f64::consts::PI - 1e-9 {
+        return Vec::new();
+    }
+    // Wektor jednostkowy prostopadły do `a` w płaszczyźnie koła wielkiego, w stronę `b`.
+    let u = [0, 1, 2].map(|k| (b[k] - dot * a[k]) / d.sin());
+    let span = 2.0 * std::f64::consts::PI - d;
+    (0..=segments)
+        .map(|i| {
+            // Kąt ujemny: od `a` w stronę przeciwną do `b`; −(2π − d) ≡ d, czyli `b`.
+            let t = -span * i as f64 / segments as f64;
+            let v = [0, 1, 2].map(|k| t.cos() * a[k] + t.sin() * u[k]);
+            LatLon::new(v[2].atan2(v[0].hypot(v[1])).to_degrees(), v[1].atan2(v[0]).to_degrees())
+        })
+        .collect()
+}
+
 /// Położenie Słońca: deklinacja i punkt podsłoneczny.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sun {
@@ -270,5 +297,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dluga_droga() {
+        let (a, b) = (LatLon::new(50.5, 19.0), LatLon::new(52.5, 13.0));
+        let lp = long_path(a, b, 360);
+        assert_eq!(lp.len(), 361);
+        let close = |p: LatLon, q: LatLon| (p.lat - q.lat).abs() < 1e-6 && (p.lon - q.lon).abs() < 1e-6;
+        assert!(close(lp[0], a) && close(lp[360], b), "końce {:?} {:?}", lp[0], lp[360]);
+        // Długość: obwód Ziemi minus krótka droga.
+        let len: f64 = lp.windows(2).map(|w| bearing_distance(w[0], w[1]).1).sum();
+        let (_, short) = bearing_distance(a, b);
+        let circ = 2.0 * std::f64::consts::PI * EARTH_RADIUS_KM;
+        assert!((len - (circ - short)).abs() < 1.0, "długość {len}");
+        // Środek długiej drogi to antypoda środka krótkiej.
+        let mid_short = great_circle(a, b, 2)[1];
+        let mid_long = lp[180];
+        let anti = LatLon::new(-mid_short.lat, mid_short.lon - 180.0f64.copysign(mid_short.lon));
+        assert!(close(mid_long, anti), "{mid_long:?} vs {anti:?}");
+        // Pierwszy krok idzie w stronę przeciwną do azymutu krótkiej drogi.
+        let (az_short, _) = bearing_distance(a, b);
+        let (az_long, _) = bearing_distance(a, lp[1]);
+        assert!(((az_long - az_short).rem_euclid(360.0) - 180.0).abs() < 0.5);
+        // Punkty pokrywające się i antypodalne: brak linii.
+        assert!(long_path(a, a, 10).is_empty());
+        assert!(long_path(LatLon::new(0.0, 0.0), LatLon::new(0.0, 180.0), 10).is_empty());
     }
 }

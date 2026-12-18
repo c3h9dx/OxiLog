@@ -3,6 +3,8 @@
 #[macro_use]
 mod i18n;
 mod app;
+mod bandmap;
+mod cluster;
 mod dock;
 mod fields;
 mod geom;
@@ -11,7 +13,12 @@ mod map;
 #[cfg(target_os = "macos")]
 mod menu_macos;
 mod menubar;
+mod online;
+mod rig;
 mod settings;
+mod space_weather;
+mod cty;
+mod dxcc_state;
 mod state;
 mod store;
 mod style;

@@ -11,7 +11,8 @@ use sqlx::{AssertSqlSafe, Row, Sqlite, SqlitePool};
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
-use crate::model::{Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow};
+use crate::qsl::{MatchRow, QslSource};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, Qso, WorkedRow, QsoEdit, QsoProfile, QsoRecord, QsoRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
 
@@ -58,6 +59,18 @@ pub trait QsoRepository {
         column: &'static str,
         value: Option<Value>,
     ) -> impl Future<Output = Result<bool>> + Send;
+    /// Identyfikatory i znaki QSO bez kraju DXCC (`dxcc` NULL), w kolejności czasu.
+    fn qsos_without_dxcc(&self) -> impl Future<Output = Result<Vec<(Uuid, String)>>> + Send;
+    /// Ustawia kraj DXCC w podanych QSO, które nadal go nie mają, w jednej transakcji.
+    /// Zwraca liczbę zmienionych QSO.
+    fn fill_dxcc(&self, batch: &[(Uuid, DxccFields)]) -> impl Future<Output = Result<u64>> + Send;
+    /// Zestawienie „zrobione/potwierdzone” całego logu (add-dxcc D4).
+    fn worked_summary(&self) -> impl Future<Output = Result<Vec<WorkedRow>>> + Send;
+    /// Lekkie wiersze wszystkich QSO do dopasowania potwierdzeń danego rodzaju.
+    fn qso_match_rows(&self, source: QslSource) -> impl Future<Output = Result<Vec<MatchRow>>> + Send;
+    /// Oznacza potwierdzenie danego rodzaju (`Y` i data `YYYYMMDD`) w podanych QSO, w jednej
+    /// transakcji; inne pola zostają bez zmian. Zwraca liczbę zmienionych QSO.
+    fn set_confirmations(&self, source: QslSource, items: &[(Uuid, String)]) -> impl Future<Output = Result<u64>> + Send;
 }
 
 /// Znani operatorzy logu.
@@ -130,6 +143,16 @@ fn read_profile(row: &SqliteRow) -> Result<QsoProfile> {
     })
 }
 
+/// Potwierdzenie z kolumn `*_qsl_rcvd` (`Y` = otrzymane) i daty.
+fn read_qsl(row: &SqliteRow, rcvd: &str, date: &str) -> Result<Confirmation> {
+    let r = row.try_get::<Option<String>, _>(rcvd)?.is_some_and(|v| v.eq_ignore_ascii_case("Y"));
+    Ok(Confirmation { rcvd: r, date: if r { row.try_get(date)? } else { None } })
+}
+
+fn rcvd_flag(c: &Confirmation) -> Option<&'static str> {
+    c.rcvd.then_some("Y")
+}
+
 fn read_qso(row: &SqliteRow) -> Result<Qso> {
     let mut overridden = std::collections::BTreeSet::new();
     for f in STATION_FIELDS {
@@ -148,6 +171,24 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
         rst_sent: row.try_get("rst_sent")?,
         rst_rcvd: row.try_get("rst_rcvd")?,
         grid: row.try_get("grid")?,
+        refs: ContactedRefs {
+            sota_ref: row.try_get("sota_ref")?,
+            pota_ref: row.try_get("pota_ref")?,
+            wwff_ref: row.try_get("wwff_ref")?,
+            iota: row.try_get("iota")?,
+        },
+        dxcc: DxccFields {
+            dxcc: row.try_get::<Option<i64>, _>("dxcc")?.and_then(|v| u16::try_from(v).ok()),
+            country: row.try_get("country")?,
+            cont: row.try_get("cont")?,
+            cqz: row.try_get::<Option<i64>, _>("cqz")?.and_then(|v| u8::try_from(v).ok()),
+            ituz: row.try_get::<Option<i64>, _>("ituz")?.and_then(|v| u8::try_from(v).ok()),
+        },
+        qsl: Confirmations {
+            lotw: read_qsl(row, "lotw_qsl_rcvd", "lotw_qslrdate")?,
+            eqsl: read_qsl(row, "eqsl_qsl_rcvd", "eqsl_qslrdate")?,
+            card: read_qsl(row, "qsl_rcvd", "qslrdate")?,
+        },
         operator: row.try_get("operator")?,
         station: read_station(row)?,
         overridden,
@@ -316,10 +357,108 @@ impl ProfileRepository for SqliteStore {
 }
 
 impl QsoRepository for SqliteStore {
+    async fn qsos_without_dxcc(&self) -> Result<Vec<(Uuid, String)>> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, call FROM qso WHERE dxcc IS NULL ORDER BY qso_time, id").fetch_all(&self.pool).await?;
+        rows.into_iter().map(|(id, call)| Ok((parse_id(&id)?, call))).collect()
+    }
+
+    async fn worked_summary(&self) -> Result<Vec<WorkedRow>> {
+        // Częstotliwość tylko dla QSO bez pasma, żeby grupowanie nie rozbijało się na kHz.
+        let sql = "SELECT dxcc, band, CASE WHEN band IS NULL THEN freq_hz END AS freq, mode, cqz,
+                          sota_ref, pota_ref, wwff_ref, iota,
+                          MAX(IFNULL(lotw_qsl_rcvd, '') = 'Y' OR IFNULL(qsl_rcvd, '') = 'Y') AS confirmed,
+                          MAX(IFNULL(eqsl_qsl_rcvd, '') = 'Y') AS eqsl
+                   FROM qso
+                   GROUP BY dxcc, band, freq, mode, cqz, sota_ref, pota_ref, wwff_ref, iota";
+        let mut out = Vec::new();
+        let mut rows = sqlx::query(sql).fetch(&self.pool);
+        while let Some(row) = rows.try_next().await? {
+            let band: Option<String> = row.try_get("band")?;
+            let freq: Option<i64> = row.try_get("freq")?;
+            out.push(WorkedRow {
+                dxcc: row.try_get::<Option<i64>, _>("dxcc")?.and_then(|v| u16::try_from(v).ok()),
+                band: band.map(|b| b.to_uppercase()).or_else(|| freq.and_then(crate::band::band_for_freq).map(str::to_owned)),
+                mode: row.try_get("mode")?,
+                cqz: row.try_get::<Option<i64>, _>("cqz")?.and_then(|v| u8::try_from(v).ok()),
+                refs: ContactedRefs {
+                    sota_ref: row.try_get("sota_ref")?,
+                    pota_ref: row.try_get("pota_ref")?,
+                    wwff_ref: row.try_get("wwff_ref")?,
+                    iota: row.try_get("iota")?,
+                },
+                confirmed: row.try_get::<i64, _>("confirmed")? != 0,
+                eqsl: row.try_get::<i64, _>("eqsl")? != 0,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn qso_match_rows(&self, source: QslSource) -> Result<Vec<MatchRow>> {
+        let rcvd = match source {
+            QslSource::Lotw => "lotw_qsl_rcvd",
+            QslSource::Eqsl => "eqsl_qsl_rcvd",
+        };
+        let sql = format!("SELECT id, call, qso_time, band, freq_hz, mode, {rcvd} AS rcvd FROM qso");
+        let mut out = Vec::new();
+        let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(&self.pool);
+        while let Some(row) = rows.try_next().await? {
+            let time: String = row.try_get("qso_time")?;
+            let Some(time) = crate::time::parse_utc(&time) else { continue };
+            let band: Option<String> = row.try_get("band")?;
+            let freq: Option<i64> = row.try_get("freq_hz")?;
+            let mode: String = row.try_get("mode")?;
+            out.push(MatchRow {
+                id: parse_id(row.try_get("id")?)?,
+                call: row.try_get("call")?,
+                time,
+                band: band.or_else(|| freq.and_then(crate::band::band_for_freq).map(str::to_owned)),
+                group: crate::band::mode_group(&mode),
+                mode,
+                confirmed: row.try_get::<Option<String>, _>("rcvd")?.is_some_and(|v| v.eq_ignore_ascii_case("Y")),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn set_confirmations(&self, source: QslSource, items: &[(Uuid, String)]) -> Result<u64> {
+        let sql = match source {
+            QslSource::Lotw => "UPDATE qso SET lotw_qsl_rcvd = 'Y', lotw_qslrdate = ? WHERE id = ?",
+            QslSource::Eqsl => "UPDATE qso SET eqsl_qsl_rcvd = 'Y', eqsl_qslrdate = ? WHERE id = ?",
+        };
+        let mut tx = self.pool.begin().await?;
+        let mut n = 0;
+        for (id, date) in items {
+            n += sqlx::query(sql).bind(date).bind(id.to_string()).execute(&mut *tx).await?.rows_affected();
+        }
+        tx.commit().await?;
+        Ok(n)
+    }
+
+    async fn fill_dxcc(&self, batch: &[(Uuid, DxccFields)]) -> Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        let mut n = 0;
+        for (id, d) in batch {
+            let r = sqlx::query("UPDATE qso SET dxcc = ?, country = ?, cont = ?, cqz = ?, ituz = ? WHERE id = ? AND dxcc IS NULL")
+                .bind(d.dxcc.map(i64::from))
+                .bind(d.country.clone())
+                .bind(d.cont.clone())
+                .bind(d.cqz.map(i64::from))
+                .bind(d.ituz.map(i64::from))
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+            n += r.rows_affected();
+        }
+        tx.commit().await?;
+        Ok(n)
+    }
+
     async fn insert_qso(&self, r: &QsoRecord) -> Result<()> {
         let sql = format!(
-            "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, operator, {})
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+            "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid,
+                 sota_ref, pota_ref, wwff_ref, iota, dxcc, country, cont, cqz, ituz, operator, {})
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
             cols(""),
             ", ?".repeat(STATION_FIELDS.len())
         );
@@ -334,6 +473,15 @@ impl QsoRepository for SqliteStore {
             .bind(r.qso.rst_sent.clone())
             .bind(r.qso.rst_rcvd.clone())
             .bind(r.qso.grid.clone())
+            .bind(r.qso.refs.sota_ref.clone())
+            .bind(r.qso.refs.pota_ref.clone())
+            .bind(r.qso.refs.wwff_ref.clone())
+            .bind(r.qso.refs.iota.clone())
+            .bind(r.qso.dxcc.dxcc.map(i64::from))
+            .bind(r.qso.dxcc.country.clone())
+            .bind(r.qso.dxcc.cont.clone())
+            .bind(r.qso.dxcc.cqz.map(i64::from))
+            .bind(r.qso.dxcc.ituz.map(i64::from))
             .bind(r.operator.clone());
         bind_station(q, &r.qso.overrides).execute(&self.pool).await?;
         Ok(())
@@ -354,7 +502,10 @@ impl QsoRepository for SqliteStore {
 
     async fn update_qso(&self, id: Uuid, e: &QsoEdit) -> Result<bool> {
         let r = sqlx::query(
-            "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?
+            "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?,
+                 sota_ref = ?, pota_ref = ?, wwff_ref = ?, iota = ?,
+                 dxcc = ?, country = ?, cont = ?, cqz = ?, ituz = ?,
+                 lotw_qsl_rcvd = ?, lotw_qslrdate = ?, eqsl_qsl_rcvd = ?, eqsl_qslrdate = ?, qsl_rcvd = ?, qslrdate = ?
              WHERE id = ?",
         )
         .bind(e.call.clone())
@@ -365,6 +516,21 @@ impl QsoRepository for SqliteStore {
         .bind(e.rst_sent.clone())
         .bind(e.rst_rcvd.clone())
         .bind(e.grid.clone())
+        .bind(e.refs.sota_ref.clone())
+        .bind(e.refs.pota_ref.clone())
+        .bind(e.refs.wwff_ref.clone())
+        .bind(e.refs.iota.clone())
+        .bind(e.dxcc.dxcc.map(i64::from))
+        .bind(e.dxcc.country.clone())
+        .bind(e.dxcc.cont.clone())
+        .bind(e.dxcc.cqz.map(i64::from))
+        .bind(e.dxcc.ituz.map(i64::from))
+        .bind(rcvd_flag(&e.qsl.lotw))
+        .bind(e.qsl.lotw.date.clone())
+        .bind(rcvd_flag(&e.qsl.eqsl))
+        .bind(e.qsl.eqsl.date.clone())
+        .bind(rcvd_flag(&e.qsl.card))
+        .bind(e.qsl.card.date.clone())
         .bind(id.to_string())
         .execute(&self.pool)
         .await?;

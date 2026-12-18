@@ -1,0 +1,14 @@
+Hello SP9XYZ, this is SR9DXC in Krakow, Poland
+running DXSpider V1.57 build 551
+Capabilities: ve7cc rbn
+Cluster: 412 nodes, 3 local / 2895 total users  Max users 4310  Uptime 41 06:12
+SP9XYZ de SR9DXC 18-Dec-2026 1233Z dxspider >
+DX de SP9XYZ:    14025.0  DL1ABC       CW up 1                        1234Z
+DX de OH6BG-#:   14009.0  JA1NUT       CW 15 dB 22 WPM CQ             1234Z
+DX de DL8AAM-@:   7074.0  ZS6CCY       FT8 -12dB from KG33            1235Z JO41
+DX de G4ABC:     21295.0  PY2XYZ       USB 59 tnx QSO                 1235Z IO91
+To ALL de SP5ABC: contest this weekend, pse QRX on 14025
+WWV de VE7CC <21>:   SFI=150, A=5, K=2, No Storms -> No Storms
+SP9XYZ de SR9DXC 18-Dec-2026 1236Z dxspider >
+  14025.0  DL1ABC      18-Dec-2026 1230Z  CW up 1                       <SP9XYZ>
+   7012.5  OK1XYZ/P    18-Dec-2026 1201Z  SOTA OK/KR-001                <OK1ABC>

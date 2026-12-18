@@ -20,6 +20,8 @@ pub enum SettingsTab {
     Station,
     #[default]
     General,
+    Radio,
+    Cluster,
 }
 
 /// Polecenia programu, wspólne dla menu systemowego macOS i skrótów (D8).
@@ -28,6 +30,10 @@ pub enum Command {
     NewLog,
     OpenLog,
     LogInfo,
+    /// Uzupełnienie kraju DXCC w QSO bez kraju (add-dxcc 2.2).
+    RecalcDxcc,
+    /// Import potwierdzeń LoTW/eQSL z pliku ADIF (add-dxcc 2.4).
+    ImportConfirmations,
     CloseLog,
     ChangeOperator,
     Settings,
@@ -39,17 +45,19 @@ pub enum Command {
 
 impl Command {
     /// Pozycje menu Log, w kolejności.
-    pub const LOG_MENU: [(Command, &'static str); 4] = [
+    pub const LOG_MENU: [(Command, &'static str); 6] = [
         (Command::NewLog, "menu-new-log"),
         (Command::OpenLog, "menu-open-log"),
         (Command::LogInfo, "menu-log-info"),
+        (Command::RecalcDxcc, "menu-recalc-dxcc"),
+        (Command::ImportConfirmations, "menu-import-qsl"),
         (Command::CloseLog, "menu-close-log"),
     ];
 
     /// Polecenie wymaga otwartego logu.
     pub fn needs_log(self) -> bool {
         match self {
-            Command::LogInfo | Command::CloseLog | Command::ChangeOperator => true,
+            Command::LogInfo | Command::RecalcDxcc | Command::ImportConfirmations | Command::CloseLog | Command::ChangeOperator => true,
             Command::ToggleWindow(k) => k.needs_log(),
             _ => false,
         }
@@ -64,7 +72,7 @@ pub enum Kind {
     Load,
     ProfileCreated,
     /// Polecenie, które może wymagać potwierdzenia; przechowujemy je, żeby ponowić.
-    Confirmable(Request),
+    Confirmable(Box<Request>),
     DeleteCount(Uuid),
     Session,
     QsoSaved,
@@ -72,6 +80,166 @@ pub enum Kind {
     EditLoaded,
     EditSaved,
     EditOverride,
+}
+
+/// Rodzaj referencji korespondenta (qso-logging, „Referencje korespondenta”).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RefKind {
+    Sota,
+    Pota,
+    Wwff,
+    Iota,
+}
+
+impl RefKind {
+    pub const ALL: [RefKind; 4] = [RefKind::Sota, RefKind::Pota, RefKind::Wwff, RefKind::Iota];
+
+    /// Kolumna w bazie i identyfikator pola w komunikatach błędów.
+    pub fn column(self) -> &'static str {
+        match self {
+            RefKind::Sota => hlog_core::field::SOTA_REF,
+            RefKind::Pota => hlog_core::field::POTA_REF,
+            RefKind::Wwff => hlog_core::field::WWFF_REF,
+            RefKind::Iota => hlog_core::field::IOTA,
+        }
+    }
+
+    /// Przykład referencji do podpowiedzi w polu i w komunikacie błędu.
+    pub fn example(self) -> &'static str {
+        match self {
+            RefKind::Sota => "OK/KR-001",
+            RefKind::Pota => "SP-0001",
+            RefKind::Wwff => "SPFF-0001",
+            RefKind::Iota => "EU-024",
+        }
+    }
+}
+
+/// Pola tekstowe referencji korespondenta w New QSO i Edycji QSO.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefFields {
+    pub sota: String,
+    pub pota: String,
+    pub wwff: String,
+    pub iota: String,
+}
+
+impl RefFields {
+    pub fn get(&self, k: RefKind) -> &str {
+        match k {
+            RefKind::Sota => &self.sota,
+            RefKind::Pota => &self.pota,
+            RefKind::Wwff => &self.wwff,
+            RefKind::Iota => &self.iota,
+        }
+    }
+
+    pub fn set(&mut self, k: RefKind, v: String) {
+        let slot = match k {
+            RefKind::Sota => &mut self.sota,
+            RefKind::Pota => &mut self.pota,
+            RefKind::Wwff => &mut self.wwff,
+            RefKind::Iota => &mut self.iota,
+        };
+        *slot = v;
+    }
+
+    /// Wartości do zapisu; puste pola to brak referencji, format sprawdza rdzeń.
+    pub fn to_refs(&self) -> hlog_core::model::ContactedRefs {
+        let o = |s: &str| Some(s.to_owned());
+        hlog_core::model::ContactedRefs { sota_ref: o(&self.sota), pota_ref: o(&self.pota), wwff_ref: o(&self.wwff), iota: o(&self.iota) }
+    }
+
+    pub fn from_refs(r: &hlog_core::model::ContactedRefs) -> Self {
+        let s = |v: &Option<String>| v.clone().unwrap_or_default();
+        Self { sota: s(&r.sota_ref), pota: s(&r.pota_ref), wwff: s(&r.wwff_ref), iota: s(&r.iota) }
+    }
+}
+
+/// Rodzaj potwierdzenia QSO (add-dxcc, qsl-confirmations).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QslKind {
+    Lotw,
+    Eqsl,
+    Card,
+}
+
+impl QslKind {
+    pub const ALL: [QslKind; 3] = [QslKind::Lotw, QslKind::Eqsl, QslKind::Card];
+
+    /// Identyfikator pola daty w błędach rdzenia i kluczach tłumaczeń.
+    pub fn date_field(self) -> &'static str {
+        match self {
+            QslKind::Lotw => hlog_core::field::LOTW_QSLRDATE,
+            QslKind::Eqsl => hlog_core::field::EQSL_QSLRDATE,
+            QslKind::Card => hlog_core::field::QSLRDATE,
+        }
+    }
+
+    fn get(self, q: &hlog_core::model::Confirmations) -> &hlog_core::model::Confirmation {
+        match self {
+            QslKind::Lotw => &q.lotw,
+            QslKind::Eqsl => &q.eqsl,
+            QslKind::Card => &q.card,
+        }
+    }
+}
+
+/// Potwierdzenie w formularzu: otrzymane i data `RRRR-MM-DD` (pusta = dzisiejsza przy zapisie).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QslField {
+    pub rcvd: bool,
+    pub date: String,
+}
+
+/// Kraj DXCC w formularzu Edycji QSO; liczby jako tekst, sprawdzane przy zapisie.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DxccForm {
+    pub dxcc: String,
+    pub country: String,
+    pub cont: String,
+    pub cqz: String,
+    pub ituz: String,
+}
+
+impl DxccForm {
+    pub fn from_fields(d: &hlog_core::model::DxccFields) -> Self {
+        let n = |v: Option<u16>| v.map(|v| v.to_string()).unwrap_or_default();
+        Self {
+            dxcc: n(d.dxcc),
+            country: d.country.clone().unwrap_or_default(),
+            cont: d.cont.clone().unwrap_or_default(),
+            cqz: n(d.cqz.map(u16::from)),
+            ituz: n(d.ituz.map(u16::from)),
+        }
+    }
+
+    /// Pola do zapisu; niepoprawna liczba wskazuje swoje pole.
+    pub fn to_fields(&self) -> Result<hlog_core::model::DxccFields, &'static str> {
+        fn num<T: std::str::FromStr>(s: &str, field: &'static str) -> Result<Option<T>, &'static str> {
+            let s = s.trim();
+            if s.is_empty() { Ok(None) } else { s.parse().map(Some).map_err(|_| field) }
+        }
+        use hlog_core::field;
+        Ok(hlog_core::model::DxccFields {
+            dxcc: num(&self.dxcc, field::DXCC)?,
+            country: Some(self.country.clone()),
+            cont: Some(self.cont.clone()),
+            cqz: num(&self.cqz, field::CQZ)?,
+            ituz: num(&self.ituz, field::ITUZ)?,
+        })
+    }
+}
+
+/// Data ADIF `YYYYMMDD` jako `RRRR-MM-DD` i z powrotem (inne teksty bez zmian: sprawdza rdzeń).
+pub fn adif_date_to_form(d: &str) -> String {
+    if d.len() == 8 { format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..]) } else { d.to_owned() }
+}
+
+pub fn form_date_to_adif(d: &str) -> String {
+    let t = d.trim();
+    let b = t.as_bytes();
+    if b.len() == 10 && b[4] == b'-' && b[7] == b'-' { t.replace('-', "") } else { t.to_owned() }
 }
 
 /// Okno Edycja QSO (log-view).
@@ -86,6 +254,10 @@ pub struct EditQso {
     pub rst_sent: String,
     pub rst_rcvd: String,
     pub grid: String,
+    pub refs: RefFields,
+    pub dxcc: DxccForm,
+    /// Potwierdzenia w kolejności [`QslKind::ALL`].
+    pub qsl: [QslField; 3],
     pub overrides: BTreeMap<&'static str, String>,
     pub pending: Vec<Request>,
     pub error: Option<String>,
@@ -104,6 +276,9 @@ impl EditQso {
             rst_sent: String::new(),
             rst_rcvd: String::new(),
             grid: String::new(),
+            refs: RefFields::default(),
+            dxcc: DxccForm::default(),
+            qsl: Default::default(),
             overrides: empty_fields(),
             pending: Vec::new(),
             error: None,
@@ -119,11 +294,26 @@ impl EditQso {
         self.rst_sent = q.rst_sent.clone().unwrap_or_default();
         self.rst_rcvd = q.rst_rcvd.clone().unwrap_or_default();
         self.grid = q.grid.clone().unwrap_or_default();
+        self.refs = RefFields::from_refs(&q.refs);
+        self.dxcc = DxccForm::from_fields(&q.dxcc);
+        self.qsl = QslKind::ALL.map(|k| {
+            let c = k.get(&q.qsl);
+            QslField { rcvd: c.rcvd, date: c.date.as_deref().map(adif_date_to_form).unwrap_or_default() }
+        });
         for f in STATION_FIELDS {
             let text = if q.is_overridden(f.column) { format_value(q.station.get(f.column)) } else { String::new() };
             self.overrides.insert(f.column, text);
         }
         self.qso = Some(q);
+    }
+
+    /// Potwierdzenia do zapisu (data w formacie ADIF).
+    pub fn confirmations(&self) -> hlog_core::model::Confirmations {
+        let c = |f: &QslField| hlog_core::model::Confirmation {
+            rcvd: f.rcvd,
+            date: Some(form_date_to_adif(&f.date)).filter(|d| !d.is_empty()),
+        };
+        hlog_core::model::Confirmations { lotw: c(&self.qsl[0]), eqsl: c(&self.qsl[1]), card: c(&self.qsl[2]) }
     }
 
     pub fn saved_override(&self, column: &str) -> String {
@@ -178,13 +368,51 @@ pub struct Entry {
     pub rst_sent: String,
     pub rst_rcvd: String,
     pub grid: String,
+    pub refs: RefFields,
     pub overrides: BTreeMap<&'static str, String>,
     pub show_station: bool,
     pub focus_call: bool,
 }
 
 impl Entry {
+    /// Wpis częstotliwości; gdy leży w paśmie, ustawia też pole pasma (qso-entry,
+    /// „Pasmo z częstotliwości”). Częstotliwość poza pasmami zostawia pasmo bez zmian.
+    pub fn set_freq(&mut self, khz: String) {
+        if let Some(band) = crate::fields::parse_khz(&khz).ok().flatten().and_then(hlog_core::band::band_for_freq) {
+            self.band = band.to_owned();
+        }
+        self.freq_khz = khz;
+    }
+
+    /// Nowy stan radia według reguły „ostatniej wartości z radia” (add-rig-control D3):
+    /// pole zmienia się tylko, gdy w radiu zmieniła się odpowiadająca mu wartość, więc ręczny
+    /// wpis przetrwa kolejne odczyty bez zmiany. Emisje cyfrowe radia nie zmieniają emisji.
+    pub fn follow_rig(&mut self, last: Option<&crate::rig::RigState>, new: &crate::rig::RigState) {
+        if last.is_none_or(|l| l.freq_hz != new.freq_hz) {
+            self.set_freq(crate::fields::format_khz(Some(new.freq_hz)));
+        }
+        if last.is_none_or(|l| l.mode != new.mode)
+            && let Some(mode) = hlog_core::band::log_mode_for_hamlib(&new.mode)
+        {
+            self.mode = mode.to_owned();
+        }
+    }
+
     /// Czyści pola łączności tak jak po zapisie QSO: częstotliwość, pasmo i emisja zostają.
+    /// Spot z okna Cluster (D5): pola łączności od nowa, potem znak, częstotliwość, pasmo,
+    /// emisja (gdy znana) i referencja SOTA (gdy jest); kursor w polu znaku.
+    pub fn apply_spot(&mut self, s: &hlog_core::spot::Spot) {
+        self.clear_contact();
+        self.call = s.dx_call.chars().take(15).collect();
+        self.band = s.band.unwrap_or_default().to_owned();
+        self.set_freq(crate::fields::format_khz(Some(s.freq_hz)));
+        if let Some(m) = s.mode {
+            self.mode = m.to_owned();
+        }
+        self.refs.sota = s.sota_ref.clone().unwrap_or_default();
+        self.focus_call = true;
+    }
+
     pub fn clear_contact(&mut self) {
         *self = Entry {
             freq_khz: std::mem::take(&mut self.freq_khz),
@@ -206,6 +434,7 @@ impl Default for Entry {
             rst_sent: String::new(),
             rst_rcvd: String::new(),
             grid: String::new(),
+            refs: RefFields::default(),
             overrides: empty_fields(),
             show_station: false,
             focus_call: true,
@@ -235,6 +464,12 @@ pub struct OpenLog {
     pub delete: Option<DeleteDialog>,
     pub new_operator: String,
     pub show_info: bool,
+    /// Raport z polecenia (przeliczenie DXCC, import potwierdzeń): tytuł i wiersze.
+    pub report: Option<(String, Vec<String>)>,
+    /// Okno wyboru rodzaju importu potwierdzeń.
+    pub import_dialog: bool,
+    /// Stan „zrobione/potwierdzone” logu (add-dxcc D4).
+    pub dxcc: crate::dxcc_state::DxccState,
 }
 
 impl OpenLog {
@@ -258,6 +493,9 @@ impl OpenLog {
             delete: None,
             new_operator: String::new(),
             show_info: false,
+            report: None,
+            import_dialog: false,
+            dxcc: Default::default(),
         }
     }
 
@@ -309,6 +547,8 @@ pub struct Effects {
     pub show_profiles_tab: bool,
     pub close_edit: bool,
     pub opened: bool,
+    /// Zmienił się stan DXCC logu (zestawienie albo zapis QSO): oznaczenia spotów do przeliczenia.
+    pub dxcc_changed: bool,
 }
 
 /// Dane logu i komunikacja z rdzeniem.
@@ -319,11 +559,13 @@ pub struct Core {
     pub start: Start,
     pub status: Option<(String, bool)>,
     pub last_log: Option<std::path::PathBuf>,
+    /// Ustawienie okna DXCC „licz eQSL” (kopia z ustawień programu).
+    pub count_eqsl: bool,
 }
 
 impl Core {
     pub fn new(svc: hlog_core::Service) -> Self {
-        Self { svc, pending: HashMap::new(), log: None, start: Start::default(), status: None, last_log: None }
+        Self { svc, pending: HashMap::new(), log: None, start: Start::default(), status: None, last_log: None, count_eqsl: false }
     }
 
     pub fn send(&mut self, req: Request, kind: Kind) {
@@ -344,6 +586,7 @@ impl Core {
         self.send(Request::ListQsoRows, Kind::Load);
         self.send(Request::KnownOperators, Kind::Load);
         self.send(Request::GetSession, Kind::Session);
+        self.send(Request::WorkedSummary, Kind::Load);
     }
 
     /// Odbiera wszystkie gotowe wyniki z rdzenia.
@@ -394,6 +637,46 @@ impl Core {
                     log.operators = o;
                 }
             }
+            Reply::Worked(rows) => {
+                if let Some(log) = &mut self.log {
+                    log.dxcc = crate::dxcc_state::DxccState::from_rows(rows, self.count_eqsl);
+                    fx.dxcc_changed = true;
+                }
+            }
+            Reply::Imported(r) => {
+                self.info(tr!("msg-qsl-import-done", count = r.confirmed));
+                self.send(Request::WorkedSummary, Kind::Load);
+                if let Some(log) = &mut self.log {
+                    let mut lines = vec![
+                        tr!("report-qsl-records", count = r.records),
+                        tr!("report-qsl-confirmed", count = r.confirmed),
+                        tr!("report-qsl-already", count = r.already),
+                    ];
+                    if r.not_confirmations > 0 {
+                        lines.push(tr!("report-qsl-not-confirmations", count = r.not_confirmations));
+                    }
+                    lines.push(tr!("report-qsl-unmatched", count = r.unmatched.len()));
+                    const SHOWN: usize = 200;
+                    lines.extend(r.unmatched.iter().take(SHOWN).map(|u| format!("  {u}")));
+                    if r.unmatched.len() > SHOWN {
+                        lines.push(tr!("report-qsl-more", count = r.unmatched.len() - SHOWN));
+                    }
+                    log.report = Some((tr!("report-qsl-title"), lines));
+                }
+            }
+            Reply::DxccRecalc(r) => {
+                self.info(tr!("msg-dxcc-recalc-done"));
+                self.send(Request::WorkedSummary, Kind::Load);
+                if let Some(log) = &mut self.log {
+                    log.report = Some((
+                        tr!("report-dxcc-title"),
+                        vec![
+                            tr!("report-dxcc-filled", count = r.filled),
+                            tr!("report-dxcc-unassigned", count = r.unassigned),
+                        ],
+                    ));
+                }
+            }
             Reply::Session(s) => {
                 if let Some(log) = &mut self.log {
                     log.session = s;
@@ -419,7 +702,7 @@ impl Core {
                     }
                 }
                 Some(Kind::Confirmable(req)) => {
-                    let msg = match req {
+                    let msg = match *req {
                         Request::EditProfile { .. } => tr!("msg-profile-saved", count = n),
                         Request::RestoreProfileData { .. } => tr!("msg-profile-restored", count = n),
                         Request::DeleteProfile { mode: DeleteMode::WithQsos, .. } => {
@@ -445,6 +728,8 @@ impl Core {
         let id = q.id;
         match kind {
             Some(Kind::QsoSaved) => {
+                log.dxcc.add_qso(&q);
+                fx.dxcc_changed = true;
                 log.entry.clear_contact();
                 log.selected = Some(id);
                 self.send(Request::QsoRow { id }, Kind::Row);
@@ -462,6 +747,7 @@ impl Core {
                     self.send(req, Kind::EditOverride);
                 }
                 self.send(Request::QsoRow { id }, Kind::Row);
+                self.send(Request::WorkedSummary, Kind::Load);
                 self.info(tr!("msg-qso-edited", call = q.call.as_str()));
             }
             _ => self.send(Request::QsoRow { id }, Kind::Row),
@@ -472,7 +758,7 @@ impl Core {
         if let (Error::NeedsConfirmation { affected }, Some(Kind::Confirmable(req))) = (&err, &kind) {
             let affected = *affected;
             let Some(log) = &mut self.log else { return };
-            let mut request = req.clone();
+            let mut request = (**req).clone();
             let message = match &mut request {
                 Request::EditProfile { id, confirm, .. } => {
                     *confirm = Confirm::Yes { affected };
@@ -509,10 +795,123 @@ impl Core {
             edit.error = Some(msg.clone());
         }
         if let Some(editor) = self.log.as_mut().and_then(|l| l.editor.as_mut())
-            && matches!(kind, Some(Kind::ProfileCreated) | Some(Kind::Confirmable(Request::EditProfile { .. })))
+            && match &kind {
+                Some(Kind::ProfileCreated) => true,
+                Some(Kind::Confirmable(r)) => matches!(**r, Request::EditProfile { .. }),
+                _ => false,
+            }
         {
             editor.error = Some(msg.clone());
         }
         self.error(msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasmo_z_wpisanej_czestotliwosci() {
+        let mut e = Entry::default();
+        e.set_freq("7012,5".into());
+        assert_eq!((e.freq_khz.as_str(), e.band.as_str()), ("7012,5", "40M"));
+        // Inne pasmo niż wpisane: pasmo się zmienia.
+        e.band = "20M".into();
+        e.set_freq("3525".into());
+        assert_eq!(e.band, "80M");
+        // Poza pasmami i niepełny wpis: pasmo bez zmian.
+        e.set_freq("10000".into());
+        assert_eq!(e.band, "80M");
+        e.set_freq("".into());
+        assert_eq!((e.freq_khz.as_str(), e.band.as_str()), ("", "80M"));
+        // Wpisywanie cyfra po cyfrze: „1”, „14”, … „14025” kończy na 20M.
+        let mut e = Entry::default();
+        for t in ["1", "14", "140", "1402", "14025"] {
+            e.set_freq(t.into());
+        }
+        assert_eq!(e.band, "20M");
+    }
+
+    #[test]
+    fn podazanie_za_radiem() {
+        use crate::rig::RigState;
+        let st = |hz: i64, m: &str| RigState { freq_hz: hz, mode: m.into() };
+        let mut e = Entry::default();
+        let mut last: Option<RigState> = None;
+        let mut rig = |e: &mut Entry, s: RigState| {
+            e.follow_rig(last.as_ref(), &s);
+            last = Some(s);
+        };
+        // Pierwszy odczyt ustawia pola.
+        rig(&mut e, st(14_025_000, "CW"));
+        assert_eq!((e.freq_khz.as_str(), e.band.as_str(), e.mode.as_str()), ("14025", "20M", "CW"));
+        // Zmiana w radiu nadpisuje pola.
+        rig(&mut e, st(7_012_500, "CW"));
+        assert_eq!((e.freq_khz.as_str(), e.band.as_str()), ("7012.5", "40M"));
+        // Ręczny wpis przetrwa kolejne odczyty bez zmiany.
+        e.set_freq("3525".into());
+        rig(&mut e, st(7_012_500, "CW"));
+        rig(&mut e, st(7_012_500, "CW"));
+        assert_eq!((e.freq_khz.as_str(), e.band.as_str()), ("3525", "80M"));
+        // Następna zmiana w radiu go nadpisuje.
+        rig(&mut e, st(7_013_000, "CW"));
+        assert_eq!(e.freq_khz, "7013");
+        // USB → SSB; zmiana emisji nie rusza częstotliwości wpisanej ręcznie.
+        e.set_freq("7020".into());
+        rig(&mut e, st(7_013_000, "USB"));
+        assert_eq!((e.freq_khz.as_str(), e.mode.as_str()), ("7020", "SSB"));
+        // Emisja cyfrowa nie zmienia pola emisji (ręcznie FT8).
+        e.mode = "FT8".into();
+        rig(&mut e, st(7_013_000, "PKTUSB"));
+        assert_eq!(e.mode, "FT8");
+    }
+
+    #[test]
+    fn czyszczenie_po_zapisie() {
+        let mut e = Entry { call: "OK1ABC/P".into(), ..Default::default() };
+        e.set_freq("14062".into());
+        e.mode = "CW".into();
+        e.rst_sent = "599".into();
+        e.grid = "JO70".into();
+        for k in RefKind::ALL {
+            e.refs.set(k, k.example().into());
+        }
+        e.clear_contact();
+        // Częstotliwość, pasmo i emisja zostają; znak, RST, lokator i referencje znikają.
+        assert_eq!((e.freq_khz.as_str(), e.band.as_str(), e.mode.as_str()), ("14062", "20M", "CW"));
+        assert_eq!((e.call.as_str(), e.rst_sent.as_str(), e.grid.as_str()), ("", "", ""));
+        assert_eq!(e.refs, RefFields::default(), "referencja nie przechodzi na kolejne QSO");
+    }
+
+    #[test]
+    fn referencje_do_zapisu_i_z_powrotem() {
+        let mut f = RefFields::default();
+        f.set(RefKind::Sota, "ok/kr-001".into());
+        let r = f.to_refs();
+        assert_eq!(r.sota_ref.as_deref(), Some("ok/kr-001"), "normalizację robi rdzeń");
+        assert_eq!(r.pota_ref.as_deref(), Some(""));
+        let saved = hlog_core::model::ContactedRefs { sota_ref: Some("OK/KR-001".into()), ..Default::default() };
+        assert_eq!(RefFields::from_refs(&saved).get(RefKind::Sota), "OK/KR-001");
+        assert_eq!(RefFields::from_refs(&saved).get(RefKind::Iota), "");
+    }
+
+    #[test]
+    fn spot_do_new_qso() {
+        let spot = hlog_core::spot::parse_line("DX de SOTAWATCH:  14062.0  OK1ABC/P     SOTA OK/KR-001 CW   1244Z", 1_797_000_000).unwrap();
+        let mut e = Entry { call: "DL1ABC".into(), rst_sent: "599".into(), grid: "JO62".into(), mode: "SSB".into(), ..Default::default() };
+        e.set_freq("7150".into());
+        e.refs.set(RefKind::Pota, "SP-0001".into());
+        e.focus_call = false;
+        e.apply_spot(&spot);
+        assert_eq!((e.call.as_str(), e.band.as_str(), e.mode.as_str()), ("OK1ABC/P", "20M", "CW"));
+        assert_eq!(crate::fields::parse_khz(&e.freq_khz), Ok(Some(14_062_000)));
+        assert_eq!(e.refs.sota, "OK/KR-001");
+        assert_eq!((e.rst_sent.as_str(), e.grid.as_str(), e.refs.pota.as_str()), ("", "", ""), "pozostałe pola łączności wyczyszczone");
+        assert!(e.focus_call);
+        // Spot bez znanej emisji zostawia emisję z New QSO.
+        let spot = hlog_core::spot::parse_line("DX de SP9XYZ:  14074.0  JA1XYZ  -12dB  1244Z", 1_797_000_000).unwrap();
+        e.apply_spot(&spot);
+        assert_eq!((e.mode.as_str(), e.refs.sota.as_str()), ("CW", ""));
     }
 }

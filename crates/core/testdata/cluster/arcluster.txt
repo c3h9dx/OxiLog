@@ -1,0 +1,7 @@
+Welcome to the K1TTT AR-Cluster node Telnet port!
+Please enter your call:
+Hello Kamil.  Last login 17-Dec-2026 at 2121Z
+K1TTT AR-Cluster>
+DX de W3LPL:      7015.0  JA1XYZ       CW                             1240Z FN20
+DX de K1TTT:     28495.0  LU1ABC                                      1241Z
+K1TTT AR-Cluster>

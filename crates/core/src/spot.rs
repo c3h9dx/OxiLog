@@ -1,0 +1,459 @@
+//! Spoty DX Cluster: parser linii serwera, emisja spotu i referencja SOTA
+//! (zmiana `add-dx-cluster`, design.md D2 i D3). Bez sieci i interfejsu.
+
+use crate::band::band_for_freq;
+use crate::refs::find_sota;
+use crate::time::days_from_civil;
+
+/// Spot DX: kto, gdzie i kiedy jest słyszany.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    /// Numer nadany przez [`SpotList`] (stały, gdy lista się zmienia); 0 poza listą.
+    pub id: u64,
+    /// Czas UTC w sekundach od 1970-01-01, z dokładnością do minuty.
+    pub time: i64,
+    /// Znak DX, wielkimi literami.
+    pub dx_call: String,
+    pub freq_hz: i64,
+    pub band: Option<&'static str>,
+    pub mode: Option<&'static str>,
+    /// Zgłaszający, bez przyrostków `-#` i `-@`.
+    pub spotter: String,
+    pub comment: String,
+    /// Referencja SOTA z komentarza, wielkimi literami.
+    pub sota_ref: Option<String>,
+    /// Numery serwerów, z których spot przyszedł, w kolejności nadejścia; ustawia program,
+    /// parser zostawia puste (`improve-cluster-window`, D2).
+    pub sources: Vec<u32>,
+}
+
+impl Spot {
+    /// Ten sam spot: ten sam znak DX, zgłaszający i czas, częstotliwość różna najwyżej o 1 kHz.
+    pub fn is_duplicate(&self, other: &Spot) -> bool {
+        self.dx_call == other.dx_call
+            && self.spotter == other.spotter
+            && self.time == other.time
+            && (self.freq_hz - other.freq_hz).abs() <= 1000
+    }
+}
+
+/// Linia serwera jako spot: `DX de …` albo wiersz odpowiedzi `sh/dx` w formacie DXSpider.
+/// `now` to bieżący czas UTC w sekundach (do daty spotu z samą godziną).
+pub fn parse_line(line: &str, now: i64) -> Option<Spot> {
+    let line = line.trim();
+    if line.len() > 6 && line[..6].eq_ignore_ascii_case("DX de ") {
+        parse_dx_de(&line[6..], now)
+    } else {
+        parse_show_dx(line)
+    }
+}
+
+/// `<zgłaszający>: <kHz> <znak> <komentarz> <HHMM>Z [<lokator>]`
+fn parse_dx_de(rest: &str, now: i64) -> Option<Spot> {
+    let (spotter, rest) = rest.split_once(':')?;
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    // Czas to ostatnie słowo HHMMZ; po nim może być lokator albo stan zgłaszającego.
+    let t = words.iter().rposition(|w| hhmm(w).is_some())?;
+    if t < 2 {
+        return None;
+    }
+    let (h, m) = hhmm(words[t])?;
+    let mut time = now.div_euclid(86_400) * 86_400 + i64::from(h) * 3600 + i64::from(m) * 60;
+    // Godzina z przyszłości (o więcej niż 5 min) to spot sprzed północy.
+    if time > now + 300 {
+        time -= 86_400;
+    }
+    build(time, words[0], words[1], &words[2..t].join(" "), spotter)
+}
+
+/// `<kHz> <znak> <DD-Mmm-RRRR> <HHMM>Z <komentarz> <<zgłaszający>>`
+fn parse_show_dx(line: &str) -> Option<Spot> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.len() < 5 {
+        return None;
+    }
+    let spotter = words.last()?.strip_prefix('<')?.strip_suffix('>')?;
+    let days = date(words[2])?;
+    let (h, m) = hhmm(words[3])?;
+    let time = days * 86_400 + i64::from(h) * 3600 + i64::from(m) * 60;
+    build(time, words[0], words[1], &words[4..words.len() - 1].join(" "), spotter)
+}
+
+fn build(time: i64, khz: &str, call: &str, comment: &str, spotter: &str) -> Option<Spot> {
+    let freq_hz = khz_to_hz(khz)?;
+    let dx_call = callsign(call)?;
+    let spotter = spotter.trim();
+    let spotter = spotter.strip_suffix("-#").or_else(|| spotter.strip_suffix("-@")).unwrap_or(spotter);
+    // Zgłaszającym bywa też usługa (np. SOTAWATCH), więc cyfra nie jest wymagana.
+    let spotter = spotter.to_ascii_uppercase();
+    if spotter.is_empty() || spotter.len() > 20 || !spotter.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'-') {
+        return None;
+    }
+    let comment = comment.trim().to_owned();
+    Some(Spot {
+        id: 0,
+        time,
+        dx_call,
+        freq_hz,
+        band: band_for_freq(freq_hz),
+        mode: spot_mode(&comment, freq_hz),
+        spotter,
+        sota_ref: find_sota(&comment),
+        comment,
+        sources: Vec::new(),
+    })
+}
+
+/// `14025.0` (kHz z kropką dziesiętną) → Hz.
+fn khz_to_hz(s: &str) -> Option<i64> {
+    if !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let khz: f64 = s.parse().ok()?;
+    (khz > 0.0 && khz < 1e9).then(|| (khz * 1000.0).round() as i64)
+}
+
+/// Znak stacji: litery, cyfry i `/`, co najmniej jedna litera i jedna cyfra.
+fn callsign(s: &str) -> Option<String> {
+    let s = s.to_ascii_uppercase();
+    let ok = (3..=20).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/')
+        && s.bytes().any(|b| b.is_ascii_digit())
+        && s.bytes().any(|b| b.is_ascii_alphabetic());
+    ok.then_some(s)
+}
+
+/// `1234Z` → (12, 34).
+fn hhmm(w: &str) -> Option<(u32, u32)> {
+    let d = w.strip_suffix(['Z', 'z'])?;
+    if d.len() != 4 || !d.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (h, m) = (d[..2].parse().ok()?, d[2..].parse().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
+}
+
+/// `18-Dec-2026` → dni od 1970-01-01.
+fn date(w: &str) -> Option<i64> {
+    let mut it = w.split('-');
+    let (d, mon, y) = (it.next()?, it.next()?, it.next()?);
+    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    let m = MONTHS.iter().position(|x| x.eq_ignore_ascii_case(mon))? as u32 + 1;
+    let (d, y): (u32, i64) = (d.parse().ok()?, y.parse().ok()?);
+    (it.next().is_none() && (1..=31).contains(&d) && y > 1900).then(|| days_from_civil(y, m, d))
+}
+
+/// Emisja spotu: z komentarza, a gdy jej tam nie ma, z części pasma (D3).
+pub fn spot_mode(comment: &str, freq_hz: i64) -> Option<&'static str> {
+    mode_from_comment(comment).or_else(|| mode_from_band_plan(freq_hz))
+}
+
+/// Pierwsza nazwa emisji w komentarzu jako osobne słowo; USB i LSB to SSB.
+pub fn mode_from_comment(comment: &str) -> Option<&'static str> {
+    comment.split(|c: char| !c.is_ascii_alphanumeric()).find_map(|w| {
+        Some(match w.to_ascii_uppercase().as_str() {
+            "CW" => "CW",
+            "SSB" | "USB" | "LSB" => "SSB",
+            "FT8" => "FT8",
+            "FT4" => "FT4",
+            "RTTY" => "RTTY",
+            "PSK31" => "PSK31",
+            "JT65" => "JT65",
+            "FM" => "FM",
+            "AM" => "AM",
+            _ => return None,
+        })
+    })
+}
+
+/// Uproszczony plan pasm IARU Regionu 1: części telegraficzne i fonii, w Hz (od, do wyłącznie).
+/// Części cyfrowe, radiolatarni i mieszane nie dają emisji.
+const BAND_PLAN: &[(i64, i64, &str)] = &[
+    (1_810_000, 1_838_000, "CW"),
+    (1_843_000, 2_000_000, "SSB"),
+    (3_500_000, 3_570_000, "CW"),
+    (3_600_000, 3_800_000, "SSB"),
+    (5_351_500, 5_354_000, "CW"),
+    (5_354_000, 5_366_000, "SSB"),
+    (7_000_000, 7_040_000, "CW"),
+    (7_060_000, 7_200_000, "SSB"),
+    (10_100_000, 10_130_000, "CW"),
+    (14_000_000, 14_070_000, "CW"),
+    (14_112_000, 14_350_000, "SSB"),
+    (18_068_000, 18_095_000, "CW"),
+    (18_111_000, 18_168_000, "SSB"),
+    (21_000_000, 21_070_000, "CW"),
+    (21_151_000, 21_450_000, "SSB"),
+    (24_890_000, 24_915_000, "CW"),
+    (24_931_000, 24_990_000, "SSB"),
+    (28_000_000, 28_070_000, "CW"),
+    (28_300_000, 29_300_000, "SSB"),
+    (50_000_000, 50_100_000, "CW"),
+    (50_100_000, 50_300_000, "SSB"),
+    (144_000_000, 144_150_000, "CW"),
+    (144_150_000, 144_400_000, "SSB"),
+];
+
+pub fn mode_from_band_plan(freq_hz: i64) -> Option<&'static str> {
+    BAND_PLAN.iter().find(|(from, to, _)| (*from..*to).contains(&freq_hz)).map(|(_, _, mode)| *mode)
+}
+
+/// Lista spotów od najnowszych: bez duplikatów, z ostatnich [`SpotList::MAX_AGE`] sekund,
+/// najwyżej [`SpotList::MAX_LEN`] (dx-cluster, „Lista spotów”).
+#[derive(Debug, Clone, Default)]
+pub struct SpotList {
+    spots: Vec<Spot>,
+    next_id: u64,
+}
+
+impl SpotList {
+    pub const MAX_AGE: i64 = 60 * 60;
+    pub const MAX_LEN: usize = 1000;
+
+    /// Spoty od najnowszych.
+    pub fn spots(&self) -> &[Spot] {
+        &self.spots
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.spots.is_empty()
+    }
+
+    /// Dodaje spot, jeśli nie jest duplikatem ani za stary; zwraca, czy lista się zmieniła.
+    pub fn add(&mut self, mut spot: Spot, now: i64) -> bool {
+        let mut changed = self.expire(now);
+        if spot.time < now - Self::MAX_AGE {
+            return changed;
+        }
+        if let Some(known) = self.spots.iter_mut().find(|s| s.is_duplicate(&spot)) {
+            // Ten sam spot z innego serwera: tylko dopisanie źródła (D2).
+            for src in spot.sources {
+                if !known.sources.contains(&src) {
+                    known.sources.push(src);
+                    changed = true;
+                }
+            }
+        } else {
+            // Odpowiedź `sh/dx` przychodzi od najnowszych, więc miejsce wynika z czasu, nie z kolejności.
+            self.next_id += 1;
+            spot.id = self.next_id;
+            let at = self.spots.partition_point(|s| s.time > spot.time);
+            self.spots.insert(at, spot);
+            self.spots.truncate(Self::MAX_LEN);
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Spot> {
+        self.spots.iter().find(|s| s.id == id)
+    }
+
+    /// Usuwa spoty starsze niż [`SpotList::MAX_AGE`]; zwraca, czy coś usunął.
+    pub fn expire(&mut self, now: i64) -> bool {
+        let before = self.spots.len();
+        self.spots.retain(|s| s.time >= now - Self::MAX_AGE);
+        self.spots.len() != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time::{format_utc, parse_utc};
+
+    fn at(s: &str) -> i64 {
+        parse_utc(s).unwrap()
+    }
+
+    const NOW: &str = "2026-12-18T12:50:00Z";
+
+    /// Przykładowe sesje w formatach poszczególnych serwerów (`testdata/cluster`).
+    fn spots(text: &str) -> Vec<Spot> {
+        text.lines().filter_map(|l| parse_line(l, at(NOW))).collect()
+    }
+
+    #[test]
+    fn nowy_spot() {
+        let s = parse_line("DX de SP9XYZ:    14025.0  DL1ABC       CW up 1          1234Z", at(NOW)).unwrap();
+        assert_eq!(s.dx_call, "DL1ABC");
+        assert_eq!(s.freq_hz, 14_025_000);
+        assert_eq!(s.band, Some("20M"));
+        assert_eq!(s.spotter, "SP9XYZ");
+        assert_eq!(format_utc(s.time), "2026-12-18T12:34:00Z");
+        assert_eq!(s.comment, "CW up 1");
+        assert_eq!(s.mode, Some("CW"));
+        assert_eq!(s.sota_ref, None);
+    }
+
+    #[test]
+    fn spot_aktywacji_sota() {
+        let s = parse_line("DX de SOTAWATCH:  14062.0  OK1ABC/P     SOTA OK/KR-001 CW              1244Z", at(NOW)).unwrap();
+        assert_eq!(s.dx_call, "OK1ABC/P");
+        assert_eq!(s.sota_ref.as_deref(), Some("OK/KR-001"));
+        assert_eq!(s.mode, Some("CW"));
+    }
+
+    #[test]
+    fn dxspider() {
+        let s = spots(include_str!("../testdata/cluster/dxspider.txt"));
+        let calls: Vec<&str> = s.iter().map(|s| s.dx_call.as_str()).collect();
+        assert_eq!(calls, ["DL1ABC", "JA1NUT", "ZS6CCY", "PY2XYZ", "DL1ABC", "OK1XYZ/P"], "powitanie, ogłoszenia, WWV i zachęta nie są spotami");
+        assert_eq!(s[1].spotter, "OH6BG", "bez przyrostka -#");
+        assert_eq!(s[2].spotter, "DL8AAM", "bez przyrostka -@");
+        assert_eq!(s[2].mode, Some("FT8"));
+        assert_eq!(s[2].comment, "FT8 -12dB from KG33", "lokator po czasie nie należy do komentarza");
+        assert_eq!(s[3].mode, Some("SSB"), "USB to SSB");
+        // Odpowiedź sh/dx: data z linii.
+        assert_eq!(format_utc(s[4].time), "2026-12-18T12:30:00Z");
+        assert_eq!(s[4].spotter, "SP9XYZ");
+        assert_eq!(s[4].comment, "CW up 1");
+        assert_eq!(s[5].freq_hz, 7_012_500);
+        assert_eq!(s[5].sota_ref.as_deref(), Some("OK/KR-001"));
+        assert_eq!(s[5].mode, Some("CW"), "z części telegraficznej 40M");
+    }
+
+    #[test]
+    fn arcluster() {
+        let s = spots(include_str!("../testdata/cluster/arcluster.txt"));
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].dx_call.as_str(), s[0].spotter.as_str(), s[0].band), ("JA1XYZ", "W3LPL", Some("40M")));
+        assert_eq!(s[1].comment, "", "spot bez komentarza");
+        assert_eq!(s[1].mode, Some("SSB"), "28 495 kHz to część fonii 10M");
+    }
+
+    #[test]
+    fn cccluster() {
+        let s = spots(include_str!("../testdata/cluster/cccluster.txt"));
+        assert_eq!(s.len(), 3);
+        assert_eq!(s[0].mode, Some("FT8"));
+        assert_eq!(s[0].comment, "FT8 -12dB from PM95 1234Hz");
+        assert_eq!((s[1].band, s[1].mode), (Some("30M"), Some("CW")));
+        assert_eq!((s[2].band, s[2].spotter.as_str()), (Some("6M"), "VE7CC"));
+    }
+
+    #[test]
+    fn cluster_sota() {
+        let s = spots(include_str!("../testdata/cluster/sota.txt"));
+        let refs: Vec<_> = s.iter().map(|s| s.sota_ref.as_deref()).collect();
+        assert_eq!(refs, [Some("OK/KR-001"), Some("SP/BZ-001"), Some("HB/VS-123")]);
+        assert_eq!(s[1].mode, Some("SSB"));
+        assert_eq!(s[2].dx_call, "HB9/DL1ABC/P");
+        assert_eq!(s[2].mode, Some("CW"), "emisja małymi literami");
+    }
+
+    #[test]
+    fn przejscie_przez_polnoc() {
+        let s = parse_line("DX de SP9XYZ:  14025.0  DL1ABC  CW  2358Z", at("2026-12-18T00:02:00Z")).unwrap();
+        assert_eq!(format_utc(s.time), "2026-12-17T23:58:00Z");
+        // Zegar serwera trochę przed naszym: to wciąż dzisiaj.
+        let s = parse_line("DX de SP9XYZ:  14025.0  DL1ABC  CW  1253Z", at(NOW)).unwrap();
+        assert_eq!(format_utc(s.time), "2026-12-18T12:53:00Z");
+    }
+
+    #[test]
+    fn linie_ktore_nie_sa_spotami() {
+        for l in [
+            "",
+            "DX de SP9XYZ: hello",
+            "DX de SP9XYZ:    14025.0  DL1ABC       CW up 1",
+            "DX de SP9XYZ:    abc  DL1ABC       CW  1234Z",
+            "DX de SP9XYZ:    14025.0  ------       CW  1234Z",
+            "To ALL de SP5ABC: QRX 1234Z",
+            "SP9XYZ de SR9DXC 18-Dec-2026 1236Z dxspider >",
+        ] {
+            assert_eq!(parse_line(l, at(NOW)), None, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn duplikaty() {
+        let a = parse_line("DX de SP9XYZ: 14025.0 DL1ABC CW 1234Z", at(NOW)).unwrap();
+        let b = parse_line("DX de SP9XYZ: 14025.8 DL1ABC up 2 1234Z", at(NOW)).unwrap();
+        let c = parse_line("DX de SP9XYZ: 14027.0 DL1ABC CW 1234Z", at(NOW)).unwrap();
+        let d = parse_line("DX de SP5ABC: 14025.0 DL1ABC CW 1234Z", at(NOW)).unwrap();
+        assert!(a.is_duplicate(&b));
+        assert!(!a.is_duplicate(&c), "inna częstotliwość");
+        assert!(!a.is_duplicate(&d), "inny zgłaszający");
+    }
+
+    fn spot(call: &str, time: i64) -> Spot {
+        Spot {
+            id: 0,
+            time,
+            dx_call: call.into(),
+            freq_hz: 14_025_000,
+            band: Some("20M"),
+            mode: None,
+            spotter: "SP9XYZ".into(),
+            comment: String::new(),
+            sota_ref: None,
+            sources: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn lista_od_najnowszych_bez_duplikatow() {
+        let now = at(NOW);
+        let mut l = SpotList::default();
+        assert!(l.add(spot("DL1ABC", now - 120), now));
+        assert!(l.add(spot("OK1ABC", now - 60), now));
+        assert!(l.add(spot("G4ABC", now - 600), now), "starszy spot z sh/dx trafia na swoje miejsce");
+        assert!(!l.add(spot("DL1ABC", now - 120), now), "duplikat");
+        let calls: Vec<&str> = l.spots().iter().map(|s| s.dx_call.as_str()).collect();
+        assert_eq!(calls, ["OK1ABC", "DL1ABC", "G4ABC"]);
+        let ok = l.spots()[0].id;
+        l.add(spot("SP1ABC", now - 30), now);
+        assert_eq!(l.get(ok).unwrap().dx_call, "OK1ABC", "numer spotu nie zmienia się, gdy dochodzą nowe");
+    }
+
+    #[test]
+    fn zrodla_spotu() {
+        let now = at(NOW);
+        let mut l = SpotList::default();
+        let from = |src: u32| Spot { sources: vec![src], ..spot("DL1ABC", now - 120) };
+        assert!(l.add(from(2), now));
+        assert!(l.add(Spot { freq_hz: 14_025_200, ..from(1) }, now), "ten sam spot z drugiego serwera zmienia wiersz");
+        assert!(!l.add(from(2), now), "ponowny spot z tego samego serwera niczego nie zmienia");
+        assert_eq!(l.spots().len(), 1);
+        assert_eq!(l.spots()[0].sources, [2, 1]);
+        assert!(l.add(Spot { sources: vec![1], ..spot("OK1ABC", now - 60) }, now));
+        assert_eq!(l.spots()[0].sources, [1], "inny spot ma jedno źródło");
+    }
+
+    #[test]
+    fn stare_spoty() {
+        let now = at(NOW);
+        let mut l = SpotList::default();
+        assert!(!l.add(spot("DL1ABC", now - 61 * 60), now), "spot sprzed 61 minut nie wchodzi na listę");
+        l.add(spot("OK1ABC", now - 59 * 60), now);
+        assert!(!l.expire(now));
+        assert!(l.expire(now + 120), "po dwóch minutach ma już 61 minut");
+        assert!(l.is_empty());
+    }
+
+    #[test]
+    fn limit_listy() {
+        let now = at(NOW);
+        let mut l = SpotList::default();
+        for i in 0..1100 {
+            l.add(Spot { freq_hz: 7_000_000 + i * 2000, ..spot(&format!("DL{i}A"), now - 3000 + i) }, now);
+        }
+        assert_eq!(l.spots().len(), SpotList::MAX_LEN);
+        assert_eq!(l.spots()[0].dx_call, "DL1099A", "zostają najnowsze");
+    }
+
+    #[test]
+    fn emisja() {
+        assert_eq!(spot_mode("FT8 -12dB", 14_074_000), Some("FT8"));
+        assert_eq!(spot_mode("", 14_205_000), Some("SSB"));
+        assert_eq!(spot_mode("tnx", 14_025_000), Some("CW"));
+        assert_eq!(spot_mode("", 14_074_000), None, "część cyfrowa bez słowa emisji");
+        assert_eq!(spot_mode("USB 59", 7_150_000), Some("SSB"));
+        assert_eq!(spot_mode("lsb", 3_700_000), Some("SSB"));
+        assert_eq!(spot_mode("RTTY contest", 14_085_000), Some("RTTY"));
+        assert_eq!(spot_mode("SSB", 14_025_000), Some("SSB"), "komentarz ma pierwszeństwo");
+        assert_eq!(spot_mode("CQ", 432_200_000), None, "pasmo spoza planu");
+        assert_eq!(spot_mode("CWT", 14_074_000), None, "tylko całe słowa");
+    }
+}

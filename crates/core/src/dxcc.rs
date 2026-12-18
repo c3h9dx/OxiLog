@@ -1,0 +1,311 @@
+//! Lista krajów DXCC z pliku `cty.csv` (Country Files, AD1C) i ustalanie kraju ze znaku
+//! (add-dxcc, design.md D1 i D2).
+//!
+//! Format wiersza: prefiks główny, nazwa, numer DXCC (ADIF), kontynent, strefa CQ,
+//! strefa ITU, szerokość (+ północ), długość (+ ZACHÓD), przesunięcie czasu, lista
+//! prefiksów i znaków dokładnych zakończona `;`. Na liście: `=ZNAK` to znak dokładny,
+//! `(n)` strefa CQ, `[n]` strefa ITU, `{XX}` kontynent, `<lat/lon>` współrzędne,
+//! `~off~` przesunięcie czasu, wszystko dla tego jednego prefiksu albo znaku.
+//!
+//! Wiersze zaczynające się od `*` to kraje tylko dla dyplomu WAE (np. Sycylia),
+//! nie DXCC; parser je pomija, więc ich prefiksy trafiają do kraju DXCC.
+
+use std::collections::HashMap;
+
+use crate::geo::LatLon;
+
+/// Plik, w którym da się odczytać mniej krajów, uznajemy za uszkodzony albo w innym formacie.
+pub const MIN_ENTITIES: usize = 300;
+
+/// Kraj DXCC ustalony dla znaku, ze strefami i współrzędnymi właściwymi dla tego znaku.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DxccInfo {
+    /// Numer kraju DXCC według ADIF (pole `DXCC`).
+    pub dxcc: u16,
+    /// Nazwa kraju z listy (np. „Fed. Rep. of Germany”).
+    pub name: String,
+    /// Prefiks główny kraju (np. `DL`).
+    pub prefix: String,
+    /// Kontynent: AF, AN, AS, EU, NA, OC, SA.
+    pub cont: String,
+    pub cqz: u8,
+    pub ituz: u8,
+    /// Środek kraju (albo współrzędne podane dla prefiksu).
+    pub pos: LatLon,
+}
+
+#[derive(Debug, Clone)]
+struct Entity {
+    dxcc: u16,
+    name: String,
+    prefix: String,
+}
+
+/// Prefiks albo znak dokładny z wartościami po uwzględnieniu nadpisań.
+#[derive(Debug, Clone, Copy)]
+struct Hit {
+    entity: u16,
+    cont: [u8; 2],
+    cqz: u8,
+    ituz: u8,
+    lat: f32,
+    lon: f32,
+}
+
+/// Wczytana lista krajów.
+#[derive(Debug, Clone, Default)]
+pub struct CtyList {
+    entities: Vec<Entity>,
+    exact: HashMap<String, Hit>,
+    prefixes: HashMap<String, Hit>,
+}
+
+/// Błąd odczytu listy krajów.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CtyError {
+    #[error("lista krajów ma tylko {0} czytelnych krajów (oczekiwano co najmniej {MIN_ENTITIES})")]
+    TooFew(usize),
+}
+
+fn cont_bytes(s: &str) -> Option<[u8; 2]> {
+    let b = s.trim().as_bytes();
+    (b.len() == 2 && b.iter().all(u8::is_ascii_uppercase)).then(|| [b[0], b[1]])
+}
+
+/// Część w nawiasach `open…close` usunięta z `s`; zwraca jej treść.
+fn take(s: &mut String, open: char, close: char) -> Option<String> {
+    let a = s.find(open)?;
+    let b = a + 1 + s[a + 1..].find(close)?;
+    let inner = s[a + 1..b].to_string();
+    s.replace_range(a..=b, "");
+    Some(inner)
+}
+
+impl CtyList {
+    /// Odczyt `cty.csv`. Wiersze nieczytelne są pomijane; plik z mniej niż
+    /// [`MIN_ENTITIES`] krajami jest odrzucany.
+    pub fn parse(text: &str) -> Result<Self, CtyError> {
+        let mut list = CtyList::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('*') {
+                continue;
+            }
+            let f: Vec<&str> = line.splitn(10, ',').collect();
+            if f.len() < 10 {
+                continue;
+            }
+            let (Ok(dxcc), Some(cont), Ok(cqz), Ok(ituz), Ok(lat), Ok(lon_w)) = (
+                f[2].trim().parse::<u16>(),
+                cont_bytes(f[3]),
+                f[4].trim().parse::<u8>(),
+                f[5].trim().parse::<u8>(),
+                f[6].trim().parse::<f32>(),
+                f[7].trim().parse::<f32>(),
+            ) else {
+                continue;
+            };
+            let Ok(entity) = u16::try_from(list.entities.len()) else { break };
+            list.entities.push(Entity { dxcc, name: f[1].trim().to_string(), prefix: f[0].trim().to_string() });
+            let base = Hit { entity, cont, cqz, ituz, lat, lon: -lon_w };
+            for item in f[9].trim().trim_end_matches(';').split_whitespace() {
+                let mut s = item.to_string();
+                let mut hit = base;
+                if let Some(v) = take(&mut s, '(', ')').and_then(|v| v.parse().ok()) {
+                    hit.cqz = v;
+                }
+                if let Some(v) = take(&mut s, '[', ']').and_then(|v| v.parse().ok()) {
+                    hit.ituz = v;
+                }
+                if let Some(v) = take(&mut s, '{', '}').and_then(|v| cont_bytes(&v)) {
+                    hit.cont = v;
+                }
+                if let Some(v) = take(&mut s, '<', '>')
+                    && let Some((a, b)) = v.split_once('/')
+                    && let (Ok(a), Ok(b)) = (a.parse::<f32>(), b.parse::<f32>())
+                {
+                    hit.lat = a;
+                    hit.lon = -b;
+                }
+                let _ = take(&mut s, '~', '~');
+                let s = s.to_uppercase();
+                if let Some(call) = s.strip_prefix('=') {
+                    // `=VERSION` przy Samoa to znacznik wersji listy, nie znak (D1).
+                    if !call.is_empty() && call != "VERSION" {
+                        list.exact.insert(call.to_string(), hit);
+                    }
+                } else if !s.is_empty() {
+                    list.prefixes.insert(s, hit);
+                }
+            }
+        }
+        match list.entities.len() {
+            n if n < MIN_ENTITIES => Err(CtyError::TooFew(n)),
+            _ => Ok(list),
+        }
+    }
+
+    /// Liczba krajów DXCC na liście.
+    pub fn len(&self) -> usize {
+        self.entities.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
+
+    fn info(&self, h: Hit) -> DxccInfo {
+        let e = &self.entities[h.entity as usize];
+        DxccInfo {
+            dxcc: e.dxcc,
+            name: e.name.clone(),
+            prefix: e.prefix.clone(),
+            cont: String::from_utf8_lossy(&h.cont).into_owned(),
+            cqz: h.cqz,
+            ituz: h.ituz,
+            pos: LatLon::new(f64::from(h.lat), f64::from(h.lon)),
+        }
+    }
+
+    /// Najdłuższy pasujący prefiks (znaki mają najwyżej kilkanaście liter).
+    fn longest_prefix(&self, s: &str) -> Option<Hit> {
+        (1..=s.len()).rev().filter(|&i| s.is_char_boundary(i)).find_map(|i| self.prefixes.get(&s[..i]).copied())
+    }
+
+    fn part_hit(&self, s: &str) -> Option<Hit> {
+        self.exact.get(s).copied().or_else(|| self.longest_prefix(s))
+    }
+
+    /// Kraj DXCC dla znaku (D2): znak dokładny, a dla znaków z ukośnikiem część będąca
+    /// prefiksem kraju; przyrostki `/P`, `/M`, `/A`, `/QRP`, `/LH` i pojedyncza cyfra
+    /// nie zmieniają kraju, `/MM` i `/AM` dają brak kraju.
+    pub fn lookup(&self, call: &str) -> Option<DxccInfo> {
+        let call = call.trim().to_uppercase();
+        if call.is_empty() {
+            return None;
+        }
+        if let Some(h) = self.exact.get(&call) {
+            return Some(self.info(*h));
+        }
+        let mut parts: Vec<&str> = call.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.iter().skip(1).any(|p| matches!(*p, "MM" | "AM")) {
+            return None;
+        }
+        if parts.len() > 1 {
+            let main_len = parts.iter().map(|p| p.len()).max().unwrap_or(0);
+            parts.retain(|p| {
+                p.len() == main_len
+                    || !(matches!(*p, "P" | "M" | "A" | "QRP" | "LH") || (p.len() == 1 && p.as_bytes()[0].is_ascii_digit()))
+            });
+        }
+        let chosen = match parts.as_slice() {
+            [] => return None,
+            [one] => *one,
+            many => {
+                // Krótsza część, jeśli jest prefiksem kraju; inaczej główna (najdłuższa) część.
+                let main = *many.iter().max_by_key(|p| p.len()).unwrap_or(&many[0]);
+                many.iter()
+                    .filter(|p| p.len() < main.len())
+                    .min_by_key(|p| p.len())
+                    .filter(|p| self.longest_prefix(p).is_some())
+                    .copied()
+                    .unwrap_or(main)
+            }
+        };
+        self.part_hit(chosen).map(|h| self.info(h))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn full() -> CtyList {
+        CtyList::parse(include_str!("../testdata/cty.csv")).expect("plik wzorcowy")
+    }
+
+    const SNIPPET: &str = "\
+DL,Fed. Rep. of Germany,230,EU,14,28,51.00,-10.00,-1.0,DA DB DC DD DF DG DH DJ DK DL DM DN DO DP DQ DR;
+K,United States,291,NA,5,8,37.60,91.87,5.0,AA K N W =4U1WB(5)[8] KH6XX(3)[6]{OC}<20.00/155.00>~-10.0~;
+*IT9,Sicily,248,EU,15,28,37.50,-14.00,-1.0,IT9;
+zly wiersz
+";
+
+    #[test]
+    fn wycinek_z_nadpisaniami() {
+        let mut text = String::from(SNIPPET);
+        for i in 0..MIN_ENTITIES {
+            text.push_str(&format!("X{i},Test {i},{},EU,1,1,0.0,0.0,0.0,Q{i}Q;\n", 1000 + i));
+        }
+        let l = CtyList::parse(&text).unwrap();
+        assert_eq!(l.len(), MIN_ENTITIES + 2, "wiersz WAE i nieczytelny pominięte");
+        let dl = l.lookup("dl1abc").unwrap();
+        assert_eq!((dl.dxcc, dl.cont.as_str(), dl.cqz, dl.ituz), (230, "EU", 14, 28));
+        assert_eq!(dl.pos, LatLon::new(51.0, 10.0), "długość „+ zachód” odwrócona");
+        let kh = l.lookup("KH6XXA").unwrap();
+        assert_eq!((kh.dxcc, kh.cont.as_str(), kh.cqz, kh.ituz), (291, "OC", 3, 6));
+        assert_eq!(kh.pos, LatLon::new(20.0, -155.0));
+        assert_eq!(l.lookup("4U1WB").unwrap().dxcc, 291);
+        assert!(l.lookup("IT9ABC").is_none(), "kraj WAE nie jest krajem DXCC");
+    }
+
+    #[test]
+    fn za_malo_krajow_to_blad() {
+        assert_eq!(CtyList::parse(SNIPPET).unwrap_err(), CtyError::TooFew(2));
+        assert_eq!(CtyList::parse("<html>nie ten plik</html>").unwrap_err(), CtyError::TooFew(0));
+    }
+
+    #[test]
+    fn plik_wzorcowy() {
+        let l = full();
+        assert_eq!(l.len(), 340);
+        let dl = l.lookup("DL1ABC").unwrap();
+        assert_eq!((dl.dxcc, dl.name.as_str(), dl.prefix.as_str()), (230, "Fed. Rep. of Germany", "DL"));
+        assert_eq!((dl.cont.as_str(), dl.cqz, dl.ituz), ("EU", 14, 28));
+        // Nadpisanie stref dla znaku dokładnego: =AH0AB(3)[6] w USA.
+        let ah = l.lookup("AH0AB").unwrap();
+        assert_eq!((ah.dxcc, ah.cqz, ah.ituz), (291, 3, 6));
+        // Sycylia (WAE) należy do Włoch.
+        assert_eq!(l.lookup("IT9ABC").unwrap().dxcc, 248);
+        assert!(l.lookup("VERSION").is_none_or(|i| i.dxcc != 190));
+    }
+
+    #[test]
+    fn scenariusze_znakow() {
+        let l = full();
+        let c = |s: &str| l.lookup(s).map(|i| i.dxcc);
+        assert_eq!(c("SP9ABC"), Some(269), "Zwykły znak");
+        assert_eq!(c("DL/SP9ABC"), Some(230), "Praca z zagranicy");
+        assert_eq!(c("SP9ABC/DL"), Some(230));
+        assert_eq!(c("SP9ABC/P"), Some(269), "Praca terenowa");
+        assert_eq!(c("SP9ABC/M"), Some(269));
+        assert_eq!(c("SP9ABC/QRP"), Some(269));
+        assert_eq!(c("SP9ABC/9"), Some(269));
+        assert_eq!(c("SP9ABC/MM"), None, "Stacja morska");
+        assert_eq!(c("SP9ABC/AM"), None);
+        assert_eq!(c("KH6/W1ABC/P"), Some(110), "Hawaje");
+        assert_eq!(c("W1ABC"), Some(291));
+        assert_eq!(c(""), None);
+        assert_eq!(c("/"), None);
+        // Znak wyjątkowy: K2GT ma prefiks USA, ale lista przypisuje go Hawajom (=K2GT).
+        assert_eq!(c("K2GA"), Some(291));
+        assert_eq!(c("K2GT"), Some(110), "Znak wyjątkowy");
+        assert_eq!(c("4U1ITU"), Some(117));
+    }
+
+    /// Pomiar z zadania 1.2 (wersja release): `cargo test -p hlog-core --release -- --ignored`.
+    #[test]
+    #[ignore]
+    fn pomiar_100k_wyszukiwan() {
+        let l = full();
+        let calls = ["SP9ABC", "DL/SP9ABC", "KH6/W1ABC/P", "JA1XYZ", "VK2ABC/P", "9A1A", "UA9ABC", "LU1ABC"];
+        let t = std::time::Instant::now();
+        let mut n = 0usize;
+        for i in 0..100_000 {
+            n += usize::from(l.lookup(calls[i % calls.len()]).is_some());
+        }
+        let e = t.elapsed();
+        eprintln!("100 000 wyszukiwań: {e:?} ({n} trafień)");
+        assert!(e.as_secs_f64() < 0.1);
+    }
+}

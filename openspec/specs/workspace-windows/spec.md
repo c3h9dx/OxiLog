@@ -7,7 +7,7 @@ Określa okna programu, dwa tryby ich wyświetlania (podokna wewnątrz okna gł�
 ## Requirements
 
 ### Requirement: Okna programu
-Program SHALL udostępniać okna New QSO, Log i Last QSO oraz okno Ustawień. Każde okno poza oknem głównym MUST dać się otworzyć i zamknąć z menu programu.
+Program SHALL udostępniać okna robocze (New QSO, Log, Last QSO oraz okna dodawane przez kolejne funkcje, na przykład Mapa i Cluster) i okno Ustawień. Każde okno poza oknem głównym MUST dać się otworzyć i zamknąć z menu programu.
 
 #### Scenario: Otwarcie zamkniętego okna z menu
 - **GIVEN** okno Log jest zamknięte
@@ -15,7 +15,7 @@ Program SHALL udostępniać okna New QSO, Log i Last QSO oraz okno Ustawień. Ka
 - **THEN** program pokazuje okno Log
 
 ### Requirement: Tryb jednookienkowy
-W trybie jednookienkowym okna robocze (New QSO, Log, Last QSO, Mapa) SHALL być ramkami wewnątrz okna głównego, ułożonymi obok siebie tak, że razem wypełniają obszar między menu a paskiem stanu. Ramki MUST NOT nakładać się na siebie. Granice między sąsiednimi ramkami MUST dać się przesuwać myszą.
+W trybie jednookienkowym wszystkie okna robocze SHALL być ramkami wewnątrz okna głównego, ułożonymi obok siebie tak, że razem wypełniają obszar między menu a paskiem stanu. Ramki MUST NOT nakładać się na siebie. Granice między sąsiednimi ramkami MUST dać się przesuwać myszą.
 
 #### Scenario: Podokna wewnątrz okna głównego
 - **GIVEN** tryb jednookienkowy
@@ -31,6 +31,11 @@ W trybie jednookienkowym okna robocze (New QSO, Log, Last QSO, Mapa) SHALL być 
 - **GIVEN** tryb jednookienkowy, otwarte New QSO, Log i Mapa
 - **WHEN** użytkownik zamyka Mapę
 - **THEN** Mapa znika, a sąsiednia ramka zajmuje jej miejsce
+
+#### Scenario: Nowe okno robocze jako ramka
+- **GIVEN** tryb jednookienkowy, otwarte New QSO i Log
+- **WHEN** użytkownik otwiera Cluster z menu Okno
+- **THEN** Cluster pojawia się jako ramka obok istniejących, bez nakładania się na nie
 
 ### Requirement: Tryb wielookienkowy
 W trybie wielookienkowym każde okno programu SHALL być osobnym oknem systemowym. Oknem głównym MUST być New QSO.

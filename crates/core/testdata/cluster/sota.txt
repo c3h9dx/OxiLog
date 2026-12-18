@@ -1,0 +1,5 @@
+Welcome to the SOTA DX cluster
+login: 
+DX de SOTAWATCH:  14062.0  OK1ABC/P     SOTA OK/KR-001 CW              1244Z
+DX de SOTAWATCH:   7118.0  SP9ABC/P     [SP/BZ-001] SSB QRV now        1245Z
+DX de M0XYZ:      10118.0  HB9/DL1ABC/P sota hb/vs-123 cw              1245Z

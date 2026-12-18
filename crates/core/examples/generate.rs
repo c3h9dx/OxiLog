@@ -43,6 +43,7 @@ async fn main() -> hlog_core::Result<()> {
             rst_rcvd: Some("579".into()),
             grid: (i % 3 == 0).then(|| ["JO62QM", "JN58", "IO91WM", "KO85"][i % 4].into()),
             overrides,
+            ..Default::default()
         })
         .await?;
     }

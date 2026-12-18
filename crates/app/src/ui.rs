@@ -4,7 +4,7 @@ use std::fmt;
 
 use iced::widget::{
     Space, button, center, checkbox, column, container, mouse_area, opaque, pane_grid, pick_list, pin, radio, row,
-    rule, scrollable, stack, text, text_input, tooltip,
+    rule, scrollable, sensor, stack, text, text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Fill, Length, Theme, window};
 
@@ -12,15 +12,20 @@ use hlog_core::Backend;
 use hlog_core::station_fields::{STATION_FIELDS, StationField};
 use uuid::Uuid;
 
-use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, Message, OPERATOR_ID, TableId};
+use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, FRAME_SPACING, FRAMES_PAD, Message, OPERATOR_ID, TableId};
 use crate::fields::format_value;
 use crate::i18n::{Lang, backend_label, field_label};
 use crate::settings::{WindowKind, WindowMode};
-use crate::state::SettingsTab;
+use crate::state::{RefKind, SettingsTab};
 use crate::table::{OVERRIDDEN, bold, table};
 use crate::style::{self, WINDOW_RADIUS, rounded};
 
 type El<'a> = Element<'a, Message>;
+
+#[path = "cluster_view.rs"]
+mod cluster_view;
+#[path = "dxcc_view.rs"]
+mod dxcc_view;
 
 const SIZE: u32 = 13;
 const STATION_LABEL_WIDTH: f32 = 190.0;
@@ -154,9 +159,10 @@ impl App {
         };
         let mut col = column![];
         if self.menu_bar {
-            col = col.push(self.menu_bar_view());
+            col = col.push(sensor(self.menu_bar_view()).on_show(Message::MenuBarSize).on_resize(Message::MenuBarSize));
         }
-        let mut view: El<'_> = col.push(container(body).width(Fill).height(Fill)).push(self.status_bar()).into();
+        let status = sensor(self.status_bar()).on_show(Message::StatusBarSize).on_resize(Message::StatusBarSize);
+        let mut view: El<'_> = col.push(container(body).width(Fill).height(Fill)).push(status).into();
         if self.menu_bar {
             view = self.menu_dropdown(view);
         }
@@ -174,6 +180,8 @@ impl App {
         }
         let log = self.core.log.as_ref();
         view = modal(view, log.filter(|l| l.show_info).map(|_| self.log_info()), 460.0);
+        view = modal(view, log.and_then(|l| l.report.as_ref()).map(|r| self.report(r)), 460.0);
+        view = modal(view, log.filter(|l| l.import_dialog).map(|_| self.import_dialog()), 420.0);
         view = modal(view, log.filter(|l| l.session.operator_pending()).map(|_| self.operator_dialog()), 340.0);
         view
     }
@@ -223,7 +231,7 @@ impl App {
                     s
                 })
         })
-        .spacing(6)
+        .spacing(FRAME_SPACING)
         .min_size(FRAME_MIN)
         .on_click(Message::PaneClick)
         .on_drag(Message::PaneDrag)
@@ -240,7 +248,9 @@ impl App {
                 hovered_split: pane_grid::Line { color: p.primary.base.color, width: 2.0 },
             }
         });
-        container(grid).padding(6).width(Fill).height(Fill).into()
+        // Pomiar obszaru ramek do minimum okna głównego (rework-map-window D4).
+        let grid = sensor(grid).on_show(Message::GridSize).on_resize(Message::GridSize);
+        container(grid).padding(FRAMES_PAD).width(Fill).height(Fill).into()
     }
 
     /// Pasek menu w oknie głównym (Windows, Linux; D8).
@@ -298,6 +308,9 @@ impl App {
                 if call.is_empty() { label(tr!("last-qso-empty")) } else { table(self, TableId::Last) }
             }
             WindowKind::Map => crate::map::map_window(self),
+            WindowKind::Cluster => self.cluster_window(),
+            WindowKind::BandMap => crate::bandmap::band_map_window(self),
+            WindowKind::Dxcc => self.dxcc_window(),
             WindowKind::Settings => self.settings_contents(),
             WindowKind::EditQso => self.edit_qso_window(),
         }
@@ -323,6 +336,14 @@ impl App {
             }
             items.push(sep());
             items.push(label(tr!("status-qso-count", count = log.rows.len())));
+            items.push(sep());
+        }
+        if self.settings.rig.enabled {
+            // Stan radia (rig-control, „Stan połączenia w pasku stanu”).
+            items.push(match &self.rig_state {
+                Some(s) => label(tr!("status-rig", freq = crate::fields::display_khz(s.freq_hz, crate::i18n::lang()))),
+                None => warn(tr!("status-rig-none")),
+            });
             items.push(sep());
         }
         if let Some((msg, err)) = &self.core.status {
@@ -372,6 +393,39 @@ impl App {
             .into()
     }
 
+    /// Wybór rodzaju importu potwierdzeń (add-dxcc D5); potem wybór pliku.
+    fn import_dialog(&self) -> El<'_> {
+        use hlog_core::qsl::QslSource;
+        column![
+            strong(tr!("import-qsl-title")),
+            label(tr!("import-qsl-hint")),
+            row![
+                btn(tr!("import-qsl-lotw"), Some(Message::ImportQsl(Some(QslSource::Lotw)))),
+                btn(tr!("import-qsl-eqsl"), Some(Message::ImportQsl(Some(QslSource::Eqsl)))),
+                Space::new().width(Fill),
+                btn(tr!("edit-cancel"), Some(Message::ImportQsl(None))),
+            ]
+            .spacing(8),
+        ]
+        .spacing(10)
+        .into()
+    }
+
+    /// Raport z polecenia: tytuł, wiersze i zamknięcie (Esc też zamyka).
+    fn report<'a>(&self, (title, lines): &'a (String, Vec<String>)) -> El<'a> {
+        let mut body = column![].spacing(4);
+        for l in lines {
+            body = body.push(label(l.clone()));
+        }
+        column![
+            row![strong(title.clone()), Space::new().width(Fill), button(text("×")).style(button::text).on_press(Message::ReportClose)],
+            scrollable(body).height(iced::Length::Shrink),
+            btn(tr!("report-close"), Some(Message::ReportClose)),
+        ]
+        .spacing(8)
+        .into()
+    }
+
     fn log_info(&self) -> El<'_> {
         let Some(log) = &self.core.log else { return Space::new().into() };
         let line = |k: &str, v: String| row![container(label(tr!(k))).width(140), label(v)].spacing(8);
@@ -393,6 +447,8 @@ impl App {
             (SettingsTab::Profiles, "settings-tab-profiles"),
             (SettingsTab::Station, "settings-tab-station"),
             (SettingsTab::General, "settings-tab-general"),
+            (SettingsTab::Radio, "settings-tab-radio"),
+            (SettingsTab::Cluster, "settings-tab-cluster"),
         ]
         .into_iter()
         .map(|(tab, key)| {
@@ -404,6 +460,8 @@ impl App {
             SettingsTab::Profiles => self.profiles_tab(),
             SettingsTab::Station => self.station_tab(),
             SettingsTab::General => self.general_tab(),
+            SettingsTab::Radio => self.radio_tab(),
+            SettingsTab::Cluster => self.cluster_tab(),
         };
         column![tabs, rule::horizontal(1), scrollable(body).height(Fill)].spacing(8).into()
     }
@@ -419,7 +477,32 @@ impl App {
             .push(radio(tr!("settings-mode-single"), WindowMode::Single, mode, Message::Mode).size(14).text_size(SIZE))
             .push(radio(tr!("settings-mode-multi"), WindowMode::Multi, mode, Message::Mode).size(14).text_size(SIZE))
             .push(checkbox(self.settings.multi_op).label(tr!("settings-multi-op")).on_toggle(Message::MultiOp).style(style::check).size(14).text_size(SIZE))
+            .push(strong(tr!("settings-internet")))
+            .push(checkbox(self.settings.online_data).label(tr!("settings-online-data")).on_toggle(Message::OnlineData).style(style::check).size(14).text_size(SIZE))
+            .push(weak(tr!("settings-online-data-note")))
             .into()
+    }
+
+    /// Karta Radio (add-rig-control D5): zmiany działają od razu.
+    fn radio_tab(&self) -> El<'_> {
+        let rig = &self.settings.rig;
+        let mut col = column![
+            weak(tr!("settings-local-note")),
+            checkbox(rig.enabled).label(tr!("settings-rig-enabled")).on_toggle(Message::RigEnabled).style(style::check).size(14).text_size(SIZE),
+            weak(tr!("settings-rig-note")),
+            labelled(tr!("settings-rig-host"), input("localhost", &rig.host, 200.0, Message::RigHost)),
+            labelled(tr!("settings-rig-port"), input("4532", &self.rig_port_edit, 80.0, Message::RigPort)),
+        ]
+        .spacing(6);
+        if self.rig_port_edit.trim().parse::<u16>().ok().filter(|p| *p > 0).is_none() {
+            col = col.push(error(tr!("settings-rig-port-invalid")));
+        }
+        col = col.push(labelled(tr!("settings-rig-poll"), input("500", &self.rig_poll_edit, 80.0, Message::RigPoll)));
+        let range = crate::rig::RigSettings::POLL_MIN..=crate::rig::RigSettings::POLL_MAX;
+        if !self.rig_poll_edit.trim().parse::<u64>().is_ok_and(|ms| range.contains(&ms)) {
+            col = col.push(error(tr!("settings-rig-poll-invalid", min = *range.start(), max = *range.end())));
+        }
+        col.into()
     }
 
     fn station_tab(&self) -> El<'_> {
@@ -565,19 +648,37 @@ impl App {
             field(field_label(hlog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
         ]
         .spacing(10);
+        let (me, dx) = crate::map::positions(self);
+        let azimuth = crate::map::azimuth(me, dx.map(|d| d.pos))
+            .map(|az| crate::map::approx_label(dx, tr!("entry-azimuth", azimuth = az)))
+            .unwrap_or_default();
         let line2 = row![
             field(tr!("entry-rst-sent"), &e.rst_sent, 40.0, EntryField::RstSent),
             field(tr!("entry-rst-rcvd"), &e.rst_rcvd, 40.0, EntryField::RstRcvd),
-            field(field_label(hlog_core::field::GRID), &e.grid, 80.0, EntryField::Grid),
+            row![
+                field(field_label(hlog_core::field::GRID), &e.grid, 80.0, EntryField::Grid),
+                // Stała szerokość: przycisk Zapisz nie skacze, gdy azymut się pojawia (D3).
+                container(label(azimuth)).width(80),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
             btn(tr!("entry-save"), Some(Message::EntrySubmit)),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
+        // Referencje korespondenta: nazwy programów są takie same w każdym języku.
+        let mut line3 = row![].spacing(10);
+        for k in RefKind::ALL {
+            let name = k.column().trim_end_matches("_ref").to_uppercase();
+            let input = input(k.example(), e.refs.get(k), 90.0, move |s| Message::Entry(EntryField::Ref(k), s)).on_submit(Message::EntrySubmit);
+            line3 = line3.push(labelled(name, input));
+        }
         let arrow = if e.show_station { "▼" } else { "▶" };
         let mut col = column![
             profile_row,
             line1,
             line2,
+            line3,
             button(text(format!("{arrow} {}", tr!("entry-station"))).size(SIZE)).style(button::text).padding([2, 0]).on_press(Message::ToggleStation),
         ]
         .spacing(8);
@@ -677,6 +778,45 @@ impl App {
                 row![container(label(name)).width(150), input("", value, 200.0, move |s| Message::Edit(f, s))]
                     .spacing(6)
                     .align_y(Alignment::Center),
+            );
+        }
+        for k in RefKind::ALL {
+            form = form.push(
+                row![
+                    container(label(field_label(k.column()))).width(150),
+                    input(k.example(), edit.refs.get(k), 200.0, move |s| Message::Edit(EditField::Ref(k), s))
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+        // Kraj DXCC i strefy: wartości z chwili zapisu, do ręcznej poprawki (add-dxcc 2.3).
+        form = form.push(rule::horizontal(1)).push(weak(tr!("edit-dxcc-hint")));
+        for (column, value, f, hint) in [
+            (hlog_core::field::DXCC, &edit.dxcc.dxcc, EditField::Dxcc, "230"),
+            ("country", &edit.dxcc.country, EditField::Country, ""),
+            (hlog_core::field::CONT, &edit.dxcc.cont, EditField::Cont, "EU"),
+            (hlog_core::field::CQZ, &edit.dxcc.cqz, EditField::Cqz, "14"),
+            (hlog_core::field::ITUZ, &edit.dxcc.ituz, EditField::Ituz, "28"),
+        ] {
+            form = form.push(
+                row![container(label(field_label(column))).width(150), input(hint, value, 200.0, move |s| Message::Edit(f, s))]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            );
+        }
+        // Potwierdzenia: otrzymane i data; pusta data = dzisiejsza przy zapisie.
+        form = form.push(rule::horizontal(1)).push(weak(tr!("edit-qsl-hint")));
+        for k in crate::state::QslKind::ALL {
+            let q = &edit.qsl[k as usize];
+            form = form.push(
+                row![
+                    container(label(field_label(k.date_field()))).width(150),
+                    checkbox(q.rcvd).label(tr!("edit-qsl-rcvd")).on_toggle(move |on| Message::EditQsl(k, on)).style(style::check).size(14).text_size(SIZE),
+                    input(&tr!("edit-qsl-date-hint"), &q.date, 110.0, move |s| Message::Edit(EditField::QslDate(k), s)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             );
         }
         form = form.push(

@@ -40,3 +40,46 @@ pub fn check(t: &Theme, s: checkbox::Status) -> checkbox::Style {
 pub fn title_radius() -> border::Radius {
     border::Radius::default().top_left(WINDOW_RADIUS).top_right(WINDOW_RADIUS)
 }
+
+/// Tło i kolor tekstu oznaczenia nowości (add-dxcc D7): czerwony (`danger`) albo
+/// pomarańczowy (`warning`) z palety motywu, czytelne w jasnym i ciemnym motywie.
+pub fn mark_colors(t: &iced::Theme, m: crate::dxcc_state::Mark) -> (iced::Color, iced::Color) {
+    let p = t.extended_palette();
+    let pair = match m {
+        crate::dxcc_state::Mark::New => p.danger.base,
+        crate::dxcc_state::Mark::Unconfirmed => p.warning.base,
+    };
+    (pair.color, pair.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dxcc_state::Mark;
+
+    fn luminance(c: iced::Color) -> f32 {
+        let ch = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+    }
+
+    fn contrast(a: iced::Color, b: iced::Color) -> f32 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// Oznaczenia nowości czytelne w jasnym i ciemnym motywie (add-dxcc D7): tekst na tle
+    /// oznaczenia, oba stopnie różne od siebie i od tła okna, podpis Band Mapy na tle okna.
+    #[test]
+    fn kolory_oznaczen_w_obu_motywach() {
+        for theme in [iced::Theme::Light, iced::Theme::Dark] {
+            let window = theme.extended_palette().background.base.color;
+            let (red, red_text) = mark_colors(&theme, Mark::New);
+            let (orange, orange_text) = mark_colors(&theme, Mark::Unconfirmed);
+            assert!(contrast(red, red_text) >= 3.0, "{theme}: tekst na czerwonym");
+            assert!(contrast(orange, orange_text) >= 3.0, "{theme}: tekst na pomarańczowym");
+            assert_ne!(red, orange, "{theme}");
+            assert!(contrast(red, window) >= 2.0, "{theme}: czerwony podpis na tle okna");
+            assert!(contrast(orange, window) >= 1.5, "{theme}: pomarańczowy podpis na tle okna");
+        }
+    }
+}

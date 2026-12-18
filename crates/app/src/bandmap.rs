@@ -1,0 +1,470 @@
+//! Okno Band Map (zmiana `add-band-map`): pionowa skala częstotliwości bieżącego pasma
+//! z moją częstotliwością pośrodku i spotami DX Cluster po prawej stronie.
+//!
+//! Geometria skali (D1) i rozkład podpisów (D2) to czyste funkcje z testami; płótno (D3)
+//! rysuje skalę z podziałkami w pamięci podręcznej, a spoty i znacznik przy każdym rysowaniu.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke};
+use iced::widget::{container, text};
+use iced::{Color, Element, Fill, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse};
+use serde::{Deserialize, Serialize};
+
+use hlog_core::spot::Spot;
+
+use crate::app::{App, Message, unix_now};
+
+/// Rozpiętość skali bez zapisanej wartości dla pasma.
+pub const DEFAULT_SPAN: i64 = 25_000;
+/// Najmniejsza rozpiętość skali (band-map, „Rozpiętość skali”).
+pub const MIN_SPAN: i64 = 2_000;
+/// Kroki podziałek w Hz, od najdrobniejszego (D1).
+const STEPS: [i64; 9] = [100, 500, 1_000, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000];
+/// Najmniejszy odstęp opisanych podziałek w pikselach.
+const TICK_GAP: f32 = 40.0;
+/// Spot starszy niż tyle sekund jest rysowany bledziej.
+const FADE_AFTER: i64 = 15 * 60;
+const LABEL_H: f32 = 16.0;
+const TEXT_SIZE: f32 = 12.0;
+
+/// Ustawienia Band Map: rozpiętość skali zapamiętana dla każdego pasma osobno (D1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BandMapSettings {
+    pub span_by_band: BTreeMap<String, i64>,
+}
+
+impl BandMapSettings {
+    /// Rozpiętość dla pasma, ograniczona do 2 kHz…szerokości pasma.
+    pub fn span(&self, band: &str, width: i64) -> i64 {
+        self.span_by_band.get(band).copied().unwrap_or(DEFAULT_SPAN).clamp(MIN_SPAN, width.max(MIN_SPAN))
+    }
+
+    /// Kółko myszy: przybliżenie (`zoom_in`) mnoży rozpiętość przez 0,8, oddalenie przez 1,25.
+    pub fn zoom(&mut self, band: &str, width: i64, zoom_in: bool) {
+        let span = self.span(band, width) as f64 * if zoom_in { 0.8 } else { 1.25 };
+        let span = (span.round() as i64).clamp(MIN_SPAN, width.max(MIN_SPAN));
+        self.span_by_band.insert(band.to_owned(), span);
+    }
+}
+
+/// Widoczny zakres skali w Hz: dół i góra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Range {
+    pub lo: i64,
+    pub hi: i64,
+}
+
+/// Zakres skali: moja częstotliwość w środku, a przy granicy pasma zakres przesunięty tak,
+/// żeby nie wychodził poza pasmo (D1).
+pub fn scale_range(freq: i64, span: i64, band: (i64, i64)) -> Range {
+    let width = band.1 - band.0;
+    let span = span.clamp(1, width.max(1));
+    let lo = (freq - span / 2).clamp(band.0, band.1 - span);
+    Range { lo, hi: lo + span }
+}
+
+/// Krok podziałek: najdrobniejszy, przy którym opisy są co najmniej [`TICK_GAP`] px od siebie.
+pub fn tick_step(span: i64, height: f32) -> i64 {
+    let px_per_hz = height / span.max(1) as f32;
+    STEPS.iter().copied().find(|s| *s as f32 * px_per_hz >= TICK_GAP).unwrap_or(STEPS[STEPS.len() - 1])
+}
+
+/// Położenie częstotliwości na osi (wyższe u góry), od 0 do `height`.
+pub fn y_of(freq: i64, r: Range, height: f32) -> f32 {
+    (r.hi - freq) as f32 / (r.hi - r.lo).max(1) as f32 * height
+}
+
+/// Częstotliwość z położenia na osi, zaokrąglona do 100 Hz (D4).
+pub fn freq_at(y: f32, r: Range, height: f32) -> i64 {
+    let f = r.hi as f64 - f64::from(y / height.max(1.0)) * (r.hi - r.lo) as f64;
+    ((f / 100.0).round() as i64) * 100
+}
+
+/// Rozkład podpisów: górna krawędź podpisu dla każdego punktu (`None`: podpis pominięty,
+/// bo się nie mieścił) i liczba pominiętych nad i pod moją częstotliwością.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Labels {
+    pub top: Vec<Option<f32>>,
+    pub above: usize,
+    pub below: usize,
+}
+
+/// Rozsuwa podpisy w pionie bez nakładania (D2): kolejność według położenia zostaje, podpisy
+/// wychodzące poza okno przesuwają grupę z powrotem. Gdy wszystkie się nie mieszczą, zostają
+/// najbliższe mojej częstotliwości (`center`).
+pub fn layout_labels(ys: &[f32], label_h: f32, top: f32, bottom: f32, center: f32) -> Labels {
+    let cap = ((bottom - top) / label_h).floor().max(0.0) as usize;
+    let mut order: Vec<usize> = (0..ys.len()).collect();
+    let (mut above, mut below) = (0, 0);
+    if order.len() > cap {
+        order.sort_by(|a, b| (ys[*a] - center).abs().total_cmp(&(ys[*b] - center).abs()));
+        for &i in &order[cap..] {
+            if ys[i] < center { above += 1 } else { below += 1 }
+        }
+        order.truncate(cap);
+    }
+    order.sort_by(|a, b| ys[*a].total_cmp(&ys[*b]).then(a.cmp(b)));
+    let mut pos: Vec<f32> = Vec::with_capacity(order.len());
+    for &i in &order {
+        let want = (ys[i] - label_h / 2.0).max(top);
+        pos.push(pos.last().map_or(want, |p| want.max(p + label_h)));
+    }
+    // Wyjście poza dół: grupa w górę, od końca.
+    let mut limit = bottom;
+    for p in pos.iter_mut().rev() {
+        *p = p.min(limit - label_h);
+        limit = *p;
+    }
+    let mut out = vec![None; ys.len()];
+    for (k, &i) in order.iter().enumerate() {
+        out[i] = Some(pos[k]);
+    }
+    Labels { top: out, above, below }
+}
+
+/// Moja częstotliwość: z połączonego radia, a bez radia z pola New QSO.
+pub fn my_freq(app: &App) -> Option<i64> {
+    if let Some(s) = &app.rig_state {
+        return Some(s.freq_hz);
+    }
+    let log = app.core.log.as_ref()?;
+    crate::fields::parse_khz(&log.entry.freq_khz).ok().flatten()
+}
+
+/// Rozpiętość i zakres pasma dla częstotliwości.
+pub fn band_of(app: &App, freq: i64) -> Option<(&'static str, (i64, i64), i64)> {
+    let (band, lo, hi) = hlog_core::band::band_range_for_freq(freq)?;
+    Some((band, (lo, hi), app.settings.band_map.span(band, hi - lo)))
+}
+
+/// Tekst częstotliwości w kHz do podziałek: z jedną cyfrą po przecinku, gdy krok jest drobny.
+fn tick_text(hz: i64, step: i64, lang_pl: bool) -> String {
+    let s = if step < 1000 { format!("{:.1}", hz as f64 / 1000.0) } else { (hz / 1000).to_string() };
+    if lang_pl { s.replace('.', ",") } else { s }
+}
+
+/// Okno Band Map: płótno albo informacja, gdy częstotliwość jest nieznana lub poza pasmami.
+pub fn band_map_window(app: &App) -> Element<'_, Message> {
+    let Some(freq) = my_freq(app) else { return info(tr!("bandmap-no-freq")) };
+    let Some((_, band, span)) = band_of(app, freq) else { return info(tr!("bandmap-no-band")) };
+    let range = scale_range(freq, span, band);
+    let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
+    let band_name = hlog_core::band::band_for_freq(freq).unwrap_or_default();
+    // Tylko spoty z widocznego zakresu (D2): pozostałe nie są rysowane ani liczone jako pominięte.
+    let current: Vec<&Spot> =
+        app.spots.spots().iter().filter(|s| s.band == Some(band_name) && (range.lo..=range.hi).contains(&s.freq_hz)).collect();
+    let marks = current.iter().map(|s| app.spot_marks.get(&s.id).and_then(|m| m.strongest())).collect();
+    canvas::Canvas::new(BandMapCanvas {
+        cache: &app.bandmap_cache,
+        key: &app.bandmap_key,
+        freq,
+        range,
+        spots: current,
+        marks,
+        now: unix_now(),
+        lang_pl,
+        selected: app.spot_selected,
+    })
+    .width(Fill)
+    .height(Fill)
+    .into()
+}
+
+fn info(s: String) -> Element<'static, Message> {
+    container(text(s).size(13)).padding(8).center_x(Fill).into()
+}
+
+struct BandMapCanvas<'a> {
+    cache: &'a Cache,
+    /// Zakres i rozmiar, dla których skala jest w pamięci podręcznej.
+    key: &'a Cell<Option<ScaleKey>>,
+    freq: i64,
+    range: Range,
+    spots: Vec<&'a Spot>,
+    /// Najmocniejsze oznaczenie nowości każdego spotu (add-dxcc D7): kolor podpisu.
+    marks: Vec<Option<crate::dxcc_state::Mark>>,
+    now: i64,
+    lang_pl: bool,
+    selected: Option<u64>,
+}
+
+/// Rozmieszczenie na płótnie: oś, spoty i ich podpisy (wspólne dla rysowania i kliknięć).
+struct Scene {
+    axis_x: f32,
+    label_x: f32,
+    /// (indeks spotu, y punktu na skali, górna krawędź podpisu)
+    labels: Vec<(usize, f32, f32)>,
+    above: usize,
+    below: usize,
+}
+
+/// Margines skali u góry i u dołu (miejsce na liczbę pominiętych podpisów).
+const PAD_Y: f32 = 18.0;
+
+impl BandMapCanvas<'_> {
+    fn inner_h(bounds: Size) -> f32 {
+        (bounds.height - 2.0 * PAD_Y).max(1.0)
+    }
+
+    fn y(&self, freq: i64, bounds: Size) -> f32 {
+        PAD_Y + y_of(freq, self.range, Self::inner_h(bounds))
+    }
+
+    fn scene(&self, bounds: Size) -> Scene {
+        // Lewa część zostaje wolna na stanowiska teamu (add-station-presence); opisy podziałek
+        // przy osi, podpisy spotów po prawej.
+        let axis_x = (bounds.width * 0.4).max(84.0);
+        let label_x = axis_x + 34.0;
+        let ys: Vec<f32> = self.spots.iter().map(|s| self.y(s.freq_hz, bounds)).collect();
+        let center = self.y(self.freq, bounds);
+        let l = layout_labels(&ys, LABEL_H, PAD_Y, bounds.height - PAD_Y, center);
+        let labels = l.top.iter().enumerate().filter_map(|(i, t)| t.map(|t| (i, ys[i], t))).collect();
+        Scene { axis_x, label_x, labels, above: l.above, below: l.below }
+    }
+}
+
+fn put_text(f: &mut Frame, s: String, at: Point, color: Color, h: alignment::Horizontal, bold: bool) {
+    f.fill_text(canvas::Text {
+        content: s,
+        position: at,
+        color,
+        size: Pixels(TEXT_SIZE),
+        font: if bold { crate::table::bold() } else { crate::table::UI_FONT },
+        align_x: h.into(),
+        align_y: alignment::Vertical::Center,
+        ..canvas::Text::default()
+    });
+}
+
+/// Co wyznacza wygląd skali: zakres, moja częstotliwość, wymiary płótna i język.
+pub type ScaleKey = (Range, i64, u32, u32, bool);
+
+/// Ostatnie naciśnięcie przycisku myszy na płótnie: czas i miejsce.
+#[derive(Default)]
+pub struct Press(Option<(std::time::Instant, Point)>);
+
+/// Drugie naciśnięcie w tym samym miejscu tuż po pierwszym (dwuklik z nawyku z okna Cluster)
+/// nie może trafić w skalę przesuniętą przez pierwsze.
+const REPEAT_WINDOW: std::time::Duration = std::time::Duration::from_millis(600);
+
+impl Press {
+    /// Czy naciśnięcie jest powtórzeniem poprzedniego; zapamiętuje je.
+    fn repeated(&mut self, now: std::time::Instant, at: Point) -> bool {
+        let repeated = self.0.is_some_and(|(t, p)| now.duration_since(t) < REPEAT_WINDOW && p.distance(at) < 6.0);
+        self.0 = Some((now, at));
+        repeated
+    }
+}
+
+impl canvas::Program<Message> for BandMapCanvas<'_> {
+    type State = Press;
+
+    fn update(&self, press: &mut Press, event: &canvas::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<canvas::Action<Message>> {
+        let p = cursor.position_in(bounds)?;
+        match event {
+            canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let dy = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => *y,
+                };
+                (dy != 0.0).then(|| canvas::Action::publish(Message::BandMapZoom(dy > 0.0)).and_capture())
+            }
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if press.repeated(std::time::Instant::now(), p) {
+                    return Some(canvas::Action::capture());
+                }
+                let scene = self.scene(bounds.size());
+                // Trafienie w podpis spotu: jak dwuklik w oknie Cluster (D4).
+                let hit = scene.labels.iter().find(|(_, _, top)| p.x >= scene.label_x - 4.0 && p.y >= *top && p.y < top + LABEL_H);
+                let msg = match hit {
+                    Some((i, ..)) => Message::SpotOpen(self.spots[*i].id),
+                    None => {
+                        let y = (p.y - PAD_Y).clamp(0.0, Self::inner_h(bounds.size()));
+                        Message::BandMapTune(freq_at(y, self.range, Self::inner_h(bounds.size())))
+                    }
+                };
+                Some(canvas::Action::publish(msg).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(&self, _: &Press, renderer: &Renderer, theme: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        let p = theme.extended_palette();
+        let size = bounds.size();
+        let scene = self.scene(size);
+        let text_c = p.background.base.text;
+        let weak = Color { a: 0.55, ..text_c };
+
+        // Skala z podziałkami: w pamięci podręcznej, przerysowanie przy zmianie zakresu albo rozmiaru.
+        let key = Some((self.range, self.freq, size.width as u32, size.height as u32, self.lang_pl));
+        let my_y = self.y(self.freq, size);
+        if self.key.get() != key {
+            self.cache.clear();
+            self.key.set(key);
+        }
+        let scale = self.cache.draw(renderer, size, |f| {
+            let axis = Path::line(Point::new(scene.axis_x, PAD_Y), Point::new(scene.axis_x, size.height - PAD_Y));
+            f.stroke(&axis, Stroke::default().with_color(text_c).with_width(1.5));
+            let step = tick_step(self.range.hi - self.range.lo, Self::inner_h(size));
+            let minor = (step / 5).max(100);
+            let mut t = (self.range.lo + minor - 1) / minor * minor;
+            while t <= self.range.hi {
+                let y = self.y(t, size);
+                let major = t % step == 0;
+                let len = if major { 10.0 } else { 4.0 };
+                f.stroke(&Path::line(Point::new(scene.axis_x - len, y), Point::new(scene.axis_x, y)), Stroke::default().with_color(weak).with_width(1.0));
+                // Opis podziałki przy mojej częstotliwości ustępuje jej opisowi.
+                if major && (y - my_y).abs() >= LABEL_H {
+                    put_text(f, tick_text(t, step, self.lang_pl), Point::new(scene.axis_x - 13.0, y), weak, alignment::Horizontal::Right, false);
+                }
+                t += minor;
+            }
+        });
+
+        let mut f = Frame::new(renderer, size);
+        // Spoty: punkt na osi, linia do podpisu, znak stacji; starsze bledsze.
+        for &(i, y, top) in &scene.labels {
+            let s = self.spots[i];
+            let old = self.now - s.time > FADE_AFTER;
+            let selected = self.selected == Some(s.id);
+            // Kolor podpisu według nowości, bez tła, żeby skala pozostała czytelna (D7).
+            let base = self.marks[i].map_or(text_c, |m| crate::style::mark_colors(theme, m).0);
+            let color = if selected { p.primary.base.color } else if old { Color { a: 0.4, ..base } } else { base };
+            let mid = top + LABEL_H / 2.0;
+            f.stroke(
+                &Path::new(|b| {
+                    b.move_to(Point::new(scene.axis_x, y));
+                    b.line_to(Point::new(scene.axis_x + 12.0, y));
+                    b.line_to(Point::new(scene.label_x - 4.0, mid));
+                }),
+                Stroke::default().with_color(Color { a: color.a * 0.6, ..color }).with_width(1.0),
+            );
+            put_text(&mut f, s.dx_call.clone(), Point::new(scene.label_x, mid), color, alignment::Horizontal::Left, !old);
+        }
+        if scene.above > 0 {
+            put_text(&mut f, format!("▲ +{}", scene.above), Point::new(scene.label_x, PAD_Y / 2.0), weak, alignment::Horizontal::Left, false);
+        }
+        if scene.below > 0 {
+            put_text(&mut f, format!("▼ +{}", scene.below), Point::new(scene.label_x, size.height - PAD_Y / 2.0), weak, alignment::Horizontal::Left, false);
+        }
+        // Moja częstotliwość: kreska przez oś i opis w kolorze akcentu w miejscu opisu podziałki.
+        let y = self.y(self.freq, size);
+        // Akcent motywu, nie czerwony: czerwień na skali oznacza nowość spotu (add-dxcc D7).
+        let accent = p.primary.strong.color;
+        f.stroke(&Path::line(Point::new(scene.axis_x - 10.0, y), Point::new(scene.axis_x + 12.0, y)), Stroke::default().with_color(accent).with_width(2.0));
+        let khz = if self.lang_pl { format!("{:.1}", self.freq as f64 / 1000.0).replace('.', ",") } else { format!("{:.1}", self.freq as f64 / 1000.0) };
+        put_text(&mut f, khz, Point::new(scene.axis_x - 13.0, y), accent, alignment::Horizontal::Right, true);
+        vec![scale, f.into_geometry()]
+    }
+
+    fn mouse_interaction(&self, _: &Press, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+        if cursor.is_over(bounds) { mouse::Interaction::Pointer } else { mouse::Interaction::default() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BAND_20M: (i64, i64) = (14_000_000, 14_350_000);
+
+    #[test]
+    fn zakres_skali() {
+        let r = scale_range(14_025_000, 20_000, BAND_20M);
+        assert_eq!(r, Range { lo: 14_015_000, hi: 14_035_000 }, "moja częstotliwość w środku");
+        assert!((y_of(14_025_000, r, 400.0) - 200.0).abs() < 0.01);
+        // Przy dolnej granicy pasma skala się zatrzymuje, a znacznik odsuwa od środka.
+        let r = scale_range(14_002_000, 20_000, BAND_20M);
+        assert_eq!(r, Range { lo: 14_000_000, hi: 14_020_000 });
+        assert!(y_of(14_002_000, r, 400.0) > 300.0, "znacznik pod środkiem");
+        let r = scale_range(14_349_000, 20_000, BAND_20M);
+        assert_eq!(r.hi, 14_350_000);
+        // Rozpiętość większa niż pasmo: całe pasmo.
+        assert_eq!(scale_range(14_100_000, 1_000_000, BAND_20M), Range { lo: 14_000_000, hi: 14_350_000 });
+        // Wyższe częstotliwości u góry.
+        assert!(y_of(14_030_000, r, 400.0) > y_of(14_340_000, r, 400.0));
+    }
+
+    #[test]
+    fn kroki_podzialek() {
+        assert_eq!(tick_step(2_000, 400.0), 500);
+        assert_eq!(tick_step(50_000, 400.0), 5_000);
+        assert_eq!(tick_step(350_000, 400.0), 50_000);
+        assert_eq!(tick_step(2_000, 1600.0), 100, "wysokie okno: drobniejsze podziałki");
+        assert_eq!(tick_text(14_025_500, 500, true), "14025,5");
+        assert_eq!(tick_text(14_025_000, 5_000, true), "14025");
+    }
+
+    #[test]
+    fn czestotliwosc_z_polozenia() {
+        let r = Range { lo: 14_000_000, hi: 14_100_000 };
+        // 14 031,23 kHz → 14 031,2 kHz.
+        let y = y_of(14_031_230, r, 1000.0);
+        assert_eq!(freq_at(y, r, 1000.0), 14_031_200);
+        assert_eq!(freq_at(0.0, r, 1000.0), 14_100_000);
+        assert_eq!(freq_at(1000.0, r, 1000.0), 14_000_000);
+    }
+
+    #[test]
+    fn podpisy_bez_nakladania() {
+        // Dwa spoty 200 Hz od siebie przy 20 kHz na 400 px: 4 px, podpisy 16 px.
+        let r = Range { lo: 14_015_000, hi: 14_035_000 };
+        let ys = [y_of(14_025_000, r, 400.0), y_of(14_025_200, r, 400.0)];
+        let l = layout_labels(&ys, 16.0, 0.0, 400.0, 200.0);
+        let (a, b) = (l.top[0].unwrap(), l.top[1].unwrap());
+        assert!(a - b >= 16.0, "nie nachodzą: {a} {b}");
+        assert!(b < a, "kolejność zachowana: wyższa częstotliwość wyżej");
+        assert_eq!((l.above, l.below), (0, 0));
+    }
+
+    #[test]
+    fn podpisy_przy_krawedzi() {
+        let ys = [395.0, 396.0, 398.0, 2.0];
+        let l = layout_labels(&ys, 16.0, 0.0, 400.0, 200.0);
+        let tops: Vec<f32> = l.top.iter().map(|t| t.unwrap()).collect();
+        assert!(tops.iter().all(|t| *t >= 0.0 && t + 16.0 <= 400.0), "wszystkie w oknie: {tops:?}");
+        assert!(tops[0] < tops[1] && tops[1] < tops[2], "kolejność po przesunięciu grupy");
+        assert_eq!(tops[3], 0.0);
+    }
+
+    #[test]
+    fn przepelnienie() {
+        // 10 spotów na 80 px mieści 5 podpisów: zostają najbliższe środka (y=40).
+        let ys: Vec<f32> = (0..10).map(|i| i as f32 * 8.0).collect();
+        let l = layout_labels(&ys, 16.0, 0.0, 80.0, 40.0);
+        assert_eq!(l.top.iter().filter(|t| t.is_some()).count(), 5);
+        assert!(l.top[5].is_some() && l.top[0].is_none() && l.top[9].is_none());
+        assert_eq!(l.above + l.below, 5);
+        assert_eq!((l.above, l.below), (3, 2));
+    }
+
+    #[test]
+    fn powtorzone_nacisniecie() {
+        let mut p = Press::default();
+        let t = std::time::Instant::now();
+        assert!(!p.repeated(t, Point::new(100.0, 200.0)));
+        assert!(p.repeated(t + std::time::Duration::from_millis(150), Point::new(101.0, 201.0)), "dwuklik w to samo miejsce");
+        assert!(!p.repeated(t + std::time::Duration::from_millis(900), Point::new(101.0, 201.0)), "kolejne kliknięcie po chwili");
+        assert!(!p.repeated(t + std::time::Duration::from_millis(1000), Point::new(101.0, 260.0)), "inne miejsce");
+    }
+
+    #[test]
+    fn rozpietosc_dla_pasma() {
+        let mut s = BandMapSettings::default();
+        assert_eq!(s.span("20M", 350_000), DEFAULT_SPAN);
+        s.zoom("20M", 350_000, true);
+        assert_eq!(s.span("20M", 350_000), 20_000);
+        assert_eq!(s.span("40M", 300_000), DEFAULT_SPAN, "inne pasmo bez zmian");
+        for _ in 0..30 {
+            s.zoom("20M", 350_000, true);
+        }
+        assert_eq!(s.span("20M", 350_000), MIN_SPAN);
+        for _ in 0..40 {
+            s.zoom("30M", 50_000, false);
+        }
+        assert_eq!(s.span("30M", 50_000), 50_000, "najwyżej szerokość pasma");
+    }
+}

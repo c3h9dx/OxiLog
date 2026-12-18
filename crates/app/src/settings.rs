@@ -39,6 +39,10 @@ pub enum WindowKind {
     Log,
     LastQso,
     Map,
+    Cluster,
+    BandMap,
+    /// Okno DXCC (add-dxcc D6).
+    Dxcc,
     Settings,
     EditQso,
 }
@@ -74,6 +78,24 @@ pub struct Settings {
     pub last_log: Option<PathBuf>,
     pub single_layout: Layout,
     pub multi_layout: Layout,
+    /// Sterowanie radiem (add-rig-control D5).
+    pub rig: crate::rig::RigSettings,
+    /// DX Cluster (add-dx-cluster D5).
+    pub cluster: crate::cluster::ClusterSettings,
+    /// Band Map (add-band-map D1).
+    pub band_map: crate::bandmap::BandMapSettings,
+    /// Pobieranie danych z internetu (add-space-weather D5); brak pola w starym pliku daje `true`.
+    pub online_data: bool,
+    /// Okno DXCC (add-dxcc D4, D6).
+    pub dxcc: DxccSettings,
+}
+
+/// Ustawienia okna DXCC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DxccSettings {
+    /// Licz QSO potwierdzone tylko przez eQSL jako potwierdzone (domyślnie nie).
+    pub count_eqsl: bool,
 }
 
 impl Default for Settings {
@@ -87,6 +109,11 @@ impl Default for Settings {
             last_log: None,
             single_layout: Layout::default(),
             multi_layout: Layout::default(),
+            rig: crate::rig::RigSettings::default(),
+            cluster: crate::cluster::ClusterSettings::default(),
+            band_map: crate::bandmap::BandMapSettings::default(),
+            online_data: true,
+            dxcc: DxccSettings::default(),
         }
     }
 }

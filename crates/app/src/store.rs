@@ -27,10 +27,12 @@ fn eframe_file(dir: &Path) -> PathBuf {
 /// Ustawienia z katalogu: zapisane, zaimportowane z wersji egui albo domyślne. Uszkodzony
 /// plik daje ustawienia domyślne, a nie błąd (program ma wystartować).
 pub fn load_from(dir: &Path) -> Settings {
-    match fs::read_to_string(dir.join(FILE)) {
+    let mut s: Settings = match fs::read_to_string(dir.join(FILE)) {
         Ok(text) => ron::from_str(&text).unwrap_or_default(),
         Err(_) => fs::read_to_string(eframe_file(dir)).ok().and_then(|t| import(&t)).unwrap_or_default(),
-    }
+    };
+    s.cluster.assign_ids();
+    s
 }
 
 /// Ustawienia z magazynu eframe: wszystko poza układem podokien MDI, którego model się zmienił;
@@ -115,6 +117,70 @@ mod tests {
         assert_eq!(s.single_layout.dock, Dock::default());
         assert_eq!(fs::read_to_string(&app).unwrap(), original, "app.ron bez zmian");
         assert!(!d.join(FILE).exists(), "import niczego nie zapisuje");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn stare_ustawienia_bez_radia() {
+        // Plik sprzed add-rig-control: bez pola `rig`, pozostałe pola wczytane.
+        let d = tmp("bez-radia");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), r#"(version:3,window_mode:Single,lang:Some(pl),station_name:"RUN1",multi_op:false,last_log:None)"#).unwrap();
+        let s = load_from(&d);
+        assert_eq!(s.station_name, "RUN1");
+        assert_eq!(s.rig, crate::rig::RigSettings::default());
+        assert!(!s.rig.enabled, "sterowanie radiem domyślnie wyłączone");
+        assert_eq!((s.rig.host.as_str(), s.rig.port, s.rig.poll_ms), ("localhost", 4532, 500));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn stare_ustawienia_bez_clustera() {
+        // Plik sprzed add-dx-cluster: bez pola `cluster`, pozostałe pola wczytane.
+        let d = tmp("bez-clustera");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), r#"(version:3,station_name:"RUN1",rig:(enabled:true,host:"localhost",port:4532,poll_ms:500))"#).unwrap();
+        let s = load_from(&d);
+        assert!(s.rig.enabled);
+        assert_eq!(s.cluster, crate::cluster::ClusterSettings::default());
+        assert!(s.cluster.servers.iter().all(|s| !s.connect_on_start), "bez łączenia przy starcie");
+        assert_eq!(s.cluster.server(1).map(|s| s.name.as_str()), Some("SOTA"));
+        fs::remove_dir_all(&d).unwrap();
+        // Zapis z pierwszej wersji karty Cluster: serwery bez numerów, pole `active`.
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), r#"(cluster:(servers:[(name:"A",host:"a.example",port:7300,login:""),(name:"B",host:"b.example",port:23,login:"SP9ABC")],active:Some(1),connect_on_start:true))"#).unwrap();
+        let s = load_from(&d);
+        assert_eq!(s.cluster.servers.iter().map(|s| (s.id, s.name.as_str())).collect::<Vec<_>>(), [(1, "A"), (2, "B")]);
+        assert_eq!(s.cluster.server(2).map(|s| (s.port, s.login.as_str())), Some((23, "SP9ABC")));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn stare_ustawienia_bez_band_map() {
+        let d = tmp("bez-band-map");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), r#"(version:3,station_name:"RUN1")"#).unwrap();
+        assert_eq!(load_from(&d).band_map, crate::bandmap::BandMapSettings::default());
+        // Zapisana rozpiętość wraca po ponownym uruchomieniu.
+        let mut s = load_from(&d);
+        s.band_map.zoom("20M", 350_000, true);
+        save_to(&d, &s).unwrap();
+        assert_eq!(load_from(&d).band_map.span("20M", 350_000), 20_000);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn stare_ustawienia_bez_pobierania_danych() {
+        let d = tmp("bez-online");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), r#"(version:3,station_name:"RUN1")"#).unwrap();
+        let mut s = load_from(&d);
+        assert!(s.online_data, "brak pola w starym pliku: pobieranie włączone");
+        assert_eq!(s.station_name, "RUN1");
+        s.online_data = false;
+        save_to(&d, &s).unwrap();
+        assert!(fs::read_to_string(d.join(FILE)).unwrap().contains("online_data: false"));
+        assert!(!load_from(&d).online_data);
         fs::remove_dir_all(d).unwrap();
     }
 

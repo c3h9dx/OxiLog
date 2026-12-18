@@ -20,6 +20,28 @@ const WIDTHS: [f32; 12] = [175.0, 90.0, 80.0, 60.0, 60.0, 64.0, 64.0, 80.0, 90.0
 /// w inny krój niż zwykły tekst.
 pub const UI_FONT: Font = Font::with_name("Helvetica Neue");
 
+/// Szerokość pionowego paska przewijania odejmowana od dostępnej szerokości tabeli, żeby
+/// ostatnia kolumna nie wchodziła pod pasek.
+pub const SCROLLBAR_W: f32 = 12.0;
+
+/// Szerokości kolumn dla dostępnej szerokości: podstawowe, gdy się nie mieszczą (wtedy tabela
+/// przewija się w poziomie), a w szerszym obszarze powiększone proporcjonalnie tak, że suma
+/// jest dokładnie równa `available` (reszta z zaokrągleń w ostatniej kolumnie).
+/// Wspólne dla tabeli QSO i tabeli spotów (`improve-cluster-window`, D1).
+pub fn fit_widths(base: &[f32], available: f32) -> Vec<f32> {
+    let total: f32 = base.iter().sum();
+    if available <= total || total <= 0.0 {
+        return base.to_vec();
+    }
+    let k = available / total;
+    let mut out: Vec<f32> = base.iter().map(|w| (w * k).floor()).collect();
+    let used: f32 = out.iter().sum();
+    if let Some(last) = out.last_mut() {
+        *last += available - used;
+    }
+    out
+}
+
 pub fn bold() -> Font {
     Font { weight: Weight::Bold, ..UI_FONT }
 }
@@ -50,6 +72,7 @@ pub fn table(app: &App, which: TableId) -> Element<'_, Message> {
     let idx: &[usize] = match which {
         TableId::Log => &log.view,
         TableId::Last => &log.last.1,
+        TableId::Spots => return Space::new().into(),
     };
     let sortable = which == TableId::Log;
     let total: f32 = WIDTHS.iter().sum();
@@ -123,4 +146,26 @@ pub fn table(app: &App, which: TableId) -> Element<'_, Message> {
         .width(Fill)
         .height(Fill)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn szerokosci_kolumn() {
+        let base = [10.0, 20.0, 30.0];
+        assert_eq!(fit_widths(&base, 40.0), base.to_vec(), "węższe niż suma");
+        assert_eq!(fit_widths(&base, 60.0), base.to_vec(), "równe sumie");
+        assert_eq!(fit_widths(&base, 120.0), vec![20.0, 40.0, 60.0], "dwa razy szersze");
+        let spots = [52.0, 110.0, 76.0, 52.0, 56.0, 96.0, 260.0, 96.0];
+        for base in [&spots[..], &WIDTHS[..]] {
+            for available in [1200.0, 1333.3, 1999.0, 2500.5] {
+                let w = fit_widths(base, available);
+                assert_eq!(w.len(), base.len());
+                assert!((w.iter().sum::<f32>() - available).abs() < 0.01, "suma dla {available}");
+                assert!(w.iter().zip(base).all(|(a, b)| a >= b), "żadna kolumna nie maleje");
+            }
+        }
+    }
 }

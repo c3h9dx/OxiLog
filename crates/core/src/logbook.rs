@@ -4,9 +4,11 @@
 
 use uuid::Uuid;
 
+use crate::dxcc::CtyList;
+use crate::qsl::{ImportReport, QslSource};
 use crate::error::{Error, Invalid, Result, field};
 use crate::log::{Log, LogInfo};
-use crate::model::{NewQso, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, new_id};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, new_id};
 use crate::session::Session;
 use crate::station_fields::by_column;
 use crate::store::{OperatorRepository, ProfileRepository, QsoRepository};
@@ -86,6 +88,66 @@ fn validate_grid(grid: Option<&str>) -> Result<Option<String>> {
     Ok(grid)
 }
 
+/// Referencje korespondenta wielkimi literami, w formatach z `refs` (design.md D4 zmiany
+/// `add-dx-cluster`); niepoprawna wskazuje swoje pole.
+fn validate_refs(r: &ContactedRefs) -> Result<ContactedRefs> {
+    let check = |value: &Option<String>, field: &'static str, ok: fn(&str) -> bool| -> Result<Option<String>> {
+        let v = value.as_deref().map(crate::refs::normalize).filter(|v| !v.is_empty());
+        if v.as_deref().is_some_and(|v| !ok(v)) {
+            return Err(Error::Validation { field, kind: Invalid::NotAReference });
+        }
+        Ok(v)
+    };
+    Ok(ContactedRefs {
+        sota_ref: check(&r.sota_ref, field::SOTA_REF, crate::refs::is_sota)?,
+        pota_ref: check(&r.pota_ref, field::POTA_REF, crate::refs::is_pota)?,
+        wwff_ref: check(&r.wwff_ref, field::WWFF_REF, crate::refs::is_wwff)?,
+        iota: check(&r.iota, field::IOTA, crate::refs::is_iota)?,
+    })
+}
+
+/// Wynik przeliczenia DXCC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DxccRecalc {
+    /// QSO, w których uzupełniono kraj.
+    pub filled: u64,
+    /// QSO, którym nie udało się przypisać kraju (np. `/MM`).
+    pub unassigned: u64,
+}
+
+const CONTINENTS: [&str; 7] = ["AF", "AN", "AS", "EU", "NA", "OC", "SA"];
+
+/// Kraj DXCC i strefy w dozwolonych zakresach (DXCC 1–999, CQ 1–40, ITU 1–90).
+fn validate_dxcc(d: &DxccFields) -> Result<DxccFields> {
+    let range = |ok: bool, field: &'static str| if ok { Ok(()) } else { Err(Error::Validation { field, kind: Invalid::OutOfRange }) };
+    range(d.dxcc.is_none_or(|v| (1..=999).contains(&v)), field::DXCC)?;
+    range(d.cqz.is_none_or(|v| (1..=40).contains(&v)), field::CQZ)?;
+    range(d.ituz.is_none_or(|v| (1..=90).contains(&v)), field::ITUZ)?;
+    let cont = optional(d.cont.as_deref(), true);
+    range(cont.as_deref().is_none_or(|c| CONTINENTS.contains(&c)), field::CONT)?;
+    Ok(DxccFields { dxcc: d.dxcc, country: optional(d.country.as_deref(), false), cont, cqz: d.cqz, ituz: d.ituz })
+}
+
+/// Potwierdzenie otrzymane bez daty dostaje dzisiejszą datę UTC; nieotrzymane nie ma daty.
+fn validate_qsl(q: &Confirmations) -> Result<Confirmations> {
+    let one = |c: &Confirmation, field: &'static str| -> Result<Confirmation> {
+        if !c.rcvd {
+            return Ok(Confirmation::default());
+        }
+        let date = match optional(c.date.as_deref(), false) {
+            None => crate::time::today_adif(),
+            Some(d) if crate::time::is_adif_date(&d) => d,
+            Some(_) => return Err(Error::Validation { field, kind: Invalid::NotADate }),
+        };
+        Ok(Confirmation { rcvd: true, date: Some(date) })
+    };
+    Ok(Confirmations {
+        lotw: one(&q.lotw, field::LOTW_QSLRDATE)?,
+        eqsl: one(&q.eqsl, field::EQSL_QSLRDATE)?,
+        card: one(&q.card, field::QSLRDATE)?,
+    })
+}
+
 fn validate_qso(q: NewQso) -> Result<NewQso> {
     let call = required(&q.call, field::CALL, true)?;
     let band = optional(q.band.as_deref(), true);
@@ -104,6 +166,8 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         rst_sent: optional(q.rst_sent.as_deref(), true),
         rst_rcvd: optional(q.rst_rcvd.as_deref(), true),
         grid: validate_grid(q.grid.as_deref())?,
+        refs: validate_refs(&q.refs)?,
+        dxcc: validate_dxcc(&q.dxcc)?,
         overrides: q.overrides,
     })
 }
@@ -124,8 +188,11 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         rst_sent: e.rst_sent,
         rst_rcvd: e.rst_rcvd,
         grid: e.grid,
+        refs: e.refs,
+        dxcc: e.dxcc,
         overrides: StationValues::new(),
     })?;
+    let qsl = validate_qsl(&e.qsl)?;
     Ok(QsoEdit {
         call: q.call,
         qso_time,
@@ -135,6 +202,9 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         rst_sent: q.rst_sent,
         rst_rcvd: q.rst_rcvd,
         grid: q.grid,
+        refs: q.refs,
+        dxcc: q.dxcc,
+        qsl,
     })
 }
 
@@ -266,6 +336,38 @@ impl Logbook {
         };
         self.log.store().insert_qso(&record).await?;
         self.qso(record.id).await
+    }
+
+    /// Uzupełnia kraj DXCC w QSO, które go nie mają (add-dxcc D3), paczkami po 1000 QSO
+    /// w osobnych transakcjach. QSO z zapisanym krajem (także poprawionym ręcznie) nie są
+    /// zmieniane.
+    pub async fn recalc_dxcc(&self, list: &CtyList) -> Result<DxccRecalc> {
+        let todo = self.log.store().qsos_without_dxcc().await?;
+        let mut out = DxccRecalc::default();
+        for chunk in todo.chunks(1000) {
+            let batch: Vec<(Uuid, DxccFields)> = chunk
+                .iter()
+                .filter_map(|(id, call)| list.lookup(call).map(|i| (*id, DxccFields::from_info(&i))))
+                .collect();
+            out.unassigned += (chunk.len() - batch.len()) as u64;
+            out.filled += self.log.store().fill_dxcc(&batch).await?;
+        }
+        Ok(out)
+    }
+
+    /// Import potwierdzeń LoTW albo eQSL z pliku ADIF (add-dxcc D5). Plik bez rekordów ADIF
+    /// jest odrzucany bez zmian w logu; zmienia się tylko potwierdzenie danego rodzaju.
+    pub async fn import_confirmations(&self, source: QslSource, data: &[u8]) -> Result<ImportReport> {
+        let adif = crate::adif::parse(data).map_err(|_| Error::NotAdif)?;
+        let rows = self.log.store().qso_match_rows(source).await?;
+        let (items, report) = crate::qsl::plan(source, &adif, &rows, &crate::time::today_adif());
+        self.log.store().set_confirmations(source, &items).await?;
+        Ok(report)
+    }
+
+    /// Zestawienie „zrobione/potwierdzone” całego logu (add-dxcc D4).
+    pub async fn worked_summary(&self) -> Result<Vec<crate::model::WorkedRow>> {
+        self.log.store().worked_summary().await
     }
 
     pub async fn qso(&self, id: Uuid) -> Result<Qso> {

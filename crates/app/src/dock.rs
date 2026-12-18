@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use iced::widget::pane_grid;
 use serde::{Deserialize, Serialize};
 
+use crate::geom::{Vec2, vec2};
 use crate::settings::WindowKind;
 
 /// Kierunek linii podziału, jak w `pane_grid`: przy poziomej `a` jest nad `b`,
@@ -75,6 +76,26 @@ impl Node {
             Node::Pane(k) => *k,
             Node::Split { axis: own, a, b, .. } if *own == axis && end => b.edge_pane(axis, end),
             Node::Split { a, .. } => a.edge_pane(axis, end),
+        }
+    }
+
+    /// Najmniejszy obszar poddrzewa przy obecnych proporcjach, w którym każda ramka ma
+    /// co najmniej `min_of(ramka)`; podział jak w `pane_grid`: część `a` ma `ratio · L − spacing/2`.
+    fn min_area(&self, min_of: &impl Fn(WindowKind) -> Vec2, spacing: f32) -> Vec2 {
+        match self {
+            Node::Pane(k) => min_of(*k),
+            Node::Split { axis, ratio, a, b } => {
+                let (ma, mb) = (a.min_area(min_of, spacing), b.min_area(min_of, spacing));
+                let r = ratio.clamp(0.01, 0.99);
+                let need = |la: f32, lb: f32| {
+                    let part = |l: f32, share: f32| if l > 0.0 { (l + spacing / 2.0) / share } else { 0.0 };
+                    part(la, r).max(part(lb, 1.0 - r))
+                };
+                match axis {
+                    Axis::Vertical => vec2(need(ma.x, mb.x), ma.y.max(mb.y)),
+                    Axis::Horizontal => vec2(ma.x.max(mb.x), need(ma.y, mb.y)),
+                }
+            }
         }
     }
 
@@ -157,6 +178,10 @@ impl Dock {
         let old = self.root.take().expect("drzewo niepuste");
         self.root = Some(match kind {
             WindowKind::Map => split(Axis::Vertical, 0.65, old, Node::Pane(kind)),
+            // Skala częstotliwości potrzebuje wąskiej, wysokiej kolumny z boku (add-band-map).
+            WindowKind::BandMap => split(Axis::Vertical, 0.8, old, Node::Pane(kind)),
+            // Tabela pasm: kolumna z boku, jak Band Map (add-dxcc).
+            WindowKind::Dxcc => split(Axis::Vertical, 0.75, old, Node::Pane(kind)),
             _ => split(Axis::Horizontal, 0.7, old, Node::Pane(kind)),
         });
     }
@@ -172,6 +197,12 @@ impl Dock {
         for k in open {
             self.open(*k);
         }
+    }
+
+    /// Najmniejszy obszar ramek przy obecnych proporcjach podziałów, w którym każda ramka ma
+    /// co najmniej `min_of(ramka)` (rework-map-window D4); zero bez ramek.
+    pub fn min_area(&self, min_of: impl Fn(WindowKind) -> Vec2, spacing: f32) -> Vec2 {
+        self.root.as_ref().map_or(vec2(0.0, 0.0), |n| n.min_area(&min_of, spacing))
     }
 
     /// Konfiguracja dla `pane_grid::State::with_configuration`.
@@ -307,5 +338,27 @@ mod tests {
         d.open(LastQso);
         let panes = d.panes();
         assert_eq!(panes, vec![Map, Log, LastQso]);
+    }
+
+    #[test]
+    fn minimalny_obszar_ramek() {
+        let map_only = |k| if k == Map { vec2(314.0, 194.0) } else { vec2(0.0, 0.0) };
+        let close = |a: Vec2, x: f32, y: f32| (a.x - x).abs() < 0.01 && (a.y - y).abs() < 0.01;
+        // Domyślny układ: Mapa w prawej kolumnie (40%) nad Last QSO (60%), całość pod New QSO (75%).
+        let m = Dock::default().min_area(map_only, 6.0);
+        let h_right = (194.0 + 3.0) / 0.6;
+        assert!(close(m, (314.0 + 3.0) / 0.4, (h_right + 3.0) / 0.75), "{m:?}");
+        // Mapa po lewej w podziale pionowym 50/50.
+        let d = Dock { root: Some(split(Axis::Vertical, 0.5, Node::Pane(Map), Node::Pane(Log))), closed: BTreeMap::new() };
+        assert!(close(d.min_area(map_only, 6.0), 634.0, 194.0));
+        // Mapa na dole w podziale poziomym 70/30.
+        let d = Dock { root: Some(split(Axis::Horizontal, 0.7, Node::Pane(Log), Node::Pane(Map))), closed: BTreeMap::new() };
+        assert!(close(d.min_area(map_only, 6.0), 314.0, 197.0 / 0.3));
+        // Mapa sama i układ bez Mapy.
+        let d = Dock { root: Some(Node::Pane(Map)), closed: BTreeMap::new() };
+        assert!(close(d.min_area(map_only, 6.0), 314.0, 194.0));
+        let d = Dock { root: Some(split(Axis::Vertical, 0.5, Node::Pane(Log), Node::Pane(LastQso))), closed: BTreeMap::new() };
+        assert!(close(d.min_area(map_only, 6.0), 0.0, 0.0));
+        assert!(close(Dock { root: None, closed: BTreeMap::new() }.min_area(map_only, 6.0), 0.0, 0.0));
     }
 }

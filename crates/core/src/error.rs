@@ -22,6 +22,12 @@ pub enum Invalid {
     NotAGrid,
     /// Czas nie jest poprawnym czasem UTC w formacie `YYYY-MM-DDTHH:MM:SSZ`.
     NotAUtcTime,
+    /// Referencja programu dyplomowego (SOTA, POTA, WWFF, IOTA) w niepoprawnym formacie.
+    NotAReference,
+    /// Liczba albo kod spoza dozwolonego zakresu (numer DXCC, strefa, kontynent).
+    OutOfRange,
+    /// Data nie jest poprawną datą w formacie `YYYYMMDD`.
+    NotADate,
 }
 
 /// Identyfikatory pól spoza listy pól stacji, używane w [`Error::Validation`].
@@ -34,8 +40,22 @@ pub mod field {
     pub const MODE: &str = "mode";
     /// Lokator korespondenta (kolumna `qso.grid`).
     pub const GRID: &str = "grid";
+    /// Referencje korespondenta (kolumny `qso.sota_ref`, `qso.pota_ref`, `qso.wwff_ref`, `qso.iota`).
+    pub const SOTA_REF: &str = "sota_ref";
+    pub const POTA_REF: &str = "pota_ref";
+    pub const WWFF_REF: &str = "wwff_ref";
+    pub const IOTA: &str = "iota";
     /// Czas QSO (kolumna `qso.qso_time`).
     pub const QSO_TIME: &str = "qso_time";
+    /// Kraj DXCC i strefy korespondenta (add-dxcc D3).
+    pub const DXCC: &str = "dxcc";
+    pub const CONT: &str = "cont";
+    pub const CQZ: &str = "cqz";
+    pub const ITUZ: &str = "ituz";
+    /// Daty otrzymania potwierdzeń.
+    pub const LOTW_QSLRDATE: &str = "lotw_qslrdate";
+    pub const EQSL_QSLRDATE: &str = "eqsl_qslrdate";
+    pub const QSLRDATE: &str = "qslrdate";
 }
 
 /// Błąd operacji rdzenia.
@@ -66,6 +86,10 @@ pub enum Error {
     /// Niepoprawny typ wartości pola stacji o podanej kolumnie.
     #[error("wrong value type for field {0}")]
     WrongType(&'static str),
+
+    /// Plik do importu nie jest plikiem ADIF (add-dxcc D5).
+    #[error("file is not an ADIF file")]
+    NotAdif,
 
     #[error("QSO profile not found")]
     ProfileNotFound,

@@ -1,0 +1,98 @@
+# Spec Delta
+
+## Purpose
+
+Określa pracę w zawodach: definicje zawodów w plikach konfiguracyjnych, tryb pracy Standard/Contest, wybór zawodów i Profilu QSO, numerację łączności, duplikaty i mnożniki.
+
+## ADDED Requirements
+
+### Requirement: Definicje zawodów w plikach
+Program SHALL czytać definicje zawodów wyłącznie z plików tekstowych w katalogu `contests` wewnątrz katalogu danych pobieranych z internetu (tego samego co lista krajów DXCC), po jednym pliku na zawody. Program MUST NOT zawierać definicji zawodów w kodzie, MUST NOT zapisywać, zmieniać ani przywracać plików w tym katalogu i MUST NOT pozwalać edytować definicji w interfejsie.
+
+#### Scenario: Własne zawody
+- **GIVEN** użytkownik dodał w katalogu `contests` plik z definicją zawodów „SP9 Sprint”
+- **WHEN** użytkownik uruchamia program i wybiera tryb Contest
+- **THEN** lista zawodów zawiera „SP9 Sprint”
+
+#### Scenario: Usunięty plik
+- **GIVEN** użytkownik usunął z katalogu `contests` plik CQ WW DX CW
+- **WHEN** program startuje ponownie
+- **THEN** zawodów CQ WW DX CW nie ma na liście, a katalog nie dostaje żadnego pliku
+
+### Requirement: Błędy i brak definicji
+Plik definicji z błędem SHALL być pominięty, a program MUST pokazać jego nazwę i opis błędu i działać z pozostałymi definicjami. Gdy katalogu nie ma albo nie zawiera żadnej poprawnej definicji, okno wyboru zawodów MUST pokazać ścieżkę katalogu i informację, że definicje trzeba do niego skopiować, a program MUST zostać w trybie Standard.
+
+#### Scenario: Błąd w pliku definicji
+- **GIVEN** plik definicji z błędem składni
+- **WHEN** program startuje
+- **THEN** program pokazuje nazwę pliku i opis błędu, a pozostałe zawody są dostępne
+
+#### Scenario: Brak definicji
+- **GIVEN** pusty albo nieistniejący katalog `contests`
+- **WHEN** użytkownik przełącza na tryb Contest
+- **THEN** okno pokazuje ścieżkę katalogu i informację o kopiowaniu definicji, a program zostaje w trybie Standard
+
+### Requirement: Definicje w repozytorium
+Projekt SHALL zawierać pliki definicji SP DX, CQ WW DX (CW i SSB), ARRL International DX (CW i SSB) i IARU HF Championship, zgodne z aktualnymi regulaminami, do ręcznego skopiowania do katalogu `contests`.
+
+#### Scenario: Skopiowane definicje
+- **GIVEN** użytkownik skopiował pliki definicji z projektu do katalogu `contests`
+- **WHEN** użytkownik przełącza na tryb Contest
+- **THEN** lista zawodów zawiera SP DX, CQ WW DX CW, CQ WW DX SSB, ARRL DX CW, ARRL DX SSB i IARU HF
+
+### Requirement: Zawartość definicji
+Definicja zawodów SHALL określać nazwę, wartość `CONTEST_ID` ADIF, dozwolone emisje, pola wymiany nadawanej i odbieranej, regułę duplikatu (raz w zawodach, raz na paśmie albo raz na paśmie w każdej emisji) i mnożniki. Pole wymiany MUST być jednym z rodzajów: RST, numer łączności, tekst. Pole tekstowe MAY wskazywać pole ADIF, do którego trafia też jego wartość (strefa CQ, strefa ITU, stan). Zestaw pól MAY zależeć od kraju DXCC stacji nadającej.
+
+#### Scenario: Wymiana zależna od kraju
+- **GIVEN** definicja SP DX: stacje z Polski nadają RST i województwo, pozostałe RST i numer
+- **WHEN** stacja SP9ABC pracuje z DL1ABC
+- **THEN** wymiana nadawana to RST i województwo, a odbierana to RST i numer
+
+### Requirement: Tryb pracy Standard i Contest
+Program SHALL mieć w menu przełącznik trybu pracy Standard/Contest, zapamiętany lokalnie. Tryb Contest MUST ustawiać układ Contest okna New QSO, a Standard układ Standard. Wejście w tryb Contest MUST wymagać wyboru zawodów i Profilu QSO: istniejącego albo nowego, tworzonego w tym samym oknie. Wybrany profil staje się aktywny. Wyjście z trybu Contest MUST przywracać profil aktywny przed wejściem.
+
+#### Scenario: Wejście w zawody
+- **GIVEN** tryb Standard i aktywny profil „Dom”
+- **WHEN** użytkownik przełącza na tryb Contest, wybiera CQ WW DX CW i tworzy profil „CQWW CW 2026” z danymi stacji z „Dom”
+- **THEN** aktywny jest „CQWW CW 2026”, New QSO ma układ Contest z polami CQ WW, a tytuł okna lub pasek stanu pokazuje nazwę zawodów
+
+#### Scenario: Kontynuacja zawodów
+- **GIVEN** profil „CQWW CW 2026” z 120 QSO z tych zawodów
+- **WHEN** użytkownik po ponownym uruchomieniu programu wchodzi w tryb Contest i wybiera ten profil
+- **THEN** następny numer łączności to 121, a duplikaty i mnożniki uwzględniają 120 QSO
+
+#### Scenario: Powrót do trybu Standard
+- **GIVEN** tryb Contest z profilem „CQWW CW 2026”, wcześniej aktywny „Dom”
+- **WHEN** użytkownik przełącza na tryb Standard
+- **THEN** aktywny jest „Dom”, a New QSO ma układ Standard
+
+#### Scenario: Anulowanie wyboru
+- **GIVEN** tryb Standard
+- **WHEN** użytkownik przełącza na tryb Contest i zamyka okno wyboru zawodów bez wyboru
+- **THEN** program zostaje w trybie Standard
+
+#### Scenario: Tryb po ponownym uruchomieniu
+- **GIVEN** tryb Contest z CQ WW DX CW i profilem „CQWW CW 2026”
+- **WHEN** użytkownik zamyka i uruchamia program z tym samym logiem
+- **THEN** program jest w trybie Contest z tymi zawodami i tym profilem
+
+### Requirement: Numeracja łączności
+Gdy definicja zawodów ma w wymianie nadawanej numer łączności, program SHALL proponować w New QSO numer o jeden większy od największego numeru nadanego w QSO aktywnego profilu zawodów (1 dla pustego). Po zapisie QSO numer MUST się zwiększyć. Użytkownik MAY zmienić proponowany numer przed zapisem.
+
+#### Scenario: Kolejne numery
+- **GIVEN** profil zawodów z numerem w wymianie i QSO z numerami nadanymi 1–14
+- **WHEN** użytkownik zapisuje QSO
+- **THEN** QSO ma numer nadany 15, a New QSO proponuje 16
+
+#### Scenario: Usunięta ostatnia łączność
+- **GIVEN** QSO z numerami nadanymi 1–15
+- **WHEN** użytkownik usuwa QSO z numerem 15
+- **THEN** New QSO proponuje 15
+
+### Requirement: Duplikaty i mnożniki w zawodach
+W trybie Contest program SHALL oceniać duplikat według reguły duplikatu z definicji, a mnożniki według definicji. Pod uwagę MUST brać wyłącznie QSO aktywnego profilu zawodów. Mnożnik MAY liczyć się raz w zawodach albo osobno na każdym paśmie. Rodzaje mnożników: kraj DXCC, strefa CQ, strefa ITU, kontynent, wartość pola tekstowego wymiany (np. województwo, stan, centrala IARU).
+
+#### Scenario: Nowa strefa na paśmie
+- **GIVEN** zawody CQ WW (mnożniki: kraje i strefy CQ na każdym paśmie), w profilu QSO ze strefą 14 tylko na 40M
+- **WHEN** użytkownik wpisuje w New QSO stację ze strefy 14 na 20M
+- **THEN** New QSO pokazuje, że łączność da mnożnik strefy 14
