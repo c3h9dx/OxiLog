@@ -7,7 +7,7 @@ Określa okno Mapa: schematyczną mapę świata w projekcji prostokątnej z pozy
 ## Requirements
 
 ### Requirement: Okno Mapa
-Program SHALL udostępniać okno Mapa, które MUST dać się otworzyć i zamknąć z menu Okno i które MUST działać w trybie jednookienkowym i wielookienkowym tak jak pozostałe okna, z zapamiętaniem położenia i rozmiaru.
+Program SHALL udostępniać okno Mapa, które MUST dać się otworzyć i zamknąć z menu Okno i które MUST działać w trybie jednookienkowym i wielookienkowym tak jak pozostałe okna, z zapamiętaniem miejsca w układzie ramek albo położenia i rozmiaru okna.
 
 #### Scenario: Otwarcie okna Mapa
 - **GIVEN** otwarty log
@@ -62,7 +62,7 @@ Gdy w oknie New QSO wpisano poprawny lokator korespondenta, okno Mapa SHALL zazn
 - **THEN** znacznik korespondenta znika z mapy
 
 ### Requirement: Kierunek i odległość do korespondenta
-Gdy znane są pozycje własnej stacji i korespondenta, okno Mapa SHALL łączyć je linią oraz pokazywać tekstem azymut (w stopniach, od północy, krótką drogą) i odległość po kole wielkim (w kilometrach). Tekst MUST być dostępny dla czytnika ekranu.
+Gdy znane są pozycje własnej stacji i korespondenta, okno Mapa SHALL łączyć je linią oraz pokazywać tekstem azymut (w stopniach, od północy, krótką drogą) i odległość po kole wielkim (w kilometrach).
 
 #### Scenario: Azymut i odległość
 - **GIVEN** własna stacja w lokatorze JO90 i korespondent w lokatorze JO62

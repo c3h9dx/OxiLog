@@ -15,12 +15,22 @@ Program SHALL udostępniać okna New QSO, Log i Last QSO oraz okno Ustawień. Ka
 - **THEN** program pokazuje okno Log
 
 ### Requirement: Tryb jednookienkowy
-W trybie jednookienkowym wszystkie okna programu, w tym okno Ustawień, SHALL być podoknami wewnątrz okna głównego. Podokna MUST dać się przesuwać, zmieniać ich rozmiar i nakładać na siebie. Program MUST NOT dokować podokien do krawędzi okna głównego.
+W trybie jednookienkowym okna robocze (New QSO, Log, Last QSO, Mapa) SHALL być ramkami wewnątrz okna głównego, ułożonymi obok siebie tak, że razem wypełniają obszar między menu a paskiem stanu. Ramki MUST NOT nakładać się na siebie. Granice między sąsiednimi ramkami MUST dać się przesuwać myszą.
 
 #### Scenario: Podokna wewnątrz okna głównego
 - **GIVEN** tryb jednookienkowy
 - **WHEN** użytkownik otwiera okna New QSO i Log
-- **THEN** oba okna są widoczne wewnątrz okna głównego i każde można przesunąć niezależnie
+- **THEN** oba okna są widoczne obok siebie wewnątrz okna głównego, żadne nie zasłania drugiego
+
+#### Scenario: Zmiana proporcji ramek
+- **GIVEN** tryb jednookienkowy, New QSO nad Logiem
+- **WHEN** użytkownik przeciąga granicę między nimi w dół
+- **THEN** New QSO staje się wyższe, a Log niższy o tyle samo
+
+#### Scenario: Zamknięcie ramki
+- **GIVEN** tryb jednookienkowy, otwarte New QSO, Log i Mapa
+- **WHEN** użytkownik zamyka Mapę
+- **THEN** Mapa znika, a sąsiednia ramka zajmuje jej miejsce
 
 ### Requirement: Tryb wielookienkowy
 W trybie wielookienkowym każde okno programu SHALL być osobnym oknem systemowym. Oknem głównym MUST być New QSO.
@@ -52,12 +62,12 @@ Program SHALL pozwalać przełączyć tryb okien z menu w czasie pracy, bez pono
 - **THEN** New QSO jest oknem głównym i nadal zawiera znak DL1ABC
 
 ### Requirement: Okno Ustawień zgodne z trybem okien
-Okno Ustawień SHALL otwierać się tak jak pozostałe okna bieżącego trybu: w trybie jednookienkowym jako podokno okna głównego, w trybie wielookienkowym jako osobne okno systemowe.
+Okno Ustawień SHALL otwierać się w trybie jednookienkowym jako okno dialogowe nad ramkami okna głównego, a w trybie wielookienkowym jako osobne okno systemowe. Otwarcie okna dialogowego MUST NOT zmieniać układu ramek.
 
 #### Scenario: Ustawienia w trybie jednookienkowym
 - **GIVEN** tryb jednookienkowy
 - **WHEN** użytkownik otwiera Ustawienia z menu
-- **THEN** Ustawienia otwierają się jako podokno wewnątrz okna głównego
+- **THEN** Ustawienia otwierają się jako okno dialogowe nad ramkami, a po jego zamknięciu ramki są ułożone tak jak przedtem
 
 #### Scenario: Ustawienia w trybie wielookienkowym
 - **GIVEN** tryb wielookienkowy
@@ -65,14 +75,45 @@ Okno Ustawień SHALL otwierać się tak jak pozostałe okna bieżącego trybu: w
 - **THEN** Ustawienia otwierają się jako osobne okno systemowe
 
 ### Requirement: Zapamiętanie układu okien dla każdego trybu
-Program SHALL zapamiętywać lokalnie, osobno dla każdego trybu, które okna są otwarte oraz ich położenie i rozmiar, a także położenie i rozmiar okna głównego. Po przełączeniu trybu albo ponownym uruchomieniu program MUST odtworzyć układ zapisany dla bieżącego trybu.
+Program SHALL zapamiętywać lokalnie, osobno dla każdego trybu, które okna są otwarte, a także położenie i rozmiar okna głównego. W trybie jednookienkowym MUST zapamiętywać ułożenie ramek i ich proporcje, a w trybie wielookienkowym położenie i rozmiar każdego okna. Po przełączeniu trybu albo ponownym uruchomieniu program MUST odtworzyć układ zapisany dla bieżącego trybu.
 
 #### Scenario: Odtworzenie układu po ponownym uruchomieniu
 - **GIVEN** tryb wielookienkowy, okno Log przeniesione w wybrane miejsce
 - **WHEN** użytkownik zamyka program i uruchamia go ponownie
 - **THEN** okno Log jest otwarte w tym samym miejscu i z tym samym rozmiarem
 
+#### Scenario: Odtworzenie układu ramek
+- **GIVEN** tryb jednookienkowy, Mapa przestawiona na prawo od Logu
+- **WHEN** użytkownik zamyka program i uruchamia go ponownie
+- **THEN** Mapa jest po prawej stronie Logu, a proporcje ramek są takie jak przed zamknięciem
+
 #### Scenario: Osobne układy obu trybów
 - **GIVEN** różne położenia okna Log zapisane w obu trybach
 - **WHEN** użytkownik przełącza tryb okien
 - **THEN** okno Log pojawia się w położeniu zapisanym dla nowego trybu
+
+### Requirement: Przestawianie ramek
+W trybie jednookienkowym użytkownik SHALL móc przeciągnąć ramkę za jej tytuł i upuścić na krawędzi innej ramki. Ramka docelowa MUST podzielić się wtedy na dwie części, a przeciągana ramka MUST zająć część po stronie wskazanej krawędzi. Podczas przeciągania program MUST pokazywać, gdzie ramka zostanie umieszczona.
+
+#### Scenario: Mapa przeniesiona na prawo od Logu
+- **GIVEN** tryb jednookienkowy, Mapa pod Logiem
+- **WHEN** użytkownik przeciąga Mapę za tytuł i upuszcza ją przy prawej krawędzi Logu
+- **THEN** Log i Mapa są obok siebie w poziomie, Mapa po prawej
+
+#### Scenario: Podgląd miejsca upuszczenia
+- **GIVEN** tryb jednookienkowy, użytkownik przeciąga ramkę Last QSO
+- **WHEN** kursor jest nad dolną częścią ramki Log
+- **THEN** program zaznacza dolną połowę Logu jako miejsce, w którym znajdzie się Last QSO
+
+### Requirement: Ponowne otwarcie ramki
+W trybie jednookienkowym okno otwarte z menu SHALL pojawić się jako ramka w miejscu, które zajmowało przed zamknięciem, jeśli sąsiednia ramka nadal istnieje. W przeciwnym razie MUST pojawić się przy krawędzi okna głównego, dzieląc miejsce z istniejącymi ramkami.
+
+#### Scenario: Mapa wraca na swoje miejsce
+- **GIVEN** tryb jednookienkowy, Mapa po prawej stronie Logu została zamknięta
+- **WHEN** użytkownik wybiera Mapa z menu Okno
+- **THEN** Mapa pojawia się ponownie po prawej stronie Logu
+
+#### Scenario: Pierwsza ramka po zamknięciu wszystkich
+- **GIVEN** tryb jednookienkowy, wszystkie okna robocze zamknięte
+- **WHEN** użytkownik wybiera Log z menu Okno
+- **THEN** Log wypełnia cały obszar okna głównego
