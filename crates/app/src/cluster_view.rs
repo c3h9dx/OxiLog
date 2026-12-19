@@ -12,7 +12,7 @@ use crate::fields::format_khz;
 use crate::style;
 use crate::table::{ROW_H, bold};
 
-const WIDTHS: [f32; 9] = [52.0, 110.0, 76.0, 52.0, 56.0, 96.0, 260.0, 96.0, 110.0];
+const WIDTHS: [f32; 8] = [52.0, 110.0, 76.0, 56.0, 96.0, 260.0, 96.0, 110.0];
 
 impl App {
     pub(super) fn cluster_window(&self) -> El<'_> {
@@ -113,11 +113,10 @@ impl App {
         }
         let widths = crate::table::fit_widths(&WIDTHS, available - crate::table::SCROLLBAR_W);
         let total: f32 = widths.iter().sum();
-        let names = [
+        let names: [_; WIDTHS.len()] = [
             tr!("cluster-col-time"),
             tr!("cluster-col-dx"),
             tr!("col-khz"),
-            crate::i18n::field_label("band"),
             crate::i18n::field_label(hlog_core::field::MODE),
             tr!("cluster-col-spotter"),
             tr!("cluster-col-comment"),
@@ -133,42 +132,40 @@ impl App {
         for (n, s) in spots[first..first + count].iter().enumerate() {
             let t = s.time.rem_euclid(86_400);
             let t13 = |v: String| -> El<'static> { text(v).size(13).into() };
+            // Oznaczenie kraju trafia na znak DX, a oznaczenie pasma na częstotliwość.
+            let marks = self.spot_marks.get(&s.id).copied().unwrap_or_default();
+            let marked_text = |value: String, marked: bool| -> El<'static> {
+                let label = text(value).size(13);
+                if marked { label.font(bold()).into() } else { label.into() }
+            };
             // Bieżące nazwy serwerów źródłowych; usunięte serwery pomijane (D2).
             let servers: Vec<&str> = s.sources.iter().filter_map(|id| self.settings.cluster.server(*id)).map(|sv| sv.name.as_str()).collect();
-            let cells: [El<'static>; 9] = [
+            let cells: [El<'static>; WIDTHS.len()] = [
                 t13(format!("{:02}:{:02}", t / 3600, t % 3600 / 60)),
                 text(s.dx_call.clone()).size(13).font(bold()).into(),
-                t13(format_khz(Some(s.freq_hz))),
-                t13(s.band.unwrap_or_default().to_owned()),
-                t13(s.mode.unwrap_or_default().to_owned()),
+                marked_text(format_khz(Some(s.freq_hz)), marks.band.is_some()),
+                marked_text(s.mode.unwrap_or_default().to_owned(), marks.mode.is_some()),
                 t13(s.spotter.clone()),
                 t13(s.comment.clone()),
-                t13(s.sota_ref.clone().unwrap_or_default()),
+                marked_text(s.sota_ref.clone().unwrap_or_default(), marks.sota.is_some()),
                 t13(servers.join(", ")),
             ];
             let selected = self.spot_selected == Some(s.id);
             let odd = (first + n) % 2 == 1;
-            // Nowości (add-dxcc D7): tło wiersza według kraju, tło komórek pasma, emisji i
-            // SOTA; zaznaczenie ma pierwszeństwo przed wierszem, komórki zachowują kolor.
-            let marks = self.spot_marks.get(&s.id).copied().unwrap_or_default();
-            let cell_marks = [None, None, None, marks.band, marks.mode, None, None, marks.sota, None];
+            let cell_marks: [_; WIDTHS.len()] = [None, marks.row, marks.band, marks.mode, None, None, marks.sota, None];
             let line_cells = cells.into_iter().zip(widths.iter().copied()).zip(cell_marks).map(|((c, w), m)| match m {
                 None => cell(c, w),
                 Some(m) => container(cell(c, w))
-                    .style(move |t: &Theme| {
-                        let (bg, fg) = style::mark_colors(t, m);
-                        container::Style { background: Some(bg.into()), text_color: Some(fg), ..Default::default() }
+                    .style(move |t: &Theme| container::Style {
+                        text_color: Some(style::spot_mark_text(t, m)),
+                        ..Default::default()
                     })
                     .into(),
             });
-            let row_mark = marks.row;
             let line = container(row(line_cells)).style(move |t: &Theme| {
                 let p = t.extended_palette();
                 let (bg, fg) = if selected {
                     (Some(p.primary.weak.color), Some(p.primary.weak.text))
-                } else if let Some(m) = row_mark {
-                    let (bg, fg) = style::mark_colors(t, m);
-                    (Some(bg), Some(fg))
                 } else if odd {
                     (Some(p.background.weak.color), None)
                 } else {

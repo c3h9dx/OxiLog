@@ -185,10 +185,10 @@ impl DxccState {
         status(&self.refs, &(kind, r.trim().to_uppercase()))
     }
 
-    /// Oznaczenia nowości spotu (D4). Wiersz według kraju, pasmo według kraju na paśmie,
+    /// Oznaczenia nowości spotu (D4). Znak według kraju, pasmo według kraju na paśmie,
     /// emisja według kraju w grupie emisji na paśmie spotu, SOTA według referencji na
-    /// dowolnym paśmie. Czerwony wiersz wyklucza oznaczenia pasma i emisji; bez listy krajów
-    /// zostaje tylko SOTA; przed wczytaniem zestawienia brak oznaczeń.
+    /// dowolnym paśmie. Bez listy krajów zostaje tylko SOTA; przed wczytaniem zestawienia
+    /// brak oznaczeń.
     pub fn spot_marks(&self, cty: Option<&CtyList>, spot: &Spot) -> SpotMarks {
         if !self.loaded {
             return SpotMarks::default();
@@ -196,9 +196,6 @@ impl DxccState {
         let mut m = SpotMarks { sota: spot.sota_ref.as_deref().and_then(|r| mark(self.reference(RefKind::Sota, r))), ..Default::default() };
         let Some(dxcc) = cty.and_then(|c| c.lookup(&spot.dx_call)).map(|i| i.dxcc) else { return m };
         m.row = mark(self.entity(dxcc));
-        if m.row == Some(Mark::New) {
-            return m;
-        }
         if let Some(band) = spot.band {
             m.band = mark(self.entity_band(dxcc, band));
             if let Some(g) = spot.mode.and_then(mode_group) {
@@ -330,8 +327,10 @@ mod tests {
     fn spot_nowego_kraju() {
         let s = DxccState::from_rows(vec![w(230, "20M", "CW", true, false)], false);
         let m = s.spot_marks(Some(&cty()), &spot("JA1ABC", 14_025, "", None));
-        assert_eq!(m, SpotMarks { row: NEW, ..Default::default() }, "pasmo i emisja bez osobnego oznaczenia");
+        assert_eq!(m, SpotMarks { row: NEW, band: NEW, mode: NEW, sota: None });
         assert_eq!(m.strongest(), NEW);
+        let m = s.spot_marks(Some(&cty()), &spot("JA1ABC", 14_074, "", None));
+        assert_eq!(m, SpotMarks { row: NEW, band: NEW, ..Default::default() });
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Okno Mapa (map-view): schematyczna mapa świata w projekcji prostokątnej, pozycja własna
 //! i korespondenta, droga po kole wielkim, terminator. Rysowanie na płótnie iced: ląd i obrysy
-//! w pamięci podręcznej (przerysowanie tylko przy zmianie rozmiaru), noc i znaczniki przy
+//! w pamięci podręcznej (przerysowanie przy zmianie rozmiaru lub kolorów podkładu), noc i znaczniki przy
 //! każdym rysowaniu, które przy otwartej Mapie następuje najrzadziej co minutę (D6).
+
+use std::cell::Cell;
 
 use iced::advanced::text::{self as atext, Paragraph as _};
 use iced::widget::canvas::{self, Cache, Frame, Geometry, LineJoin, Path, Stroke, fill};
@@ -92,8 +94,41 @@ fn route(proj: Projection, points: Vec<LatLon>) -> Path {
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct BaseColors {
+    water: Color,
+    land: Color,
+    border: Color,
+}
+
+impl BaseColors {
+    fn from_theme(theme: &Theme) -> Self {
+        let background = theme.extended_palette().background;
+        Self {
+            water: background.base.color,
+            land: background.strong.color,
+            border: Color { a: 0.45, ..background.base.text },
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct MapCache {
+    geometry: Cache,
+    colors: Cell<Option<BaseColors>>,
+}
+
+impl MapCache {
+    fn for_colors(&self, colors: BaseColors) -> &Cache {
+        if self.colors.replace(Some(colors)) != Some(colors) {
+            self.geometry.clear();
+        }
+        &self.geometry
+    }
+}
+
 struct MapCanvas<'a> {
-    cache: &'a Cache,
+    cache: &'a MapCache,
     me: Option<LatLon>,
     dx: Option<LatLon>,
     /// Napis z azymutem i odległością (lewy dolny róg), gdy znane są obie pozycje.
@@ -139,9 +174,9 @@ impl canvas::Program<Message> for MapCanvas<'_> {
         let p = theme.extended_palette();
         let rect = fit_2_to_1(bounds.size());
         let proj = Projection(rect);
-        let border = Color { a: 0.45, ..p.background.base.text };
-        let base = self.cache.draw(renderer, bounds.size(), |frame| {
-            frame.fill_rectangle(rect.position(), rect.size(), p.background.base.color);
+        let colors = BaseColors::from_theme(theme);
+        let base = self.cache.for_colors(colors).draw(renderer, bounds.size(), |frame| {
+            frame.fill_rectangle(rect.position(), rect.size(), colors.water);
             let world = worldmap::world();
             let pts: Vec<Point> = world.points.iter().map(|[lon, lat]| proj.pos(f64::from(*lon), f64::from(*lat))).collect();
             let land = Path::new(|b| {
@@ -152,7 +187,7 @@ impl canvas::Program<Message> for MapCanvas<'_> {
                     b.close();
                 }
             });
-            frame.fill(&land, fill::Fill { style: canvas::Style::Solid(p.background.strong.color), rule: fill::Rule::NonZero });
+            frame.fill(&land, fill::Fill { style: canvas::Style::Solid(colors.land), rule: fill::Rule::NonZero });
             let borders = Path::new(|b| {
                 for r in &world.rings {
                     let ring = &pts[r.clone()];
@@ -163,7 +198,7 @@ impl canvas::Program<Message> for MapCanvas<'_> {
                     b.close();
                 }
             });
-            frame.stroke(&borders, Stroke::default().with_width(0.7).with_color(border).with_line_join(LineJoin::Round));
+            frame.stroke(&borders, Stroke::default().with_width(0.7).with_color(colors.border).with_line_join(LineJoin::Round));
         });
 
         let mut f = Frame::new(renderer, bounds.size());
@@ -204,7 +239,7 @@ impl canvas::Program<Message> for MapCanvas<'_> {
         if let Some((label, muted)) = &self.weather {
             draw_label(&mut f, rect, true, label, *muted, p);
         }
-        f.stroke_rectangle(rect.position(), rect.size(), Stroke::default().with_width(0.7).with_color(border));
+        f.stroke_rectangle(rect.position(), rect.size(), Stroke::default().with_width(0.7).with_color(colors.border));
         vec![base, f.into_geometry()]
     }
 }
@@ -228,6 +263,19 @@ pub fn map_window(app: &App) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_podkladu_sledzi_zmiany_motywu() {
+        use iced::advanced::renderer::Headless;
+        let renderer = iced::futures::executor::block_on(Renderer::new(Font::DEFAULT, Pixels(13.0), Some("tiny-skia"))).unwrap();
+        let cache = MapCache::default();
+        let mut draws = 0;
+        for (theme, expected) in [(Theme::Light, 1), (Theme::Dark, 2), (Theme::Dark, 2), (Theme::Light, 3)] {
+            let colors = BaseColors::from_theme(&theme);
+            cache.for_colors(colors).draw(&renderer, MAP_MIN, |_| draws += 1);
+            assert_eq!(draws, expected);
+        }
+    }
 
     #[test]
     fn szerokie_okno() {

@@ -63,7 +63,7 @@ Program pobiera listę z `https://www.country-files.com/cty/cty.csv` co 7 dni (g
 - **Zapis QSO:** kraj, kontynent i strefy trafiają do QSO przy zapisie. W Edycji QSO można je poprawić ręcznie.
 - **Log → Przelicz DXCC:** uzupełnia kraj w QSO, które go nie mają (np. zapisanych bez listy albo zaimportowanych). Ręcznych poprawek nie zmienia. Raport podaje liczbę uzupełnionych QSO i QSO bez kraju (np. `/MM`, `/AM`).
 - **Okno DXCC** (menu Okno → DXCC): kraj i strefy dla znaku z New QSO, tabela pasm × CW/fonia/cyfrowe (· brak QSO, ○ zrobione, ◉ potwierdzone), wyróżnienie nowości (nowy kraj, pasmo, grupa emisji, strefa CQ, referencje SOTA/POTA/WWFF/IOTA). Potwierdzenie to LoTW albo karta QSL; eQSL liczy się po zaznaczeniu „Licz eQSL jako potwierdzenie”.
-- **Nowości w Clusterze i na Band Mapie:** czerwony oznacza brak pasującego QSO, pomarańczowy QSO bez potwierdzenia. Cały wiersz spotu dotyczy kraju, komórki pasma i emisji kraju na paśmie spotu (emisja w grupie CW/fonia/cyfrowe), komórka SOTA szczytu na dowolnym paśmie. Na Band Mapie kolor ma podpis stacji.
+- **Nowości w Clusterze i na Band Mapie:** czerwony oznacza brak pasującego QSO, pomarańczowy QSO bez potwierdzenia. W Clusterze kolor tekstu znaku DX dotyczy kraju, kolor częstotliwości kraju na paśmie spotu, a kolor emisji kraju na tym paśmie w grupie CW, fonia lub cyfrowe. Kolor tekstu SOTA dotyczy szczytu na dowolnym paśmie. Na Band Mapie kolor ma podpis stacji.
 - **Mapa:** bez lokatora korespondenta mapa zaznacza środek kraju ze znaku, a azymut na mapie i w New QSO zaczyna się od „≈”.
 
 ## Potwierdzenia QSL

@@ -52,6 +52,18 @@ pub fn mark_colors(t: &iced::Theme, m: crate::dxcc_state::Mark) -> (iced::Color,
     (pair.color, pair.text)
 }
 
+/// Kolor tekstu oznaczenia w Clusterze, czytelny także na tle zaznaczonego wiersza.
+pub fn spot_mark_text(theme: &Theme, mark: crate::dxcc_state::Mark) -> iced::Color {
+    use crate::dxcc_state::Mark;
+
+    match (theme.extended_palette().is_dark, mark) {
+        (false, Mark::New) => iced::color!(0x8e1224),
+        (false, Mark::Unconfirmed) => iced::color!(0x713900),
+        (true, Mark::New) => iced::color!(0xffd0d4),
+        (true, Mark::Unconfirmed) => iced::color!(0xffdcaa),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +77,20 @@ mod tests {
     fn contrast(a: iced::Color, b: iced::Color) -> f32 {
         let (x, y) = (luminance(a), luminance(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn tekst_oznaczen_clustera_na_tle_wiersza() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let palette = theme.extended_palette();
+            let red = spot_mark_text(&theme, Mark::New);
+            let orange = spot_mark_text(&theme, Mark::Unconfirmed);
+            assert_ne!(red, orange);
+            for background in [palette.background.base.color, palette.background.weak.color, palette.primary.weak.color] {
+                assert!(contrast(red, background) >= 4.5, "{theme}: czerwony tekst na {background:?}");
+                assert!(contrast(orange, background) >= 4.5, "{theme}: pomarańczowy tekst na {background:?}");
+            }
+        }
     }
 
     /// Oznaczenia nowości czytelne w jasnym i ciemnym motywie (add-dxcc D7): tekst na tle

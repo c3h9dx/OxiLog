@@ -299,7 +299,7 @@ pub struct App {
     pub scroll: [Scroll; 3],
     /// Fokus w New QSO według D9: Esc czyści wtedy łączność.
     entry_active: bool,
-    pub map_cache: iced::widget::canvas::Cache,
+    pub map_cache: crate::map::MapCache,
     /// Skala Band Map w pamięci podręcznej i jej klucz (add-band-map D3).
     pub bandmap_cache: iced::widget::canvas::Cache,
     pub bandmap_key: std::cell::Cell<Option<crate::bandmap::ScaleKey>>,
