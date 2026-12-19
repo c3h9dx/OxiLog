@@ -133,7 +133,15 @@ impl App {
             let t = s.time.rem_euclid(86_400);
             let t13 = |v: String| -> El<'static> { text(v).size(13).into() };
             // Oznaczenie kraju trafia na znak DX, a oznaczenie pasma na częstotliwość.
-            let marks = self.spot_marks.get(&s.id).copied().unwrap_or_default();
+            let contest = self.contest_spot(s);
+            let marks = match contest {
+                Some(status) => crate::dxcc_state::SpotMarks {
+                    row: status.call_new.then_some(crate::dxcc_state::Mark::New),
+                    ..Default::default()
+                },
+                None => self.spot_marks.get(&s.id).copied().unwrap_or_default(),
+            };
+            let multiplier = contest.is_some_and(|status| status.multiplier);
             let marked_text = |value: String, marked: bool| -> El<'static> {
                 let label = text(value).size(13);
                 if marked { label.font(bold()).into() } else { label.into() }
@@ -164,14 +172,21 @@ impl App {
             });
             let line = container(row(line_cells)).style(move |t: &Theme| {
                 let p = t.extended_palette();
-                let (bg, fg) = if selected {
+                let (bg, fg) = if multiplier {
+                    (Some(p.success.weak.color), Some(p.success.weak.text))
+                } else if selected {
                     (Some(p.primary.weak.color), Some(p.primary.weak.text))
                 } else if odd {
                     (Some(p.background.weak.color), None)
                 } else {
                     (None, None)
                 };
-                container::Style { background: bg.map(Into::into), text_color: fg, ..Default::default() }
+                let border = if selected && multiplier {
+                    iced::Border { color: p.primary.strong.color, width: 2.0, ..Default::default() }
+                } else {
+                    iced::Border::default()
+                };
+                container::Style { background: bg.map(Into::into), text_color: fg, border, ..Default::default() }
             });
             body = body.push(mouse_area(line).on_press(Message::SpotClick(s.id)).on_double_click(Message::SpotOpen(s.id)));
         }

@@ -1,0 +1,469 @@
+//! Definicje zawodów w plikach RON i walidacja wymiany.
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub name: String,
+    pub contest_id: String,
+    pub modes: Vec<String>,
+    #[serde(default)]
+    pub bands: Vec<String>,
+    #[serde(default)]
+    pub opponents: Vec<Opponent>,
+    pub dupe: Dupe,
+    pub exchange: Vec<Exchange>,
+    pub multipliers: Vec<Multiplier>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Dupe {
+    Once,
+    PerBand,
+    PerBandMode,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub enum When {
+    Any,
+    Dxcc(Vec<u16>),
+    NotDxcc(Vec<u16>),
+}
+
+impl When {
+    pub fn matches(&self, country: Option<u16>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Dxcc(ids) => country.is_some_and(|id| ids.contains(&id)),
+            Self::NotDxcc(ids) => country.is_some_and(|id| !ids.contains(&id)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Opponent {
+    pub station: When,
+    pub other: When,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Exchange {
+    pub when: When,
+    pub sent: Vec<Field>,
+    pub rcvd: Vec<Field>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Adif {
+    Cqz,
+    Ituz,
+    State,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub enum Check {
+    Range(i64, i64),
+    OneOf(Vec<String>),
+    Power,
+}
+
+impl Check {
+    pub fn normalize(&self, value: &str) -> Option<String> {
+        let value = value.trim().to_ascii_uppercase();
+        match self {
+            Self::Range(min, max) => value
+                .parse::<i64>()
+                .ok()
+                .filter(|number| (min..=max).contains(&number))
+                .map(|number| number.to_string()),
+            Self::OneOf(values) => values
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&value))
+                .then_some(value),
+            Self::Power => {
+                let digits = value.strip_suffix('W').unwrap_or(&value);
+                let number = match digits {
+                    "KW" | "1K" | "1KW" => Some(1000),
+                    _ => digits.parse::<i64>().ok(),
+                };
+                number
+                    .filter(|&number| number > 0)
+                    .map(|number| number.to_string())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Alternative {
+    pub kind: String,
+    pub check: Check,
+    #[serde(default)]
+    pub adif: Option<Adif>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub enum Field {
+    Rst,
+    Serial,
+    Text {
+        name: String,
+        #[serde(default)]
+        adif: Option<Adif>,
+        #[serde(default)]
+        from_profile: Option<String>,
+        #[serde(default)]
+        check: Option<Check>,
+    },
+    Choice {
+        name: String,
+        #[serde(default)]
+        from_profile: Option<String>,
+        alternatives: Vec<Alternative>,
+    },
+}
+
+impl Field {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Rst => "rst",
+            Self::Serial => "serial",
+            Self::Text { name, .. } | Self::Choice { name, .. } => name,
+        }
+    }
+
+    pub fn from_profile(&self) -> Option<&str> {
+        match self {
+            Self::Text { from_profile, .. } | Self::Choice { from_profile, .. } => {
+                from_profile.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    fn parse(&self, input: &str) -> Option<(String, Option<Adif>, Option<&str>)> {
+        let input = input.trim();
+        if input.is_empty() {
+            return None;
+        }
+        let plain = || Some(input.to_ascii_uppercase());
+        let parsed = match self {
+            Self::Rst => (plain()?, None, None),
+            Self::Serial => (
+                input.parse::<i64>().ok().filter(|&n| n > 0)?.to_string(),
+                None,
+                None,
+            ),
+            Self::Text { adif, check, .. } => {
+                let value = match check {
+                    Some(check) => check.normalize(input)?,
+                    None => plain()?,
+                };
+                (value, *adif, None)
+            }
+            Self::Choice { alternatives, .. } => alternatives.iter().find_map(|variant| {
+                Some((
+                    variant.check.normalize(input)?,
+                    variant.adif,
+                    Some(variant.kind.as_str()),
+                ))
+            })?,
+        };
+        match parsed.1 {
+            Some(Adif::Cqz) if !parsed.0.parse::<u8>().is_ok_and(|n| (1..=40).contains(&n)) => None,
+            Some(Adif::Ituz) if !parsed.0.parse::<u8>().is_ok_and(|n| (1..=90).contains(&n)) => {
+                None
+            }
+            _ => Some(parsed),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Multiplier {
+    pub when: When,
+    pub kind: MultKind,
+    pub per: Scope,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+pub enum MultKind {
+    Dxcc,
+    CountrySet(String),
+    Cont,
+    CqZone,
+    ItuZone,
+    Field(String),
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub enum Scope {
+    Once,
+    Band,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ExchangeRecord {
+    pub rst: Option<String>,
+    pub serial: Option<i64>,
+    pub text: Vec<String>,
+    pub cqz: Option<u8>,
+    pub ituz: Option<u8>,
+    pub state: Option<String>,
+}
+
+impl ExchangeRecord {
+    pub fn text_value(&self) -> Option<String> {
+        (!self.text.is_empty()).then(|| self.text.join(" "))
+    }
+}
+
+pub fn to_record(
+    fields: &[Field],
+    values: &BTreeMap<String, String>,
+) -> Result<ExchangeRecord, String> {
+    let mut record = ExchangeRecord::default();
+    for field in fields {
+        let name = field.name();
+        let (value, adif, _) = values
+            .get(name)
+            .and_then(|v| field.parse(v))
+            .ok_or_else(|| name.to_owned())?;
+        match field {
+            Field::Rst => record.rst = Some(value),
+            Field::Serial => record.serial = value.parse().ok(),
+            _ => {
+                match adif {
+                    Some(Adif::Cqz) => record.cqz = value.parse().ok(),
+                    Some(Adif::Ituz) => record.ituz = value.parse().ok(),
+                    Some(Adif::State) => record.state = Some(value.clone()),
+                    None => {}
+                }
+                record.text.push(value);
+            }
+        }
+    }
+    Ok(record)
+}
+
+impl Definition {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let def: Self = ron::from_str(text).map_err(|error| error.to_string())?;
+        if def.name.trim().is_empty()
+            || def.contest_id.trim().is_empty()
+            || def.modes.is_empty()
+            || def.exchange.is_empty()
+        {
+            return Err("name, contest_id, modes i exchange są wymagane".into());
+        }
+        for exchange in &def.exchange {
+            for fields in [&exchange.sent, &exchange.rcvd] {
+                let mut names = std::collections::HashSet::new();
+                if fields.is_empty() || fields.iter().any(|field| {
+                    let name = field.name();
+                    name.trim().is_empty() || !names.insert(name)
+                        || matches!(field, Field::Choice { alternatives, .. } if alternatives.is_empty())
+                }) {
+                    return Err("exchange zawiera puste lub powtórzone pole".into());
+                }
+            }
+        }
+        if def
+            .multipliers
+            .iter()
+            .any(|m| matches!(&m.kind, MultKind::CountrySet(name) if name != "cq-ww"))
+        {
+            return Err("nieznany zbiór podmiotów dla mnożnika krajowego".into());
+        }
+        Ok(def)
+    }
+
+    pub fn allows(
+        &self,
+        station: Option<u16>,
+        other: Option<u16>,
+        band: Option<&str>,
+        mode: &str,
+    ) -> bool {
+        let mode = mode.trim();
+        let allows_mode = mode.is_empty()
+            || self
+                .modes
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(mode));
+        let allows_band = self.bands.is_empty()
+            || band.is_some_and(|band| self.bands.iter().any(|b| b.eq_ignore_ascii_case(band)));
+        let allows_opponent = match (station, other) {
+            (Some(_), Some(_)) if !self.opponents.is_empty() => self
+                .opponents
+                .iter()
+                .any(|rule| rule.station.matches(station) && rule.other.matches(other)),
+            _ => true,
+        };
+        allows_mode && allows_band && allows_opponent
+    }
+
+    pub fn needs_country(&self) -> bool {
+        self.exchange
+            .iter()
+            .any(|exchange| !matches!(exchange.when, When::Any))
+    }
+
+    pub fn fields(&self, country: Option<u16>, sent: bool) -> &[Field] {
+        let exchange = self
+            .exchange
+            .iter()
+            .find(|exchange| exchange.when.matches(country))
+            .or_else(|| self.exchange.first());
+        exchange.map_or(
+            &[],
+            |exchange| if sent { &exchange.sent } else { &exchange.rcvd },
+        )
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Catalog {
+    pub definitions: BTreeMap<String, Definition>,
+    pub errors: Vec<String>,
+}
+
+impl Catalog {
+    pub fn read(path: &Path) -> Self {
+        let mut catalog = Self::default();
+        let entries = match fs::read_dir(path) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return catalog,
+            Err(error) => {
+                catalog.errors.push(format!("{}: {error}", path.display()));
+                return catalog;
+            }
+        };
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => {
+                    catalog.errors.push(error.to_string());
+                    continue;
+                }
+            };
+            let Some(id) = path.file_stem().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if path.extension().is_none_or(|ext| ext != "ron") {
+                continue;
+            }
+            match fs::read_to_string(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|text| Definition::parse(&text))
+            {
+                Ok(definition) => {
+                    catalog.definitions.insert(id.to_owned(), definition);
+                }
+                Err(error) => catalog.errors.push(format!("{id}.ron: {error}")),
+            }
+        }
+        catalog.errors.sort();
+        catalog
+    }
+}
+
+mod state;
+pub use state::{ContestQso, ContestState, SpotMark};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    pub(super) fn repo() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests")
+    }
+
+    pub(super) fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into()))
+            .collect()
+    }
+
+    #[test]
+    fn definicje_i_wymiana_z_zaleznoscia_od_kraju() {
+        let catalog = Catalog::read(&repo());
+        assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
+        assert_eq!(catalog.definitions.len(), 6);
+        let sp = &catalog.definitions["sp-dx"];
+        let sent = to_record(
+            sp.fields(Some(230), true),
+            &values(&[("rst", "599"), ("serial", "007")]),
+        )
+        .unwrap();
+        let received = to_record(
+            sp.fields(Some(269), false),
+            &values(&[("rst", "599"), ("province", "k")]),
+        )
+        .unwrap();
+        assert_eq!(sent.serial, Some(7));
+        assert_eq!(sent.text_value(), None);
+        assert_eq!(received.state.as_deref(), Some("K"));
+        assert_eq!(received.text_value().as_deref(), Some("K"));
+        assert!(
+            to_record(
+                sp.fields(Some(269), false),
+                &values(&[("rst", "599"), ("province", "X")])
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn walidacja_wymiany_cq_ww_i_iaru() {
+        let catalog = Catalog::read(&repo());
+        let cq = &catalog.definitions["cq-ww-cw"];
+        let received = cq.fields(Some(339), false);
+        assert_eq!(
+            to_record(received, &values(&[("rst", "599"), ("zone", "25")]))
+                .unwrap()
+                .cqz,
+            Some(25)
+        );
+        assert!(to_record(received, &values(&[("rst", "599"), ("zone", "41")])).is_err());
+        let iaru = &catalog.definitions["iaru-hf"];
+        for (input, saved, zone) in [
+            ("028", "28", Some(28)),
+            ("darc", "DARC", None),
+            ("r1", "R1", None),
+        ] {
+            let received = to_record(
+                iaru.fields(Some(230), false),
+                &values(&[("rst", "599"), ("itu_or_hq", input)]),
+            )
+            .unwrap();
+            assert_eq!(received.ituz, zone);
+            assert_eq!(received.text_value().as_deref(), Some(saved));
+        }
+    }
+
+    #[test]
+    fn katalog_pomija_bledy_i_nie_tworzy_plikow() {
+        let path = std::env::temp_dir().join(format!("hlog-contests-{}", uuid::Uuid::now_v7()));
+        assert!(Catalog::read(&path).definitions.is_empty());
+        assert!(!path.exists());
+        fs::create_dir(&path).unwrap();
+        fs::copy(repo().join("sp-dx.ron"), path.join("sprint.ron")).unwrap();
+        fs::write(path.join("bad.ron"), "???").unwrap();
+        let catalog = Catalog::read(&path);
+        assert!(catalog.definitions.contains_key("sprint"));
+        assert!(catalog.errors[0].starts_with("bad.ron:"));
+        fs::remove_file(path.join("sprint.ron")).unwrap();
+        assert!(Catalog::read(&path).definitions.is_empty());
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        fs::remove_file(path.join("bad.ron")).unwrap();
+        fs::remove_dir(path).unwrap();
+    }
+}

@@ -1,0 +1,327 @@
+//! Scenariusze ze specyfikacji `adif-exchange` i wymagania „Dodatkowe pola ADIF w QSO”
+//! (`qso-logging`), zmiana add-adif-exchange.
+
+mod common;
+use common::*;
+use hlog_core::adif::{Field, Reject, get, parse};
+use hlog_core::model::{NewQso, QsoRecord};
+use hlog_core::{Error, Logbook, QsoProfile};
+
+async fn z_profilem(pairs: &[(&str, &str)]) -> (Logbook, QsoProfile) {
+    let mut lb = logbook().await;
+    let p = profile(&lb, "Dom", pairs).await;
+    lb.set_active_profile(p.id).await.unwrap();
+    (lb, p)
+}
+
+async fn import(lb: &Logbook, p: &QsoProfile, text: &str) -> hlog_core::adif::ImportSummary {
+    lb.import_adif(&parse(text.as_bytes()).unwrap(), p.id, None).await.unwrap()
+}
+
+async fn export(lb: &Logbook, ids: Option<&[uuid::Uuid]>) -> hlog_core::adif::Adif {
+    let mut out = Vec::new();
+    lb.export_adif(ids, &mut out, None).await.unwrap();
+    parse(&out).unwrap()
+}
+
+const REKORD: &str = "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<EOR>\n";
+
+// ---- Import (2.2) ----
+
+#[tokio::test]
+async fn import_z_danymi_stacji() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "JO82")]).await;
+    let r = import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<MY_GRIDSQUARE:4>JO90<EOR>").await;
+    assert_eq!((r.records, r.imported, r.duplicates), (1, 1, 0));
+    let q = lb.qsos().await.unwrap().remove(0);
+    assert_eq!(q.call, "DL1ABC");
+    assert_eq!(q.qso_time, "2024-05-01T18:30:00Z");
+    assert_eq!(q.band.as_deref(), Some("20M"));
+    assert_eq!(q.mode, "CW");
+    assert_eq!(q.profile_id, Some(p.id));
+    assert_eq!(q.station.text("my_grid"), Some("JO90"));
+    assert!(q.is_overridden("my_grid"));
+    assert_eq!(q.station.text("station_call"), Some("SP9XYZ"), "pozostałe pola z Profilu");
+    assert!(!q.is_overridden("station_call"));
+}
+
+#[tokio::test]
+async fn operator_z_pliku() {
+    let (mut lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    lb.choose_operator(Some("SQ9OPR")).await.unwrap();
+    import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<OPERATOR:6>SP9ABC<EOR>\n<CALL:6>DL2ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<EOR>").await;
+    let qsos = lb.qsos().await.unwrap();
+    assert_eq!(qsos[0].operator.as_deref(), Some("SP9ABC"));
+    assert_eq!(qsos[1].operator, None, "bez pola OPERATOR QSO jest bez operatora");
+}
+
+#[tokio::test]
+async fn ponowny_import_tego_samego_pliku() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let text = format!("{REKORD}<CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1900<FREQ:5>7.030<MODE:2>CW<EOR>");
+    assert_eq!(import(&lb, &p, &text).await.imported, 2);
+    let r = import(&lb, &p, &text).await;
+    assert_eq!((r.imported, r.duplicates), (0, 2));
+    assert_eq!(lb.qsos().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn duplikaty_w_pliku_i_granica_pieciu_minut() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let rec = |t: &str, band: &str, mode: &str| {
+        format!("<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:{}>{t}<BAND:{}>{band}<MODE:{}>{mode}<EOR>\n", t.len(), band.len(), mode.len())
+    };
+    let text = [
+        rec("183000", "20m", "CW"),
+        rec("183500", "20m", "CW"), // 300 s: duplikat
+        rec("182501", "20m", "CW"), // 299 s wcześniej: duplikat
+        rec("183501", "20m", "CW"), // 301 s: nowe QSO
+        rec("183000", "40m", "CW"), // inne pasmo
+        rec("183000", "20m", "SSB"), // inna emisja
+    ]
+    .concat();
+    let r = import(&lb, &p, &text).await;
+    assert_eq!((r.imported, r.duplicates), (4, 2));
+}
+
+#[tokio::test]
+async fn duplikat_z_istniejacym_qso_bez_pasma() {
+    // QSO zapisane w New QSO z samą częstotliwością: pasmo do porównania wynika z niej.
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let q = save(&lb, "DL1ABC").await;
+    let (date, time) = (q.qso_time[..10].replace('-', ""), q.qso_time[11..19].replace(':', ""));
+    let r = import(&lb, &p, &format!("<CALL:6>DL1ABC<QSO_DATE:8>{date}<TIME_ON:6>{time}<BAND:3>20M<MODE:2>CW<EOR>")).await;
+    assert_eq!((r.imported, r.duplicates), (0, 1));
+}
+
+#[tokio::test]
+async fn rekord_bez_emisji() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let text = "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<EOR>\n\
+                <CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1831<BAND:3>20m<EOR>\n\
+                <CALL:5>SP9AC<QSO_DATE:8>20240501<TIME_ON:4>1832<BAND:3>20m<MODE:3>SSB<EOR>";
+    let r = import(&lb, &p, text).await;
+    assert_eq!(r.imported, 2);
+    assert_eq!(r.rejected, vec![(2, Reject::NoMode)]);
+    assert_eq!(lb.qsos().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn emisja_z_submode_i_pasmo_z_czestotliwosci() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    import(&lb, &p, "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:4>MFSK<SUBMODE:3>FT4<EOR>\n\
+                     <CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1830<FREQ:6>7.0125<MODE:2>CW<EOR>").await;
+    let qsos = lb.qsos().await.unwrap();
+    assert_eq!(qsos[0].mode, "FT4");
+    assert_eq!((qsos[1].freq_hz, qsos[1].band.as_deref()), (Some(7_012_500), Some("40M")));
+}
+
+#[tokio::test]
+async fn pola_dodatkowe_w_raporcie() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let text = "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NAME:4>Hans<QTH:6>Berlin<EOR>\n\
+                <CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NAME:3>Jan<EOR>\n\
+                <CALL:5>SP9AC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<NAME:3>Bez<EOR>";
+    let r = import(&lb, &p, text).await;
+    assert_eq!(r.extra_fields.into_iter().collect::<Vec<_>>(), vec![("NAME".into(), 2), ("QTH".into(), 1)], "tylko z zaimportowanych QSO");
+}
+
+#[tokio::test]
+async fn niepoprawny_lokator_z_pliku() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let r = import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<GRIDSQUARE:3>JO9<EOR>").await;
+    assert_eq!(r.extra_fields.get("GRIDSQUARE"), Some(&1));
+    let q = lb.qsos().await.unwrap().remove(0);
+    assert_eq!(q.grid, None);
+    assert_eq!(lb.adif_extra(q.id).await.unwrap(), vec![Field { name: "GRIDSQUARE".into(), value: "JO9".into() }]);
+}
+
+#[tokio::test]
+async fn import_do_nieistniejacego_profilu() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let err = lb.import_adif(&parse(REKORD.as_bytes()).unwrap(), uuid::Uuid::now_v7(), None).await.unwrap_err();
+    assert!(matches!(err, Error::ProfileNotFound), "{err:?}");
+}
+
+#[tokio::test]
+async fn blad_zapisu_w_polowie_paczki_zostawia_log_bez_zmian() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let rec = |id, call: &str| QsoRecord {
+        id,
+        profile_id: Some(p.id),
+        qso_time: "2024-05-01T18:30:00Z".into(),
+        operator: None,
+        qso: NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() },
+        qsl: Default::default(),
+        adif_extra: None,
+    };
+    let id = uuid::Uuid::now_v7();
+    // Trzeci rekord ma ten sam identyfikator co pierwszy: zapis kończy się błędem bazy.
+    let batch = vec![rec(id, "SP9AA"), rec(uuid::Uuid::now_v7(), "SP9AB"), rec(id, "SP9AC")];
+    assert!(matches!(lb.import_qsos(batch, None).await.unwrap_err(), Error::Db(_)));
+    assert!(lb.qsos().await.unwrap().is_empty());
+    // Niepoprawne QSO w paczce: nic nie jest zapisywane.
+    let mut bad = rec(uuid::Uuid::now_v7(), "SP9AD");
+    bad.qso.mode = " ".into();
+    assert!(matches!(lb.import_qsos(vec![rec(uuid::Uuid::now_v7(), "SP9AE"), bad], None).await, Err(Error::Validation { field: "mode", .. })));
+    assert!(lb.qsos().await.unwrap().is_empty());
+    assert_eq!(lb.import_qsos(vec![rec(uuid::Uuid::now_v7(), "SP9AF")], None).await.unwrap(), 1);
+}
+
+// ---- Pola dodatkowe i Edycja QSO (2.1) ----
+
+#[tokio::test]
+async fn edycja_qso_z_polami_dodatkowymi() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NAME:4>Hans<EOR>").await;
+    let q = lb.qsos().await.unwrap().remove(0);
+    let mut e = q.to_edit();
+    e.rst_rcvd = Some("579".into());
+    let q = lb.edit_qso(q.id, e).await.unwrap();
+    assert_eq!(q.rst_rcvd.as_deref(), Some("579"));
+    assert_eq!(lb.adif_extra(q.id).await.unwrap(), vec![Field { name: "NAME".into(), value: "Hans".into() }]);
+}
+
+// ---- Eksport (2.3) ----
+
+#[tokio::test]
+async fn eksport_po_filtrze() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    import(&lb, &p, "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<EOR>\n\
+                     <CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1831<BAND:3>40m<MODE:2>CW<EOR>\n\
+                     <CALL:5>SP9AC<QSO_DATE:8>20240501<TIME_ON:4>1832<BAND:3>40m<MODE:2>CW<EOR>").await;
+    // Okno Log z filtrem 40M: aplikacja podaje identyfikatory widocznych QSO.
+    let ids: Vec<_> = lb.qso_rows().await.unwrap().into_iter().filter(|r| r.band.as_deref() == Some("40M")).map(|r| r.id).collect();
+    let a = export(&lb, Some(&ids)).await;
+    let calls: Vec<_> = a.records.iter().map(|r| get(r, "CALL").unwrap()).collect();
+    assert_eq!(calls, ["SP9AB", "SP9AC"]);
+    assert!(a.records.iter().all(|r| get(r, "BAND") == Some("40m")));
+    assert_eq!(export(&lb, None).await.records.len(), 3);
+    assert_eq!(get(&a.header, "PROGRAMID"), Some("HLog"));
+    assert_eq!(get(&a.header, "ADIF_VER"), Some("3.1.5"));
+}
+
+#[tokio::test]
+async fn import_i_eksport() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NAME:4>Hans<COMMENT:7>tnx QSO<EOR>").await;
+    let a = export(&lb, None).await;
+    assert_eq!(get(&a.records[0], "NAME"), Some("Hans"));
+    assert_eq!(get(&a.records[0], "COMMENT"), Some("tnx QSO"));
+    assert_eq!(get(&a.records[0], "STATION_CALLSIGN"), Some("SP9XYZ"), "wartości efektywne pól stacji");
+}
+
+#[tokio::test]
+async fn eksport_do_pliku() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    import(&lb, &p, REKORD).await;
+    let path = std::env::temp_dir().join(format!("hlog-test-{}.adi", uuid::Uuid::now_v7()));
+    let progress = std::sync::atomic::AtomicU64::new(0);
+    assert_eq!(lb.export_adif_file(None, &path, Some(&progress)).await.unwrap(), 1);
+    assert_eq!(progress.into_inner(), 1);
+    let a = parse(&std::fs::read(&path).unwrap()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(get(&a.records[0], "CALL"), Some("DL1ABC"));
+    let bad = std::env::temp_dir().join("brak-katalogu-hlog").join("x.adi");
+    assert!(matches!(lb.export_adif_file(None, &bad, None).await, Err(Error::Io(_))));
+}
+
+/// Plik z kilkunastoma rodzajami pól: każde pole wraca z tą samą wartością; częstotliwość,
+/// pasmo, emisja i czas (`TIME_ON` z sekundami) mają to samo znaczenie w zapisie kanonicznym.
+#[tokio::test]
+async fn wymiana_bez_utraty_danych() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "JO82")]).await;
+    let text = "Eksport z innego programu\n<ADIF_VER:5>3.1.4<PROGRAMID:5>Inny <EOH>\n\
+        <CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<FREQ:6>14.025<BAND:3>20m<MODE:2>CW\
+        <RST_SENT:3>599<RST_RCVD:3>579<GRIDSQUARE:6>JO62QM<NAME:4>Hans<QTH:6>Berlin<COMMENT:7>tnx QSO\
+        <QSL_SENT:1>Y<QSL_SENT_VIA:1>B<CONTEST_ID:8>CQ-WW-CW<STX:2>15<SRX_STRING:2>14<DXCC:3>230<CQZ:2>14\
+        <SOTA_REF:9>DM/BW-001<TX_PWR:3>100<MY_GRIDSQUARE:4>JO90<MY_LAT:11>N050 03.900<OPERATOR:6>SP9ABC\
+        <LOTW_QSL_RCVD:1>Y<LOTW_QSLRDATE:8>20240601<QSL_RCVD:1>N<APP_INNY_X:3>abc<GRIDSQUARE_EXT:2>AB<EOR>\n\
+        <CALL:6>OK1XYZ<QSO_DATE:8>20240502<TIME_ON:6>070000<FREQ:5>7.074<MODE:4>MFSK<SUBMODE:3>FT4\
+        <GRIDSQUARE:3>JO9<NOTES:13>linia1\nlinia2<EOR>\n";
+    import(&lb, &p, text).await;
+    let original = parse(text.as_bytes()).unwrap();
+    let exported = export(&lb, None).await;
+    assert_eq!(exported.records.len(), 2);
+    for (orig, exp) in original.records.iter().zip(&exported.records) {
+        for f in orig {
+            let got = get(exp, &f.name);
+            match f.name.as_str() {
+                "FREQ" => assert_eq!(got.map(|v| v.parse::<f64>().unwrap()), Some(f.value.parse::<f64>().unwrap()), "FREQ"),
+                "BAND" | "MODE" | "SUBMODE" => assert_eq!(got.map(str::to_uppercase), Some(f.value.to_uppercase()), "{}", f.name),
+                "TIME_ON" => assert_eq!(got.map(|v| &v[..4]), Some(&f.value[..4]), "TIME_ON"),
+                _ => assert_eq!(got, Some(f.value.as_str()), "pole {}", f.name),
+            }
+        }
+        // Pole BAND wynika z częstotliwości także tam, gdzie go nie było.
+        assert!(get(exp, "BAND").is_some());
+    }
+}
+
+#[tokio::test]
+async fn eksport_pol_zawodow_z_qso_i_profilu() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ"), ("contest_id", "SP-DX")]).await;
+    lb.save_qso(NewQso {
+        stx: Some(12),
+        srx: Some(24),
+        stx_string: Some("A".into()),
+        srx_string: Some("B".into()),
+        state: Some("K".into()),
+        dxcc: hlog_core::model::DxccFields { cqz: Some(15), ..Default::default() },
+        ..qso("DL1ABC")
+    }).await.unwrap();
+
+    let result = export(&lb, None).await;
+    for (field, value) in [
+        ("STX", "12"), ("SRX", "24"), ("STX_STRING", "A"), ("SRX_STRING", "B"),
+        ("CQZ", "15"), ("STATE", "K"), ("CONTEST_ID", "SP-DX"),
+    ] {
+        assert_eq!(get(&result.records[0], field), Some(value), "{field}");
+    }
+}
+
+/// Pomiar z zadania 2.3: `cargo test -p hlog-core --release --test adif_exchange -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn pomiar_importu_i_eksportu_100000_qso() {
+    use std::fmt::Write;
+    use std::time::Instant;
+    let tmp = TempLog::new();
+    let log = hlog_core::Log::create_sqlite(&tmp.0).await.unwrap();
+    let mut lb = Logbook::new(log, false);
+    let p = profile(&lb, "Dom", &[("station_call", "SP9XYZ")]).await;
+    lb.set_active_profile(p.id).await.unwrap();
+    let mut text = String::from("<EOH>\n");
+    for i in 0..100_000u32 {
+        let (d, s) = (i / 1440, i % 1440);
+        let call = format!("DL{}ABC", i % 10_000);
+        let date = format!("2024{:02}{:02}", 1 + d % 12, 1 + d % 28);
+        let _ = writeln!(
+            text,
+            "<CALL:{}>{call}<QSO_DATE:8>{date}<TIME_ON:4>{:02}{:02}<FREQ:6>14.025<MODE:2>CW<RST_SENT:3>599<RST_RCVD:3>579<NAME:4>Hans<QTH:6>Berlin<EOR>",
+            call.len(),
+            s / 60,
+            s % 60
+        );
+    }
+    let t = Instant::now();
+    let adif = parse(text.as_bytes()).unwrap();
+    let parsed = t.elapsed();
+    let t = Instant::now();
+    let r = lb.import_adif(&adif, p.id, None).await.unwrap();
+    let imported = t.elapsed();
+    let path = std::env::temp_dir().join(format!("hlog-test-{}.adi", uuid::Uuid::now_v7()));
+    let t = Instant::now();
+    let n = lb.export_adif_file(None, &path, None).await.unwrap();
+    let exported = t.elapsed();
+    let size = std::fs::metadata(&path).unwrap().len();
+    let _ = std::fs::remove_file(&path);
+    println!(
+        "plik {:.1} MB: odczyt {parsed:?}; import {} QSO ({} duplikatów) {imported:?}; eksport {n} QSO ({:.1} MB) {exported:?}",
+        text.len() as f64 / 1e6,
+        r.imported,
+        r.duplicates,
+        size as f64 / 1e6
+    );
+    lb.close().await;
+}

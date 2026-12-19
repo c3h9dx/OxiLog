@@ -1,0 +1,51 @@
+(
+    name: "IARU HF World Championship",
+    contest_id: "IARU-HF",
+    modes: ["CW", "SSB"],
+    bands: ["160M", "80M", "40M", "20M", "15M", "10M"],
+    dupe: PerBandMode,
+    exchange: [
+        (when: Any, sent: [Rst, Choice(name: "itu_or_hq", from_profile: Some("my_itu_zone"), alternatives: [
+            (kind: "itu", check: Range(1, 90), adif: Some(Ituz)),
+            (kind: "hq", check: OneOf([
+                    "AARA", "AARC", "AARS", "ABARS", "ABART", "AFVL", "AGRA", "ARA", "ARAC", "ARAD", "ARAI", "ARANC",
+                    "ARAS", "ARAT", "ARBF", "ARCOT", "ARGUI", "ARI", "ARM", "ARRAM", "ARRL", "ARRSM", "ARSB", "ARSI",
+                    "ARTJ", "ARUKR", "BARC", "BARL", "BARS", "BARTS", "BDARA", "BFRA", "BFRR", "BVIRL", "CARS", "CORA",
+                    "CRAC", "CRAG", "CRAM", "CRAS", "CRC", "CREN", "CRK", "CTARL", "DARC", "DARCI", "EARS", "EDR",
+                    "ERASD", "ERAU", "FARA", "FMRE", "FRA", "FRC", "FRR", "FRRA", "GARA", "GARC", "GARS", "GRC",
+                    "HARTS", "HRS", "IARC", "IARS", "IARU", "IRA", "IRTS", "JARA", "JARL", "KARL", "KARS", "KFRR",
+                    "LABRE", "LARS", "LCAS", "LCRA", "LPRA", "LRAA", "LRAL", "LRM", "LRMD", "LRT", "MARL", "MARP",
+                    "MARS", "MARTS", "MRASZ", "MRSF", "NARG", "NARL", "NARS", "NRRL", "NZART", "ORARI", "OV", "PARA",
+                    "PARS", "PIARA", "PNGARS", "PZK", "QARS", "RAAG", "RAC", "RAL", "RARU", "RAST", "RCA", "RCB",
+                    "RCCH", "RCCR", "RCD", "RCH", "RCP", "RCU", "RCV", "REF", "REP", "RJRAS", "RL", "ROARS",
+                    "RSB", "RSE", "RSGB", "RSK", "RSM", "RSSL", "RSTG", "RSZ", "SARA", "SARC", "SARL", "SARS",
+                    "SARTS", "SARU", "SHRAK", "SIRS", "SKNARS", "SLARS", "SRAL", "SRR", "SRS", "SSA", "SSTARS", "SVGARC",
+                    "SZR", "TACARS", "TARC", "TARL", "TRAC", "TTARS", "UARL", "UARS", "UBA", "URA", "URAC", "URE",
+                    "USKA", "VARC", "VARS", "VERON", "VERONA", "VRAS", "WIA", "ZARS", "ZRS"
+                ])),
+            (kind: "official", check: OneOf(["AC", "R1", "R2", "R3"])),
+        ])], rcvd: [Rst, Choice(name: "itu_or_hq", from_profile: Some("my_itu_zone"), alternatives: [
+            (kind: "itu", check: Range(1, 90), adif: Some(Ituz)),
+            (kind: "hq", check: OneOf([
+                    "AARA", "AARC", "AARS", "ABARS", "ABART", "AFVL", "AGRA", "ARA", "ARAC", "ARAD", "ARAI", "ARANC",
+                    "ARAS", "ARAT", "ARBF", "ARCOT", "ARGUI", "ARI", "ARM", "ARRAM", "ARRL", "ARRSM", "ARSB", "ARSI",
+                    "ARTJ", "ARUKR", "BARC", "BARL", "BARS", "BARTS", "BDARA", "BFRA", "BFRR", "BVIRL", "CARS", "CORA",
+                    "CRAC", "CRAG", "CRAM", "CRAS", "CRC", "CREN", "CRK", "CTARL", "DARC", "DARCI", "EARS", "EDR",
+                    "ERASD", "ERAU", "FARA", "FMRE", "FRA", "FRC", "FRR", "FRRA", "GARA", "GARC", "GARS", "GRC",
+                    "HARTS", "HRS", "IARC", "IARS", "IARU", "IRA", "IRTS", "JARA", "JARL", "KARL", "KARS", "KFRR",
+                    "LABRE", "LARS", "LCAS", "LCRA", "LPRA", "LRAA", "LRAL", "LRM", "LRMD", "LRT", "MARL", "MARP",
+                    "MARS", "MARTS", "MRASZ", "MRSF", "NARG", "NARL", "NARS", "NRRL", "NZART", "ORARI", "OV", "PARA",
+                    "PARS", "PIARA", "PNGARS", "PZK", "QARS", "RAAG", "RAC", "RAL", "RARU", "RAST", "RCA", "RCB",
+                    "RCCH", "RCCR", "RCD", "RCH", "RCP", "RCU", "RCV", "REF", "REP", "RJRAS", "RL", "ROARS",
+                    "RSB", "RSE", "RSGB", "RSK", "RSM", "RSSL", "RSTG", "RSZ", "SARA", "SARC", "SARL", "SARS",
+                    "SARTS", "SARU", "SHRAK", "SIRS", "SKNARS", "SLARS", "SRAL", "SRR", "SRS", "SSA", "SSTARS", "SVGARC",
+                    "SZR", "TACARS", "TARC", "TARL", "TRAC", "TTARS", "UARL", "UARS", "UBA", "URA", "URAC", "URE",
+                    "USKA", "VARC", "VARS", "VERON", "VERONA", "VRAS", "WIA", "ZARS", "ZRS"
+                ])),
+            (kind: "official", check: OneOf(["AC", "R1", "R2", "R3"])),
+        ])]),
+    ],
+    multipliers: [
+        (when: Any, kind: Field("itu_or_hq"), per: Band),
+    ],
+)

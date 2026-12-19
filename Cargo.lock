@@ -1760,6 +1760,8 @@ name = "hlog-core"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "ron",
+ "serde",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",

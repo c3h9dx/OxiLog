@@ -10,6 +10,37 @@ menu-log-info = Informacje o logu
 menu-close-log = Zamknij log
 menu-recalc-dxcc = Przelicz DXCC
 menu-import-qsl = Importuj potwierdzenia…
+menu-import-adif = Importuj ADIF…
+menu-export-adif = Eksportuj ADIF…
+adif-import-title = Import ADIF
+adif-import-file = Plik: { $file }
+adif-import-reading = Odczyt pliku…
+adif-import-records = Rekordy w pliku: { $count }
+adif-import-profile = Profil QSO zaimportowanych łączności
+adif-import-hint = Dane stacji z pliku (np. STATION_CALLSIGN, MY_GRIDSQUARE, TX_PWR) zastąpią w tych QSO wartości z Profilu. Przed dużym importem zrób kopię pliku logu.
+adif-import-start = Importuj
+adif-import-running = Import: { $done } z { $total } QSO…
+adif-not-adif = Plik nie jest plikiem ADIF.
+adif-import-failed = Import nie powiódł się, log nie został zmieniony: { $error }
+msg-adif-imported = Import ADIF zakończony: zaimportowane QSO: { $count }.
+adif-report-records = Rekordy w pliku: { $count }
+adif-report-imported = Zaimportowane QSO: { $count }
+adif-report-duplicates = Duplikaty (pominięte): { $count }
+adif-report-rejected = Rekordy odrzucone: { $count }
+adif-report-rejected-line = rekord { $number }: { $reason }
+adif-report-extra = Pola zachowane w QSO jako dodatkowe:
+adif-report-no-extra = Pola dodatkowe: brak
+adif-reject-no-call = brak znaku
+adif-reject-no-time = brak albo niepoprawna data i czas
+adif-reject-no-band = brak pasma i częstotliwości
+adif-reject-no-mode = brak emisji
+adif-reject-invalid = niepoprawne pole „{ $field }”
+adif-export-title = Eksport ADIF
+adif-export-all = Cały log ({ $count } QSO)
+adif-export-visible = Widoczne w oknie Log ({ $count } QSO)
+adif-export-start = Eksportuj…
+adif-export-running = Eksport: { $done } z { $total } QSO…
+msg-adif-exported = Wyeksportowano QSO: { $count } do pliku { $path }.
 import-qsl-title = Import potwierdzeń
 import-qsl-hint = Wybierz rodzaj pliku ADIF pobranego z serwisu. Import zmienia tylko potwierdzenia wybranego rodzaju i nie dodaje QSO.
 import-qsl-lotw = LoTW…
@@ -212,12 +243,15 @@ filter-of-total = z { $total }
 edit-loading = Wczytywanie…
 edit-save = Zapisz zmiany
 edit-cancel = Anuluj
+edit-delete = Usuń QSO
+edit-delete-confirm = Czy usunąć łączność z { $call }?
 edit-station-hint = Dane stacji: puste pole dziedziczy wartość z Profilu QSO (szary tekst); ↺ cofa nadpisanie.
 edit-dxcc-hint = Kraj DXCC korespondenta ustalony przy zapisie; poprawka ręczna nie jest zmieniana przez przeliczenie.
 edit-qsl-hint = Otrzymane potwierdzenia; pusta data oznacza dzisiejszą.
 edit-qsl-rcvd = otrzymane
 edit-qsl-date-hint = RRRR-MM-DD
 msg-qso-edited = Zapisano zmiany QSO z { $call }.
+msg-qso-deleted = Usunięto QSO.
 panel-filters = Filtry
 
 ## Wiersze pól stacji
@@ -287,6 +321,7 @@ field-my_sig_info = Referencja innego programu
 field-my_rig = Sprzęt
 field-my_antenna = Antena
 field-tx_pwr = Moc [W]
+field-contest_id = Identyfikator zawodów
 
 ## Błędy
 
@@ -316,6 +351,7 @@ error-operator-not-chosen = Wybierz operatora przed zapisem QSO.
 error-operator-required = Przy włączonej opcji multi-op operator jest wymagany.
 error-no-log-open = Żaden log nie jest otwarty.
 error-corrupt = Uszkodzone dane w logu: { $detail }
+error-io = Błąd pliku: { $detail }
 error-db = Błąd bazy danych: { $detail }
 
 ## Liczba łączności (licznik okna Log)
@@ -376,3 +412,43 @@ dxcc-ref-confirmed = { $reference }: potwierdzona
 dxcc-count-eqsl = Licz eQSL jako potwierdzenie
 bandmap-no-freq = Częstotliwość nieznana: połącz radio albo wpisz częstotliwość w New QSO.
 bandmap-no-band = Częstotliwość poza pasmami krótkofalarskimi.
+
+menu-entry-layout = Przełącz tryb Standard / Contest
+
+entry-duplicate = Duplikat
+
+entry-exchange-received = Wymiana odebrana
+
+entry-exchange-sent = Wymiana nadana
+
+settings-tab-messages = Komunikaty
+
+cw-message-label = Etykieta
+
+cw-message-text = Treść komunikatu
+
+cw-requires-mode = Nadawanie komunikatów wymaga emisji CW
+
+cw-no-radio = Brak połączenia z radiem
+
+cw-invalid-text = Komunikat CW jest pusty albo zawiera niedozwolony znak
+
+cw-radio-unsupported = Radio odrzuciło polecenie CW
+
+contest-select-title = Zawody
+contest-no-definitions = Skopiuj definicje zawodów do: { $path }
+contest-new-profile = Nowy profil
+contest-start = Rozpocznij
+contest-cancel = Anuluj
+contest-loading = Wczytywanie danych zawodów…
+contest-ineligible = Pasmo, emisja lub kraj korespondenta nie spełnia reguł zawodów.
+contest-missing-cty = Brak listy krajów DXCC. Program używa domyślnego wariantu wymiany.
+contest-invalid-field = Sprawdź pole wymiany: { $field }
+contest-multiplier = Nowy mnożnik: { $value }
+contest-serial = Numer QSO
+contest-region = Województwo / stan
+contest-power = Moc
+contest-itu-hq = Strefa ITU / HQ
+contest-zone = Strefa CQ
+contest-stx = Numer nadany
+contest-srx = Numer odebrany

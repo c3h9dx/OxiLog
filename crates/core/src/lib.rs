@@ -5,7 +5,9 @@
 
 pub mod adif;
 pub mod band;
+pub mod contest;
 pub mod dxcc;
+pub mod entry_messages;
 pub mod db;
 pub mod error;
 pub mod geo;

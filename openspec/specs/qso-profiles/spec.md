@@ -7,7 +7,7 @@ Profil QSO opisuje konfigurację i lokalizację stacji (znak stacji, lokalizacja
 ## Requirements
 
 ### Requirement: Pola Profilu QSO
-Profil QSO SHALL zawierać nazwę, znak stacji oraz pola stacji: lokator, QTH, DXCC, strefę CQ, strefę ITU, województwo, powiat, szerokość i długość geograficzną, wysokość n.p.m., referencje SOTA, POTA, WWFF i IOTA, inny program dyplomowy (nazwa i referencja), sprzęt, antenę i moc. Pola stacji MAY pozostać puste.
+Profil QSO SHALL zawierać nazwę, znak stacji oraz pola stacji: lokator, QTH, DXCC, strefę CQ, strefę ITU, województwo, powiat, szerokość i długość geograficzną, wysokość n.p.m., referencje SOTA, POTA, WWFF i IOTA, inny program dyplomowy (nazwa i referencja), sprzęt, antenę, moc i identyfikator zawodów (`CONTEST_ID`). Pola stacji MAY pozostać puste.
 
 #### Scenario: Utworzenie Profilu QSO aktywacji
 - **WHEN** użytkownik tworzy Profil QSO o nazwie „SOTA SP/BZ-001” ze znakiem SP9XYZ/P, lokatorem KN09ab, referencją SOTA SP/BZ-001 i mocą 5 W
@@ -20,6 +20,11 @@ Profil QSO SHALL zawierać nazwę, znak stacji oraz pola stacji: lokator, QTH, D
 #### Scenario: Brak znaku stacji
 - **WHEN** użytkownik próbuje zapisać Profil QSO bez znaku stacji
 - **THEN** program odmawia zapisu i wskazuje brakujące pole
+
+#### Scenario: Identyfikator zawodów jak pozostałe pola profilu
+- **GIVEN** profil z identyfikatorem CQ-WW-CW i dwa powiązane QSO, z których jedno nadpisuje identyfikator na SP-DX
+- **WHEN** użytkownik zmienia identyfikator profilu na ARRL-DX-CW i potwierdza zmianę
+- **THEN** QSO dziedziczące ma identyfikator ARRL-DX-CW, a QSO z nadpisaniem zachowuje SP-DX
 
 ### Requirement: Aktywny Profil QSO
 Program SHALL pozwalać wskazać jeden aktywny Profil QSO. Każde nowo zapisane QSO MUST zostać powiązane z Profilem QSO, który był aktywny w chwili zapisu.

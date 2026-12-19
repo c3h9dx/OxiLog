@@ -156,7 +156,14 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
     // Tylko spoty z widocznego zakresu (D2): pozostałe nie są rysowane ani liczone jako pominięte.
     let current: Vec<&Spot> =
         app.spots.spots().iter().filter(|s| s.band == Some(band_name) && (range.lo..=range.hi).contains(&s.freq_hz)).collect();
-    let marks = current.iter().map(|s| app.spot_marks.get(&s.id).and_then(|m| m.strongest())).collect();
+    let marks = current.iter().map(|s| {
+        if let Some(mark) = app.contest_spot(s) {
+            if mark.multiplier { Some(crate::dxcc_state::Mark::New) }
+            else { mark.call_new.then_some(crate::dxcc_state::Mark::Unconfirmed) }
+        } else {
+            app.spot_marks.get(&s.id).and_then(|m| m.strongest())
+        }
+    }).collect();
     canvas::Canvas::new(BandMapCanvas {
         cache: &app.bandmap_cache,
         key: &app.bandmap_key,

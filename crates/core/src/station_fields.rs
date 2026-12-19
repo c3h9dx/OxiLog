@@ -41,9 +41,10 @@ const fn up(column: &'static str, adif: &'static str) -> StationField {
 
 use FieldType::{Integer, Real, Text};
 
-/// Wszystkie pola stacji, w kolejności kolumn w schemacie.
+/// Wszystkie pola stacji w kolejności wyświetlania.
 pub const STATION_FIELDS: &[StationField] = &[
     up("station_call", "STATION_CALLSIGN"),
+    up("contest_id", "CONTEST_ID"),
     up("my_grid", "MY_GRIDSQUARE"),
     f("my_city", "MY_CITY", Text),
     f("my_dxcc", "MY_DXCC", Integer),
@@ -81,6 +82,7 @@ mod tests {
     fn lista_zawiera_pola_ze_specyfikacji() {
         let spec = [
             ("znak stacji", "station_call"),
+            ("identyfikator zawodów", "contest_id"),
             ("lokator", "my_grid"),
             ("QTH", "my_city"),
             ("DXCC", "my_dxcc"),

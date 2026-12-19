@@ -2,8 +2,14 @@
 //!
 //! [`Logbook`] łączy otwarty log z sesją tej kopii programu. UI wywołuje tylko te metody.
 
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use uuid::Uuid;
 
+use crate::adif::{Adif, Field, ImportSummary, Reject};
 use crate::dxcc::CtyList;
 use crate::qsl::{ImportReport, QslSource};
 use crate::error::{Error, Invalid, Result, field};
@@ -106,6 +112,9 @@ fn validate_refs(r: &ContactedRefs) -> Result<ContactedRefs> {
     })
 }
 
+/// Duplikat przy imporcie ADIF: ten sam znak, pasmo i emisja w odległości najwyżej 5 minut.
+pub const DUPLICATE_WINDOW_SECS: i64 = 300;
+
 /// Wynik przeliczenia DXCC.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DxccRecalc {
@@ -158,6 +167,11 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         return Err(Error::Validation { field: field::BAND_OR_FREQ, kind: Invalid::Required });
     }
     let mode = required(&q.mode, field::MODE, true)?;
+    for (field, serial) in [(field::STX, q.stx), (field::SRX, q.srx)] {
+        if serial.is_some_and(|number| number <= 0) {
+            return Err(Error::Validation { field, kind: Invalid::NotPositive });
+        }
+    }
     Ok(NewQso {
         call,
         freq_hz: q.freq_hz,
@@ -165,6 +179,11 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         mode,
         rst_sent: optional(q.rst_sent.as_deref(), true),
         rst_rcvd: optional(q.rst_rcvd.as_deref(), true),
+        stx_string: q.stx_string,
+        srx_string: q.srx_string,
+        stx: q.stx,
+        srx: q.srx,
+        state: q.state,
         grid: validate_grid(q.grid.as_deref())?,
         refs: validate_refs(&q.refs)?,
         dxcc: validate_dxcc(&q.dxcc)?,
@@ -187,6 +206,11 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         mode: e.mode,
         rst_sent: e.rst_sent,
         rst_rcvd: e.rst_rcvd,
+        stx_string: e.stx_string,
+        srx_string: e.srx_string,
+        stx: e.stx,
+        srx: e.srx,
+        state: e.state,
         grid: e.grid,
         refs: e.refs,
         dxcc: e.dxcc,
@@ -201,6 +225,11 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         mode: q.mode,
         rst_sent: q.rst_sent,
         rst_rcvd: q.rst_rcvd,
+        stx_string: q.stx_string,
+        srx_string: q.srx_string,
+        stx: q.stx,
+        srx: q.srx,
+        state: q.state,
         grid: q.grid,
         refs: q.refs,
         dxcc: q.dxcc,
@@ -313,6 +342,10 @@ impl Logbook {
     }
 
     /// Ustawia aktywny Profil QSO. Nie zmienia operatora sesji.
+    pub fn clear_active_profile(&mut self) {
+        self.session.set_active_profile(None);
+    }
+
     pub async fn set_active_profile(&mut self, id: Uuid) -> Result<()> {
         self.profile(id).await?;
         self.session.set_active_profile(Some(id));
@@ -333,6 +366,8 @@ impl Logbook {
             qso_time: now_utc(),
             operator: self.session.operator().map(str::to_owned),
             qso: validate_qso(qso)?,
+            qsl: Confirmations::default(),
+            adif_extra: None,
         };
         self.log.store().insert_qso(&record).await?;
         self.qso(record.id).await
@@ -365,6 +400,121 @@ impl Logbook {
         Ok(report)
     }
 
+    /// Wstawia gotowe QSO w jednej transakcji: wszystkie albo żadne (add-adif-exchange D4).
+    /// Każde QSO przechodzi walidację jak przy zapisie; czas, operator, Profil QSO
+    /// i nadpisania pochodzą z rekordu, a nie z sesji.
+    pub async fn import_qsos(&self, records: Vec<QsoRecord>, progress: Option<&AtomicU64>) -> Result<u64> {
+        let records = records
+            .into_iter()
+            .map(|mut r| {
+                if !is_utc(&r.qso_time) {
+                    return Err(Error::Validation { field: field::QSO_TIME, kind: Invalid::NotAUtcTime });
+                }
+                r.qso = validate_qso(r.qso)?;
+                Ok(r)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.log.store().insert_qsos(&records, progress).await
+    }
+
+    /// Import rekordów pliku ADIF do Profilu QSO `profile` (add-adif-exchange D2, D4):
+    /// odwzorowanie pól, pominięcie rekordów niekompletnych i duplikatów, zapis w jednej
+    /// transakcji. `progress` dostaje liczbę zapisanych dotąd QSO.
+    pub async fn import_adif(&self, adif: &Adif, profile: Uuid, progress: Option<&AtomicU64>) -> Result<ImportSummary> {
+        self.profile(profile).await?;
+        let mut index: HashMap<(String, Option<String>, String), Vec<i64>> = HashMap::new();
+        for (call, band, mode, time) in self.log.store().dup_keys().await? {
+            if let Some(t) = crate::time::parse_utc(&time) {
+                index.entry((call, band, mode)).or_default().push(t);
+            }
+        }
+        for times in index.values_mut() {
+            times.sort_unstable();
+        }
+        let mut out = ImportSummary { records: adif.records.len(), ..Default::default() };
+        let mut records = Vec::new();
+        for (i, rec) in adif.records.iter().enumerate() {
+            let q = match crate::adif::to_qso(rec) {
+                Ok(q) => q,
+                Err(reason) => {
+                    out.rejected.push((i + 1, reason));
+                    continue;
+                }
+            };
+            let qso = match validate_qso(q.qso) {
+                Ok(v) => v,
+                Err(Error::Validation { field, .. }) => {
+                    out.rejected.push((i + 1, Reject::Invalid(field)));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let time = crate::time::parse_utc(&q.qso_time).ok_or(Error::Validation { field: field::QSO_TIME, kind: Invalid::NotAUtcTime })?;
+            let times = index.entry((qso.call.clone(), qso.band.clone(), qso.mode.clone())).or_default();
+            let at = times.partition_point(|&t| t < time);
+            let near = |j: usize| times.get(j).is_some_and(|&t| (t - time).abs() <= DUPLICATE_WINDOW_SECS);
+            if near(at) || (at > 0 && near(at - 1)) {
+                out.duplicates += 1;
+                continue;
+            }
+            times.insert(at, time);
+            for f in &q.extra {
+                *out.extra_fields.entry(f.name.clone()).or_default() += 1;
+            }
+            records.push(QsoRecord {
+                id: new_id(),
+                profile_id: Some(profile),
+                qso_time: q.qso_time,
+                operator: q.operator,
+                qso,
+                qsl: q.qsl,
+                adif_extra: crate::adif::encode_fields(&q.extra),
+            });
+        }
+        out.imported = self.log.store().insert_qsos(&records, progress).await?;
+        Ok(out)
+    }
+
+    /// Pola dodatkowe ADIF zapisanego QSO, w kolejności z pliku.
+    pub async fn adif_extra(&self, id: Uuid) -> Result<Vec<Field>> {
+        Ok(self.log.store().adif_extra(id).await?.as_deref().map(crate::adif::decode_fields).unwrap_or_default())
+    }
+
+    /// Eksport do ADIF (add-adif-exchange D3, D6): całego logu (`ids` = `None`) albo podanych
+    /// QSO, od najstarszego. `progress` dostaje liczbę zapisanych dotąd QSO. Zwraca liczbę QSO.
+    pub async fn export_adif(&self, ids: Option<&[Uuid]>, out: &mut impl Write, progress: Option<&AtomicU64>) -> Result<u64> {
+        let mut buf = String::new();
+        crate::adif::write_header(&mut buf, &crate::adif::header_fields(&now_utc()));
+        out.write_all(buf.as_bytes())?;
+        let mut n = 0;
+        self.log
+            .store()
+            .export_rows(ids, &mut |q, extra| {
+                buf.clear();
+                crate::adif::write_record(&mut buf, &crate::adif::export_record(&q, extra.as_deref()));
+                out.write_all(buf.as_bytes())?;
+                n += 1;
+                if let Some(p) = progress {
+                    p.store(n, Ordering::Relaxed);
+                }
+                Ok(())
+            })
+            .await?;
+        out.flush()?;
+        Ok(n)
+    }
+
+    /// Eksport do pliku; plik przerwanego eksportu jest usuwany.
+    pub async fn export_adif_file(&self, ids: Option<&[Uuid]>, path: &Path, progress: Option<&AtomicU64>) -> Result<u64> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let r = self.export_adif(ids, &mut out, progress).await;
+        drop(out);
+        if r.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        r
+    }
+
     /// Zestawienie „zrobione/potwierdzone” całego logu (add-dxcc D4).
     pub async fn worked_summary(&self) -> Result<Vec<crate::model::WorkedRow>> {
         self.log.store().worked_summary().await
@@ -387,6 +537,28 @@ impl Logbook {
             return Err(Error::QsoNotFound);
         }
         self.qso(id).await
+    }
+
+    pub async fn delete_qso(&self, id: Uuid) -> Result<()> {
+        if self.log.store().delete_qso(id).await? { Ok(()) } else { Err(Error::QsoNotFound) }
+    }
+
+    pub async fn contest_qsos(&self, profile: Uuid) -> Result<Vec<crate::contest::ContestQso>> {
+        self.log.store().contest_qsos(profile).await
+    }
+
+    /// Duplikat w bieżącym profilu na podanym paśmie i w grupie emisji.
+    pub async fn is_duplicate(&self, call: &str, band: &str, mode: &str) -> Result<bool> {
+        let (Some(profile), Some(group)) = (self.session.active_profile(), crate::band::mode_group(mode)) else {
+            return Ok(false);
+        };
+        let call = call.trim().to_uppercase();
+        let band = band.trim().to_uppercase();
+        if call.is_empty() || band.is_empty() {
+            return Ok(false);
+        }
+        let modes = self.log.store().qso_modes_for(&call, &band, profile).await?;
+        Ok(modes.iter().any(|mode| crate::band::mode_group(mode) == Some(group)))
     }
 
     /// Lekkie wiersze wszystkich QSO do list, od najstarszego.

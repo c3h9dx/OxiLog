@@ -22,6 +22,10 @@ pub const SQLITE_MIGRATIONS: &[Migration] = &[
     Migration { version: 2, name: "grid", sql: include_str!("../migrations/sqlite/0002_grid.sql") },
     Migration { version: 3, name: "contacted_refs", sql: include_str!("../migrations/sqlite/0003_contacted_refs.sql") },
     Migration { version: 4, name: "dxcc_qsl", sql: include_str!("../migrations/sqlite/0004_dxcc_qsl.sql") },
+    Migration { version: 5, name: "exchange", sql: include_str!("../migrations/sqlite/0005_exchange.sql") },
+    Migration { version: 6, name: "contest", sql: include_str!("../migrations/sqlite/0006_contest.sql") },
+    Migration { version: 7, name: "profile_contest_id", sql: include_str!("../migrations/sqlite/0007_profile_contest_id.sql") },
+    Migration { version: 8, name: "adif_extra", sql: include_str!("../migrations/sqlite/0008_adif_extra.sql") },
 ];
 
 /// Najnowsza wersja schematu znana programowi.
@@ -98,8 +102,8 @@ mod tests {
     async fn pusta_baza_dostaje_najnowsza_wersje() {
         let pool = connect_sqlite_memory().await.unwrap();
         assert_eq!(version(&pool).await, 0);
-        assert_eq!(migrate(&pool).await.unwrap(), 4);
-        assert_eq!(version(&pool).await, 4);
+        assert_eq!(migrate(&pool).await.unwrap(), 8);
+        assert_eq!(version(&pool).await, 8);
     }
 
     /// Stosuje migracje do podanej wersji włącznie (stan logu ze starszej wersji programu).
@@ -125,8 +129,8 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert_eq!(migrate(&pool).await.unwrap(), 4);
-        assert_eq!(version(&pool).await, 4);
+        assert_eq!(migrate(&pool).await.unwrap(), 8);
+        assert_eq!(version(&pool).await, 8);
         let row = sqlx::query("SELECT call, freq_hz, my_grid, my_city, grid FROM qso_effective WHERE id = 'q1'")
             .fetch_one(&pool)
             .await
@@ -151,7 +155,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert_eq!(migrate(&pool).await.unwrap(), 4);
+        assert_eq!(migrate(&pool).await.unwrap(), 8);
         use sqlx::Row;
         let row = sqlx::query("SELECT call, grid, station_call, sota_ref, pota_ref, wwff_ref, iota FROM qso_effective WHERE id = 'q1'")
             .fetch_one(&pool)
@@ -177,7 +181,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert_eq!(migrate(&pool).await.unwrap(), 4);
+        assert_eq!(migrate(&pool).await.unwrap(), 8);
         use sqlx::{Row, ValueRef};
         let row = sqlx::query("SELECT * FROM qso_effective WHERE id = 'q1'").fetch_one(&pool).await.unwrap();
         assert_eq!(row.get::<String, _>("call"), "DL1ABC");
@@ -194,12 +198,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn identyfikator_zawodow_przechodzi_do_jednorodnego_profilu() {
+        let pool = connect_sqlite_memory().await.unwrap();
+        migrate_to(&pool, 6).await;
+        sqlx::raw_sql(
+            "INSERT INTO qso_profile (id, name, station_call) VALUES
+                ('p1', 'Zawody', 'SP9XYZ'), ('p2', 'Mieszany', 'SP9XYZ'), ('p3', 'Różne zawody', 'SP9XYZ');
+             INSERT INTO qso (id, profile_id, call, qso_time, band, mode, contest_id) VALUES
+                ('q1', 'p1', 'DL1ABC', '2026-01-01T10:00:00Z', '20M', 'CW', 'CQ-WW-CW'),
+                ('q2', 'p1', 'DL2ABC', '2026-01-01T10:00:00Z', '20M', 'CW', 'CQ-WW-CW'),
+                ('q3', 'p2', 'DL1ABC', '2026-01-01T10:00:00Z', '20M', 'CW', 'SP-DX'),
+                ('q4', 'p2', 'DL2ABC', '2026-01-01T10:00:00Z', '20M', 'CW', NULL),
+                ('q5', NULL, 'DL3ABC', '2026-01-01T10:00:00Z', '20M', 'CW', 'SP-DX'),
+                ('q6', 'p3', 'DL1ABC', '2026-01-01T10:00:00Z', '20M', 'CW', 'SP-DX'),
+                ('q7', 'p3', 'DL2ABC', '2026-01-01T10:00:00Z', '20M', 'CW', 'CQ-WW-CW');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before: Vec<Option<String>> = sqlx::query_scalar("SELECT contest_id FROM qso_effective ORDER BY id")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(migrate(&pool).await.unwrap(), 8);
+        let after: Vec<Option<String>> = sqlx::query_scalar("SELECT contest_id FROM qso_effective ORDER BY id")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(after, before);
+        let profiles: Vec<Option<String>> = sqlx::query_scalar("SELECT contest_id FROM qso_profile ORDER BY id")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(profiles, [Some("CQ-WW-CW".into()), None, None]);
+        let overrides: i64 = sqlx::query_scalar("SELECT COUNT(contest_id) FROM qso WHERE profile_id = 'p1'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(overrides, 0);
+    }
+
+    #[tokio::test]
+    async fn baza_w_wersji_7_dostaje_puste_pola_dodatkowe() {
+        let pool = connect_sqlite_memory().await.unwrap();
+        migrate_to(&pool, 7).await;
+        sqlx::raw_sql(
+            "INSERT INTO qso_profile (id, name, station_call, my_grid) VALUES ('p1', 'Dom', 'SP9XYZ', 'JO82');
+             INSERT INTO qso (id, profile_id, call, qso_time, band, mode, grid)
+                 VALUES ('q1', 'p1', 'DL1ABC', '2026-01-01T10:00:00Z', '20M', 'CW', 'JO62');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(migrate(&pool).await.unwrap(), 8);
+        use sqlx::Row;
+        let row = sqlx::query("SELECT call, grid, my_grid, adif_extra FROM qso_effective WHERE id = 'q1'").fetch_one(&pool).await.unwrap();
+        assert_eq!(row.get::<String, _>("call"), "DL1ABC");
+        assert_eq!(row.get::<String, _>("grid"), "JO62");
+        assert_eq!(row.get::<String, _>("my_grid"), "JO82");
+        assert_eq!(row.get::<Option<String>, _>("adif_extra"), None);
+    }
+
+    #[tokio::test]
     async fn baza_w_najnowszej_wersji_pozostaje_bez_zmian() {
         let pool = connect_sqlite_memory().await.unwrap();
         migrate(&pool).await.unwrap();
         sqlx::query("INSERT INTO operator (call) VALUES ('SP9XYZ')").execute(&pool).await.unwrap();
-        assert_eq!(migrate(&pool).await.unwrap(), 4);
-        assert_eq!(version(&pool).await, 4);
+        assert_eq!(migrate(&pool).await.unwrap(), 8);
+        assert_eq!(version(&pool).await, 8);
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operator").fetch_one(&pool).await.unwrap();
         assert_eq!(n, 1, "ponowna migracja nie może ruszać danych");
     }
@@ -210,7 +268,7 @@ mod tests {
         migrate(&pool).await.unwrap();
         sqlx::query("UPDATE schema_meta SET version = 99").execute(&pool).await.unwrap();
         let err = migrate(&pool).await.unwrap_err();
-        assert!(matches!(err, Error::SchemaTooNew { found: 99, known: 4 }), "{err:?}");
+        assert!(matches!(err, Error::SchemaTooNew { found: 99, known: 8 }), "{err:?}");
         assert_eq!(version(&pool).await, 99, "odmowa nie może zmieniać bazy");
     }
 

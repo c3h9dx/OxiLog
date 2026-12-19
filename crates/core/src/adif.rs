@@ -1,11 +1,15 @@
-//! Odczyt plików ADIF `.adi` (add-adif-exchange, design.md D1; pierwszy użytkownik:
-//! import potwierdzeń w add-dxcc, D5). Zapis dochodzi w add-adif-exchange.
+//! Odczyt i zapis plików ADIF `.adi` (add-adif-exchange, design.md D1; pierwszy użytkownik
+//! odczytu: import potwierdzeń w add-dxcc, D5) oraz odwzorowanie rekordu na QSO (D2).
 //!
 //! Odczyt jest tolerancyjny: tekst poza znacznikami jest pomijany, typ pola (`<NAME:5:S>`)
 //! czytany i pomijany, nazwy pól zamieniane na wielkie litery. Długość pola jest liczona
 //! w bajtach (specyfikacja ADIF); gdy odczyt w bajtach przecina znak UTF-8, pole jest
 //! czytane według długości w znakach (pliki niektórych programów). Tekst niebędący UTF-8
 //! jest dekodowany jako Latin-1.
+
+mod map;
+
+pub use map::{ImportedQso, Reject, decode_fields, encode_fields, export_record, from_qso, to_qso};
 
 /// Pole ADIF: nazwa wielkimi literami i wartość.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +23,19 @@ pub struct Field {
 pub struct Adif {
     pub header: Vec<Field>,
     pub records: Vec<Vec<Field>>,
+}
+
+/// Wynik importu pliku ADIF do logu (add-adif-exchange, „Raport importu”).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportSummary {
+    /// Liczba rekordów w pliku.
+    pub records: usize,
+    pub imported: u64,
+    pub duplicates: u64,
+    /// Rekordy pominięte: numer rekordu (od 1) i powód.
+    pub rejected: Vec<(usize, Reject)>,
+    /// Pola zachowane jako dodatkowe w zaimportowanych QSO, z liczbą wystąpień.
+    pub extra_fields: std::collections::BTreeMap<String, u64>,
 }
 
 /// Błąd odczytu pliku ADIF.
@@ -105,10 +122,63 @@ pub fn parse(data: &[u8]) -> Result<Adif, AdifError> {
             _ => {}
         }
     }
-    if !saw_eor {
+    // Ostatni rekord bez `<EOR>` (plik ucięty albo zapisany niestarannie) też jest rekordem.
+    if !current.is_empty() && !in_header {
+        out.records.push(current);
+    }
+    if out.records.is_empty() && !saw_eor {
         return Err(AdifError::NotAdif);
     }
     Ok(out)
+}
+
+/// Dopisuje pole `<NAME:len>value` z długością w bajtach UTF-8.
+pub fn write_field(out: &mut String, f: &Field) {
+    use std::fmt::Write;
+    let _ = write!(out, "<{}:{}>{}", f.name, f.value.len(), f.value);
+}
+
+/// Dopisuje rekord w jednej linii zakończonej `<EOR>`.
+pub fn write_record(out: &mut String, record: &[Field]) {
+    for (i, f) in record.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        write_field(out, f);
+    }
+    out.push_str(" <EOR>\n");
+}
+
+/// Dopisuje nagłówek: linię opisu, pola (każde w osobnej linii) i `<EOH>`.
+pub fn write_header(out: &mut String, header: &[Field]) {
+    out.push_str("HLog ADIF export\n");
+    for f in header {
+        write_field(out, f);
+        out.push('\n');
+    }
+    out.push_str("<EOH>\n");
+}
+
+/// Pola nagłówka pliku z HLog: wersja ADIF, program, jego wersja i czas utworzenia (UTC).
+pub fn header_fields(created_utc: &str) -> Vec<Field> {
+    // `YYYY-MM-DDTHH:MM:SSZ` → `YYYYMMDD HHMMSS`.
+    let ts = format!("{} {}", created_utc.get(..10).unwrap_or_default().replace('-', ""), created_utc.get(11..19).unwrap_or_default().replace(':', ""));
+    vec![
+        Field { name: "ADIF_VER".into(), value: "3.1.5".into() },
+        Field { name: "PROGRAMID".into(), value: "HLog".into() },
+        Field { name: "PROGRAMVERSION".into(), value: env!("CARGO_PKG_VERSION").into() },
+        Field { name: "CREATED_TIMESTAMP".into(), value: ts },
+    ]
+}
+
+/// Cały plik: nagłówek i rekordy.
+pub fn write(header: &[Field], records: &[Vec<Field>]) -> String {
+    let mut out = String::new();
+    write_header(&mut out, header);
+    for r in records {
+        write_record(&mut out, r);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -159,5 +229,41 @@ mod tests {
         assert_eq!(parse(b"To jest zwykly tekst.\nBez znacznikow.").unwrap_err(), AdifError::NotAdif);
         assert_eq!(parse(b"<html><body>x</body></html>").unwrap_err(), AdifError::NotAdif);
         assert_eq!(parse(b"").unwrap_err(), AdifError::NotAdif);
+        assert_eq!(parse(b"  \n ").unwrap_err(), AdifError::NotAdif);
+    }
+
+    #[test]
+    fn tekst_miedzy_znacznikami_i_typy() {
+        let a = parse(b"<call:5:s>SP9AB komentarz <Band:3>20M\r\n<x>\n<MODE:2>CW<eor>").unwrap();
+        assert_eq!(a.records, vec![vec![f("CALL", "SP9AB"), f("BAND", "20M"), f("MODE", "CW")]]);
+    }
+
+    #[test]
+    fn rekord_bez_eor_na_koncu() {
+        let a = parse(b"<EOH><CALL:5>SP9AB<EOR><CALL:6>DL1ABC<BAND:3>20M\n").unwrap();
+        assert_eq!(a.records.len(), 2);
+        assert_eq!(a.records[1], vec![f("CALL", "DL1ABC"), f("BAND", "20M")]);
+        let one = parse(b"<CALL:5>SP9AB").unwrap();
+        assert_eq!(one.records, vec![vec![f("CALL", "SP9AB")]]);
+        // Plik z samym nagłówkiem nie ma rekordów, ale jest plikiem ADIF.
+        let head = parse(b"opis\n<PROGRAMID:4>Test<EOH>\n").unwrap_err();
+        assert_eq!(head, AdifError::NotAdif);
+    }
+
+    #[test]
+    fn zapis_i_odczyt_daja_te_same_pola() {
+        let header = header_fields("2026-12-19T10:20:30Z");
+        assert!(header.contains(&f("CREATED_TIMESTAMP", "20261219 102030")));
+        assert!(header.contains(&f("ADIF_VER", "3.1.5")) && header.contains(&f("PROGRAMID", "HLog")));
+        let records = vec![
+            vec![f("CALL", "DL1ABC"), f("QTH", "Kraków"), f("COMMENT", "a <b> c"), f("NAME", "Zoë")],
+            vec![f("CALL", "SP9AB"), f("NOTES", "linia 1\nlinia 2")],
+        ];
+        let text = write(&header, &records);
+        assert!(text.starts_with("HLog ADIF export\n"));
+        assert!(text.contains("<QTH:7>Kraków"), "długość w bajtach UTF-8: {text}");
+        let back = parse(text.as_bytes()).unwrap();
+        assert_eq!(back.header, header);
+        assert_eq!(back.records, records);
     }
 }

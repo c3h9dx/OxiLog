@@ -6,6 +6,8 @@
 //! `ctx.request_repaint()`).
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc as std_mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -13,6 +15,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::adif::{Adif, ImportSummary};
 use crate::error::{Error, Result};
 use crate::log::{Log, LogInfo};
 use crate::logbook::{Confirm, DeleteMode, Logbook};
@@ -36,7 +39,10 @@ pub enum Request {
     DeleteProfile { id: Uuid, mode: DeleteMode, confirm: Confirm },
     ProfileQsoCount { id: Uuid },
     SetActiveProfile { id: Uuid },
+    ClearActiveProfile,
     ListQsos,
+    ContestQsos { profile: Uuid },
+    CheckDuplicate { call: String, band: String, mode: String },
     /// Lekkie wiersze wszystkich QSO (okna Log i Last QSO).
     ListQsoRows,
     /// Lekki wiersz jednego QSO.
@@ -45,6 +51,7 @@ pub enum Request {
     GetQso { id: Uuid },
     SaveQso(NewQso),
     EditQso { id: Uuid, edit: QsoEdit },
+    DeleteQso { id: Uuid },
     SetQsoOverride { id: Uuid, column: String, value: Value },
     ClearQsoOverride { id: Uuid, column: String },
     RequestOperatorChange,
@@ -59,6 +66,11 @@ pub enum Request {
     ImportConfirmations { source: crate::qsl::QslSource, data: Vec<u8> },
     /// Zestawienie „zrobione/potwierdzone” (add-dxcc D4).
     WorkedSummary,
+    /// Import odczytanego pliku ADIF do Profilu QSO (add-adif-exchange D4); `progress`
+    /// dostaje liczbę zapisanych dotąd QSO.
+    ImportAdif { adif: Arc<Adif>, profile: Uuid, progress: Arc<AtomicU64> },
+    /// Eksport do pliku ADIF całego logu (`ids` = `None`) albo podanych QSO (D6).
+    ExportAdif { ids: Option<Vec<Uuid>>, path: PathBuf, progress: Arc<AtomicU64> },
 }
 
 /// Wynik polecenia. Pełny rekord QSO (z DXCC i potwierdzeniami) jest największym wariantem;
@@ -74,7 +86,10 @@ pub enum Reply {
     /// Liczba QSO, których dotyczyła operacja.
     Count(u64),
     Qsos(Vec<Qso>),
+    Duplicate(bool),
+    ContestQsos { profile: Uuid, rows: Vec<crate::contest::ContestQso> },
     Qso(Qso),
+    QsoDeleted(Uuid),
     Rows(Vec<QsoRow>),
     Row(QsoRow),
     Operators(Vec<String>),
@@ -85,6 +100,10 @@ pub enum Reply {
     /// Raport z importu potwierdzeń.
     Imported(crate::qsl::ImportReport),
     Worked(Vec<crate::model::WorkedRow>),
+    /// Raport importu ADIF.
+    AdifImported(ImportSummary),
+    /// Eksport ADIF zakończony: plik i liczba QSO.
+    AdifExported { path: PathBuf, count: u64 },
 }
 
 /// Identyfikator polecenia, powtarzany w jego wyniku.
@@ -183,12 +202,22 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                     b.set_active_profile(id).await?;
                     Ok(Reply::Session(b.session().clone()))
                 }
+                R::ContestQsos { profile } => Ok(Reply::ContestQsos { profile, rows: b.contest_qsos(profile).await? }),
+                R::CheckDuplicate { call, band, mode } => Ok(Reply::Duplicate(b.is_duplicate(&call, &band, &mode).await?)),
+                R::ClearActiveProfile => {
+                    b.clear_active_profile();
+                    Ok(Reply::Session(b.session().clone()))
+                }
                 R::ListQsos => Ok(Reply::Qsos(b.qsos().await?)),
                 R::ListQsoRows => Ok(Reply::Rows(b.qso_rows().await?)),
                 R::QsoRow { id } => Ok(Reply::Row(b.qso_row(id).await?)),
                 R::GetQso { id } => Ok(Reply::Qso(b.qso(id).await?)),
                 R::SaveQso(q) => Ok(Reply::Qso(b.save_qso(q).await?)),
                 R::EditQso { id, edit } => Ok(Reply::Qso(b.edit_qso(id, edit).await?)),
+                R::DeleteQso { id } => {
+                    b.delete_qso(id).await?;
+                    Ok(Reply::QsoDeleted(id))
+                }
                 R::SetQsoOverride { id, column, value } => Ok(Reply::Qso(b.set_qso_override(id, &column, value).await?)),
                 R::ClearQsoOverride { id, column } => Ok(Reply::Qso(b.clear_qso_override(id, &column).await?)),
                 R::RequestOperatorChange => {
@@ -207,6 +236,11 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::GetSession => Ok(Reply::Session(b.session().clone())),
                 R::WorkedSummary => Ok(Reply::Worked(b.worked_summary().await?)),
                 R::ImportConfirmations { source, data } => Ok(Reply::Imported(b.import_confirmations(source, &data).await?)),
+                R::ImportAdif { adif, profile, progress } => Ok(Reply::AdifImported(b.import_adif(&adif, profile, Some(&progress)).await?)),
+                R::ExportAdif { ids, path, progress } => {
+                    let count = b.export_adif_file(ids.as_deref(), &path, Some(&progress)).await?;
+                    Ok(Reply::AdifExported { path, count })
+                }
                 R::RecalcDxcc(list) => Ok(Reply::DxccRecalc(b.recalc_dxcc(&list).await?)),
                 R::CreateLog { .. } | R::OpenLog { .. } | R::CloseLog => unreachable!("obsłużone wyżej"),
             }

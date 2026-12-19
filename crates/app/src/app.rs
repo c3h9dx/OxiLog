@@ -11,6 +11,7 @@ use iced::keyboard::{self, key::Named};
 use iced::widget::{operation, pane_grid};
 use iced::{Event, Point, Size, Subscription, Task, event, window};
 
+use hlog_core::entry_messages::OperatingMode;
 use hlog_core::station_fields::STATION_FIELDS;
 use hlog_core::{Backend, Confirm, DeleteMode, NewQso, QsoEdit, Request, Service};
 use uuid::Uuid;
@@ -19,14 +20,18 @@ use crate::fields::{parse_khz, parse_station, parse_value};
 use crate::geom::{Rect, Vec2, pos2, vec2};
 use crate::i18n::Lang;
 use crate::listview::SortColumn;
-use crate::settings::{STATION_NAME_MAX, Settings, WindowKind, WindowMode, validate_station_name};
+use crate::settings::{WorkMode, STATION_NAME_MAX, Settings, WindowKind, WindowMode, validate_station_name};
 use crate::state::{Command, Core, DeleteDialog, EditQso, Effects, Kind, ProfileEditor, RefKind, SettingsTab};
 use crate::windows::{Workspace, clamp_rect};
+
+#[path = "contest_app.rs"]
+pub(crate) mod contest_app;
 
 /// Wysokość paska stanu na dole okna głównego.
 pub const STATUS_H: f32 = 30.0;
 /// Identyfikator pola znaku w New QSO (fokus po zapisie).
 pub const CALL_ID: &str = "entry-call";
+pub const RECEIVED_RST_ID: &str = "contest-received-rst";
 pub const OPERATOR_ID: &str = "operator-new";
 /// Opóźnienie zapisu ustawień po zmianie (D5): przeciąganie granic nie zapisuje przy każdym ruchu.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -86,6 +91,11 @@ pub enum EditField {
     Mode,
     RstSent,
     RstRcvd,
+    Stx,
+    Srx,
+    SentText,
+    ReceivedText,
+    State,
     Grid,
     /// Kraj DXCC i strefy (add-dxcc 2.3).
     Dxcc,
@@ -152,6 +162,17 @@ pub enum Message {
     Entry(EntryField, String),
     EntryOverride(&'static str, String),
     EntrySubmit,
+    ToggleRun,
+    SendCwMacro(u8),
+    ContestEnter,
+    ContestChoose(String),
+    ContestProfile(Option<Uuid>),
+    ContestProfileName(String),
+    ContestStationCall(String),
+    ContestAccept,
+    ContestCancel,
+    ContestExchange { sent: bool, name: String, value: String },
+    EditCwTemplate(OperatingMode, usize, bool, String),
     PickProfile(Uuid),
     ShowProfiles,
     ToggleStation,
@@ -228,6 +249,8 @@ pub enum Message {
     /// Potwierdzenie otrzymane albo nie w Edycji QSO.
     EditQsl(crate::state::QslKind, bool),
     EditSave,
+    EditDelete,
+    EditDeleteConfirm(bool),
     EditCancel,
     // Operator
     OpChoose(Option<String>),
@@ -241,6 +264,21 @@ pub enum Message {
     ImportQsl(Option<hlog_core::qsl::QslSource>),
     /// Plik wybrany do importu potwierdzeń (`None`: rezygnacja w oknie wyboru).
     QslFile(hlog_core::qsl::QslSource, Option<std::path::PathBuf>),
+    /// Plik wybrany do importu ADIF (`None`: rezygnacja w oknie wyboru).
+    AdifImportFile(Option<std::path::PathBuf>),
+    /// Plik ADIF odczytany w tle albo błąd odczytu.
+    AdifParsed(Result<std::sync::Arc<hlog_core::adif::Adif>, String>),
+    AdifProfile(Uuid),
+    AdifImportStart,
+    AdifImportClose,
+    AdifExportScope(crate::adif_app::ExportScope),
+    /// Przejście do wyboru pliku eksportu.
+    AdifExportChoose,
+    /// Plik wybrany do eksportu (`None`: rezygnacja).
+    AdifExportFile(Option<std::path::PathBuf>),
+    AdifExportClose,
+    /// Odświeżenie paska postępu importu albo eksportu.
+    AdifTick,
     // Ramki i okna
     Close(WindowKind),
     PaneClick(pane_grid::Pane),
@@ -271,6 +309,10 @@ impl Default for Scroll {
 pub struct App {
     pub core: Core,
     pub settings: Settings,
+    pub(crate) contest_catalog: hlog_core::contest::Catalog,
+    pub(crate) contest_picker: Option<contest_app::ContestPicker>,
+    contest_pending: Option<(Uuid, crate::settings::ContestSession)>,
+    pub(crate) active_contest: Option<contest_app::ActiveContest>,
     saved: Option<Settings>,
     save_pending: bool,
     pub ws: Workspace,
@@ -299,6 +341,10 @@ pub struct App {
     pub scroll: [Scroll; 3],
     /// Fokus w New QSO według D9: Esc czyści wtedy łączność.
     entry_active: bool,
+    pub contest_mode: OperatingMode,
+    pub cw_error: Option<String>,
+    cw_until: Option<std::time::Instant>,
+    duplicate_key: Option<(Uuid, Uuid, String, String, String)>,
     pub map_cache: crate::map::MapCache,
     /// Skala Band Map w pamięci podręcznej i jej klucz (add-band-map D3).
     pub bandmap_cache: iced::widget::canvas::Cache,
@@ -348,6 +394,32 @@ pub struct App {
 static WAKE_TX: OnceLock<fmpsc::UnboundedSender<()>> = OnceLock::new();
 static WAKE_RX: Mutex<Option<fmpsc::UnboundedReceiver<()>>> = Mutex::new(None);
 
+fn cw_key(key: Named) -> Option<u8> {
+    [Named::F1, Named::F2, Named::F3, Named::F4, Named::F5, Named::F6, Named::F7, Named::F8]
+        .iter().position(|&candidate| candidate == key).map(|index| index as u8 + 1)
+}
+
+fn inserted_space(old: &str, new: &str) -> bool {
+    if new.len() != old.len() + 1 {
+        return false;
+    }
+    let position = old.bytes().zip(new.bytes()).position(|(a, b)| a != b).unwrap_or(old.len());
+    new.as_bytes()[position] == b' ' && old.as_bytes()[position..] == new.as_bytes()[position + 1..]
+}
+
+fn contest_text(value: &str) -> Option<String> {
+    (!value.trim().is_empty()).then(|| value.to_owned())
+}
+
+fn parse_contest_serial(value: &str, field: &str) -> Result<Option<i64>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value.parse().ok().filter(|&value| value > 0).map(Some)
+        .ok_or_else(|| tr!("contest-invalid-field", field = field))
+}
+
 fn wake() {
     if let Some(tx) = WAKE_TX.get() {
         let _ = tx.unbounded_send(());
@@ -374,11 +446,15 @@ fn after(d: Duration, msg: Message) -> Task<Message> {
 
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
+        let settings = crate::store::load().upgraded(Lang::system());
+        Self::boot_with(settings, std::env::args_os().nth(1).map(PathBuf::from))
+    }
+
+    fn boot_with(settings: Settings, start_path: Option<PathBuf>) -> (Self, Task<Message>) {
         let (tx, rx) = fmpsc::unbounded();
         let _ = WAKE_TX.set(tx);
         *WAKE_RX.lock().unwrap() = Some(rx);
         let svc = Service::start(wake).expect("nie udało się uruchomić rdzenia");
-        let settings = crate::store::load().upgraded(Lang::system());
         crate::i18n::set_lang(settings.lang());
         let (menu_tx, menu_rx) = mpsc::channel();
         let mut ws = Workspace::from_settings(&settings);
@@ -404,6 +480,10 @@ impl App {
             saved: crate::store::exists().then(|| settings.clone()),
             save_pending: false,
             settings,
+            contest_catalog: hlog_core::contest::Catalog::read(&contest_app::path()),
+            contest_picker: None,
+            contest_pending: None,
+            active_contest: None,
             ws,
             settings_tab: SettingsTab::default(),
             station_name_edit,
@@ -425,6 +505,10 @@ impl App {
             panes: None,
             scroll: [Scroll::default(); 3],
             entry_active: true,
+            contest_mode: OperatingMode::Run,
+            cw_error: None,
+            cw_until: None,
+            duplicate_key: None,
             map_cache: Default::default(),
             bandmap_cache: Default::default(),
             bandmap_key: Default::default(),
@@ -457,7 +541,7 @@ impl App {
             spot_armed: false,
             cluster_autostart_done: false,
         };
-        app.open_at_start(std::env::args_os().nth(1).map(PathBuf::from));
+        app.open_at_start(start_path);
         let monitor = window::monitor_size(main_id).map(Message::Monitor);
         (app, open.discard().chain(monitor))
     }
@@ -542,6 +626,12 @@ impl App {
         }
         if !self.spots.is_empty() {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::ClusterTick));
+        }
+        if self.core.log.as_ref().is_some_and(|l| {
+            l.adif_import.as_ref().is_some_and(|i| matches!(i.stage, crate::adif_app::ImportStage::Running { .. }))
+                || l.adif_export.as_ref().is_some_and(|e| e.running.is_some())
+        }) {
+            subs.push(iced::time::every(Duration::from_millis(150)).map(|_| Message::AdifTick));
         }
         Subscription::batch(subs)
     }
@@ -639,6 +729,19 @@ impl App {
                         EntryField::Grid => &mut e.grid,
                         EntryField::Ref(_) => unreachable!("obsłużone wyżej"),
                     };
+                    if self.settings.work_mode == WorkMode::Contest
+                        && matches!(f, EntryField::Call | EntryField::RstRcvd)
+                        && inserted_space(slot, &v)
+                    {
+                        return if f == EntryField::Call {
+                            operation::focus(self.received_focus())
+                        } else {
+                            let next = self.contest_fields(false).iter()
+                                .skip_while(|field| field.name() != "rst").nth(1)
+                                .map(|field| format!("contest-{}", field.name()));
+                            operation::focus(next.unwrap_or_else(|| CALL_ID.to_owned()))
+                        };
+                    }
                     // Znak: najwyżej 15 znaków.
                     *slot = if f == EntryField::Call { v.chars().take(15).collect() } else { v };
                 }
@@ -649,9 +752,53 @@ impl App {
                     log.entry.overrides.insert(col, v);
                 }
             }
-            Message::EntrySubmit => self.submit_qso(),
+            Message::EntrySubmit => {
+                self.submit_qso();
+            }
+            Message::ContestChoose(id) => self.choose_contest(id),
+            Message::ContestProfile(profile) => {
+                if let Some(picker) = &mut self.contest_picker && !picker.busy { picker.profile = profile; }
+            }
+            Message::ContestProfileName(name) => {
+                if let Some(picker) = &mut self.contest_picker && !picker.busy { picker.new_name = name; }
+            }
+            Message::ContestStationCall(call) => {
+                if let Some(picker) = &mut self.contest_picker && !picker.busy { picker.station_call = call; }
+            }
+            Message::ContestAccept => self.accept_contest(),
+            Message::ContestCancel => self.cancel_contest(),
+            Message::ContestExchange { sent, name, value } => {
+                let previous = self.exchange_values(sent).remove(&name).unwrap_or_default();
+                if !sent && inserted_space(&previous, &value) {
+                    let target = self.contest_fields(false).iter().filter(|field| field.name() != "rst")
+                        .skip_while(|field| field.name() != name).nth(1).map(|field| format!("contest-{}", field.name()));
+                    return operation::focus(target.unwrap_or_else(|| CALL_ID.to_owned()));
+                }
+                if let Some(log) = self.core.log.as_mut() {
+                    let fields = if sent { &mut log.contest_sent } else { &mut log.contest_rcvd };
+                    fields.insert(name, value);
+                }
+            }
+            Message::ContestEnter => return self.contest_enter(),
+            Message::EditCwTemplate(mode, index, label, value) => {
+                if let Some(message) = self.settings.messages.bank_mut(mode).get_mut(index) {
+                    if label { message.label = value; } else { message.text = value; }
+                }
+            }
+            Message::ToggleRun => {
+                self.contest_mode = match self.contest_mode {
+                    OperatingMode::Run => OperatingMode::SearchAndPounce,
+                    OperatingMode::SearchAndPounce => OperatingMode::Run,
+                };
+            }
+            Message::SendCwMacro(key) => {
+                if self.active_contest.is_some() && (1..=8).contains(&key) {
+                    self.entry_active = true;
+                    self.send_cw(&[key]);
+                }
+            }
             Message::PickProfile(id) => {
-                if self.core.log.as_ref().is_some_and(|l| l.session.active_profile() != Some(id)) {
+                if self.active_contest.is_none() && self.core.log.as_ref().is_some_and(|l| l.session.active_profile() != Some(id)) {
                     self.core.send(Request::SetActiveProfile { id }, Kind::Session);
                 }
             }
@@ -809,6 +956,11 @@ impl App {
                         EditField::Mode => &mut e.mode,
                         EditField::RstSent => &mut e.rst_sent,
                         EditField::RstRcvd => &mut e.rst_rcvd,
+                        EditField::Stx => &mut e.stx,
+                        EditField::Srx => &mut e.srx,
+                        EditField::SentText => &mut e.stx_string,
+                        EditField::ReceivedText => &mut e.srx_string,
+                        EditField::State => &mut e.state,
                         EditField::Grid => &mut e.grid,
                         EditField::Dxcc => &mut e.dxcc.dxcc,
                         EditField::Country => &mut e.dxcc.country,
@@ -836,6 +988,25 @@ impl App {
                 }
             }
             Message::EditSave => self.edit_save(),
+            Message::EditDelete => {
+                if let Some(edit) = self.core.log.as_mut().and_then(|log| log.edit.as_mut())
+                    && edit.qso.is_some() && !edit.deleting
+                {
+                    edit.confirming_delete = true;
+                }
+            }
+            Message::EditDeleteConfirm(confirmed) => {
+                if let Some(edit) = self.core.log.as_mut().and_then(|log| log.edit.as_mut())
+                    && edit.confirming_delete && !edit.deleting
+                {
+                    edit.confirming_delete = false;
+                    if confirmed {
+                        edit.deleting = true;
+                        let id = edit.id;
+                        self.core.send(Request::DeleteQso { id }, Kind::QsoDeleted(id));
+                    }
+                }
+            }
             Message::EditCancel => return self.handle(Message::Close(WindowKind::EditQso)),
             Message::OpChoose(call) => {
                 self.core.send(Request::ChooseOperator(call), Kind::Session);
@@ -877,6 +1048,85 @@ impl App {
                     Err(e) => self.core.error(tr!("error-read-file", path = path.display().to_string(), detail = e.to_string())),
                 }
             }
+            Message::AdifImportFile(path) => {
+                let Some(path) = path else { return Task::none() };
+                let Some(log) = &mut self.core.log else { return Task::none() };
+                let profile = log.session.active_profile().or_else(|| log.profiles.first().map(|p| p.id));
+                log.adif_import = Some(crate::adif_app::AdifImport::new(&path, profile));
+                return Task::perform(
+                    async move { tokio::task::spawn_blocking(move || crate::adif_app::read(path)).await.unwrap_or_else(|e| Err(e.to_string())) },
+                    Message::AdifParsed,
+                );
+            }
+            Message::AdifParsed(result) => {
+                use crate::adif_app::ImportStage;
+                if let Some(import) = self.core.log.as_mut().and_then(|l| l.adif_import.as_mut())
+                    && matches!(import.stage, ImportStage::Reading)
+                {
+                    import.stage = match result {
+                        Ok(adif) => ImportStage::Ready(adif),
+                        Err(e) => ImportStage::Failed(e),
+                    };
+                }
+            }
+            Message::AdifProfile(id) => {
+                if let Some(import) = self.core.log.as_mut().and_then(|l| l.adif_import.as_mut()) {
+                    import.profile = Some(id);
+                }
+            }
+            Message::AdifImportStart => {
+                use crate::adif_app::ImportStage;
+                let Some(import) = self.core.log.as_mut().and_then(|l| l.adif_import.as_mut()) else { return Task::none() };
+                let (ImportStage::Ready(adif), Some(profile)) = (&import.stage, import.profile) else { return Task::none() };
+                let adif = adif.clone();
+                let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                import.stage = ImportStage::Running { total: adif.records.len(), progress: progress.clone() };
+                self.core.send(Request::ImportAdif { adif, profile, progress }, Kind::AdifImport);
+            }
+            Message::AdifImportClose => {
+                if let Some(log) = &mut self.core.log
+                    && !log.adif_import.as_ref().is_some_and(|i| i.busy())
+                {
+                    log.adif_import = None;
+                }
+            }
+            Message::AdifExportScope(scope) => {
+                if let Some(export) = self.core.log.as_mut().and_then(|l| l.adif_export.as_mut()) {
+                    export.scope = scope;
+                }
+            }
+            Message::AdifExportChoose => {
+                let Some(log) = &self.core.log else { return Task::none() };
+                let name = crate::adif_app::default_file_name(log.info.path.as_deref(), &hlog_core::time::now_utc());
+                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi"]).set_file_name(name).save_file();
+                return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::AdifExportFile);
+            }
+            Message::AdifExportFile(path) => {
+                use crate::adif_app::ExportScope;
+                let (Some(path), Some(log)) = (path, &mut self.core.log) else { return Task::none() };
+                let Some(export) = &log.adif_export else { return Task::none() };
+                let (ids, total) = match export.scope {
+                    ExportScope::All => (None, log.rows.len()),
+                    ExportScope::Visible => {
+                        let ids = crate::adif_app::visible_ids(log);
+                        let n = ids.len();
+                        (Some(ids), n)
+                    }
+                };
+                let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                if let Some(export) = &mut log.adif_export {
+                    export.running = Some((total, progress.clone()));
+                }
+                self.core.send(Request::ExportAdif { ids, path, progress }, Kind::AdifExport);
+            }
+            Message::AdifExportClose => {
+                if let Some(log) = &mut self.core.log
+                    && log.adif_export.as_ref().is_some_and(|e| e.running.is_none())
+                {
+                    log.adif_export = None;
+                }
+            }
+            Message::AdifTick => {}
             Message::DxccCountEqsl(on) => {
                 self.settings.dxcc.count_eqsl = on;
                 self.core.count_eqsl = on;
@@ -1017,6 +1267,21 @@ impl App {
                     log.import_dialog = true;
                 }
             }
+            Command::ImportAdif => {
+                if self.core.log.as_ref().is_some_and(|l| l.adif_import.as_ref().is_some_and(|i| i.busy())) {
+                    return Task::none();
+                }
+                // Okno wyboru pliku asynchronicznie, jak przy imporcie potwierdzeń.
+                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]).pick_file();
+                return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::AdifImportFile);
+            }
+            Command::ExportAdif => {
+                if let Some(log) = &mut self.core.log
+                    && log.adif_export.is_none()
+                {
+                    log.adif_export = Some(crate::adif_app::AdifExport::default());
+                }
+            }
             Command::CloseLog => self.core.send(Request::CloseLog, Kind::Close),
             Command::ChangeOperator => {
                 if self.core.log.is_some() {
@@ -1034,6 +1299,7 @@ impl App {
                 }
             }
             Command::SetMode(mode) => self.set_mode(mode),
+            Command::ToggleWorkMode => self.toggle_contest(),
             Command::ToggleMode => self.set_mode(match self.ws.mode() {
                 WindowMode::Single => WindowMode::Multi,
                 WindowMode::Multi => WindowMode::Single,
@@ -1083,18 +1349,110 @@ impl App {
         self.raise(WindowKind::EditQso)
     }
 
-    fn submit_qso(&mut self) {
-        let Some(log) = &mut self.core.log else { return };
+    fn received_focus(&self) -> String {
+        let values = self.exchange_values(false);
+        let fields = self.contest_fields(false);
+        fields.iter().find(|field| values.get(field.name()).is_none_or(|value| value.trim().is_empty()))
+            .or_else(|| fields.iter().find(|field| field.name() != "rst"))
+            .map_or_else(|| CALL_ID.to_owned(), |field| {
+                if field.name() == "rst" { RECEIVED_RST_ID.to_owned() } else { format!("contest-{}", field.name()) }
+            })
+    }
+
+    fn contest_enter(&mut self) -> Task<Message> {
+        use hlog_core::entry_messages::{AfterMessage, esm};
+        let Some(log) = self.core.log.as_ref() else { return Task::none() };
+        let received = self.exchange_values(false);
+        let fields = self.contest_fields(false);
+        let missing = fields.iter().find(|field| received.get(field.name()).is_none_or(|value| value.trim().is_empty()));
+        let target = self.received_focus();
+        let step = esm(self.contest_mode, log.entry.call.trim().is_empty(), missing.is_some());
+        match step.after {
+            AfterMessage::Save => {
+                if self.submit_qso() {
+                    self.send_cw(step.keys);
+                }
+                Task::none()
+            }
+            AfterMessage::KeepFocus | AfterMessage::FocusExchange => {
+                self.send_cw(step.keys);
+                if step.after == AfterMessage::FocusExchange {
+                    operation::focus(target)
+                } else {
+                    Task::none()
+                }
+            }
+        }
+    }
+
+    fn send_cw(&mut self, keys: &[u8]) {
+        use crate::rig::{MorseText, RigCommand};
+        use hlog_core::entry_messages::{MacroValues, expand_with_serial};
+        if keys.is_empty() {
+            return;
+        }
+        let Some(log) = &self.core.log else { return };
+        let entry = &log.entry;
+        let station_override = entry.overrides["station_call"].trim();
+        let my_call = if station_override.is_empty() {
+            log.active_profile().and_then(|p| p.station.text("station_call")).unwrap_or_default()
+        } else {
+            station_override
+        };
+        let sent = self.exchange_values(true);
+        let serial = sent.get("serial").and_then(|value| value.parse::<i64>().ok()).map(|value| format!("{value:03}"));
+        let exchange = self.contest_fields(true).iter().filter_map(|field| match field {
+            hlog_core::contest::Field::Rst => None,
+            hlog_core::contest::Field::Serial => serial.as_deref(),
+            _ => sent.get(field.name()).map(String::as_str),
+        }).collect::<Vec<_>>().join(" ");
+        let values = MacroValues { my_call, call: &entry.call, rst: &entry.rst_sent, exchange: &exchange };
+        let bank = self.settings.messages.bank(self.contest_mode);
+        let text = keys.iter().map(|&key| expand_with_serial(&bank[usize::from(key - 1)].text, &values, serial.as_deref())).collect::<Vec<_>>().join(" ");
+        self.cw_error = if !entry.mode.trim().eq_ignore_ascii_case("CW") {
+            Some(tr!("cw-requires-mode"))
+        } else if !self.settings.rig.enabled || self.rig_state.is_none() {
+            Some(tr!("cw-no-radio"))
+        } else if let Some(text) = MorseText::parse(&text) {
+            let duration = text.duration(self.settings.cw_wpm);
+            if self.rig_cmd.as_ref().is_some_and(|tx| tx.send(RigCommand::SendMorse(text)).is_ok()) {
+                let now = std::time::Instant::now();
+                self.cw_until = Some(self.cw_until.unwrap_or(now).max(now) + duration);
+                None
+            } else {
+                Some(tr!("cw-no-radio"))
+            }
+        } else {
+            Some(tr!("cw-invalid-text"))
+        };
+    }
+
+    fn set_cw_speed(&self) {
+        if self.settings.rig.enabled && self.rig_state.is_some() && let Some(tx) = &self.rig_cmd {
+            let _ = tx.send(crate::rig::RigCommand::KeySpeed(self.settings.cw_wpm));
+        }
+    }
+
+    fn submit_qso(&mut self) -> bool {
+        if self.active_contest.is_some() && self.core.qso_save_pending() {
+            return false;
+        }
+        let Some(log) = &self.core.log else { return false };
         let e = &log.entry;
         let result = (|| {
             let overrides = parse_station(STATION_FIELDS.iter().map(|f| (f, &e.overrides[f.column])))?;
-            Ok::<_, String>(NewQso {
+            let mut qso = NewQso {
                 call: e.call.clone(),
                 freq_hz: parse_khz(&e.freq_khz)?,
                 band: Some(e.band.clone()),
                 mode: e.mode.clone(),
                 rst_sent: Some(e.rst_sent.clone()),
                 rst_rcvd: Some(e.rst_rcvd.clone()),
+                stx_string: None,
+                srx_string: None,
+                stx: None,
+                srx: None,
+                state: None,
                 grid: Some(e.grid.clone()),
                 refs: e.refs.to_refs(),
                 // Kraj ze znaku według listy w chwili zapisu; bez listy QSO zapisuje się bez DXCC.
@@ -1105,11 +1463,39 @@ impl App {
                     .map(|i| hlog_core::model::DxccFields::from_info(&i))
                     .unwrap_or_default(),
                 overrides,
-            })
+            };
+            if let Some(active) = &self.active_contest {
+                if active.state.is_none() {
+                    return Err(tr!("contest-loading"));
+                }
+                if !active.definition.allows(self.contest_station_country(), qso.dxcc.dxcc, qso.band.as_deref(), &qso.mode) {
+                    return Err(tr!("contest-ineligible"));
+                }
+                let record = |sent| hlog_core::contest::to_record(self.contest_fields(sent), &self.exchange_values(sent))
+                    .map_err(|field| tr!("contest-invalid-field", field = field.as_str()));
+                let sent = record(true)?;
+                let received = record(false)?;
+                qso.rst_sent = sent.rst.clone();
+                qso.rst_rcvd = received.rst.clone();
+                qso.stx_string = sent.text_value();
+                qso.srx_string = received.text_value();
+                qso.stx = sent.serial;
+                qso.srx = received.serial;
+                qso.state = received.state;
+                qso.dxcc.cqz = received.cqz.or(qso.dxcc.cqz);
+                qso.dxcc.ituz = received.ituz.or(qso.dxcc.ituz);
+            }
+            Ok::<_, String>(qso)
         })();
         match result {
-            Ok(q) => self.core.send(Request::SaveQso(q), Kind::QsoSaved),
-            Err(msg) => self.core.error(msg),
+            Ok(q) => {
+                self.core.send(Request::SaveQso(q), Kind::QsoSaved);
+                true
+            }
+            Err(msg) => {
+                self.core.error(msg);
+                false
+            }
         }
     }
 
@@ -1137,6 +1523,9 @@ impl App {
 
     fn edit_save(&mut self) {
         let Some(edit) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) else { return };
+        if edit.confirming_delete || edit.deleting {
+            return;
+        }
         let result = (|| {
             let mut ops = Vec::new();
             for f in STATION_FIELDS {
@@ -1158,6 +1547,11 @@ impl App {
                 mode: edit.mode.clone(),
                 rst_sent: Some(edit.rst_sent.clone()),
                 rst_rcvd: Some(edit.rst_rcvd.clone()),
+                stx_string: contest_text(&edit.stx_string),
+                srx_string: contest_text(&edit.srx_string),
+                stx: parse_contest_serial(&edit.stx, "STX")?,
+                srx: parse_contest_serial(&edit.srx, "SRX")?,
+                state: contest_text(&edit.state),
                 grid: Some(edit.grid.clone()),
                 refs: edit.refs.to_refs(),
                 dxcc: edit.dxcc.to_fields().map_err(|field| {
@@ -1181,6 +1575,10 @@ impl App {
     /// Esc poza polem tekstowym zamyka najwyższe okno dialogowe (D3). Okna operatora nie da się
     /// zamknąć bez wyboru (operator-session).
     fn close_top_dialog(&mut self) -> Task<Message> {
+        if self.contest_picker.is_some() {
+            self.cancel_contest();
+            return Task::none();
+        }
         if self.menu_bar_open.take().is_some() {
             return Task::none();
         }
@@ -1201,6 +1599,10 @@ impl App {
             Message::EdClose
         } else if log.import_dialog {
             Message::ImportQsl(None)
+        } else if log.adif_import.is_some() {
+            Message::AdifImportClose
+        } else if log.adif_export.is_some() {
+            Message::AdifExportClose
         } else if log.report.is_some() {
             Message::ReportClose
         } else if log.show_info {
@@ -1263,13 +1665,45 @@ impl App {
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key.as_ref() {
+                keyboard::Key::Character("l") if cfg!(not(target_os = "macos")) && modifiers.command() => {
+                    return self.run(Command::ToggleWorkMode);
+                }
+                keyboard::Key::Character("r") if modifiers.control() && self.entry_active
+                    && self.settings.work_mode == WorkMode::Contest =>
+                {
+                    return self.handle(Message::ToggleRun);
+                }
                 keyboard::Key::Named(Named::Tab) if !captured => {
                     return if modifiers.shift() { operation::focus_previous() } else { operation::focus_next() };
+                }
+                keyboard::Key::Named(Named::Escape) if self.entry_active && id == self.main_id
+                    && self.cw_until.is_some_and(|end| end > std::time::Instant::now()) =>
+                {
+                    if let Some(tx) = &self.rig_cmd {
+                        let _ = tx.send(crate::rig::RigCommand::StopMorse);
+                    }
+                    self.cw_until = None;
+                }
+                keyboard::Key::Named(named) if id == self.main_id && self.entry_active
+                    && self.settings.work_mode == WorkMode::Contest
+                    && matches!(named, Named::PageUp | Named::PageDown) =>
+                {
+                    let change = if named == Named::PageUp { 2 } else { -2 };
+                    self.settings.cw_wpm = self.settings.cw_wpm.saturating_add_signed(change).clamp(10, 50);
+                    self.set_cw_speed();
+                }
+                keyboard::Key::Named(named) if id == self.main_id && self.entry_active
+                    && self.settings.work_mode == WorkMode::Contest && cw_key(named).is_some() =>
+                {
+                    if let Some(key) = cw_key(named) {
+                        return self.handle(Message::SendCwMacro(key));
+                    }
                 }
                 keyboard::Key::Named(Named::Escape) if captured && self.entry_active => {
                     // Esc w polu New QSO czyści łączność (qso-entry, D9).
                     if let Some(log) = &mut self.core.log {
                         log.entry.clear_contact();
+                        log.contest_rcvd.clear();
                     }
                 }
                 keyboard::Key::Named(Named::Escape) if !captured => return self.close_top_dialog(),
@@ -1322,9 +1756,17 @@ impl App {
                     log.entry.follow_rig(self.rig_last.as_ref(), &s);
                 }
                 self.rig_last = Some(s.clone());
-                self.rig_state = Some(s);
+                let connected = self.rig_state.replace(s).is_none();
+                if connected && self.settings.work_mode == WorkMode::Contest { self.set_cw_speed(); }
             }
-            RigEvent::Disconnected => self.rig_state = None,
+            RigEvent::Disconnected => {
+                self.rig_state = None;
+                self.cw_until = None;
+            }
+            RigEvent::MorseRejected => {
+                self.cw_until = None;
+                self.cw_error = Some(tr!("cw-radio-unsupported"));
+            }
         }
     }
 
@@ -1432,6 +1874,7 @@ impl App {
         self.spot_armed = false;
         let Some(log) = &mut self.core.log else { return Task::none() };
         log.entry.apply_spot(&spot);
+        log.contest_rcvd.clear();
         self.entry_active = true;
         self.tune(spot.freq_hz, spot.mode);
         match self.ws.mode() {
@@ -1600,10 +2043,39 @@ impl App {
     }
 
     /// Po każdej wiadomości: odpowiedzi rdzenia, widoki listy, okna, menu, fokus, zapis.
+    fn refresh_duplicate(&mut self) {
+        if self.active_contest.is_some() { self.duplicate_key = None; return; }
+        let key = self.core.log.as_ref().and_then(|log| {
+            let profile = log.session.active_profile()?;
+            let entry = &log.entry;
+            (!entry.call.is_empty() && !entry.band.is_empty() && !entry.mode.is_empty())
+                .then(|| (log.info.log_id, profile, entry.call.clone(), entry.band.clone(), entry.mode.clone()))
+        });
+        if key == self.duplicate_key {
+            return;
+        }
+        if let Some(log) = &mut self.core.log {
+            log.entry.duplicate = false;
+        }
+        self.duplicate_key = key.clone();
+        if let Some((log_id, profile, call, band, mode)) = key {
+            self.core.send(Request::CheckDuplicate { call: call.clone(), band: band.clone(), mode: mode.clone() }, Kind::Duplicate(log_id, profile, call, band, mode));
+        }
+    }
+
     fn after_update(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
         let mut fx = Effects::default();
         self.core.poll(&mut fx);
+        self.update_contest(&mut fx);
+        if fx.dxcc_changed || fx.opened { self.duplicate_key = None; }
+        self.refresh_duplicate();
+        if self.settings.work_mode == WorkMode::Contest
+            && let Some(log) = &mut self.core.log
+            && log.entry.focus_call
+        {
+            log.entry.default_reports();
+        }
         if fx.opened {
             self.settings.last_log = self.core.last_log.clone();
             self.scroll = [Scroll::default(); 3];
@@ -1737,5 +2209,237 @@ fn split_ratio(node: &pane_grid::Node, split: pane_grid::Split) -> Option<f32> {
         pane_grid::Node::Split { id, ratio, .. } if *id == split => Some(*ratio),
         pane_grid::Node::Split { a, b, .. } => split_ratio(a, split).or_else(|| split_ratio(b, split)),
         pane_grid::Node::Pane(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod contest_integration {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn spacja_w_polu_contest() {
+        assert!(inserted_space("DL1ABC", "DL1ABC "));
+        assert!(inserted_space("JO62", "JO 62"));
+        assert!(!inserted_space("JO62", "JO63"));
+        assert!(!inserted_space("JO62", "JO62 KN09"));
+    }
+
+    async fn until(app: &mut App, done: impl Fn(&App) -> bool) {
+        for _ in 0..250 {
+            let _task = app.after_update();
+            if done(app) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("Nie osiągnięto oczekiwanego stanu zawodów: {:?}", app.core.status);
+    }
+
+    #[test]
+    fn edycja_numeru_zawodow_odrzuca_nieprawidlowa_wartosc() {
+        assert_eq!(parse_contest_serial(" 132 ", "SRX").unwrap(), Some(132));
+        assert_eq!(parse_contest_serial("", "SRX").unwrap(), None);
+        for value in ["12A", "0", "-1"] {
+            assert!(parse_contest_serial(value, "SRX").unwrap_err().contains("SRX"));
+        }
+    }
+
+    #[tokio::test]
+    async fn sesja_zawodow_zapis_qso_i_powrot() {
+        let path = std::env::temp_dir().join(format!("hlog-contest-{}.sqlite", Uuid::now_v7()));
+        let mut book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let home = book.create_profile("Dom", hlog_core::StationValues::new().with("station_call", "SP9ABC").unwrap()).await.unwrap();
+        book.set_active_profile(home.id).await.unwrap();
+        let home_qso = book.save_qso(NewQso {
+            call: "JA1ABC".into(), freq_hz: Some(14_025_000), band: Some("20M".into()), mode: "CW".into(),
+            ..Default::default()
+        }).await.unwrap();
+        book.close().await;
+
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
+        app.cty = Some(std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        let _task = app.handle(Message::PickProfile(home.id));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
+        let _task = app.handle(Message::FilterProfile(Some(Some(home.id))));
+
+        app.toggle_contest();
+        app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        app.cancel_contest();
+        assert_eq!(app.settings.work_mode, WorkMode::Standard);
+        app.toggle_contest();
+        app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        app.choose_contest("cq-ww-cw".into());
+        app.accept_contest();
+        until(&mut app, |app| app.active_contest.as_ref().is_some_and(|contest| contest.state.is_some())).await;
+        let profile = app.active_contest.as_ref().unwrap().profile;
+        assert_ne!(profile, home.id);
+        assert_eq!(app.core.log.as_ref().unwrap().filter.profile, Some(Some(profile)));
+        assert_eq!(app.core.log.as_ref().unwrap().active_profile().unwrap().station.text("contest_id"), Some("CQ-WW-CW"));
+
+        let _task = app.handle(Message::Entry(EntryField::Call, "JA1ABC".into()));
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        let _task = app.handle(Message::ContestExchange { sent: true, name: "zone".into(), value: "15".into() });
+        assert_eq!(app.exchange_values(false).get("zone").map(String::as_str), Some("25"));
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        app.rig_cmd = Some(sender);
+        app.settings.rig.enabled = true;
+        app.rig_state = Some(crate::rig::RigState { freq_hz: 14_025_000, mode: "CW".into() });
+        app.settings.messages.run[0].text = "CQ {MYCALL}".into();
+        app.settings.messages.search[0].text = "{CALL} {EXCH}".into();
+        for expected in ["CQ SP9ABC", "JA1ABC 15"] {
+            let _task = app.handle(Message::SendCwMacro(1));
+            assert_eq!(commands.try_recv().unwrap(), crate::rig::RigCommand::SendMorse(crate::rig::MorseText::parse(expected).unwrap()));
+            assert!(!app.core.qso_save_pending());
+            let _task = app.handle(Message::ToggleRun);
+        }
+        app.rig_state = None;
+        app.rig_cmd = None;
+        app.settings.rig.enabled = false;
+        app.cw_until = None;
+        let spot = hlog_core::spot::Spot { id: 1, time: 0, dx_call: "JA1ABC".into(), freq_hz: 14_025_000, band: Some("20M"),
+            mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new() };
+        assert!(app.contest_spot(&spot).unwrap().multiplier);
+        let _task = app.handle(Message::ContestExchange { sent: false, name: "zone".into(), value: "41".into() });
+        let _task = app.contest_enter();
+        assert!(app.core.status.as_ref().is_some_and(|(message, error)| *error && message.contains("zone")));
+        assert!(app.cw_error.is_none());
+        let _task = app.handle(Message::ContestExchange { sent: false, name: "zone".into(), value: "25".into() });
+        let _task = app.contest_enter();
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|row| row.profile_id == Some(profile))).await;
+        let log = app.core.log.as_ref().unwrap();
+        let row = log.rows.iter().find(|row| row.profile_id == Some(profile)).unwrap();
+        let id = row.id;
+        assert_eq!(row.contest_id.as_deref(), Some("CQ-WW-CW"));
+        assert!(!row.is_overridden("contest_id"));
+        assert_eq!(row.stx_string.as_deref(), Some("15"));
+        assert_eq!(row.srx_string.as_deref(), Some("25"));
+        until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
+        assert_eq!(app.contest_spot(&spot), Some(hlog_core::contest::SpotMark::default()));
+        let saved = app.settings.clone();
+
+        let _task = app.handle(Message::Entry(EntryField::Call, "JA1ABC".into()));
+        for mode in [WindowMode::Multi, WindowMode::Single] {
+            app.set_mode(mode);
+            let _task = app.after_update();
+            let log = app.core.log.as_ref().unwrap();
+            assert_eq!(log.view.iter().map(|&i| log.rows[i].id).collect::<Vec<_>>(), [id]);
+            assert_eq!(log.last.1.iter().map(|&i| log.rows[i].id).collect::<Vec<_>>(), [id]);
+        }
+
+        let _task = app.open_edit(id);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|edit| edit.qso.is_some())).await;
+        let _task = app.handle(Message::Edit(EditField::Band, "40M".into()));
+        let _task = app.handle(Message::Edit(EditField::Freq, "7025".into()));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| app.contest_spot(&spot).is_some_and(|mark| mark.multiplier)).await;
+
+        let spot_40m = hlog_core::spot::Spot { band: Some("40M"), freq_hz: 7_025_000, ..spot.clone() };
+        assert_eq!(app.contest_spot(&spot_40m), Some(hlog_core::contest::SpotMark::default()));
+        let _task = app.open_edit(id);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|edit| edit.qso.is_some())).await;
+        let _task = app.handle(Message::EditDelete);
+        let _task = app.handle(Message::EditDeleteConfirm(false));
+        assert_eq!(app.contest_spot(&spot_40m), Some(hlog_core::contest::SpotMark::default()));
+        let _task = app.handle(Message::EditDelete);
+        let _task = app.handle(Message::EditDeleteConfirm(true));
+        until(&mut app, |app| app.contest_spot(&spot_40m).is_some_and(|mark| mark.multiplier)).await;
+        assert_eq!(app.core.log.as_ref().unwrap().rows.iter().map(|row| row.id).collect::<Vec<_>>(), [home_qso.id]);
+
+        app.toggle_contest();
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
+        assert_eq!(app.core.log.as_ref().unwrap().filter.profile, Some(Some(home.id)));
+        drop(app);
+
+        let (mut reopened, _task) = App::boot_with(saved, Some(path.clone()));
+        reopened.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        until(&mut reopened, |app| app.active_contest.as_ref().is_some_and(|contest| contest.state.is_some())).await;
+        assert_eq!(reopened.active_contest.as_ref().unwrap().profile, profile);
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn wymiana_sp_dx_i_iaru_w_formularzu() {
+        let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
+        let countries = std::sync::Arc::new(
+            hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap(),
+        );
+        for (station, prefix, received_field, exchange, sent_serial) in [
+            ("SP9ABC", "DL1", "serial", "40", false),
+            ("DL1ABC", "SP9", "province", "K", true),
+        ] {
+            let path = std::env::temp_dir().join(format!("hlog-sp-dx-{}.sqlite", Uuid::now_v7()));
+            let book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
+            let person = hlog_core::StationValues::new()
+                .with("station_call", station).unwrap()
+                .with("my_state", "K").unwrap()
+                .with("my_itu_zone", 28).unwrap();
+            let home = book.create_profile("Dom", person).await.unwrap();
+            book.close().await;
+            let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+            app.cty = Some(countries.clone());
+            until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+            let _task = app.handle(Message::PickProfile(home.id));
+            until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
+            app.toggle_contest();
+            app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+            app.choose_contest("sp-dx".into());
+            app.accept_contest();
+            until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
+            let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+
+            for number in 1..=20 {
+                let call = format!("{prefix}A{:02}", number);
+                let _task = app.update(Message::Entry(EntryField::Call, call.clone()));
+                if number == 1 {
+                    assert!(!app.submit_qso());
+                    assert!(app.core.status.as_ref().is_some_and(|(message, error)| *error && message.contains(received_field)));
+                }
+                let _task = app.handle(Message::ContestExchange { sent: false, name: received_field.into(), value: exchange.into() });
+                let _task = app.contest_enter();
+                let _task = app.contest_enter();
+                until(&mut app, |app| {
+                    app.active_contest.as_ref().is_some_and(|active| active.state.is_some())
+                        && app.core.log.as_ref().unwrap().rows.iter().any(|row| row.call == call)
+                }).await;
+                let log = app.core.log.as_ref().unwrap();
+                let row = log.rows.iter().find(|row| row.call == call).unwrap();
+                assert_eq!(row.stx, sent_serial.then_some(number));
+                assert_eq!(row.srx, (!sent_serial).then_some(40));
+                assert_eq!(row.state.as_deref(), sent_serial.then_some("K"));
+                assert_eq!(log.rows.len() as i64, number);
+            }
+
+            if sent_serial {
+                let id = app.core.log.as_ref().unwrap().selected.unwrap();
+                let _task = app.open_edit(id);
+                until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|edit| edit.qso.is_some())).await;
+                let _task = app.handle(Message::EditDelete);
+                let _task = app.handle(Message::EditDeleteConfirm(true));
+                until(&mut app, |app| app.exchange_values(true).get("serial").is_some_and(|serial| serial == "20")).await;
+                assert_eq!(app.core.log.as_ref().unwrap().rows.len(), 19);
+            } else {
+                app.toggle_contest();
+                until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
+                app.toggle_contest();
+                app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+                app.choose_contest("iaru-hf".into());
+                app.accept_contest();
+                until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
+                let _task = app.update(Message::Entry(EntryField::Call, "DL1HQ".into()));
+                assert_eq!(app.exchange_values(false).get("itu_or_hq").map(String::as_str), Some("28"));
+                let _task = app.handle(Message::ContestExchange { sent: false, name: "itu_or_hq".into(), value: "DARC".into() });
+                assert_eq!(app.contest_multiplier(), ["HQ:DARC"]);
+                let _task = app.contest_enter();
+                until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|row| {
+                    row.call == "DL1HQ" && row.srx_string.as_deref() == Some("DARC")
+                })).await;
+            }
+            drop(app);
+            std::fs::remove_file(path).unwrap();
+        }
     }
 }

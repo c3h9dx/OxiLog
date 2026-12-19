@@ -33,6 +33,8 @@ pub enum Invalid {
 /// Identyfikatory pól spoza listy pól stacji, używane w [`Error::Validation`].
 /// Pola stacji mają za identyfikator nazwę kolumny (`station_call`, `my_grid`, …).
 pub mod field {
+    pub const STX: &str = "stx";
+    pub const SRX: &str = "srx";
     pub const PROFILE_NAME: &str = "profile_name";
     pub const CALL: &str = "call";
     pub const FREQ: &str = "freq_hz";
@@ -119,6 +121,10 @@ pub enum Error {
 
     #[error("corrupt log data: {0}")]
     Corrupt(String),
+
+    /// Błąd odczytu albo zapisu pliku (eksport ADIF).
+    #[error("file error: {0}")]
+    Io(#[from] std::io::Error),
 
     /// Błąd bazy danych.
     #[error("database error: {0}")]

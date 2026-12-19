@@ -38,6 +38,11 @@ pub fn band_range_for_freq(hz: i64) -> Option<(&'static str, i64, i64)> {
     BANDS.iter().find(|(_, lo, hi)| (*lo..=*hi).contains(&hz)).copied()
 }
 
+/// Granice pasma o podanej nazwie (wielkość liter dowolna) w Hz, obie włącznie.
+pub fn band_edges(band: &str) -> Option<(i64, i64)> {
+    BANDS.iter().find(|(name, ..)| name.eq_ignore_ascii_case(band.trim())).map(|(_, lo, hi)| (*lo, *hi))
+}
+
 /// Grupa emisji do zestawień DXCC i dopasowania potwierdzeń (add-dxcc D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModeGroup {
@@ -112,6 +117,8 @@ mod tests {
     fn granice_pasma() {
         assert_eq!(band_range_for_freq(14_025_000), Some(("20M", 14_000_000, 14_350_000)));
         assert_eq!(band_range_for_freq(10_000_000), None);
+        assert_eq!(band_edges("40m"), Some((7_000_000, 7_300_000)));
+        assert_eq!(band_edges("33CM"), None);
     }
 
     #[test]

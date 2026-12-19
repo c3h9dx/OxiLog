@@ -45,7 +45,7 @@ fn assert_station_columns(name: &str, cols: &BTreeMap<String, String>, base: &[&
 const QSO_BASE: &[&str] = &[
     "id", "profile_id", "call", "qso_time", "freq_hz", "band", "mode", "rst_sent", "rst_rcvd", "operator", "grid",
     "sota_ref", "pota_ref", "wwff_ref", "iota", "dxcc", "country", "cont", "cqz", "ituz", "lotw_qsl_rcvd",
-    "lotw_qslrdate", "eqsl_qsl_rcvd", "eqsl_qslrdate", "qsl_rcvd", "qslrdate",
+    "lotw_qslrdate", "eqsl_qsl_rcvd", "eqsl_qslrdate", "qsl_rcvd", "qslrdate", "stx_string", "srx_string", "stx", "srx", "state", "adif_extra",
 ];
 
 #[tokio::test]

@@ -61,6 +61,61 @@ pub struct Layout {
     pub main: Option<Rect>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkMode {
+    #[default]
+    Standard,
+    Contest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CwMessage {
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CwMessages {
+    pub run: [CwMessage; 8],
+    pub search: [CwMessage; 8],
+}
+
+impl CwMessages {
+    pub fn bank(&self, mode: hlog_core::entry_messages::OperatingMode) -> &[CwMessage; 8] {
+        match mode {
+            hlog_core::entry_messages::OperatingMode::Run => &self.run,
+            hlog_core::entry_messages::OperatingMode::SearchAndPounce => &self.search,
+        }
+    }
+
+    pub fn bank_mut(&mut self, mode: hlog_core::entry_messages::OperatingMode) -> &mut [CwMessage; 8] {
+        match mode {
+            hlog_core::entry_messages::OperatingMode::Run => &mut self.run,
+            hlog_core::entry_messages::OperatingMode::SearchAndPounce => &mut self.search,
+        }
+    }
+}
+
+impl Default for CwMessages {
+    fn default() -> Self {
+        let bank = |first, first_label, third| {
+            [first, "{RST} {EXCH}", third, "{MYCALL}", "{CALL}", "?", "AGN", "NR?"]
+                .into_iter().zip([first_label, "EXCH", "TU", "MYCALL", "CALL", "?", "AGN", "NR?"])
+                .map(|(text, label)| CwMessage { label: label.to_owned(), text: text.to_owned() })
+                .collect::<Vec<_>>().try_into().expect("osiem komunikatów")
+        };
+        Self { run: bank("CQ {MYCALL} TEST", "CQ", "TU {MYCALL}"), search: bank("{MYCALL}", "MYCALL", "TU") }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContestSession {
+    pub contest: String,
+    pub profile: uuid::Uuid,
+    pub previous_profile: Option<uuid::Uuid>,
+}
+
 /// Ustawienia tej kopii programu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,6 +123,11 @@ pub struct Settings {
     /// Wersja formatu; zapis z `add-log-core` jej nie miał (wersja 1).
     pub version: u32,
     pub window_mode: WindowMode,
+    #[serde(alias = "entry_layout")]
+    pub work_mode: WorkMode,
+    pub contest_sessions: BTreeMap<uuid::Uuid, ContestSession>,
+    pub messages: CwMessages,
+    pub cw_wpm: u8,
     /// Język interfejsu; `None` do pierwszego uruchomienia, potem język systemu albo wybór użytkownika.
     pub lang: Option<Lang>,
     /// Nazwa stanowiska, pusta albo do [`STATION_NAME_MAX`] znaków.
@@ -103,6 +163,10 @@ impl Default for Settings {
         Self {
             version: 1,
             window_mode: WindowMode::default(),
+            work_mode: WorkMode::default(),
+            contest_sessions: BTreeMap::new(),
+            messages: CwMessages::default(),
+            cw_wpm: 26,
             lang: None,
             station_name: String::new(),
             multi_op: false,
@@ -136,6 +200,7 @@ impl Settings {
     /// przy pierwszym uruchomieniu pochodzi z systemu.
     pub fn upgraded(mut self, system_lang: Lang) -> Self {
         self.version = SETTINGS_VERSION;
+        self.cw_wpm = self.cw_wpm.clamp(10, 50);
         self.lang.get_or_insert(system_lang);
         if validate_station_name(&self.station_name).is_err() {
             self.station_name.clear();
@@ -167,6 +232,20 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::geom::pos2;
+
+    #[test]
+    fn stary_plik_i_zapis_ukladu_contest() {
+        let mut settings: Settings = ron::from_str("()").unwrap();
+        assert_eq!(settings.work_mode, WorkMode::Standard);
+        let legacy: Settings = ron::from_str("(entry_layout:Contest)").unwrap();
+        assert_eq!(legacy.work_mode, WorkMode::Contest);
+        assert_eq!(settings.messages.run[0].text, "CQ {MYCALL} TEST");
+        settings.work_mode = WorkMode::Contest;
+        settings.messages.run[0].text = "CQ TEST {MYCALL}".into();
+        let loaded: Settings = ron::from_str(&ron::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(loaded.work_mode, WorkMode::Contest);
+        assert_eq!(loaded.messages.run[0].text, "CQ TEST {MYCALL}");
+    }
 
     #[test]
     fn ustawienia_z_add_log_core_wczytuja_sie_bez_utraty() {

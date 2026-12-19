@@ -44,6 +44,7 @@ pub fn entries(app: &App, i: usize) -> Vec<Entry> {
                 .collect();
             let mark = if mode == WindowMode::Multi { "✓" } else { "\u{2003}" };
             out.push(entry(format!("{mark} {}", tr!("menu-separate-windows")), Command::ToggleMode, true));
+            out.push(Entry { shortcut: Some("Ctrl+L".into()), ..entry(tr!("menu-entry-layout"), Command::ToggleWorkMode, has_log) });
             out
         }
         _ => vec![Entry { shortcut: Some("Ctrl+,".into()), ..entry(tr!("menu-settings"), Command::Settings, true) }],

@@ -10,6 +10,50 @@ Plan prac i specyfikacje są w `openspec/` (zmiana `openspec/changes/add-log-cor
 - Rust 1.95 lub nowszy (`rustup update stable`).
 - Narzędzia Xcode do kompilacji (`xcode-select --install`).
 
+
+## Układ Contest w New QSO
+
+W menu **Okno** wybierz **Przełącz tryb Standard / Contest** albo użyj Ctrl+L (Cmd+L na macOS). Program zapamiętuje tryb i profil zawodów dla aktywnego logu. W układzie Contest wpisujesz znak, raporty i wymianę w jednej linii. Spacja przenosi fokus między znakiem a polem odbieranej wymiany. Ctrl+R przełącza Run i S&P. Oznaczenie duplikatu uwzględnia aktywny profil, pasmo i grupę emisji.
+
+Karta **Komunikaty** w Ustawieniach zawiera osobne zestawy F1–F8 dla Run i S&P. Enter korzysta z tych komunikatów i zapisuje QSO po odebraniu wymiany. Przycisk **Zapisz** zapisuje QSO bez uruchamiania komunikatu.
+
+Do nadawania CW potrzebne jest połączenie z `rigctld` i radio obsługujące nadawanie Morse’a przez CAT. PgUp i PgDn zmieniają szybkość o 2 WPM, a Esc przerywa komunikat. Aplikacja odrzuca komunikat zawierający niedozwolony znak i pokazuje przyczynę. Wymiana nadana i odebrana są zapisywane jako `stx_string` i `srx_string`.
+
+### Definicje zawodów
+
+Skopiuj repozytoryjne pliki `contests/*.ron` do katalogu pokazanego w oknie **Zawody**. Typowe ścieżki:
+
+- macOS — `~/Library/Application Support/hlog/cache/contests`
+- Windows — `%APPDATA%\hlog\cache\contests`
+- Linux — `${XDG_DATA_HOME:-$HOME/.local/share}/hlog/cache/contests`
+
+Na macOS i Linuksie skopiuj pliki z katalogu repozytorium poleceniami:
+
+```sh
+# macOS
+hlog_contest_dir="$HOME/Library/Application Support/hlog/cache/contests"
+# Linux — zamiast powyższej ścieżki
+# hlog_contest_dir="${XDG_DATA_HOME:-$HOME/.local/share}/hlog/cache/contests"
+mkdir -p "$hlog_contest_dir"
+cp -n contests/*.ron "$hlog_contest_dir/"
+```
+
+W PowerShellu na Windows:
+
+```powershell
+$ContestDir = Join-Path $env:APPDATA 'hlog\cache\contests'
+New-Item -ItemType Directory -Force $ContestDir | Out-Null
+Get-ChildItem contests -Filter *.ron | ForEach-Object {
+    $Target = Join-Path $ContestDir $_.Name
+    if (-not (Test-Path $Target)) { Copy-Item $_.FullName $Target }
+}
+```
+
+Wybierz zawody i profil w oknie **Zawody**. Domyślne pola wymiany, numer i wskazania mnożnika wynikają z tego wyboru. W definicji CQ WW pole strefy odbieranej ma postać `Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))`. Pole liczbowe `Serial` trafia do `stx` albo `srx`. Pozostała wymiana trafia do `stx_string` albo `srx_string`, a identyfikator zawodów (`contest_id`) QSO dziedziczy z profilu. Przy tworzeniu profilu w oknie **Zawody** pole wypełnia się z definicji. W Edycji QSO można je nadpisać w sekcji danych profilu. Szczegóły formatu i źródła reguł są w katalogu `contests/` oraz w projekcie OpenSpec.
+
+
+W Edycji QSO akcja **Usuń QSO** wymaga potwierdzenia. Po usunięciu łączności z aktywnych zawodów HLog przelicza numerację i oznaczenia mnożników.
+
 ## Struktura
 
 | Katalog | Pakiet | Zawartość |
@@ -71,6 +115,20 @@ Program pobiera listę z `https://www.country-files.com/cty/cty.csv` co 7 dni (g
 W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i data (RRRR-MM-DD; pusta oznacza dzisiejszą).
 
 **Log → Importuj potwierdzenia…** wczytuje plik ADIF (`.adi`, `.adif`) pobrany z LoTW (raport „QSL” z `lotwreport.adi`) albo ze skrzynki eQSL; rodzaj wybiera się przed wyborem pliku. Rekord pasuje do QSO z tym samym znakiem, pasmem (albo pasmem z częstotliwości) i grupą emisji, z czasem różnym najwyżej o 30 minut; przy kilku kandydatach wybierany jest najbliższy w czasie. Z LoTW liczą się tylko rekordy z `QSL_RCVD=Y`. Import zmienia wyłącznie pola potwierdzenia, a raport podaje liczbę potwierdzonych, już potwierdzonych, pominiętych i listę rekordów bez pasującego QSO.
+
+## Import i eksport ADIF
+
+**Log → Importuj ADIF…** dodaje do otwartego logu QSO z pliku `.adi` (`.adif`). Po wyborze pliku okno „Import ADIF” podaje liczbę rekordów i prosi o Profil QSO (domyślnie aktywny). Dane stacji z pliku (`STATION_CALLSIGN`, `MY_GRIDSQUARE`, `TX_PWR`…) zastępują w danym QSO wartości z Profilu. Operator pochodzi z pola `OPERATOR`; bez niego QSO jest bez operatora. Emisja to `SUBMODE`, gdy jest (`MFSK`/`FT4` → FT4), `USB` i `LSB` to SSB, a pasmo bez pola `BAND` wynika z `FREQ`.
+
+- Rekord bez znaku, daty i czasu, emisji albo bez pasma i częstotliwości jest pomijany.
+- Duplikat jest pomijany: ten sam znak, pasmo i emisja z czasem różnym najwyżej o 5 minut, w logu albo wcześniej w tym samym pliku.
+- Raport podaje liczbę zaimportowanych QSO, duplikatów, rekordy odrzucone z numerem i powodem oraz pola zachowane jako dodatkowe.
+- Import jest wykonywany w całości albo wcale. Cofnąć go nie można, więc **przed dużym importem zrób kopię pliku logu** (zamknij log i skopiuj plik `.hlog`).
+- Kraj DXCC uzupełnia się w zaimportowanych QSO bez pola `DXCC` poleceniem **Log → Przelicz DXCC**.
+
+**Pola dodatkowe.** Pola ADIF, których HLog nie obsługuje (np. `NAME`, `QTH`, `COMMENT`, `QSL_SENT`), są zapisywane w QSO bez zmian. Tak samo wartość znanego pola, której nie da się przyjąć (np. lokator `JO9`). Pól dodatkowych nie edytuje się w programie, a Edycja QSO ich nie zmienia. Wracają przy eksporcie; pole poprawione później w Edycji QSO (np. lokator) zastępuje wartość z pliku.
+
+**Log → Eksportuj ADIF…** zapisuje plik `.adi` (ADIF 3.1.5) z całego logu albo z QSO widocznych w oknie Log po bieżących filtrach. Domyślna nazwa to `<nazwa logu>-RRRR-MM-DD.adi`. Rekord zawiera pola QSO, operatora, wartości efektywne pól stacji i pola dodatkowe; emisje zapisywane w ADIF jako `SUBMODE` mają `MODE` ogólny (FT4 → `MFSK` + `FT4`, SSB → `SSB` + `USB`/`LSB`).
 
 ## Sterowanie radiem (Hamlib rigctld)
 

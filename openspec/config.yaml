@@ -4,6 +4,7 @@ context: |
   W specyfikacjach zostaw po angielsku elementy składni OpenSpec: nagłówki
   (## ADDED Requirements, ### Requirement:, #### Scenario:), słowa kluczowe
   SHALL / MUST / MAY oraz znaczniki WHEN / GIVEN / THEN.
+  Nowe kolumny bazy odpowiadające polom ADIF nazywaj jak te pola, małymi literami.
 
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.

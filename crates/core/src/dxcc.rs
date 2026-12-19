@@ -8,7 +8,7 @@
 //! `~off~` przesunięcie czasu, wszystko dla tego jednego prefiksu albo znaku.
 //!
 //! Wiersze zaczynające się od `*` to kraje tylko dla dyplomu WAE (np. Sycylia),
-//! nie DXCC; parser je pomija, więc ich prefiksy trafiają do kraju DXCC.
+//! które należą do osobnej klasyfikacji krajów na potrzeby CQ WW.
 
 use std::collections::HashMap;
 
@@ -58,6 +58,7 @@ pub struct CtyList {
     entities: Vec<Entity>,
     exact: HashMap<String, Hit>,
     prefixes: HashMap<String, Hit>,
+    contest: Option<Box<CtyList>>,
 }
 
 /// Błąd odczytu listy krajów.
@@ -85,10 +86,22 @@ impl CtyList {
     /// Odczyt `cty.csv`. Wiersze nieczytelne są pomijane; plik z mniej niż
     /// [`MIN_ENTITIES`] krajami jest odrzucany.
     pub fn parse(text: &str) -> Result<Self, CtyError> {
+        let ordinary = text.lines().map(str::trim).filter(|line| !line.starts_with('*'));
+        let mut list = Self::parse_lines(ordinary.clone())?;
+        let exceptions = text.lines().map(str::trim).filter_map(|line| line.strip_prefix('*'));
+        list.contest = Some(Box::new(Self::parse_lines(ordinary.chain(exceptions))?));
+        Ok(list)
+    }
+
+    /// Klasyfikacja podmiotów CQ WW z dodatkowymi wpisami z pliku Country Files.
+    pub fn lookup_cq_ww(&self, call: &str) -> Option<DxccInfo> {
+        self.contest.as_deref()?.lookup(call)
+    }
+
+    fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Self, CtyError> {
         let mut list = CtyList::default();
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('*') {
+        for line in lines {
+            if line.is_empty() {
                 continue;
             }
             let f: Vec<&str> = line.splitn(10, ',').collect();

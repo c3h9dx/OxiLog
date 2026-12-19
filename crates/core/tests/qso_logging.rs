@@ -329,3 +329,91 @@ async fn dopisanie_referencji_sota() {
     let err = lb.edit_qso(saved.id, QsoEdit { refs: refs("OKKR001", "", "", ""), ..saved.to_edit() }).await.unwrap_err();
     assert!(matches!(err, Error::Validation { field: "sota_ref", kind: Invalid::NotAReference }));
 }
+
+#[tokio::test]
+async fn zapis_i_edycja_wymiany() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let saved = lb.save_qso(NewQso {
+        stx_string: Some("KN09".into()),
+        srx_string: Some("JO62".into()),
+        ..qso("DL1ABC")
+    }).await.unwrap();
+    assert_eq!(saved.stx_string.as_deref(), Some("KN09"));
+    assert_eq!(saved.srx_string.as_deref(), Some("JO62"));
+    let edit = QsoEdit { srx_string: Some("JO61".into()), ..saved.to_edit() };
+    let edited = lb.edit_qso(saved.id, edit).await.unwrap();
+    assert_eq!(edited.stx_string.as_deref(), Some("KN09"));
+    assert_eq!(edited.srx_string.as_deref(), Some("JO61"));
+}
+
+#[tokio::test]
+async fn duplikat_w_aktywnym_profilu() {
+    let (mut lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    lb.save_qso(NewQso { band: Some("20M".into()), mode: "CW".into(), ..qso("DL1ABC") }).await.unwrap();
+    assert!(lb.is_duplicate(" dl1abc ", "20m", "CW").await.unwrap());
+    assert!(lb.is_duplicate("DL1ABC", "20M", "CWR").await.unwrap());
+    assert!(!lb.is_duplicate("DL1ABC", "40M", "CW").await.unwrap());
+    assert!(!lb.is_duplicate("DL1ABC", "20M", "SSB").await.unwrap());
+
+    let other = profile(&lb, "Drugi", &[("station_call", "SP9XYZ")]).await;
+    lb.set_active_profile(other.id).await.unwrap();
+    assert!(!lb.is_duplicate("DL1ABC", "20M", "CW").await.unwrap());
+}
+
+#[tokio::test]
+async fn zapis_i_edycja_pol_zawodow() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ"), ("contest_id", "SP-DX")]).await;
+    let saved = lb.save_qso(NewQso {
+        stx: Some(7),
+        srx: Some(123),
+        stx_string: None,
+        srx_string: Some("K".into()),
+        state: Some("K".into()),
+        ..qso("DL1ABC")
+    }).await.unwrap();
+    let row = lb.qso_row(saved.id).await.unwrap();
+    assert_eq!((row.stx, row.srx), (Some(7), Some(123)));
+    assert_eq!(row.srx_string.as_deref(), Some("K"));
+    assert_eq!(row.contest_id.as_deref(), Some("SP-DX"));
+    assert!(!row.is_overridden("contest_id"));
+
+    let edited = lb.edit_qso(saved.id, QsoEdit {
+        srx: Some(132),
+        srx_string: Some("L".into()),
+        ..saved.to_edit()
+    }).await.unwrap();
+    assert_eq!(edited.srx, Some(132));
+    assert_eq!(edited.state.as_deref(), Some("K"));
+    let error = lb.edit_qso(saved.id, QsoEdit { srx: Some(0), ..edited.to_edit() }).await.unwrap_err();
+    assert!(matches!(error, Error::Validation { field: hlog_core::field::SRX, kind: Invalid::NotPositive }));
+    assert_eq!(lb.qso(saved.id).await.unwrap().srx, Some(132));
+}
+
+#[tokio::test]
+async fn identyfikator_zawodow_korzysta_z_regul_profilu() {
+    let (mut lb, profile) = z_profilem(&[("station_call", "SP9XYZ"), ("contest_id", "SP-DX")]).await;
+    let inherited = save(&lb, "DL1ABC").await;
+    let mut entry = qso("DL2ABC");
+    entry.overrides.set("contest_id", " arrl-dx-cw ").unwrap();
+    let overridden = lb.save_qso(entry).await.unwrap();
+
+    let mut station = profile.station.clone();
+    station.set("contest_id", "CQ-WW-CW").unwrap();
+    lb.edit_profile(profile.id, &profile.name, station, Confirm::Yes { affected: 1 }).await.unwrap();
+    let row = lb.qso_row(inherited.id).await.unwrap();
+    assert_eq!(row.contest_id.as_deref(), Some("CQ-WW-CW"));
+    assert!(!row.is_overridden("contest_id"));
+    let row = lb.qso_row(overridden.id).await.unwrap();
+    assert_eq!(row.contest_id.as_deref(), Some("ARRL-DX-CW"));
+    assert!(row.is_overridden("contest_id"));
+
+    lb.restore_profile_data(profile.id, Confirm::Yes { affected: 1 }).await.unwrap();
+    let restored = lb.qso(overridden.id).await.unwrap();
+    assert_eq!(restored.station.text("contest_id"), Some("CQ-WW-CW"));
+    assert!(!restored.is_overridden("contest_id"));
+
+    lb.delete_profile(profile.id, hlog_core::DeleteMode::KeepQsos, Confirm::Yes { affected: 2 }).await.unwrap();
+    let detached = lb.qso(overridden.id).await.unwrap();
+    assert!(detached.profile_id.is_none());
+    assert_eq!(detached.station.text("contest_id"), Some("CQ-WW-CW"));
+}

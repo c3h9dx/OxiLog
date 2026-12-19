@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod i18n;
+mod adif_app;
 mod app;
 mod bandmap;
 mod cluster;

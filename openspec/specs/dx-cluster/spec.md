@@ -51,11 +51,7 @@ Po utracie połączenia z serwerem, które nie zostało przerwane przez użytkow
 - **THEN** w ciągu minuty okno pokazuje przy tym serwerze brak połączenia, a po powrocie sieci program sam łączy się z nim ponownie
 
 ### Requirement: Lista spotów
-Okno Cluster SHALL pokazywać spoty w tabeli od najnowszych. Tabela ma kolumny: czas UTC, znak DX, częstotliwość, pasmo, emisja, zgłaszający, komentarz, referencja SOTA, serwer.
-- **Kolumna serwer:** MUST zawierać bieżące nazwy serwerów, z których przyszedł spot, w kolejności nadejścia. Ten sam spot z kilku serwerów MUST być jednym wierszem.
-- **Szerokość tabeli:** tabela MUST zajmować co najmniej całą szerokość okna. Gdy okno jest szersze niż suma podstawowych szerokości kolumn, nadwyżka MUST być rozdzielona między kolumny proporcjonalnie do ich podstawowych szerokości. Gdy okno jest węższe, tabela MUST dać się przewijać w poziomie.
-- **Zakres spotów:** program MUST zachowywać spoty z ostatnich 60 minut, co najwyżej 1000.
-- **Linie, które nie są spotami:** MUST trafiać do historii konsoli serwera, z którego przyszły, a nie do tabeli.
+Cluster SHALL pokazywać do 1000 spotów z ostatnich 60 minut od najnowszych. Kolumny obejmują czas UTC, znak DX, częstotliwość, pasmo, emisję, zgłaszającego, komentarz, SOTA i serwer. Jeden spot MUST mieć jeden wiersz z bieżącymi nazwami źródeł w kolejności nadejścia. Tabela MUST wypełniać szerokość okna, rozdzielać nadmiar miejsca proporcjonalnie do podstawowych szerokości kolumn i umożliwiać przewijanie poziome przy ich niedoborze. Inne linie MUST trafiać wyłącznie do konsoli ich serwera.
 
 #### Scenario: Nowy spot
 - **GIVEN** otwarte okno Cluster i połączenie z serwerem
@@ -114,10 +110,7 @@ Program SHALL rozpoznawać w komentarzu spotu referencję szczytu SOTA w formaci
 - **THEN** spot ma referencję SOTA OK/KR-001 i emisję CW
 
 ### Requirement: Polecenia do clustera
-Okno Cluster SHALL mieć pole, z którego użytkownik wysyła dowolne polecenie tekstowe (na przykład `sh/dx 30`) do serwera wybranego przy polu. Spoty z odpowiedzi MUST trafić do tabeli.
-- **Historia serwera:** każdy serwer MUST mieć własną historię konsoli z ostatnimi 500 liniami. Zawiera linie z serwera, wysłane polecenia i komunikaty o łączeniu, bez prefiksu z nazwą serwera.
-- **Wybór serwera:** wybór serwera przy polu poleceń MUST jednocześnie ustawiać cel poleceń i przełączać pokazywaną historię na historię tego serwera.
-- **Rozłączony serwer:** można wybrać serwer rozłączony, który ma historię. Jego historia MUST być widoczna do zamknięcia programu, ale wysłanie polecenia MUST być niemożliwe.
+Cluster SHALL mieć pole dowolnych poleceń tekstowych. Wybór serwera MUST ustawiać cel poleceń i pokazywać jego ostatnie 500 linii konsoli, w tym odpowiedzi, polecenia i komunikaty o łączeniu bez prefiksu nazwy. Spoty z odpowiedzi MUST trafiać do tabeli. Historię rozłączonego serwera MUST dać się wybrać i czytać do zamknięcia programu. Wysyłanie do niego MUST być zablokowane.
 
 #### Scenario: Ostatnie spoty
 - **GIVEN** połączenie z serwerem
@@ -205,3 +198,44 @@ Okno Cluster SHALL wyróżniać komórkę SOTA według QSO z referencją SOTA sp
 - **GIVEN** log z potwierdzonymi QSO z krajem OK na wszystkich pasmach i bez QSO z referencją OK/KR-001
 - **WHEN** cluster przysyła spot OK1ABC/P z referencją OK/KR-001
 - **THEN** wiersz nie jest wyróżniony, a komórka SOTA jest czerwona
+
+### Requirement: Oznaczenia spotów w trybie Contest
+W trybie Contest okno Cluster SHALL zamiast oznaczeń nowości DXCC wyróżniać komórkę znaku, gdy z tą stacją nie ma QSO w aktywnym profilu zawodów według reguły duplikatu z definicji (dla pasma i emisji spotu), a cały wiersz, gdy łączność da nowy mnożnik. Band Map SHALL używać tych samych oznaczeń w kolorze podpisu.
+
+#### Scenario: Nowa stacja bez mnożnika
+- **GIVEN** zawody CQ WW, w profilu QSO z Niemcami i strefą 14 na 20M, bez QSO z DL2XYZ
+- **WHEN** cluster przysyła spot DL2XYZ na 14 025 kHz
+- **THEN** komórka znaku jest wyróżniona, a wiersz nie
+
+#### Scenario: Nowy mnożnik
+- **GIVEN** zawody CQ WW, bez QSO z Japonią na 20M w profilu
+- **WHEN** cluster przysyła spot JA1ABC na 14 025 kHz
+- **THEN** cały wiersz jest wyróżniony
+
+#### Scenario: Duplikat
+- **GIVEN** zawody CQ WW, w profilu QSO z DL2XYZ na 20M
+- **WHEN** cluster przysyła spot DL2XYZ na 14 030 kHz
+- **THEN** ani znak, ani wiersz nie są wyróżnione
+
+### Requirement: Mnożnik spotu
+Mnożnik spotu w trybie Contest SHALL być oceniany ze znaku (kraj, kontynent, strefa z listy krajów DXCC) albo z wartości wymiany z wcześniejszego QSO z tą stacją w tych zawodach. Gdy wartości nie da się ustalić, wiersz MUST NOT być wyróżniony.
+
+#### Scenario: Mnożnik z wcześniejszej wymiany
+- **GIVEN** zawody ARRL DX dla stacji spoza USA i Kanady, QSO z W1AW na 40M z wymianą CT, bez QSO ze stanem CT na 20M
+- **WHEN** cluster przysyła spot W1AW na 14 025 kHz
+- **THEN** cały wiersz jest wyróżniony
+
+#### Scenario: Nieznana wartość mnożnika
+- **GIVEN** zawody ARRL DX dla stacji spoza USA i Kanady, bez QSO z K1XYZ
+- **WHEN** cluster przysyła spot K1XYZ
+- **THEN** komórka znaku jest wyróżniona, a wiersz nie, bo stan nie jest znany
+
+#### Scenario: Klasyfikacja CQ WW w spocie
+- **GIVEN** w aktywnym profilu CQ WW zaliczono Włochy na 20M, ale nie podmiot IG9/IH9
+- **WHEN** Cluster otrzymuje spot stacji IG9 rozpoznanej jako podmiot IG9/IH9 na 20M
+- **THEN** spot otrzymuje oznaczenie nowego mnożnika
+
+#### Scenario: Nieznana wymiana IARU HF
+- **GIVEN** w aktywnym profilu IARU HF brak wcześniejszej wymiany z daną stacją
+- **WHEN** Cluster otrzymuje jej spot i ze znaku da się ustalić jedynie przybliżoną strefę ITU
+- **THEN** program nie wyróżnia tła jako nowego mnożnika na podstawie samej podpowiedzi strefy

@@ -1,0 +1,16 @@
+(
+    name: "SP DX Contest",
+    contest_id: "SP-DX",
+    modes: ["CW", "SSB"],
+    bands: ["160M", "80M", "40M", "20M", "15M", "10M"],
+    opponents: [(station: Dxcc([269]), other: NotDxcc([269])), (station: NotDxcc([269]), other: Dxcc([269]))],
+    dupe: PerBandMode,
+    exchange: [
+        (when: Dxcc([269]), sent: [Rst, Text(name: "province", adif: Some(State), from_profile: Some("my_state"), check: Some(OneOf(["B", "C", "D", "F", "G", "J", "K", "L", "M", "O", "P", "R", "S", "U", "W", "Z"])))], rcvd: [Rst, Text(name: "province", adif: Some(State), from_profile: Some("my_state"), check: Some(OneOf(["B", "C", "D", "F", "G", "J", "K", "L", "M", "O", "P", "R", "S", "U", "W", "Z"])))]),
+        (when: NotDxcc([269]), sent: [Rst, Serial], rcvd: [Rst, Serial]),
+    ],
+    multipliers: [
+        (when: Dxcc([269]), kind: Dxcc, per: Band),
+        (when: NotDxcc([269]), kind: Field("province"), per: Band),
+    ],
+)

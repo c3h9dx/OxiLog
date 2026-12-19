@@ -207,6 +207,7 @@ pub fn core_error(err: &Error) -> String {
         Error::OperatorRequired => tr("error-operator-required"),
         Error::NoLogOpen => tr("error-no-log-open"),
         Error::Corrupt(d) => tr!("error-corrupt", detail = d.as_str()),
+        Error::Io(e) => tr!("error-io", detail = e.to_string()),
         Error::Db(e) => tr!("error-db", detail = e.to_string()),
     }
 }

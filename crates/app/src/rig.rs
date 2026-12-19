@@ -50,6 +50,25 @@ pub struct RigState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RigCommand {
     Tune { freq_hz: i64, mode: Option<String> },
+    SendMorse(MorseText),
+    StopMorse,
+    KeySpeed(u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MorseText(String);
+
+impl MorseText {
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().to_ascii_uppercase();
+        (!text.is_empty() && text.bytes().all(|c| {
+            c.is_ascii_uppercase() || c.is_ascii_digit() || b" .,-/?=+@'():".contains(&c)
+        })).then_some(Self(text))
+    }
+
+    pub fn duration(&self, wpm: u8) -> Duration {
+        Duration::from_secs_f64(self.0.len() as f64 * 1.44 / f64::from(wpm.clamp(10, 50)) * 10.0)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +79,7 @@ pub enum RigEvent {
     State(RigState),
     /// Utrata połączenia (albo brak odpowiedzi); dalej próby ponownego łączenia.
     Disconnected,
+    MorseRejected,
 }
 
 /// Polecenie przestrojenia, gdy sterowanie jest włączone i radio połączone; `mode`: emisja
@@ -145,9 +165,9 @@ impl Conn {
     }
 
     /// Polecenie ustawiające; odpowiedź `RPRT n` (błąd radia nie zrywa połączenia).
-    async fn set(&mut self, cmd: &str) -> Result<(), Lost> {
+    async fn set(&mut self, cmd: &str) -> Result<bool, Lost> {
         self.writer.write_all(format!("{cmd}\n").as_bytes()).await?;
-        self.line().await.map(|_| ())
+        self.line().await.map(|line| line == "RPRT 0")
     }
 
     /// Odczyt częstotliwości i emisji: oba polecenia w jednym zapisie, odpowiedzi po kolei
@@ -159,14 +179,24 @@ impl Conn {
         Ok(RigState { freq_hz, mode: r[1].clone() })
     }
 
-    async fn apply(&mut self, cmd: RigCommand) -> Result<(), Lost> {
+    async fn apply(&mut self, cmd: RigCommand, events: &mpsc::UnboundedSender<RigEvent>) -> Result<(), Lost> {
         match cmd {
             RigCommand::Tune { freq_hz, mode } => {
                 self.set(&format!("F {freq_hz}")).await?;
                 if let Some(m) = mode {
                     self.set(&format!("M {m} 0")).await?;
                 }
+                Ok(())
             }
+            RigCommand::SendMorse(text) => self.morse_command(&format!("b {}", text.0), events).await,
+            RigCommand::StopMorse => self.morse_command("\\stop_morse", events).await,
+            RigCommand::KeySpeed(wpm) => self.morse_command(&format!("L KEYSPD {wpm}"), events).await,
+        }
+    }
+
+    async fn morse_command(&mut self, command: &str, events: &mpsc::UnboundedSender<RigEvent>) -> Result<(), Lost> {
+        if !self.set(command).await? {
+            let _ = events.send(RigEvent::MorseRejected);
         }
         Ok(())
     }
@@ -193,7 +223,7 @@ async fn run(
             let result: Result<(), Lost> = async {
                 loop {
                     while let Ok(cmd) = cmds.try_recv() {
-                        conn.apply(cmd).await?;
+                        conn.apply(cmd, &events).await?;
                     }
                     let started = tokio::time::Instant::now();
                     let state = conn.read_state().await?;
@@ -210,7 +240,7 @@ async fn run(
                     }
                     tokio::select! {
                         _ = tick.tick() => {}
-                        Some(cmd) = cmds.recv() => conn.apply(cmd).await?,
+                        Some(cmd) = cmds.recv() => conn.apply(cmd, &events).await?,
                     }
                 }
             }
@@ -294,6 +324,14 @@ mod tests {
                                 f.sets.push(l.clone());
                                 "RPRT 0\n".into()
                             }
+                            ["b", ..] | ["L", "KEYSPD", _] => {
+                                f.sets.push(l.clone());
+                                "RPRT 0\n".into()
+                            }
+                            ["\\stop_morse"] => {
+                                f.sets.push(l.clone());
+                                "RPRT -1\n".into()
+                            }
                             _ => "RPRT -1\n".into(),
                         }
                     };
@@ -323,6 +361,27 @@ mod tests {
 
     fn state(freq_hz: i64, mode: &str) -> RigState {
         RigState { freq_hz, mode: mode.into() }
+    }
+
+    #[test]
+    fn tekst_morsea_odrzuca_niedozwolone_znaki() {
+        assert_eq!(MorseText::parse("cq sp9xyz/p").unwrap().0, "CQ SP9XYZ/P");
+        for text in ["CQ {NR}", "CQ Ł", "CQ\nF 7000000", ""] {
+            assert!(MorseText::parse(text).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn polecenia_cw_i_odpowiedz_radia() {
+        let fake = Arc::new(Mutex::new(Fake::default()));
+        let (port, _server) = start_fake(0, fake.clone()).await;
+        let mut connection = Conn::connect(&settings(port)).await.unwrap();
+        let (events, mut replies) = mpsc::unbounded_channel();
+        connection.apply(RigCommand::KeySpeed(28), &events).await.unwrap();
+        connection.apply(RigCommand::SendMorse(MorseText::parse("CQ SP9ABC").unwrap()), &events).await.unwrap();
+        connection.apply(RigCommand::StopMorse, &events).await.unwrap();
+        assert_eq!(fake.lock().unwrap().sets, ["L KEYSPD 28", "b CQ SP9ABC", "\\stop_morse"]);
+        assert!(matches!(next(&mut replies).await, RigEvent::MorseRejected));
     }
 
     #[tokio::test]

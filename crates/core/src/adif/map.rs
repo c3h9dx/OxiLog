@@ -1,0 +1,635 @@
+//! Odwzorowanie rekordu ADIF na QSO i z powrotem (add-adif-exchange, design.md D2).
+//!
+//! Tabela odwzorowania jest w jednym miejscu: [`to_qso`] przy imporcie i [`from_qso`]
+//! przy eksporcie. Pola, których QSO nie ma, oraz wartości znanych pól, których nie da
+//! się przyjąć (np. lokator `JO9`), są polami dodatkowymi: wracają w eksporcie bez zmian.
+
+use std::collections::HashSet;
+
+use super::{Field, parse, write_field};
+use crate::band::{band_edges, band_for_freq, hamlib_mode_for_log};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso};
+use crate::station_fields::{FieldType, STATION_FIELDS};
+use crate::values::{StationValues, Value};
+
+/// Rekord przyjęty do importu: QSO z czasem, operatorem, potwierdzeniami i polami dodatkowymi.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedQso {
+    /// Czas UTC `YYYY-MM-DDTHH:MM:SSZ` z `QSO_DATE` i `TIME_ON`.
+    pub qso_time: String,
+    pub operator: Option<String>,
+    /// Pola łączności; `overrides` to pola stacji z rekordu.
+    pub qso: NewQso,
+    pub qsl: Confirmations,
+    /// Pola dodatkowe w kolejności z pliku.
+    pub extra: Vec<Field>,
+}
+
+/// Powód pominięcia rekordu przy imporcie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reject {
+    NoCall,
+    /// Brak albo niepoprawna data (`QSO_DATE`) lub czas (`TIME_ON`).
+    NoTime,
+    NoBandOrFreq,
+    NoMode,
+    /// QSO nie przechodzi walidacji zapisu; identyfikator pola jak w [`crate::Error::Validation`].
+    Invalid(&'static str),
+}
+
+const CONTINENTS: [&str; 7] = ["AF", "AN", "AS", "EU", "NA", "OC", "SA"];
+
+/// Częstotliwość w MHz (`7.0125`) jako Hz, bez błędów zaokrągleń liczb zmiennoprzecinkowych.
+/// Cyfry poniżej 1 Hz są pomijane.
+fn parse_mhz(s: &str) -> Option<i64> {
+    let s = s.trim().replace(',', ".");
+    let (int, frac) = s.split_once('.').unwrap_or((&s, ""));
+    if int.is_empty() && frac.is_empty() || !int.bytes().all(|c| c.is_ascii_digit()) || !frac.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mhz: i64 = if int.is_empty() { 0 } else { int.parse().ok()? };
+    let mut hz_part = frac.chars().take(6).collect::<String>();
+    while hz_part.len() < 6 {
+        hz_part.push('0');
+    }
+    let hz = mhz.checked_mul(1_000_000)?.checked_add(hz_part.parse::<i64>().ok()?)?;
+    (hz > 0).then_some(hz)
+}
+
+/// Hz jako MHz z kropką, bez zbędnych zer (zawsze co najmniej jedna cyfra po kropce).
+fn format_mhz(hz: i64) -> String {
+    let frac = format!("{:06}", hz % 1_000_000);
+    let frac = frac.trim_end_matches('0');
+    format!("{}.{}", hz / 1_000_000, if frac.is_empty() { "0" } else { frac })
+}
+
+/// Lokalizacja ADIF (`N052 12.345`, `E021 00.000`) albo stopnie dziesiętne jako stopnie.
+fn parse_location(s: &str, lat: bool) -> Option<f64> {
+    let s = s.trim();
+    let (sign, rest) = match s.chars().next()?.to_ascii_uppercase() {
+        'N' if lat => (1.0, &s[1..]),
+        'S' if lat => (-1.0, &s[1..]),
+        'E' if !lat => (1.0, &s[1..]),
+        'W' if !lat => (-1.0, &s[1..]),
+        _ => {
+            let v: f64 = s.parse().ok()?;
+            return (v.is_finite() && v.abs() <= if lat { 90.0 } else { 180.0 }).then_some(v);
+        }
+    };
+    let (deg, min) = rest.trim().split_once(' ')?;
+    let deg: f64 = deg.parse().ok()?;
+    let min: f64 = min.trim().parse().ok()?;
+    let v = sign * (deg + min / 60.0);
+    (deg.fract() == 0.0 && (0.0..60.0).contains(&min) && v.abs() <= if lat { 90.0 } else { 180.0 }).then_some(v)
+}
+
+/// Stopnie jako lokalizacja ADIF `XDDD MM.MMM`.
+fn format_location(v: f64, lat: bool) -> String {
+    let hemi = match (lat, v < 0.0) {
+        (true, false) => 'N',
+        (true, true) => 'S',
+        (false, false) => 'E',
+        (false, true) => 'W',
+    };
+    let total = (v.abs() * 60_000.0).round() as i64; // tysięczne części minuty
+    format!("{hemi}{:03} {:02}.{:03}", total / 60_000, total % 60_000 / 1000, total % 1000)
+}
+
+/// Emisja ogólna ADIF (`MODE`) dla emisji zapisywanej w ADIF jako `SUBMODE`; `None`, gdy
+/// emisja jest sama emisją ogólną (CW, FT8, RTTY…).
+pub fn submode_parent(mode: &str) -> Option<&'static str> {
+    let m = mode.trim().to_ascii_uppercase();
+    let parent = match m.as_str() {
+        "FT4" | "FST4" | "FST4W" | "JS8" | "Q65" | "FSQCALL" | "JTMS" => "MFSK",
+        "C4FM" | "DMR" | "DSTAR" | "FREEDV" | "M17" => "DIGITALVOICE",
+        "DOMINOEX" | "DOMINOF" => "DOMINO",
+        "FMHELL" | "FSKHELL" | "HELL80" | "HELLX5" | "HELLX9" | "HFSK" | "PSKHELL" | "SLOWHELL" => "HELL",
+        "FSK31" | "SIM31" => "PSK",
+        "PCW" => "CW",
+        "ASCI" => "RTTY",
+        "PAX2" => "PAX",
+        m if m.starts_with("MFSK") && m != "MFSK" => "MFSK",
+        m if (m.starts_with("PSK") || m.starts_with("QPSK") || m.starts_with("8PSK")) && m != "PSK" => "PSK",
+        m if m.starts_with("JT65") && m != "JT65" => "JT65",
+        m if m.starts_with("JT9") && m != "JT9" => "JT9",
+        m if m.starts_with("JT4") && m != "JT4" => "JT4",
+        m if m.starts_with("QRA64") && m != "QRA64" => "QRA64",
+        m if m.starts_with("OLIVIA") && m != "OLIVIA" => "OLIVIA",
+        m if m.starts_with("CONTESTI") && m != "CONTESTI" => "CONTESTI",
+        m if m.starts_with("THOR") && m != "THOR" => "THOR",
+        m if m.starts_with("THRBX") => "THRB",
+        m if m.starts_with("ISCAT-") => "ISCAT",
+        m if m.starts_with("ROS-") => "ROS",
+        m if m.starts_with("OPERA-") => "OPERA",
+        _ => return None,
+    };
+    Some(parent)
+}
+
+/// Pola dodatkowe zapisane w kolumnie `adif_extra`: fragment ADIF bez typów, pola rozdzielone spacją.
+pub fn encode_fields(fields: &[Field]) -> Option<String> {
+    if fields.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        write_field(&mut out, f);
+    }
+    Some(out)
+}
+
+/// Pola dodatkowe z kolumny `adif_extra`.
+pub fn decode_fields(s: &str) -> Vec<Field> {
+    parse(s.as_bytes()).ok().and_then(|a| a.records.into_iter().next()).unwrap_or_default()
+}
+
+fn int_in(v: &str, lo: i64, hi: i64) -> Option<i64> {
+    v.parse::<i64>().ok().filter(|n| (lo..=hi).contains(n))
+}
+
+/// Pole stacji z tekstu ADIF; `None`, gdy wartość ma zły typ.
+fn station_value(ty: FieldType, column: &str, v: &str) -> Option<Value> {
+    match ty {
+        FieldType::Text => Some(Value::Text(v.to_owned())),
+        FieldType::Integer => v.parse::<i64>().ok().map(Value::Integer),
+        FieldType::Real => match column {
+            "my_lat" => parse_location(v, true).map(Value::Real),
+            "my_lon" => parse_location(v, false).map(Value::Real),
+            _ => v.parse::<f64>().ok().filter(|f| f.is_finite()).map(Value::Real),
+        },
+    }
+}
+
+/// Rekord ADIF jako QSO do importu (tabela w design.md D2).
+pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
+    let mut extra = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut q = NewQso::default();
+    let mut overrides = StationValues::new();
+    let (mut call, mut date, mut time, mut band, mut mode, mut submode, mut operator) = (None, None, None, None, None, None, None);
+    let mut freq: Option<(i64, &Field)> = None;
+    let mut qsl = Confirmations::default();
+    // Daty potwierdzeń czekają do końca rekordu: bez `*_QSL_RCVD` = Y są polami dodatkowymi.
+    let mut qsl_dates: [Option<&Field>; 3] = [None, None, None];
+    for f in record {
+        let v = f.value.trim();
+        if v.is_empty() {
+            continue;
+        }
+        if !seen.insert(f.name.as_str()) {
+            // Powtórzone pole: pierwsze wystąpienie jest wartością, kolejne zachowujemy.
+            extra.push(f.clone());
+            continue;
+        }
+        let up = || v.to_uppercase();
+        let mut keep = |ok: bool| {
+            if !ok {
+                extra.push(f.clone());
+            }
+        };
+        match f.name.as_str() {
+            "CALL" => call = Some(up()),
+            "QSO_DATE" => date = Some(v),
+            "TIME_ON" => time = Some(v),
+            "FREQ" => match parse_mhz(v) {
+                Some(hz) => freq = Some((hz, f)),
+                None => keep(false),
+            },
+            "BAND" => band = Some(up()),
+            "MODE" => mode = Some(up()),
+            "SUBMODE" => submode = Some(up()),
+            "RST_SENT" => q.rst_sent = Some(up()),
+            "RST_RCVD" => q.rst_rcvd = Some(up()),
+            "STX_STRING" => q.stx_string = Some(v.to_owned()),
+            "SRX_STRING" => q.srx_string = Some(v.to_owned()),
+            "STATE" => q.state = Some(v.to_owned()),
+            "STX" => {
+                q.stx = int_in(v, 1, i64::MAX);
+                keep(q.stx.is_some());
+            }
+            "SRX" => {
+                q.srx = int_in(v, 1, i64::MAX);
+                keep(q.srx.is_some());
+            }
+            "GRIDSQUARE" => {
+                let g = up();
+                let ok = crate::logbook::is_maidenhead(&g);
+                q.grid = ok.then_some(g);
+                keep(ok);
+            }
+            "SOTA_REF" | "POTA_REF" | "WWFF_REF" | "IOTA" => {
+                let r = crate::refs::normalize(v);
+                let (slot, ok): (&mut Option<String>, fn(&str) -> bool) = match f.name.as_str() {
+                    "SOTA_REF" => (&mut q.refs.sota_ref, crate::refs::is_sota),
+                    "POTA_REF" => (&mut q.refs.pota_ref, crate::refs::is_pota),
+                    "WWFF_REF" => (&mut q.refs.wwff_ref, crate::refs::is_wwff),
+                    _ => (&mut q.refs.iota, crate::refs::is_iota),
+                };
+                let valid = ok(&r);
+                *slot = valid.then_some(r);
+                keep(valid);
+            }
+            "OPERATOR" => operator = Some(up()),
+            "DXCC" => {
+                q.dxcc.dxcc = int_in(v, 1, 999).map(|n| n as u16);
+                keep(q.dxcc.dxcc.is_some());
+            }
+            "COUNTRY" => q.dxcc.country = Some(v.to_owned()),
+            "CONT" => {
+                let c = up();
+                let ok = CONTINENTS.contains(&c.as_str());
+                q.dxcc.cont = ok.then_some(c);
+                keep(ok);
+            }
+            "CQZ" => {
+                q.dxcc.cqz = int_in(v, 1, 40).map(|n| n as u8);
+                keep(q.dxcc.cqz.is_some());
+            }
+            "ITUZ" => {
+                q.dxcc.ituz = int_in(v, 1, 90).map(|n| n as u8);
+                keep(q.dxcc.ituz.is_some());
+            }
+            "LOTW_QSL_RCVD" | "EQSL_QSL_RCVD" | "QSL_RCVD" => {
+                let ok = v.eq_ignore_ascii_case("Y");
+                let c = match f.name.as_str() {
+                    "LOTW_QSL_RCVD" => &mut qsl.lotw,
+                    "EQSL_QSL_RCVD" => &mut qsl.eqsl,
+                    _ => &mut qsl.card,
+                };
+                c.rcvd = ok;
+                keep(ok);
+            }
+            "LOTW_QSLRDATE" => qsl_dates[0] = Some(f),
+            "EQSL_QSLRDATE" => qsl_dates[1] = Some(f),
+            "QSLRDATE" => qsl_dates[2] = Some(f),
+            name => match STATION_FIELDS.iter().find(|s| s.adif == name) {
+                Some(s) => {
+                    let ok = station_value(s.ty, s.column, v).is_some_and(|val| overrides.set(s.column, val).is_ok());
+                    keep(ok);
+                }
+                None => keep(false),
+            },
+        }
+    }
+    for (c, d) in [&mut qsl.lotw, &mut qsl.eqsl, &mut qsl.card].into_iter().zip(qsl_dates) {
+        let Some(d) = d else { continue };
+        let v = d.value.trim();
+        if c.rcvd && crate::time::is_adif_date(v) {
+            c.date = Some(v.to_owned());
+        } else {
+            extra.push(d.clone());
+        }
+    }
+
+    q.call = call.ok_or(Reject::NoCall)?;
+    let qso_time = match (date, time) {
+        (Some(d), Some(t)) if crate::time::is_adif_date(d) && matches!(t.len(), 4 | 6) && t.bytes().all(|c| c.is_ascii_digit()) => {
+            let s = if t.len() == 4 { "00" } else { &t[4..6] };
+            let utc = format!("{}-{}-{}T{}:{}:{s}Z", &d[..4], &d[4..6], &d[6..], &t[..2], &t[2..4]);
+            if !crate::time::is_utc(&utc) {
+                return Err(Reject::NoTime);
+            }
+            utc
+        }
+        _ => return Err(Reject::NoTime),
+    };
+    match (&band, freq) {
+        (None, None) => return Err(Reject::NoBandOrFreq),
+        (None, Some((hz, _))) => {
+            band = band_for_freq(hz).map(str::to_owned);
+            q.freq_hz = Some(hz);
+        }
+        (Some(b), Some((hz, f))) => {
+            // Pasmo z pliku wygrywa; sprzeczna częstotliwość zostaje polem dodatkowym.
+            if band_for_freq(hz).is_some_and(|fb| fb != b) {
+                extra.push(f.clone());
+            } else {
+                q.freq_hz = Some(hz);
+            }
+        }
+        (Some(_), None) => {}
+    }
+    q.band = band;
+    let m = submode.or(mode).ok_or(Reject::NoMode)?;
+    q.mode = if m == "USB" || m == "LSB" { "SSB".into() } else { m };
+    q.overrides = overrides;
+    Ok(ImportedQso { qso_time, operator, qso: q, qsl, extra })
+}
+
+fn push(out: &mut Vec<Field>, name: &str, value: Option<String>) {
+    if let Some(v) = value.filter(|v| !v.is_empty()) {
+        out.push(Field { name: name.to_owned(), value: v });
+    }
+}
+
+fn push_qsl(out: &mut Vec<Field>, rcvd: &str, date: &str, c: &Confirmation) {
+    if c.rcvd {
+        push(out, rcvd, Some("Y".into()));
+        push(out, date, c.date.clone());
+    }
+}
+
+/// Pola ADIF zapisanego QSO z wartościami efektywnymi pól stacji (bez pól dodatkowych).
+pub fn from_qso(q: &Qso) -> Vec<Field> {
+    let mut out = Vec::new();
+    push(&mut out, "CALL", Some(q.call.clone()));
+    push(&mut out, "QSO_DATE", q.qso_time.get(..10).map(|d| d.replace('-', "")));
+    push(&mut out, "TIME_ON", q.qso_time.get(11..19).map(|t| t.replace(':', "")));
+    push(&mut out, "BAND", q.band.as_ref().map(|b| b.to_lowercase()));
+    push(&mut out, "FREQ", q.freq_hz.map(format_mhz));
+    let mode = q.mode.to_uppercase();
+    if mode == "SSB" {
+        push(&mut out, "MODE", Some(mode));
+        let hz = q.freq_hz.or_else(|| q.band.as_deref().and_then(band_edges).map(|(lo, _)| lo));
+        push(&mut out, "SUBMODE", hz.map(|hz| hamlib_mode_for_log("SSB", hz).to_owned()));
+    } else if let Some(parent) = submode_parent(&mode) {
+        push(&mut out, "MODE", Some(parent.to_owned()));
+        push(&mut out, "SUBMODE", Some(mode));
+    } else {
+        push(&mut out, "MODE", Some(mode));
+    }
+    push(&mut out, "RST_SENT", q.rst_sent.clone());
+    push(&mut out, "RST_RCVD", q.rst_rcvd.clone());
+    push(&mut out, "STX", q.stx.map(|n| n.to_string()));
+    push(&mut out, "SRX", q.srx.map(|n| n.to_string()));
+    push(&mut out, "STX_STRING", q.stx_string.clone());
+    push(&mut out, "SRX_STRING", q.srx_string.clone());
+    push(&mut out, "STATE", q.state.clone());
+    push(&mut out, "GRIDSQUARE", q.grid.clone());
+    let ContactedRefs { sota_ref, pota_ref, wwff_ref, iota } = &q.refs;
+    push(&mut out, "SOTA_REF", sota_ref.clone());
+    push(&mut out, "POTA_REF", pota_ref.clone());
+    push(&mut out, "WWFF_REF", wwff_ref.clone());
+    push(&mut out, "IOTA", iota.clone());
+    let DxccFields { dxcc, country, cont, cqz, ituz } = &q.dxcc;
+    push(&mut out, "DXCC", dxcc.map(|n| n.to_string()));
+    push(&mut out, "COUNTRY", country.clone());
+    push(&mut out, "CONT", cont.clone());
+    push(&mut out, "CQZ", cqz.map(|n| n.to_string()));
+    push(&mut out, "ITUZ", ituz.map(|n| n.to_string()));
+    push_qsl(&mut out, "LOTW_QSL_RCVD", "LOTW_QSLRDATE", &q.qsl.lotw);
+    push_qsl(&mut out, "EQSL_QSL_RCVD", "EQSL_QSLRDATE", &q.qsl.eqsl);
+    push_qsl(&mut out, "QSL_RCVD", "QSLRDATE", &q.qsl.card);
+    push(&mut out, "OPERATOR", q.operator.clone());
+    for s in STATION_FIELDS {
+        let value = q.station.get(s.column).map(|v| match (v, s.column) {
+            (Value::Real(r), "my_lat") => format_location(*r, true),
+            (Value::Real(r), "my_lon") => format_location(*r, false),
+            (Value::Text(t), _) => t.clone(),
+            (Value::Integer(i), _) => i.to_string(),
+            (Value::Real(r), _) => r.to_string(),
+        });
+        push(&mut out, s.adif, value);
+    }
+    out
+}
+
+/// Rekord eksportu: pola z kolumn, a po nich pola dodatkowe bez tych, które eksport już
+/// zapisał z kolumn (D3).
+pub fn export_record(q: &Qso, adif_extra: Option<&str>) -> Vec<Field> {
+    let mut out = from_qso(q);
+    if let Some(extra) = adif_extra {
+        let written: HashSet<String> = out.iter().map(|f| f.name.clone()).collect();
+        out.extend(decode_fields(extra).into_iter().filter(|f| !written.contains(&f.name)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn rec(pairs: &[(&str, &str)]) -> Vec<Field> {
+        pairs.iter().map(|(n, v)| Field { name: (*n).into(), value: (*v).into() }).collect()
+    }
+
+    fn base(extra: &[(&str, &str)]) -> Vec<Field> {
+        let mut r = rec(&[("CALL", "dl1abc"), ("QSO_DATE", "20240501"), ("TIME_ON", "1830")]);
+        r.extend(rec(extra));
+        r
+    }
+
+    fn qso_from(i: &ImportedQso) -> Qso {
+        Qso {
+            id: uuid::Uuid::nil(),
+            profile_id: None,
+            call: i.qso.call.clone(),
+            qso_time: i.qso_time.clone(),
+            freq_hz: i.qso.freq_hz,
+            band: i.qso.band.clone(),
+            mode: i.qso.mode.clone(),
+            rst_sent: i.qso.rst_sent.clone(),
+            rst_rcvd: i.qso.rst_rcvd.clone(),
+            stx_string: i.qso.stx_string.clone(),
+            srx_string: i.qso.srx_string.clone(),
+            stx: i.qso.stx,
+            srx: i.qso.srx,
+            state: i.qso.state.clone(),
+            grid: i.qso.grid.clone(),
+            refs: i.qso.refs.clone(),
+            dxcc: i.qso.dxcc.clone(),
+            qsl: i.qsl.clone(),
+            operator: i.operator.clone(),
+            station: i.qso.overrides.clone(),
+            overridden: BTreeSet::new(),
+        }
+    }
+
+    fn field<'a>(fields: &'a [Field], name: &str) -> Option<&'a str> {
+        super::super::get(fields, name)
+    }
+
+    #[test]
+    fn podstawowe_pola_i_czas() {
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "cw"), ("RST_SENT", "599"), ("OPERATOR", "sp9abc")])).unwrap();
+        assert_eq!(q.qso.call, "DL1ABC");
+        assert_eq!(q.qso_time, "2024-05-01T18:30:00Z");
+        assert_eq!(q.qso.band.as_deref(), Some("20M"));
+        assert_eq!(q.qso.mode, "CW");
+        assert_eq!(q.qso.rst_sent.as_deref(), Some("599"));
+        assert_eq!(q.operator.as_deref(), Some("SP9ABC"));
+        assert!(q.extra.is_empty());
+        let mut r = base(&[("BAND", "20m"), ("MODE", "CW")]);
+        r[2].value = "183015".into();
+        assert_eq!(to_qso(&r).unwrap().qso_time, "2024-05-01T18:30:15Z");
+        r[2].value = "1890".into();
+        assert_eq!(to_qso(&r).unwrap_err(), Reject::NoTime);
+        r[2].value = "18".into();
+        assert_eq!(to_qso(&r).unwrap_err(), Reject::NoTime);
+    }
+
+    #[test]
+    fn emisja_z_submode() {
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "MFSK"), ("SUBMODE", "FT4")])).unwrap();
+        assert_eq!(q.qso.mode, "FT4");
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "SSB"), ("SUBMODE", "USB")])).unwrap();
+        assert_eq!(q.qso.mode, "SSB");
+        let q = to_qso(&base(&[("BAND", "40m"), ("MODE", "LSB")])).unwrap();
+        assert_eq!(q.qso.mode, "SSB");
+    }
+
+    #[test]
+    fn pasmo_z_czestotliwosci() {
+        let q = to_qso(&base(&[("FREQ", "7.0125"), ("MODE", "CW")])).unwrap();
+        assert_eq!(q.qso.freq_hz, Some(7_012_500));
+        assert_eq!(q.qso.band.as_deref(), Some("40M"));
+        // Częstotliwość poza znanymi pasmami: bez pasma, ale z częstotliwością.
+        let q = to_qso(&base(&[("FREQ", "1296.2"), ("MODE", "CW")])).unwrap();
+        assert_eq!((q.qso.freq_hz, q.qso.band), (Some(1_296_200_000), None));
+    }
+
+    #[test]
+    fn pasmo_sprzeczne_z_czestotliwoscia() {
+        let q = to_qso(&base(&[("BAND", "20m"), ("FREQ", "7.030"), ("MODE", "CW")])).unwrap();
+        assert_eq!(q.qso.band.as_deref(), Some("20M"));
+        assert_eq!(q.qso.freq_hz, None);
+        assert_eq!(field(&q.extra, "FREQ"), Some("7.030"));
+        // Zgodne zostają oba.
+        let q = to_qso(&base(&[("BAND", "40M"), ("FREQ", "7.030"), ("MODE", "CW")])).unwrap();
+        assert_eq!((q.qso.band.as_deref(), q.qso.freq_hz), (Some("40M"), Some(7_030_000)));
+        assert!(q.extra.is_empty());
+    }
+
+    #[test]
+    fn rekordy_odrzucane() {
+        assert_eq!(to_qso(&base(&[("BAND", "20m")])).unwrap_err(), Reject::NoMode);
+        assert_eq!(to_qso(&base(&[("MODE", "CW")])).unwrap_err(), Reject::NoBandOrFreq);
+        assert_eq!(to_qso(&base(&[("MODE", "CW"), ("FREQ", "abc")])).unwrap_err(), Reject::NoBandOrFreq);
+        assert_eq!(to_qso(&rec(&[("QSO_DATE", "20240501"), ("TIME_ON", "1830"), ("BAND", "20m"), ("MODE", "CW")])).unwrap_err(), Reject::NoCall);
+        assert_eq!(to_qso(&rec(&[("CALL", "X"), ("TIME_ON", "1830"), ("BAND", "20m"), ("MODE", "CW")])).unwrap_err(), Reject::NoTime);
+        assert_eq!(to_qso(&rec(&[("CALL", "X"), ("QSO_DATE", "20240231"), ("TIME_ON", "1830"), ("BAND", "20m"), ("MODE", "CW")])).unwrap_err(), Reject::NoTime);
+    }
+
+    #[test]
+    fn niepoprawny_lokator_z_pliku() {
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("GRIDSQUARE", "JO9"), ("SOTA_REF", "zle"), ("CQZ", "55")])).unwrap();
+        assert_eq!(q.qso.grid, None);
+        assert_eq!(q.qso.refs.sota_ref, None);
+        assert_eq!(q.qso.dxcc.cqz, None);
+        assert_eq!(q.extra, rec(&[("GRIDSQUARE", "JO9"), ("SOTA_REF", "zle"), ("CQZ", "55")]));
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("GRIDSQUARE", "jo90ab")])).unwrap();
+        assert_eq!(q.qso.grid.as_deref(), Some("JO90AB"));
+    }
+
+    #[test]
+    fn pola_stacji_i_dodatkowe() {
+        let q = to_qso(&base(&[
+            ("BAND", "20m"),
+            ("MODE", "CW"),
+            ("MY_GRIDSQUARE", "jo90"),
+            ("TX_PWR", "100"),
+            ("MY_DXCC", "abc"),
+            ("MY_LAT", "N050 03.900"),
+            ("NAME", "Hans"),
+            ("NAME", "Drugi"),
+            ("QSL_RCVD", "N"),
+            ("QSLRDATE", "20240601"),
+            ("LOTW_QSL_RCVD", "Y"),
+            ("LOTW_QSLRDATE", "20240602"),
+            ("COMMENT", ""),
+        ]))
+        .unwrap();
+        assert_eq!(q.qso.overrides.text("my_grid"), Some("JO90"));
+        assert_eq!(q.qso.overrides.get("tx_pwr"), Some(&Value::Real(100.0)));
+        assert!((q.qso.overrides.get("my_lat").and_then(|v| if let Value::Real(r) = v { Some(*r) } else { None }).unwrap() - 50.065).abs() < 1e-9);
+        assert_eq!(q.qso.overrides.get("my_dxcc"), None);
+        assert_eq!(q.qsl.lotw, Confirmation { rcvd: true, date: Some("20240602".into()) });
+        assert_eq!(q.qsl.card, Confirmation::default());
+        assert_eq!(
+            q.extra,
+            rec(&[("MY_DXCC", "abc"), ("NAME", "Hans"), ("NAME", "Drugi"), ("QSL_RCVD", "N"), ("QSLRDATE", "20240601")])
+        );
+    }
+
+    #[test]
+    fn ft4_i_ssb_w_eksporcie() {
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "MFSK"), ("SUBMODE", "FT4")])).unwrap();
+        let f = from_qso(&qso_from(&q));
+        assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE")), (Some("MFSK"), Some("FT4")));
+        let q = to_qso(&base(&[("BAND", "40m"), ("MODE", "SSB")])).unwrap();
+        let f = from_qso(&qso_from(&q));
+        assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE")), (Some("SSB"), Some("LSB")));
+        let q = to_qso(&base(&[("FREQ", "14.2"), ("MODE", "SSB")])).unwrap();
+        let f = from_qso(&qso_from(&q));
+        assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE"), field(&f, "FREQ")), (Some("SSB"), Some("USB"), Some("14.2")));
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "FT8")])).unwrap();
+        let f = from_qso(&qso_from(&q));
+        assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE")), (Some("FT8"), None));
+        assert_eq!(submode_parent("PSK31"), Some("PSK"));
+        assert_eq!(submode_parent("JT65B"), Some("JT65"));
+        assert_eq!(submode_parent("PSK"), None);
+    }
+
+    #[test]
+    fn eksport_i_ponowny_import_daja_to_samo_qso() {
+        let r = base(&[
+            ("FREQ", "14.025"),
+            ("MODE", "CW"),
+            ("RST_SENT", "599"),
+            ("RST_RCVD", "579"),
+            ("GRIDSQUARE", "JO62"),
+            ("POTA_REF", "DE-0001"),
+            ("DXCC", "230"),
+            ("CONT", "EU"),
+            ("STX", "12"),
+            ("SRX_STRING", "15"),
+            ("OPERATOR", "SP9ABC"),
+            ("STATION_CALLSIGN", "SP9XYZ"),
+            ("MY_LAT", "N050 03.900"),
+            ("MY_LON", "W019 56.123"),
+            ("TX_PWR", "5.5"),
+            ("EQSL_QSL_RCVD", "Y"),
+            ("EQSL_QSLRDATE", "20240601"),
+        ]);
+        let q = to_qso(&r).unwrap();
+        let f = from_qso(&qso_from(&q));
+        assert_eq!(field(&f, "MY_LAT"), Some("N050 03.900"));
+        assert_eq!(field(&f, "MY_LON"), Some("W019 56.123"));
+        assert_eq!(field(&f, "TX_PWR"), Some("5.5"));
+        assert_eq!(field(&f, "QSO_DATE"), Some("20240501"));
+        assert_eq!(field(&f, "TIME_ON"), Some("183000"));
+        assert_eq!(field(&f, "BAND"), Some("20m"));
+        let again = to_qso(&f).unwrap();
+        assert_eq!(again, q);
+    }
+
+    #[test]
+    fn pola_dodatkowe_w_eksporcie_bez_powtorzen() {
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("GRIDSQUARE", "JO9"), ("NAME", "Hans")])).unwrap();
+        let extra = encode_fields(&q.extra).unwrap();
+        assert_eq!(extra, "<GRIDSQUARE:3>JO9 <NAME:4>Hans");
+        assert_eq!(decode_fields(&extra), q.extra);
+        let mut qso = qso_from(&q);
+        let f = export_record(&qso, Some(&extra));
+        assert_eq!(field(&f, "GRIDSQUARE"), Some("JO9"));
+        assert_eq!(field(&f, "NAME"), Some("Hans"));
+        // Lokator poprawiony później w Edycji QSO zastępuje niepoprawny z pliku.
+        qso.grid = Some("JO62".into());
+        let f = export_record(&qso, Some(&extra));
+        assert_eq!(f.iter().filter(|x| x.name == "GRIDSQUARE").count(), 1);
+        assert_eq!(field(&f, "GRIDSQUARE"), Some("JO62"));
+        assert_eq!(encode_fields(&[]), None);
+    }
+
+    #[test]
+    fn czestotliwosc_i_lokalizacja() {
+        assert_eq!(parse_mhz("7.0125"), Some(7_012_500));
+        assert_eq!(parse_mhz("14"), Some(14_000_000));
+        assert_eq!(parse_mhz("0.1357"), Some(135_700));
+        assert_eq!(parse_mhz("14,074"), Some(14_074_000));
+        assert_eq!(parse_mhz("0"), None);
+        assert_eq!(parse_mhz("-7"), None);
+        assert_eq!(format_mhz(7_012_500), "7.0125");
+        assert_eq!(format_mhz(14_000_000), "14.0");
+        assert_eq!(format_mhz(135_700), "0.1357");
+        assert_eq!(parse_location("S033 30.000", true), Some(-33.5));
+        assert_eq!(parse_location("52.25", true), Some(52.25));
+        assert_eq!(parse_location("N095 00.000", true), None);
+        assert_eq!(format_location(-33.5, true), "S033 30.000");
+        assert_eq!(format_location(19.0, false), "E019 00.000");
+    }
+}

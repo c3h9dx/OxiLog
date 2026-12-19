@@ -75,9 +75,19 @@ pub fn table(app: &App, which: TableId) -> Element<'_, Message> {
         TableId::Spots => return Space::new().into(),
     };
     let sortable = which == TableId::Log;
-    let total: f32 = WIDTHS.iter().sum();
+    let contest = log.contest_profile.is_some();
+    let mut columns = columns().into_iter().zip(WIDTHS).collect::<Vec<_>>();
+    if contest {
+        columns.extend([
+            ((tr!("contest-stx"), SortColumn::Stx), 85.0),
+            ((tr!("contest-srx"), SortColumn::Srx), 85.0),
+            ((tr!("entry-exchange-sent"), SortColumn::StxText), 130.0),
+            ((tr!("entry-exchange-received"), SortColumn::SrxText), 130.0),
+        ]);
+    }
+    let total: f32 = columns.iter().map(|(_, width)| width).sum();
 
-    let header = row(columns().into_iter().zip(WIDTHS).map(|((name, col), w)| {
+    let header = row(columns.iter().cloned().map(|((name, col), w)| {
         if !sortable {
             return cell(text(name).font(bold()).size(13), w);
         }
@@ -102,7 +112,7 @@ pub fn table(app: &App, which: TableId) -> Element<'_, Message> {
             let t = opt(v);
             if q.is_overridden(column) { t.color(OVERRIDDEN) } else { t }
         };
-        let cells = [
+        let mut cells = vec![
             text(q.qso_time.clone()).size(13),
             text(q.call.clone()).size(13).font(bold()),
             text(format_khz(q.freq_hz)).size(13),
@@ -116,9 +126,16 @@ pub fn table(app: &App, which: TableId) -> Element<'_, Message> {
             station(&q.my_grid, "my_grid"),
             text(q.profile_name.clone().unwrap_or_else(|| none.clone())).size(13),
         ];
+        if contest {
+            cells.extend([
+                text(q.stx.map(|n| n.to_string()).unwrap_or_default()).size(13),
+                text(q.srx.map(|n| n.to_string()).unwrap_or_default()).size(13),
+                opt(&q.stx_string), opt(&q.srx_string),
+            ]);
+        }
         let selected = log.selected == Some(q.id);
         let odd = (first + n) % 2 == 1;
-        let line = container(row(cells.into_iter().zip(WIDTHS).map(|(c, w)| cell(c, w)))).style(move |t: &Theme| {
+        let line = container(row(cells.into_iter().zip(columns.iter().map(|(_, width)| *width)).map(|(c, w)| cell(c, w)))).style(move |t: &Theme| {
             let p = t.extended_palette();
             let bg = if selected {
                 Some(p.primary.weak.color)

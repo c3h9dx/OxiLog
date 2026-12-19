@@ -38,6 +38,10 @@ Zasady migracji:
 | 2 | `0002_grid.sql` | kolumna `qso.grid` (lokator korespondenta); widok `qso_effective` odtworzony z tą kolumną |
 | 3 | `0003_contacted_refs.sql` | kolumny `qso.sota_ref`, `qso.pota_ref`, `qso.wwff_ref`, `qso.iota` (referencje korespondenta); widok `qso_effective` odtworzony z tymi kolumnami |
 | 4 | `0004_dxcc_qsl.sql` | kolumny `qso.dxcc`, `country`, `cont`, `cqz`, `ituz` (kraj DXCC korespondenta) i `lotw_qsl_rcvd`, `lotw_qslrdate`, `eqsl_qsl_rcvd`, `eqsl_qslrdate`, `qsl_rcvd`, `qslrdate` (potwierdzenia); indeksy `qso_dxcc_band`, `qso_cqz`; widok `qso_effective` odtworzony |
+| 5 | `0005_exchange.sql` | pola wymiany `stx_string` i `srx_string`, indeks `qso_call_band_profile` oraz aktualizacja widoku `qso_effective` |
+| 6 | `0006_contest.sql` | numery wymiany `stx` i `srx`, region korespondenta `state`, identyfikator zawodów `contest_id` oraz indeks `qso_profile_call` |
+| 7 | `0007_profile_contest_id.sql` | `qso_profile.contest_id` oraz dziedziczenie identyfikatora przez QSO. Wspólny identyfikator wszystkich QSO profilu przechodzi do profilu z zachowaniem wartości efektywnych |
+| 8 | `0008_adif_extra.sql` | kolumna `qso.adif_extra` (dodatkowe pola ADIF z importu); widok `qso_effective` odtworzony z tą kolumną |
 
 ## Metadane logu: `log_meta`
 
@@ -70,6 +74,9 @@ Zasady migracji:
 | `mode` | `TEXT` | emisja, wymagana |
 | `rst_sent` | `TEXT` | RST nadany |
 | `rst_rcvd` | `TEXT` | RST odebrany |
+| `stx_string`, `srx_string` | `TEXT` | Wymiana nadana i odebrana. Od wersji 5 |
+| `stx`, `srx` | `INTEGER` | Dodatnie numery nadany i odebrany. Od wersji 6 |
+| `state` | `TEXT` | Region korespondenta. Od wersji 6 |
 | `operator` | `TEXT` | operator; NULL = brak operatora (ADIF: operatorem jest stacja) |
 | `grid` | `TEXT` | lokator korespondenta (ADIF `GRIDSQUARE`): Maidenhead, 2, 4, 6 albo 8 znaków, wielkimi literami; NULL = brak. Od wersji 2 |
 | `sota_ref` | `TEXT` | referencja SOTA korespondenta (ADIF `SOTA_REF`), np. `OK/KR-001`; NULL = brak. Od wersji 3 |
@@ -84,6 +91,7 @@ Zasady migracji:
 | `lotw_qsl_rcvd`, `lotw_qslrdate` | `TEXT` | potwierdzenie LoTW (ADIF `LOTW_QSL_RCVD`, `LOTW_QSLRDATE`): `Y` i data `YYYYMMDD`; NULL = nieotrzymane. Od wersji 4 |
 | `eqsl_qsl_rcvd`, `eqsl_qslrdate` | `TEXT` | potwierdzenie eQSL (ADIF `EQSL_QSL_RCVD`, `EQSL_QSLRDATE`), jak wyżej. Od wersji 4 |
 | `qsl_rcvd`, `qslrdate` | `TEXT` | karta QSL (ADIF `QSL_RCVD`, `QSLRDATE`), jak wyżej. Od wersji 4 |
+| `adif_extra` | `TEXT` | dodatkowe pola ADIF z importu, których program nie obsługuje albo których wartości nie przyjął (np. lokator `JO9`): fragment ADIF bez typów, z długościami w bajtach UTF-8, pola rozdzielone spacją, w kolejności z pliku, np. `<NAME:4>Hans <QTH:6>Berlin`. Program ich nie edytuje i dopisuje je przy eksporcie ADIF po polach z kolumn, z pominięciem pól, które zapisał już z kolumn. NULL = brak. Od wersji 8 |
 | pola stacji | (niżej) | **nadpisania**: NULL oznacza „dziedzicz z profilu” |
 
 Indeksy: `qso_profile_id` (`profile_id`), `qso_time` (`qso_time`), `qso_call` (`call`), `qso_dxcc_band` (`dxcc`, `band`), `qso_cqz` (`cqz`).
@@ -101,6 +109,7 @@ Te same kolumny występują w `qso_profile`, `qso` i `qso_effective`. Ich nazwy 
 | Kolumna | ADIF | SQLite | PostgreSQL | Znaczenie |
 |---|---|---|---|---|
 | `station_call` | `STATION_CALLSIGN` | `TEXT` | `text` | Znak stacji |
+| `contest_id` | `CONTEST_ID` | `TEXT` | `text` | Identyfikator zawodów. Dziedziczony z profilu od wersji 7 |
 | `my_grid` | `MY_GRIDSQUARE` | `TEXT` | `text` | Lokator |
 | `my_city` | `MY_CITY` | `TEXT` | `text` | QTH |
 | `my_dxcc` | `MY_DXCC` | `INTEGER` | `integer` | DXCC |

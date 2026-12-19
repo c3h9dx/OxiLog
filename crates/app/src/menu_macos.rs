@@ -104,6 +104,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let settings = plain("menu-settings-mac", Command::Settings, accel(Code::Comma));
     let log_items: Vec<(MenuItem, Command)> =
         Command::LOG_MENU.iter().map(|(cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
+    let entry_layout = plain("menu-entry-layout", Command::ToggleWorkMode, accel(Code::KeyL));
     let change_operator = plain("menu-change-operator", Command::ChangeOperator, accel(Code::KeyO));
 
     let predefined = |item: PredefinedMenuItem, key: &'static str, labels: &mut Vec<(Item, &'static str)>| {
@@ -156,6 +157,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let sep = PredefinedMenuItem::separator();
     window_refs.push(&sep);
     window_refs.push(&separate);
+    window_refs.push(&entry_layout);
     let window = Submenu::with_items(tr!("menu-window"), true, &window_refs).ok()?;
     labels.push((Item::Sub(log.clone()), "menu-log"));
     labels.push((Item::Sub(operator.clone()), "menu-operator"));
@@ -177,5 +179,6 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
 
     let mut needs_log = log_items;
     needs_log.push((change_operator, Command::ChangeOperator));
+    needs_log.push((entry_layout, Command::ToggleWorkMode));
     Some(NativeMenu { _menu: menu, labels, needs_log, windows, separate, last: None })
 }

@@ -10,6 +10,37 @@ menu-log-info = Log information
 menu-close-log = Close log
 menu-recalc-dxcc = Recalculate DXCC
 menu-import-qsl = Import confirmations…
+menu-import-adif = Import ADIF…
+menu-export-adif = Export ADIF…
+adif-import-title = ADIF import
+adif-import-file = File: { $file }
+adif-import-reading = Reading the file…
+adif-import-records = Records in the file: { $count }
+adif-import-profile = QSO Profile of the imported contacts
+adif-import-hint = Station data from the file (e.g. STATION_CALLSIGN, MY_GRIDSQUARE, TX_PWR) replaces the Profile values in these QSOs. Back up the log file before a large import.
+adif-import-start = Import
+adif-import-running = Importing: { $done } of { $total } QSOs…
+adif-not-adif = The file is not an ADIF file.
+adif-import-failed = The import failed, the log was not changed: { $error }
+msg-adif-imported = ADIF import finished: imported QSOs: { $count }.
+adif-report-records = Records in the file: { $count }
+adif-report-imported = Imported QSOs: { $count }
+adif-report-duplicates = Duplicates (skipped): { $count }
+adif-report-rejected = Rejected records: { $count }
+adif-report-rejected-line = record { $number }: { $reason }
+adif-report-extra = Fields kept in QSOs as additional fields:
+adif-report-no-extra = Additional fields: none
+adif-reject-no-call = no callsign
+adif-reject-no-time = missing or invalid date and time
+adif-reject-no-band = no band and no frequency
+adif-reject-no-mode = no mode
+adif-reject-invalid = invalid field “{ $field }”
+adif-export-title = ADIF export
+adif-export-all = Whole log ({ $count } QSOs)
+adif-export-visible = Visible in the Log window ({ $count } QSOs)
+adif-export-start = Export…
+adif-export-running = Exporting: { $done } of { $total } QSOs…
+msg-adif-exported = Exported QSOs: { $count } to file { $path }.
 import-qsl-title = Import confirmations
 import-qsl-hint = Choose the kind of ADIF file downloaded from the service. The import changes only confirmations of that kind and adds no QSOs.
 import-qsl-lotw = LoTW…
@@ -211,12 +242,15 @@ filter-of-total = of { $total }
 edit-loading = Loading…
 edit-save = Save changes
 edit-cancel = Cancel
+edit-delete = Delete QSO
+edit-delete-confirm = Delete the QSO with { $call }?
 edit-station-hint = Station data: an empty field inherits the QSO Profile value (grey text); ↺ removes the override.
 edit-dxcc-hint = DXCC entity of the other station, set when saving; a manual correction is not changed by recalculation.
 edit-qsl-hint = Received confirmations; an empty date means today.
 edit-qsl-rcvd = received
 edit-qsl-date-hint = YYYY-MM-DD
 msg-qso-edited = Saved changes to the QSO with { $call }.
+msg-qso-deleted = Deleted QSO.
 panel-filters = Filters
 
 ## Station field rows
@@ -286,6 +320,7 @@ field-my_sig_info = Other program reference
 field-my_rig = Rig
 field-my_antenna = Antenna
 field-tx_pwr = Power [W]
+field-contest_id = Contest ID
 
 ## Errors
 
@@ -315,6 +350,7 @@ error-operator-not-chosen = Choose an operator before logging a QSO.
 error-operator-required = An operator is required when multi-op is on.
 error-no-log-open = No log is open.
 error-corrupt = Corrupt data in the log: { $detail }
+error-io = File error: { $detail }
 error-db = Database error: { $detail }
 
 ## Plural test message (Log window counter)
@@ -375,3 +411,43 @@ dxcc-ref-confirmed = { $reference }: confirmed
 dxcc-count-eqsl = Count eQSL as confirmation
 bandmap-no-freq = Frequency unknown: connect the radio or enter a frequency in New QSO.
 bandmap-no-band = Frequency outside the amateur bands.
+
+menu-entry-layout = Switch Standard / Contest mode
+
+entry-duplicate = Duplicate
+
+entry-exchange-received = Received exchange
+
+entry-exchange-sent = Sent exchange
+
+settings-tab-messages = Messages
+
+cw-message-label = Label
+
+cw-message-text = Message text
+
+cw-requires-mode = Messages require CW mode
+
+cw-no-radio = Radio is disconnected
+
+cw-invalid-text = The CW message is empty or contains an unsupported character
+
+cw-radio-unsupported = The radio rejected the CW command
+
+contest-select-title = Contest
+contest-no-definitions = Copy contest definitions to: { $path }
+contest-new-profile = New profile
+contest-start = Start
+contest-cancel = Cancel
+contest-loading = Loading contest data…
+contest-ineligible = The band, mode or contacted country is outside the contest rules.
+contest-missing-cty = The DXCC list is unavailable. The default exchange is in use.
+contest-invalid-field = Check exchange field: { $field }
+contest-multiplier = New multiplier: { $value }
+contest-serial = QSO number
+contest-region = Province / state
+contest-power = Power
+contest-itu-hq = ITU zone / HQ
+contest-zone = CQ zone
+contest-stx = Sent serial
+contest-srx = Received serial

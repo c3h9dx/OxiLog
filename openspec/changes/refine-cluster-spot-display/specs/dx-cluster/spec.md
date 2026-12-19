@@ -3,11 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Lista spotów
-Okno Cluster SHALL pokazywać spoty w tabeli od najnowszych. Tabela ma kolumny: czas UTC, znak DX, częstotliwość, emisja, zgłaszający, komentarz, referencja SOTA, serwer.
-- **Kolumna serwer:** MUST zawierać bieżące nazwy serwerów, z których przyszedł spot, w kolejności nadejścia. Ten sam spot z kilku serwerów MUST być jednym wierszem.
-- **Szerokość tabeli:** tabela MUST zajmować co najmniej całą szerokość okna. Gdy okno jest szersze niż suma podstawowych szerokości kolumn, nadwyżka MUST być rozdzielona między kolumny proporcjonalnie do ich podstawowych szerokości. Gdy okno jest węższe, tabela MUST dać się przewijać w poziomie.
-- **Zakres spotów:** program MUST zachowywać spoty z ostatnich 60 minut, co najwyżej 1000.
-- **Linie, które nie są spotami:** MUST trafiać do historii konsoli serwera, z którego przyszły, a nie do tabeli.
+Cluster SHALL pokazywać do 1000 spotów z ostatnich 60 minut od najnowszych. Kolumny obejmują czas UTC, znak DX, częstotliwość, emisję, zgłaszającego, komentarz, SOTA i serwer. Jeden spot MUST mieć jeden wiersz z bieżącymi nazwami źródeł w kolejności nadejścia. Tabela MUST wypełniać szerokość okna, rozdzielać nadmiar miejsca proporcjonalnie do podstawowych szerokości kolumn i umożliwiać przewijanie poziome przy ich niedoborze. Inne linie MUST trafiać wyłącznie do konsoli ich serwera.
 
 #### Scenario: Nowy spot
 - **GIVEN** otwarte okno Cluster i połączenie z serwerem

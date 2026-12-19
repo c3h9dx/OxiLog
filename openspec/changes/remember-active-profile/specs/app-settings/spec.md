@@ -3,12 +3,17 @@
 ## MODIFIED Requirements
 
 ### Requirement: Ustawienia kopii programu przechowywane lokalnie
-Tryb okien, język interfejsu, nazwa stanowiska, opcja multi-op, ścieżka ostatnio używanego logu, ostatnio aktywny Profil QSO każdego logu, układ okien oraz ustawienia radia, DX Clustera i Band Mapy SHALL być ustawieniami tej kopii programu. Program MUST przechowywać je lokalnie i MUST NOT zapisywać ich w logu.
+Wszystkie ustawienia z okna Ustawień poza Profilami QSO (w tym pobieranie danych z internetu), układ okien, ścieżka ostatnio używanego logu i ostatnio aktywny Profil QSO każdego logu SHALL być ustawieniami tej kopii programu. Program MUST przechowywać je lokalnie i MUST NOT zapisywać ich w logu.
 
 #### Scenario: Dwie kopie programu na jednym logu
 - **GIVEN** dwie kopie programu pracujące na tym samym logu
 - **WHEN** użytkownik zmienia język w pierwszej kopii
 - **THEN** w drugiej kopii język pozostaje bez zmian
+
+#### Scenario: Wyłączenie pobierania w jednej kopii
+- **GIVEN** dwie kopie programu pracujące na tym samym logu
+- **WHEN** użytkownik wyłącza pobieranie danych z internetu w pierwszej kopii
+- **THEN** druga kopia nadal pobiera dane
 
 #### Scenario: Różne profile w dwóch kopiach
 - **GIVEN** dwie kopie programu pracujące na tym samym logu

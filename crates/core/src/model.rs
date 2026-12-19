@@ -92,6 +92,11 @@ pub struct NewQso {
     pub mode: String,
     pub rst_sent: Option<String>,
     pub rst_rcvd: Option<String>,
+    pub stx_string: Option<String>,
+    pub srx_string: Option<String>,
+    pub stx: Option<i64>,
+    pub srx: Option<i64>,
+    pub state: Option<String>,
     /// Lokator korespondenta (Maidenhead).
     pub grid: Option<String>,
     pub refs: ContactedRefs,
@@ -112,6 +117,11 @@ pub struct QsoEdit {
     pub mode: String,
     pub rst_sent: Option<String>,
     pub rst_rcvd: Option<String>,
+    pub stx_string: Option<String>,
+    pub srx_string: Option<String>,
+    pub stx: Option<i64>,
+    pub srx: Option<i64>,
+    pub state: Option<String>,
     pub grid: Option<String>,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
@@ -131,25 +141,33 @@ pub struct QsoRow {
     pub mode: String,
     pub rst_sent: Option<String>,
     pub rst_rcvd: Option<String>,
+    pub stx_string: Option<String>,
+    pub srx_string: Option<String>,
+    pub stx: Option<i64>,
+    pub srx: Option<i64>,
+    pub state: Option<String>,
+    pub contest_id: Option<String>,
     pub grid: Option<String>,
     pub operator: Option<String>,
     pub station_call: Option<String>,
     pub my_grid: Option<String>,
     pub profile_id: Option<Uuid>,
     pub profile_name: Option<String>,
-    /// Maska nadpisanych kolumn wiersza: [`QsoRow::OVR_STATION_CALL`], [`QsoRow::OVR_MY_GRID`].
+    /// Maska nadpisanych pól profilu dostępnych w wierszu.
     pub overridden: u8,
 }
 
 impl QsoRow {
     pub const OVR_STATION_CALL: u8 = 1;
     pub const OVR_MY_GRID: u8 = 2;
+    pub const OVR_CONTEST_ID: u8 = 4;
 
     /// Czy pole stacji o podanej kolumnie jest nadpisane w tym QSO (tylko kolumny wiersza).
     pub fn is_overridden(&self, column: &str) -> bool {
         let bit = match column {
             "station_call" => Self::OVR_STATION_CALL,
             "my_grid" => Self::OVR_MY_GRID,
+            "contest_id" => Self::OVR_CONTEST_ID,
             _ => return false,
         };
         self.overridden & bit != 0
@@ -164,6 +182,10 @@ pub struct QsoRecord {
     pub qso_time: String,
     pub operator: Option<String>,
     pub qso: NewQso,
+    /// Potwierdzenia (przy imporcie ADIF; nowe QSO z New QSO ich nie ma).
+    pub qsl: Confirmations,
+    /// Pola dodatkowe ADIF w zapisie kolumny `adif_extra` (add-adif-exchange D3).
+    pub adif_extra: Option<String>,
 }
 
 /// Odczytane QSO z wartościami efektywnymi pól stacji.
@@ -178,6 +200,11 @@ pub struct Qso {
     pub mode: String,
     pub rst_sent: Option<String>,
     pub rst_rcvd: Option<String>,
+    pub stx_string: Option<String>,
+    pub srx_string: Option<String>,
+    pub stx: Option<i64>,
+    pub srx: Option<i64>,
+    pub state: Option<String>,
     pub grid: Option<String>,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
@@ -204,6 +231,11 @@ impl Qso {
             mode: self.mode.clone(),
             rst_sent: self.rst_sent.clone(),
             rst_rcvd: self.rst_rcvd.clone(),
+            stx_string: self.stx_string.clone(),
+            srx_string: self.srx_string.clone(),
+            stx: self.stx,
+            srx: self.srx,
+            state: self.state.clone(),
             grid: self.grid.clone(),
             refs: self.refs.clone(),
             dxcc: self.dxcc.clone(),

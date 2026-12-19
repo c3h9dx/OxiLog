@@ -1,0 +1,14 @@
+(
+    name: "CQ WW DX CW",
+    contest_id: "CQ-WW-CW",
+    modes: ["CW"],
+    bands: ["160M", "80M", "40M", "20M", "15M", "10M"],
+    dupe: PerBand,
+    exchange: [
+        (when: Any, sent: [Rst, Text(name: "zone", adif: Some(Cqz), from_profile: Some("my_cq_zone"), check: Some(Range(1, 40)))], rcvd: [Rst, Text(name: "zone", adif: Some(Cqz), from_profile: Some("my_cq_zone"), check: Some(Range(1, 40)))]),
+    ],
+    multipliers: [
+        (when: Any, kind: CountrySet("cq-ww"), per: Band),
+        (when: Any, kind: CqZone, per: Band),
+    ],
+)

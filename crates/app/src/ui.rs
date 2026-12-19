@@ -3,8 +3,8 @@
 use std::fmt;
 
 use iced::widget::{
-    Space, button, center, checkbox, column, container, mouse_area, opaque, pane_grid, pick_list, pin, radio, row,
-    rule, scrollable, sensor, stack, text, text_input, tooltip,
+    Space, button, center, checkbox, column, container, mouse_area, opaque, pane_grid, pick_list, pin, progress_bar, radio,
+    row, rule, scrollable, sensor, stack, text, text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Fill, Length, Theme, window};
 
@@ -12,7 +12,7 @@ use hlog_core::Backend;
 use hlog_core::station_fields::{STATION_FIELDS, StationField};
 use uuid::Uuid;
 
-use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, FRAME_SPACING, FRAMES_PAD, Message, OPERATOR_ID, TableId};
+use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, FRAME_SPACING, FRAMES_PAD, Message, OPERATOR_ID, RECEIVED_RST_ID, TableId};
 use crate::fields::format_value;
 use crate::i18n::{Lang, backend_label, field_label};
 use crate::settings::{WindowKind, WindowMode};
@@ -90,6 +90,17 @@ fn tip<'a>(content: impl Into<El<'a>>, hint: String) -> El<'a> {
 /// Warstwa okna dialogowego nad zawartością okna (tło przyciemnione, kliknięcie obok nic nie robi).
 /// Warstwa jest zawsze, najwyżej pusta: inaczej pojawienie się dialogu zmieniałoby budowę drzewa
 /// widżetów i kasowało stan okna pod spodem (fokus, przewinięcie).
+fn contest_field_label(name: &str) -> String {
+    match name {
+        "serial" => tr!("contest-serial"),
+        "zone" => tr!("contest-zone"),
+        "province" | "region" => tr!("contest-region"),
+        "power" => tr!("contest-power"),
+        "itu_or_hq" => tr!("contest-itu-hq"),
+        _ => name.to_owned(),
+    }
+}
+
 fn modal<'a>(base: El<'a>, dialog: Option<El<'a>>, width: f32) -> El<'a> {
     let Some(dialog) = dialog else { return stack![base, Space::new()].into() };
     let card = container(dialog).padding(16).width(width).style(|t: &Theme| container::Style {
@@ -182,8 +193,49 @@ impl App {
         view = modal(view, log.filter(|l| l.show_info).map(|_| self.log_info()), 460.0);
         view = modal(view, log.and_then(|l| l.report.as_ref()).map(|r| self.report(r)), 460.0);
         view = modal(view, log.filter(|l| l.import_dialog).map(|_| self.import_dialog()), 420.0);
+        view = modal(view, log.and_then(|l| l.adif_import.as_ref()).map(|i| self.adif_import_dialog(i)), 480.0);
+        view = modal(view, log.and_then(|l| l.adif_export.as_ref()).map(|e| self.adif_export_dialog(e)), 420.0);
+        view = modal(view, self.contest_picker.as_ref().map(|picker| self.contest_picker_view(picker)), 560.0);
         view = modal(view, log.filter(|l| l.session.operator_pending()).map(|_| self.operator_dialog()), 340.0);
         view
+    }
+
+    fn contest_picker_view(&self, picker: &crate::app::contest_app::ContestPicker) -> El<'_> {
+        let options: Vec<_> = self.contest_catalog.definitions.iter().map(|(key, def)| pick(def.name.clone(), key.clone())).collect();
+        let selection = options.iter().find(|item| Some(&item.value) == picker.selected.as_ref()).cloned();
+        let mut body = column![strong(tr!("contest-select-title"))].spacing(8);
+        for diagnostic in &self.contest_catalog.errors {
+            body = body.push(warn(diagnostic.clone()));
+        }
+        if options.is_empty() {
+            let path = crate::app::contest_app::path().display().to_string();
+            body = body.push(label(tr!("contest-no-definitions", path = path)));
+        } else {
+            body = body.push(pick_list(options, selection, |item| Message::ContestChoose(item.value)).placeholder(tr!("contest-select-title")));
+            if let Some(log) = self.core.log.as_ref().filter(|_| picker.selected.is_some()) {
+                let contest_id = picker.selected.as_ref().and_then(|id| self.contest_catalog.definitions.get(id)).map(|d| d.contest_id.as_str());
+                let mut profiles: Vec<_> = log.profiles.iter().collect();
+                profiles.sort_by_key(|profile| {
+                    let matches = profile.station.text("contest_id").zip(contest_id)
+                        .is_some_and(|(profile, contest)| profile.eq_ignore_ascii_case(contest));
+                    (!matches, &profile.name)
+                });
+                let options: Vec<_> = std::iter::once(pick(tr!("contest-new-profile"), None))
+                    .chain(profiles.into_iter().map(|profile| pick(profile.name.clone(), Some(profile.id)))).collect();
+                let selected = options.iter().find(|item| item.value == picker.profile).cloned();
+                body = body.push(pick_list(options, selected, |item| Message::ContestProfile(item.value)));
+                if picker.profile.is_none() {
+                    body = body.push(input("", &picker.new_name, 360.0, Message::ContestProfileName));
+                    if log.active_profile().is_none() {
+                        body = body.push(labelled(field_label("station_call"), input("", &picker.station_call, 150.0, Message::ContestStationCall)));
+                    }
+                }
+            }
+        }
+        let has_station = self.core.log.as_ref().and_then(|log| log.active_profile()).is_some() || !picker.station_call.trim().is_empty();
+        let ready = picker.selected.is_some() && (picker.profile.is_some() || (has_station && !picker.new_name.trim().is_empty())) && !picker.busy;
+        body.push(row![btn(tr!("contest-start"), ready.then_some(Message::ContestAccept)),
+            btn(tr!("contest-cancel"), (!picker.busy).then_some(Message::ContestCancel))].spacing(8)).into()
     }
 
     /// Okno dialogowe z tytułem i przyciskiem zamknięcia, z zawartością okna (Ustawienia, Edycja QSO).
@@ -336,6 +388,10 @@ impl App {
             }
             items.push(sep());
             items.push(label(tr!("status-qso-count", count = log.rows.len())));
+            if let Some(contest) = &self.active_contest {
+                items.push(sep());
+                items.push(strong(contest.name.clone()));
+            }
             items.push(sep());
         }
         if self.settings.rig.enabled {
@@ -348,6 +404,9 @@ impl App {
         }
         if let Some((msg, err)) = &self.core.status {
             items.push(if *err { error(msg.clone()) } else { label(msg.clone()) });
+        }
+        if self.contest_picker.is_none() && !self.contest_catalog.errors.is_empty() {
+            items.push(warn(self.contest_catalog.errors.join(" · ")));
         }
         container(row(items).spacing(8).align_y(Alignment::Center).height(Fill))
             .padding([4, 8])
@@ -411,6 +470,89 @@ impl App {
         .into()
     }
 
+    /// Okno „Import ADIF” (add-adif-exchange D5): plik, liczba rekordów, Profil QSO, postęp, raport.
+    fn adif_import_dialog<'a>(&'a self, import: &'a crate::adif_app::AdifImport) -> El<'a> {
+        use crate::adif_app::ImportStage;
+        let busy = import.busy();
+        let close = (!busy).then_some(Message::AdifImportClose);
+        let mut body = column![
+            row![strong(tr!("adif-import-title")), Space::new().width(Fill), button(text("×")).style(button::text).on_press_maybe(close.clone())],
+            label(tr!("adif-import-file", file = import.file.as_str())),
+        ]
+        .spacing(10);
+        let mut buttons = row![Space::new().width(Fill)].spacing(8);
+        match &import.stage {
+            ImportStage::Reading => body = body.push(label(tr!("adif-import-reading"))),
+            ImportStage::Ready(adif) => {
+                body = body.push(label(tr!("adif-import-records", count = adif.records.len())));
+                let profiles: Vec<Pick<Uuid>> =
+                    self.core.log.iter().flat_map(|l| &l.profiles).map(|p| pick(p.name.clone(), p.id)).collect();
+                let selected = profiles.iter().find(|p| Some(p.value) == import.profile).cloned();
+                body = body
+                    .push(labelled(tr!("adif-import-profile"), pick_list(profiles, selected, |p: Pick<Uuid>| Message::AdifProfile(p.value)).text_size(SIZE)))
+                    .push(weak(tr!("adif-import-hint")));
+                let ready = import.profile.is_some() && !adif.records.is_empty();
+                buttons = buttons
+                    .push(btn(tr!("edit-cancel"), close.clone()))
+                    .push(btn(tr!("adif-import-start"), ready.then_some(Message::AdifImportStart)));
+            }
+            ImportStage::Running { total, progress } => {
+                let done = progress.load(std::sync::atomic::Ordering::Relaxed);
+                body = body
+                    .push(label(tr!("adif-import-running", done = done, total = *total)))
+                    .push(progress_bar(0.0..=100.0, crate::adif_app::percent(*total, progress)).girth(8));
+            }
+            ImportStage::Done(lines) => {
+                let mut list = column![].spacing(4);
+                for l in lines {
+                    list = list.push(label(l.clone()));
+                }
+                body = body.push(scrollable(list).height(Length::Fixed(320.0_f32.min(18.0 * lines.len() as f32 + 8.0))));
+                buttons = buttons.push(btn(tr!("report-close"), close.clone()));
+            }
+            ImportStage::Failed(e) => {
+                body = body.push(error(e.clone()));
+                buttons = buttons.push(btn(tr!("report-close"), close.clone()));
+            }
+        }
+        body.push(buttons).into()
+    }
+
+    /// Okno „Eksport ADIF”: zakres, potem wybór pliku; postęp zapisu w tle.
+    fn adif_export_dialog<'a>(&'a self, export: &'a crate::adif_app::AdifExport) -> El<'a> {
+        use crate::adif_app::ExportScope;
+        let Some(log) = &self.core.log else { return Space::new().into() };
+        let running = export.running.as_ref();
+        let close = running.is_none().then_some(Message::AdifExportClose);
+        let mut body = column![row![
+            strong(tr!("adif-export-title")),
+            Space::new().width(Fill),
+            button(text("×")).style(button::text).on_press_maybe(close.clone())
+        ]]
+        .spacing(10);
+        match running {
+            None => {
+                let choice = Some(export.scope);
+                let visible = log.view.len();
+                body = body
+                    .push(radio(tr!("adif-export-all", count = log.rows.len()), ExportScope::All, choice, Message::AdifExportScope).size(14).text_size(SIZE))
+                    .push(radio(tr!("adif-export-visible", count = visible), ExportScope::Visible, choice, Message::AdifExportScope).size(14).text_size(SIZE));
+                let count = if export.scope == ExportScope::All { log.rows.len() } else { visible };
+                body = body.push(
+                    row![Space::new().width(Fill), btn(tr!("edit-cancel"), close), btn(tr!("adif-export-start"), (count > 0).then_some(Message::AdifExportChoose))]
+                        .spacing(8),
+                );
+            }
+            Some((total, progress)) => {
+                let done = progress.load(std::sync::atomic::Ordering::Relaxed);
+                body = body
+                    .push(label(tr!("adif-export-running", done = done, total = *total)))
+                    .push(progress_bar(0.0..=100.0, crate::adif_app::percent(*total, progress)).girth(8));
+            }
+        }
+        body.into()
+    }
+
     /// Raport z polecenia: tytuł, wiersze i zamknięcie (Esc też zamyka).
     fn report<'a>(&self, (title, lines): &'a (String, Vec<String>)) -> El<'a> {
         let mut body = column![].spacing(4);
@@ -449,6 +591,7 @@ impl App {
             (SettingsTab::General, "settings-tab-general"),
             (SettingsTab::Radio, "settings-tab-radio"),
             (SettingsTab::Cluster, "settings-tab-cluster"),
+            (SettingsTab::Messages, "settings-tab-messages"),
         ]
         .into_iter()
         .map(|(tab, key)| {
@@ -462,8 +605,25 @@ impl App {
             SettingsTab::General => self.general_tab(),
             SettingsTab::Radio => self.radio_tab(),
             SettingsTab::Cluster => self.cluster_tab(),
+            SettingsTab::Messages => self.messages_tab(),
         };
         column![tabs, rule::horizontal(1), scrollable(body).height(Fill)].spacing(8).into()
+    }
+
+    fn messages_tab(&self) -> El<'_> {
+        use hlog_core::entry_messages::OperatingMode;
+        let mut body = column![].spacing(6);
+        for (mode, title) in [(OperatingMode::Run, "Run"), (OperatingMode::SearchAndPounce, "S&P")] {
+            body = body.push(strong(title));
+            for (index, message) in self.settings.messages.bank(mode).iter().enumerate() {
+                body = body.push(row![
+                    text(format!("F{}", index + 1)).width(30),
+                    input(&tr!("cw-message-label"), &message.label, 95.0, move |v| Message::EditCwTemplate(mode, index, true, v)),
+                    input(&tr!("cw-message-text"), &message.text, 310.0, move |v| Message::EditCwTemplate(mode, index, false, v)),
+                ].spacing(6).align_y(Alignment::Center));
+            }
+        }
+        body.into()
     }
 
     fn general_tab(&self) -> El<'_> {
@@ -637,12 +797,79 @@ impl App {
         if active.is_none() {
             profile_row = profile_row.push(warn(tr!("entry-no-profile-hint"))).push(btn(tr!("entry-choose-profile"), Some(Message::ShowProfiles)));
         }
+        let submit = if self.active_contest.is_some() { Message::ContestEnter } else { Message::EntrySubmit };
         let field = |name: String, value: &str, width: f32, f: EntryField| {
-            labelled(name, input("", value, width, move |s| Message::Entry(f, s)).on_submit(Message::EntrySubmit))
+            labelled(name, input("", value, width, move |s| Message::Entry(f, s)).on_submit(submit.clone()))
         };
-        let call = input("", &e.call, 110.0, |s| Message::Entry(EntryField::Call, s)).id(CALL_ID).on_submit(Message::EntrySubmit);
+        let call = input("", &e.call, 110.0, |s| Message::Entry(EntryField::Call, s)).id(CALL_ID).on_submit(submit.clone());
+        let mut call_field = row![labelled(field_label(hlog_core::field::CALL), call)].spacing(4);
+        if e.duplicate {
+            call_field = call_field.push(warn(tr!("entry-duplicate")));
+        }
+        if self.active_contest.is_some() {
+            let profile_row = label(tr!("status-profile", profile = active.map(|id| log.profile_name(id)).unwrap_or_default()));
+            use hlog_core::entry_messages::OperatingMode;
+            let mode = match self.contest_mode {
+                OperatingMode::Run => "Run",
+                OperatingMode::SearchAndPounce => "S&P",
+            };
+            let mut line = row![call_field].spacing(10);
+            if self.contest_fields(true).iter().any(|field| field.name() == "rst") {
+                line = line.push(field(tr!("entry-rst-sent"), &e.rst_sent, 40.0, EntryField::RstSent));
+            }
+            if self.contest_fields(false).iter().any(|field| field.name() == "rst") {
+                line = line.push(labelled(tr!("entry-rst-rcvd"), input("", &e.rst_rcvd, 40.0, |s| Message::Entry(EntryField::RstRcvd, s))
+                    .id(RECEIVED_RST_ID).on_submit(Message::ContestEnter)));
+            }
+            let received = self.exchange_values(false);
+            for item in self.contest_fields(false).iter().filter(|item| item.name() != "rst") {
+                let name = item.name().to_owned();
+                let widget = input("", received.get(&name).map_or("", String::as_str), 90.0, {
+                    let name = name.clone();
+                    move |value| Message::ContestExchange { sent: false, name: name.clone(), value }
+                }).id(format!("contest-{name}")).on_submit(Message::ContestEnter);
+                line = line.push(labelled(contest_field_label(&name), widget));
+            }
+            let mut radio = row![
+                field(tr!("entry-freq"), &e.freq_khz, 80.0, EntryField::Freq),
+                field(field_label("band"), &e.band, 50.0, EntryField::Band),
+                field(field_label(hlog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
+                btn(mode.to_owned(), Some(Message::ToggleRun)),
+                label(format!("{} WPM", self.settings.cw_wpm)),
+                btn(tr!("entry-save"), Some(Message::EntrySubmit)),
+            ].spacing(10);
+            let sent = self.exchange_values(true);
+            for item in self.contest_fields(true).iter().filter(|item| item.name() != "rst") {
+                let name = item.name().to_owned();
+                let widget = input("", sent.get(&name).map_or("", String::as_str), 90.0, {
+                    let name = name.clone();
+                    move |value| Message::ContestExchange { sent: true, name: name.clone(), value }
+                }).on_submit(Message::ContestEnter);
+                radio = radio.push(labelled(contest_field_label(&name), widget));
+            }
+            let mut messages = row![].spacing(6);
+            for (index, message) in self.settings.messages.bank(self.contest_mode).iter().enumerate() {
+                let key = (index + 1) as u8;
+                let label = message.label.trim();
+                let caption = if label.is_empty() { format!("F{key}") } else { format!("F{key} {label}") };
+                messages = messages.push(btn(caption, Some(Message::SendCwMacro(key))));
+            }
+            let mut body = column![profile_row, line, radio, messages.wrap()].spacing(8);
+            if self.active_contest.as_ref().is_some_and(|active| active.definition.needs_country()) && self.cty.is_none() {
+                body = body.push(warn(tr!("contest-missing-cty")));
+            }
+            let multipliers = self.contest_multiplier();
+            if !multipliers.is_empty() {
+                let value = multipliers.join(", ");
+                body = body.push(strong(tr!("contest-multiplier", value = value)));
+            }
+            if let Some(error) = &self.cw_error {
+                body = body.push(warn(error.clone()));
+            }
+            return scrollable(body).height(Fill).into();
+        }
         let line1 = row![
-            labelled(field_label(hlog_core::field::CALL), call),
+            call_field,
             field(tr!("entry-freq"), &e.freq_khz, 80.0, EntryField::Freq),
             field(field_label("band"), &e.band, 50.0, EntryField::Band),
             field(field_label(hlog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
@@ -772,6 +999,11 @@ impl App {
             (field_label(hlog_core::field::MODE), &edit.mode, EditField::Mode),
             (tr!("entry-rst-sent"), &edit.rst_sent, EditField::RstSent),
             (tr!("entry-rst-rcvd"), &edit.rst_rcvd, EditField::RstRcvd),
+            (tr!("contest-stx"), &edit.stx, EditField::Stx),
+            (tr!("contest-srx"), &edit.srx, EditField::Srx),
+            (tr!("entry-exchange-sent"), &edit.stx_string, EditField::SentText),
+            (tr!("entry-exchange-received"), &edit.srx_string, EditField::ReceivedText),
+            (tr!("contest-region"), &edit.state, EditField::State),
             (field_label(hlog_core::field::GRID), &edit.grid, EditField::Grid),
         ] {
             form = form.push(
@@ -834,7 +1066,19 @@ impl App {
         if let Some(err) = &edit.error {
             bottom = bottom.push(error(err.clone()));
         }
-        bottom = bottom.push(row![btn(tr!("edit-save"), Some(Message::EditSave)), btn(tr!("edit-cancel"), Some(Message::EditCancel))].spacing(8));
+        if edit.confirming_delete {
+            bottom = bottom.push(warn(tr!("edit-delete-confirm", call = qso.call.as_str())));
+            bottom = bottom.push(row![
+                btn(tr!("edit-delete"), Some(Message::EditDeleteConfirm(true))),
+                btn(tr!("button-cancel"), Some(Message::EditDeleteConfirm(false))),
+            ].spacing(8));
+        } else {
+            bottom = bottom.push(row![
+                btn(tr!("edit-save"), (!edit.deleting).then_some(Message::EditSave)),
+                btn(tr!("edit-cancel"), Some(Message::EditCancel)),
+                btn(tr!("edit-delete"), (!edit.deleting).then_some(Message::EditDelete)),
+            ].spacing(8));
+        }
         column![scrollable(form.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Fill), rule::horizontal(1), bottom]
             .spacing(6)
             .into()

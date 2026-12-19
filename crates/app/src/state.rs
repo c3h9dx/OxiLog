@@ -22,6 +22,7 @@ pub enum SettingsTab {
     General,
     Radio,
     Cluster,
+    Messages,
 }
 
 /// Polecenia programu, wspólne dla menu systemowego macOS i skrótów (D8).
@@ -34,6 +35,10 @@ pub enum Command {
     RecalcDxcc,
     /// Import potwierdzeń LoTW/eQSL z pliku ADIF (add-dxcc 2.4).
     ImportConfirmations,
+    /// Import pliku ADIF do otwartego logu (add-adif-exchange D5).
+    ImportAdif,
+    /// Eksport logu albo QSO widocznych w oknie Log do pliku ADIF.
+    ExportAdif,
     CloseLog,
     ChangeOperator,
     Settings,
@@ -41,23 +46,33 @@ pub enum Command {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     SetMode(WindowMode),
     ToggleMode,
+    ToggleWorkMode,
 }
 
 impl Command {
     /// Pozycje menu Log, w kolejności.
-    pub const LOG_MENU: [(Command, &'static str); 6] = [
+    pub const LOG_MENU: [(Command, &'static str); 8] = [
         (Command::NewLog, "menu-new-log"),
         (Command::OpenLog, "menu-open-log"),
         (Command::LogInfo, "menu-log-info"),
         (Command::RecalcDxcc, "menu-recalc-dxcc"),
         (Command::ImportConfirmations, "menu-import-qsl"),
+        (Command::ImportAdif, "menu-import-adif"),
+        (Command::ExportAdif, "menu-export-adif"),
         (Command::CloseLog, "menu-close-log"),
     ];
 
     /// Polecenie wymaga otwartego logu.
     pub fn needs_log(self) -> bool {
         match self {
-            Command::LogInfo | Command::RecalcDxcc | Command::ImportConfirmations | Command::CloseLog | Command::ChangeOperator => true,
+            Command::LogInfo
+            | Command::RecalcDxcc
+            | Command::ImportConfirmations
+            | Command::ImportAdif
+            | Command::ExportAdif
+            | Command::CloseLog
+            | Command::ChangeOperator
+            | Command::ToggleWorkMode => true,
             Command::ToggleWindow(k) => k.needs_log(),
             _ => false,
         }
@@ -71,15 +86,23 @@ pub enum Kind {
     Close,
     Load,
     ProfileCreated,
+    ContestProfileCreated,
+    ContestProfileSelected,
     /// Polecenie, które może wymagać potwierdzenia; przechowujemy je, żeby ponowić.
     Confirmable(Box<Request>),
     DeleteCount(Uuid),
     Session,
     QsoSaved,
+    Duplicate(Uuid, Uuid, String, String, String),
     Row,
     EditLoaded,
     EditSaved,
+    QsoDeleted(Uuid),
     EditOverride,
+    /// Import ADIF: błąd trafia do okna importu.
+    AdifImport,
+    /// Eksport ADIF: zakończenie zamyka okno eksportu.
+    AdifExport,
 }
 
 /// Rodzaj referencji korespondenta (qso-logging, „Referencje korespondenta”).
@@ -253,6 +276,11 @@ pub struct EditQso {
     pub mode: String,
     pub rst_sent: String,
     pub rst_rcvd: String,
+    pub stx: String,
+    pub srx: String,
+    pub stx_string: String,
+    pub srx_string: String,
+    pub state: String,
     pub grid: String,
     pub refs: RefFields,
     pub dxcc: DxccForm,
@@ -260,6 +288,8 @@ pub struct EditQso {
     pub qsl: [QslField; 3],
     pub overrides: BTreeMap<&'static str, String>,
     pub pending: Vec<Request>,
+    pub confirming_delete: bool,
+    pub deleting: bool,
     pub error: Option<String>,
 }
 
@@ -275,12 +305,19 @@ impl EditQso {
             mode: String::new(),
             rst_sent: String::new(),
             rst_rcvd: String::new(),
+            stx: String::new(),
+            srx: String::new(),
+            stx_string: String::new(),
+            srx_string: String::new(),
+            state: String::new(),
             grid: String::new(),
             refs: RefFields::default(),
             dxcc: DxccForm::default(),
             qsl: Default::default(),
             overrides: empty_fields(),
             pending: Vec::new(),
+            confirming_delete: false,
+            deleting: false,
             error: None,
         }
     }
@@ -293,6 +330,11 @@ impl EditQso {
         self.mode = q.mode.clone();
         self.rst_sent = q.rst_sent.clone().unwrap_or_default();
         self.rst_rcvd = q.rst_rcvd.clone().unwrap_or_default();
+        self.stx = q.stx.map(|n| n.to_string()).unwrap_or_default();
+        self.srx = q.srx.map(|n| n.to_string()).unwrap_or_default();
+        self.stx_string = q.stx_string.clone().unwrap_or_default();
+        self.srx_string = q.srx_string.clone().unwrap_or_default();
+        self.state = q.state.clone().unwrap_or_default();
         self.grid = q.grid.clone().unwrap_or_default();
         self.refs = RefFields::from_refs(&q.refs);
         self.dxcc = DxccForm::from_fields(&q.dxcc);
@@ -367,6 +409,7 @@ pub struct Entry {
     pub mode: String,
     pub rst_sent: String,
     pub rst_rcvd: String,
+    pub duplicate: bool,
     pub grid: String,
     pub refs: RefFields,
     pub overrides: BTreeMap<&'static str, String>,
@@ -413,6 +456,17 @@ impl Entry {
         self.focus_call = true;
     }
 
+    pub fn default_reports(&mut self) {
+        use hlog_core::band::{ModeGroup, mode_group};
+        let report = if mode_group(&self.mode) == Some(ModeGroup::Phone) { "59" } else { "599" };
+        if self.rst_sent.is_empty() {
+            self.rst_sent = report.into();
+        }
+        if self.rst_rcvd.is_empty() {
+            self.rst_rcvd = report.into();
+        }
+    }
+
     pub fn clear_contact(&mut self) {
         *self = Entry {
             freq_khz: std::mem::take(&mut self.freq_khz),
@@ -433,6 +487,7 @@ impl Default for Entry {
             mode: "CW".into(),
             rst_sent: String::new(),
             rst_rcvd: String::new(),
+            duplicate: false,
             grid: String::new(),
             refs: RefFields::default(),
             overrides: empty_fields(),
@@ -448,6 +503,12 @@ pub struct OpenLog {
     pub session: Session,
     pub profiles: Vec<QsoProfile>,
     pub rows: Vec<QsoRow>,
+    pub contest_profile: Option<Uuid>,
+    pub previous_filter: Option<Filter>,
+    pub previous_sort: Option<Sort>,
+    pub contest_sent: BTreeMap<String, String>,
+    pub contest_rcvd: BTreeMap<String, String>,
+    pub contest_call: String,
     pub filter: Filter,
     pub sort: Sort,
     /// Indeksy wierszy okna Log po filtrze i sortowaniu (przeliczane po każdej zmianie).
@@ -468,6 +529,10 @@ pub struct OpenLog {
     pub report: Option<(String, Vec<String>)>,
     /// Okno wyboru rodzaju importu potwierdzeń.
     pub import_dialog: bool,
+    /// Okno „Import ADIF” (add-adif-exchange D5).
+    pub adif_import: Option<crate::adif_app::AdifImport>,
+    /// Okno „Eksport ADIF”.
+    pub adif_export: Option<crate::adif_app::AdifExport>,
     /// Stan „zrobione/potwierdzone” logu (add-dxcc D4).
     pub dxcc: crate::dxcc_state::DxccState,
 }
@@ -479,6 +544,12 @@ impl OpenLog {
             session,
             profiles: Vec::new(),
             rows: Vec::new(),
+            contest_profile: None,
+            previous_filter: None,
+            previous_sort: None,
+            contest_sent: BTreeMap::new(),
+            contest_rcvd: BTreeMap::new(),
+            contest_call: String::new(),
             filter: Filter::default(),
             sort: Sort::default(),
             view: Vec::new(),
@@ -495,6 +566,8 @@ impl OpenLog {
             show_info: false,
             report: None,
             import_dialog: false,
+            adif_import: None,
+            adif_export: None,
             dxcc: Default::default(),
         }
     }
@@ -518,7 +591,10 @@ impl OpenLog {
             self.view = crate::listview::view(&self.rows, &self.filter, self.sort);
         }
         if self.views_dirty || self.last.0 != call {
-            let v = crate::listview::last_qso(&self.rows, &call);
+            let mut v = crate::listview::last_qso(&self.rows, &call);
+            if let Some(profile) = self.contest_profile {
+                v.retain(|&index| self.rows[index].profile_id == Some(profile));
+            }
             self.last = (call, v);
         }
         self.views_dirty = false;
@@ -547,6 +623,10 @@ pub struct Effects {
     pub show_profiles_tab: bool,
     pub close_edit: bool,
     pub opened: bool,
+    pub contest_rows: Option<(Uuid, Vec<hlog_core::contest::ContestQso>)>,
+    pub contest_profile_created: Option<Uuid>,
+    pub contest_profile_selected: bool,
+    pub contest_error: bool,
     /// Zmienił się stan DXCC logu (zestawienie albo zapis QSO): oznaczenia spotów do przeliczenia.
     pub dxcc_changed: bool,
 }
@@ -571,6 +651,10 @@ impl Core {
     pub fn send(&mut self, req: Request, kind: Kind) {
         let id = self.svc.send(req);
         self.pending.insert(id, kind);
+    }
+
+    pub fn qso_save_pending(&self) -> bool {
+        self.pending.values().any(|kind| matches!(kind, Kind::QsoSaved))
     }
 
     pub fn info(&mut self, msg: impl Into<String>) {
@@ -602,6 +686,15 @@ impl Core {
 
     fn on_reply(&mut self, kind: Option<Kind>, reply: Reply, fx: &mut Effects) {
         match reply {
+            Reply::Duplicate(duplicate) => {
+                if let (Some(Kind::Duplicate(log_id, profile, call, band, mode)), Some(log)) = (kind, &mut self.log)
+                    && log.info.log_id == log_id
+                    && log.session.active_profile() == Some(profile)
+                    && log.entry.call == call && log.entry.band == band && log.entry.mode == mode
+                {
+                    log.entry.duplicate = duplicate;
+                }
+            }
             Reply::Opened { info, session } => {
                 self.last_log = info.path.clone();
                 self.start.reason = None;
@@ -664,6 +757,22 @@ impl Core {
                     log.report = Some((tr!("report-qsl-title"), lines));
                 }
             }
+            Reply::AdifImported(r) => {
+                self.info(tr!("msg-adif-imported", count = r.imported));
+                if r.imported > 0 {
+                    self.send(Request::ListQsoRows, Kind::Load);
+                    self.send(Request::WorkedSummary, Kind::Load);
+                }
+                if let Some(import) = self.log.as_mut().and_then(|l| l.adif_import.as_mut()) {
+                    import.stage = crate::adif_app::ImportStage::Done(crate::adif_app::report_lines(&r));
+                }
+            }
+            Reply::AdifExported { path, count } => {
+                if let Some(log) = &mut self.log {
+                    log.adif_export = None;
+                }
+                self.info(tr!("msg-adif-exported", count = count, path = path.display().to_string()));
+            }
             Reply::DxccRecalc(r) => {
                 self.info(tr!("msg-dxcc-recalc-done"));
                 self.send(Request::WorkedSummary, Kind::Load);
@@ -677,12 +786,21 @@ impl Core {
                     ));
                 }
             }
+            Reply::ContestQsos { profile, rows } => fx.contest_rows = Some((profile, rows)),
             Reply::Session(s) => {
+                fx.contest_profile_selected = matches!(kind, Some(Kind::ContestProfileSelected));
                 if let Some(log) = &mut self.log {
                     log.session = s;
                 }
             }
             Reply::Profile(p) => {
+                if matches!(kind, Some(Kind::ContestProfileCreated)) {
+                    fx.contest_profile_created = Some(p.id);
+                    if let Some(log) = &mut self.log {
+                        log.profiles.push(p);
+                    }
+                    return;
+                }
                 if let Some(log) = &mut self.log
                     && matches!(kind, Some(Kind::ProfileCreated))
                 {
@@ -695,6 +813,22 @@ impl Core {
                 self.send(Request::ListProfiles, Kind::Load);
             }
             Reply::Qso(q) => self.on_qso(kind, q, fx),
+            Reply::QsoDeleted(id) => {
+                if let Some(log) = &mut self.log {
+                    log.rows.retain(|row| row.id != id);
+                    log.rows_changed();
+                    if log.selected == Some(id) {
+                        log.selected = None;
+                    }
+                    if log.edit.as_ref().is_some_and(|edit| edit.id == id) {
+                        log.edit = None;
+                        fx.close_edit = true;
+                    }
+                    self.send(Request::WorkedSummary, Kind::Load);
+                    fx.dxcc_changed = true;
+                }
+                self.info(tr!("msg-qso-deleted"));
+            }
             Reply::Count(n) => match kind {
                 Some(Kind::DeleteCount(id)) => {
                     if let Some(d) = self.log.as_mut().and_then(|l| l.delete.as_mut()).filter(|d| d.id == id) {
@@ -731,6 +865,8 @@ impl Core {
                 log.dxcc.add_qso(&q);
                 fx.dxcc_changed = true;
                 log.entry.clear_contact();
+                log.contest_rcvd.clear();
+                log.contest_sent.remove("serial");
                 log.selected = Some(id);
                 self.send(Request::QsoRow { id }, Kind::Row);
             }
@@ -755,6 +891,17 @@ impl Core {
     }
 
     fn on_error(&mut self, kind: Option<Kind>, err: Error, fx: &mut Effects) {
+        if let Some(Kind::QsoDeleted(id)) = kind.as_ref()
+            && let Some(edit) = self.log.as_mut().and_then(|log| log.edit.as_mut()).filter(|edit| edit.id == *id)
+        {
+            edit.deleting = false;
+            edit.error = Some(crate::i18n::core_error(&err));
+            return;
+        }
+        if matches!(kind, Some(Kind::ContestProfileCreated | Kind::ContestProfileSelected)) {
+            fx.contest_error = true;
+        }
+
         if let (Error::NeedsConfirmation { affected }, Some(Kind::Confirmable(req))) = (&err, &kind) {
             let affected = *affected;
             let Some(log) = &mut self.log else { return };
@@ -786,6 +933,17 @@ impl Core {
             log.entry.focus_call = true;
         }
         let msg = crate::i18n::core_error(&err);
+        if let Some(log) = &mut self.log {
+            match kind {
+                Some(Kind::AdifImport) => {
+                    if let Some(import) = &mut log.adif_import {
+                        import.stage = crate::adif_app::ImportStage::Failed(tr!("adif-import-failed", error = msg.as_str()));
+                    }
+                }
+                Some(Kind::AdifExport) => log.adif_export = None,
+                _ => {}
+            }
+        }
         if matches!(kind, Some(Kind::Open)) && self.log.is_none() {
             self.start.reason = Some(tr!("start-open-failed", error = msg.as_str()));
         }
@@ -810,6 +968,15 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polecenia_adif_w_menu_log_wymagaja_logu() {
+        for (cmd, key) in [(Command::ImportAdif, "menu-import-adif"), (Command::ExportAdif, "menu-export-adif")] {
+            assert!(cmd.needs_log(), "{cmd:?}");
+            assert!(Command::LOG_MENU.contains(&(cmd, key)), "{cmd:?} w menu Log");
+        }
+        assert!(!Command::NewLog.needs_log() && !Command::OpenLog.needs_log());
+    }
 
     #[test]
     fn pasmo_z_wpisanej_czestotliwosci() {
@@ -894,6 +1061,17 @@ mod tests {
         let saved = hlog_core::model::ContactedRefs { sota_ref: Some("OK/KR-001".into()), ..Default::default() };
         assert_eq!(RefFields::from_refs(&saved).get(RefKind::Sota), "OK/KR-001");
         assert_eq!(RefFields::from_refs(&saved).get(RefKind::Iota), "");
+    }
+
+    #[test]
+    fn raporty_contest_po_wyczyszczeniu_lacznosci() {
+        let mut entry = Entry { rst_sent: "579".into(), mode: "CW".into(), ..Entry::default() };
+        entry.default_reports();
+        assert_eq!((entry.rst_sent.as_str(), entry.rst_rcvd.as_str()), ("579", "599"));
+        entry.mode = "SSB".into();
+        entry.clear_contact();
+        entry.default_reports();
+        assert_eq!((entry.rst_sent.as_str(), entry.rst_rcvd.as_str()), ("59", "59"));
     }
 
     #[test]
