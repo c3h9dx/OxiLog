@@ -236,6 +236,38 @@ impl Highlights {
     }
 }
 
+/// Treść ostrzeżenia o polach stacji z WSJT-X różnych od profilu QSO
+/// (wsjtx-inherit-profile-fields D5); `None` bez profilu albo bez nadpisań.
+pub fn override_warning(qso: &hlog_core::Qso, profile: Option<&hlog_core::QsoProfile>) -> Option<String> {
+    let profile = profile.filter(|p| Some(p.id) == qso.profile_id)?;
+    if qso.overridden.is_empty() {
+        return None;
+    }
+    let fields: Vec<String> = hlog_core::station_fields::STATION_FIELDS
+        .iter()
+        .filter(|f| qso.overridden.contains(f.column))
+        .map(|f| {
+            let base = match profile.station.get(f.column) {
+                Some(v) => crate::fields::format_value(Some(v)),
+                None => tr!("wsjtx-override-none"),
+            };
+            tr!(
+                "wsjtx-override-field",
+                field = f.adif,
+                value = crate::fields::format_value(qso.station.get(f.column)),
+                profile = base
+            )
+        })
+        .collect();
+    Some(tr!(
+        "wsjtx-override-warning",
+        call = qso.call.as_str(),
+        time = qso.qso_time.as_str(),
+        profile = profile.name.as_str(),
+        fields = fields.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,7 +461,7 @@ mod tests {
         assert!(st.offer_highlight(&from, "SP9ABC", 4, Some(&loaded), Some(&cty)));
     }
 
-    fn test_qso() -> hlog_core::Qso {
+    pub(super) fn test_qso() -> hlog_core::Qso {
         hlog_core::Qso {
             id: uuid::Uuid::nil(),
             profile_id: None,
@@ -453,5 +485,52 @@ mod tests {
             station: Default::default(),
             overridden: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use super::override_warning;
+    use hlog_core::{QsoProfile, StationValues};
+    use uuid::Uuid;
+
+    fn profile() -> QsoProfile {
+        let station = StationValues::new().with("station_call", "SP9XYZ").unwrap().with("my_grid", "JO90").unwrap();
+        QsoProfile { id: Uuid::max(), name: "Dom".into(), locked: false, station }
+    }
+
+    fn qso(overrides: &[(&'static str, &str)]) -> hlog_core::Qso {
+        let mut q = super::tests::test_qso();
+        q.call = "JA1ABC".into();
+        q.qso_time = "2026-12-18T12:34:45Z".into();
+        q.profile_id = Some(Uuid::max());
+        q.station = profile().station;
+        for (column, value) in overrides {
+            q.station.set(column, *value).unwrap();
+            q.overridden.insert(column);
+        }
+        q
+    }
+
+    #[test]
+    fn tresc_ostrzezenia_o_nadpisaniu_profilu() {
+        let p = profile();
+        let one = override_warning(&qso(&[("my_grid", "JO90AB")]), Some(&p)).expect("ostrzeżenie");
+        for part in ["JA1ABC", "2026-12-18T12:34:45Z", "Dom", "MY_GRIDSQUARE=JO90AB", "JO90)"] {
+            assert!(one.contains(part), "{part} w {one}");
+        }
+        assert!(!one.contains("STATION_CALLSIGN"), "tylko nadpisane pola: {one}");
+
+        // Kilka pól, w tym nieobecne w profilu.
+        let many = override_warning(&qso(&[("my_grid", "JO90AB"), ("my_rig", "IC7300")]), Some(&p)).unwrap();
+        assert!(many.contains("MY_GRIDSQUARE=JO90AB") && many.contains("MY_RIG=IC7300"), "{many}");
+        assert!(many.contains(&format!("{})", tr!("wsjtx-override-none"))), "pole spoza profilu: {many}");
+
+        // Bez nadpisań, bez profilu albo z profilem innym niż w QSO: brak ostrzeżenia.
+        assert_eq!(override_warning(&qso(&[]), Some(&p)), None);
+        assert_eq!(override_warning(&qso(&[("my_grid", "JO90AB")]), None), None);
+        let mut none = qso(&[("my_grid", "JO90AB")]);
+        none.profile_id = None;
+        assert_eq!(override_warning(&none, Some(&p)), None);
     }
 }

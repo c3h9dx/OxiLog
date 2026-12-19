@@ -59,11 +59,38 @@ async fn bez_profilu_i_nadpisanie_danych_stacji() {
     assert_eq!(q.station.text("my_grid"), Some("JO90AB"));
     assert_eq!(q.operator.as_deref(), Some("SP9OP"), "operator z ADIF");
 
-    // Z profilem: pola stacji z rekordu wygrywają z profilem, pominięte są dziedziczone.
+    // Z profilem: pola stacji różne od profilu wygrywają z profilem, pominięte są dziedziczone.
     let dom = profile(&lb, "Dom", &[("station_call", "SP9AAA"), ("my_grid", "JO90"), ("my_city", "Kraków")]).await;
     let q = lb.save_logged_adif(&adif.replace("123445", "130000"), Some(dom.id), None).await.unwrap().unwrap();
     assert_eq!((q.station.text("station_call"), q.station.text("my_grid"), q.station.text("my_city")), (Some("SP9XYZ"), Some("JO90AB"), Some("Kraków")));
     assert!(q.is_overridden("station_call") && q.is_overridden("my_grid") && !q.is_overridden("my_city"));
+}
+
+#[tokio::test]
+async fn pola_zgodne_z_profilem_dziedziczone() {
+    let lb = logbook().await;
+    let station = station(&[("station_call", "SP9XYZ"), ("my_grid", "JO90"), ("my_city", "Kraków")])
+        .with("my_lat", 50.06)
+        .unwrap()
+        .with("my_lon", 19.94)
+        .unwrap();
+    let dom = lb.create_profile("Dom", station).await.unwrap();
+    // Wszystkie pola zgodne, znak małymi literami, współrzędne w formacie ADIF.
+    let same = "<station_callsign:6>sp9xyz <my_gridsquare:4>JO90 <my_city:7>Kraków <my_lat:11>N050 03.600 <my_lon:11>E019 56.400 ";
+    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "123445", same), Some(dom.id), None).await.unwrap().unwrap();
+    assert!(q.overridden.is_empty(), "brak nadpisań: {:?}", q.overridden);
+    assert_eq!((q.station.text("station_call"), q.station.text("my_grid")), (Some("SP9XYZ"), Some("JO90")));
+
+    // Jedno pole różne: tylko ono jest nadpisaniem.
+    let diff = "<station_callsign:6>SP9XYZ <my_gridsquare:6>JO90AB ";
+    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "130000", diff), Some(dom.id), None).await.unwrap().unwrap();
+    assert_eq!(q.overridden.iter().copied().collect::<Vec<_>>(), vec!["my_grid"]);
+    assert_eq!(q.station.text("my_grid"), Some("JO90AB"));
+
+    // Pole nieobecne w profilu zostaje nadpisaniem; tekst z inną wielkością liter jest różny.
+    let extra = "<my_rig:6>IC7300 <my_city:7>KRAKÓW ";
+    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "131500", extra), Some(dom.id), None).await.unwrap().unwrap();
+    assert_eq!(q.overridden.iter().copied().collect::<Vec<_>>(), vec!["my_city", "my_rig"]);
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::dock::Dock;
 use crate::geom::{Rect, Vec2, pos2, vec2};
 
-use crate::settings::{Layout, Settings, WindowKind, WindowMode};
+use crate::settings::{Layout, Settings, WindowKind, WindowMode, WorkMode};
 
 impl WindowKind {
     /// Okna dostępne z menu okien, w kolejności menu.
@@ -36,6 +36,7 @@ impl WindowKind {
             WindowKind::Contest => "window-contest",
             WindowKind::Settings => "settings-title",
             WindowKind::EditQso => "window-edit-qso",
+            WindowKind::AppLog => "window-app-log",
         }
     }
 
@@ -46,7 +47,18 @@ impl WindowKind {
 
     /// Okno pokazuje dane logu, więc bez otwartego logu nie jest rysowane.
     pub fn needs_log(self) -> bool {
-        !matches!(self, WindowKind::Settings)
+        !matches!(self, WindowKind::Settings | WindowKind::AppLog)
+    }
+
+    /// Okno należy do układu trybu pracy (work-mode-layouts D4); Ustawienia, Edycja QSO
+    /// i Dziennik zachowują stan przy zmianie trybu pracy.
+    pub fn in_work_layout(self) -> bool {
+        !matches!(self, WindowKind::Settings | WindowKind::EditQso | WindowKind::AppLog)
+    }
+
+    /// Okno zawsze osobne, także w trybie jednookienkowym (okno Dziennik, add-app-log D6).
+    pub fn own_window(self) -> bool {
+        self == WindowKind::AppLog
     }
 
     /// Rozmiar okna, gdy nie ma zapisanego prostokąta.
@@ -62,6 +74,7 @@ impl WindowKind {
             WindowKind::Contest => vec2(420.0, 480.0),
             WindowKind::Settings => vec2(520.0, 560.0),
             WindowKind::EditQso => vec2(480.0, 520.0),
+            WindowKind::AppLog => vec2(720.0, 420.0),
         }
     }
 }
@@ -81,8 +94,14 @@ impl WindowMode {
 pub struct Workspace {
     mode: WindowMode,
     open: BTreeSet<WindowKind>,
+    /// Układy bieżącego trybu pracy.
     single: Layout,
     multi: Layout,
+    /// Tryb pracy, którego układy są w `single` i `multi` (work-mode-layouts D2).
+    work: WorkMode,
+    /// Układy drugiego trybu pracy; brak to układ jeszcze niezapisany.
+    other_single: Option<Layout>,
+    other_multi: Option<Layout>,
     /// Prostokąty do odtworzenia w bieżącym trybie, zamrożone przy starcie i przełączeniu,
     /// żeby nie przesuwać okna, które użytkownik właśnie przeciąga.
     restore: BTreeMap<WindowKind, Rect>,
@@ -92,11 +111,30 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn from_settings(s: &Settings) -> Self {
+        let (single, multi, other_single, other_multi) = match s.work_mode {
+            WorkMode::Standard => {
+                (s.single_layout.clone(), s.multi_layout.clone(), s.contest_single_layout.clone(), s.contest_multi_layout.clone())
+            }
+            // Brak układu Contest: kopia układu Standard (work-mode-layouts, „Pierwszy układ trybu Contest”).
+            WorkMode::Contest => (
+                s.contest_single_layout.clone().unwrap_or_else(|| s.single_layout.clone()),
+                s.contest_multi_layout.clone().unwrap_or_else(|| s.multi_layout.clone()),
+                Some(s.single_layout.clone()),
+                Some(s.multi_layout.clone()),
+            ),
+        };
+        let open = match s.window_mode {
+            WindowMode::Single => single.open.clone(),
+            WindowMode::Multi => multi.open.clone(),
+        };
         let mut ws = Self {
             mode: s.window_mode,
-            open: s.layout(s.window_mode).open.clone(),
-            single: s.single_layout.clone(),
-            multi: s.multi_layout.clone(),
+            open,
+            single,
+            multi,
+            work: s.work_mode,
+            other_single,
+            other_multi,
             restore: BTreeMap::new(),
             main_pending: true,
         };
@@ -137,8 +175,51 @@ impl Workspace {
         let mut ws = self.clone();
         ws.layout_mut().open = self.open.clone();
         s.window_mode = ws.mode;
-        s.single_layout = ws.single;
-        s.multi_layout = ws.multi;
+        match ws.work {
+            WorkMode::Standard => {
+                s.single_layout = ws.single;
+                s.multi_layout = ws.multi;
+                s.contest_single_layout = ws.other_single;
+                s.contest_multi_layout = ws.other_multi;
+            }
+            WorkMode::Contest => {
+                s.contest_single_layout = Some(ws.single);
+                s.contest_multi_layout = Some(ws.multi);
+                if let Some(l) = ws.other_single {
+                    s.single_layout = l;
+                }
+                if let Some(l) = ws.other_multi {
+                    s.multi_layout = l;
+                }
+            }
+        }
+    }
+
+    pub fn work_mode(&self) -> WorkMode {
+        self.work
+    }
+
+    /// Przełącza układy na tryb pracy `work` (work-mode-layouts D2, D4, D5): otwarte okna
+    /// robocze, ramki i prostokąty pochodzą z układu tego trybu (brak układu: kopia
+    /// bieżącego), a Ustawienia, Edycja QSO i Dziennik zachowują stan otwarcia.
+    pub fn set_work_mode(&mut self, work: WorkMode) {
+        if work == self.work {
+            return;
+        }
+        let kept: Vec<WindowKind> = self.open.iter().copied().filter(|k| !k.in_work_layout()).collect();
+        self.layout_mut().open = self.open.clone();
+        let (single, multi) = (self.single.clone(), self.multi.clone());
+        self.single = self.other_single.take().unwrap_or_else(|| single.clone());
+        self.multi = self.other_multi.take().unwrap_or_else(|| multi.clone());
+        self.other_single = Some(single);
+        self.other_multi = Some(multi);
+        self.work = work;
+        self.open = self.layout().open.iter().copied().filter(|k| k.in_work_layout()).chain(kept).collect();
+        self.restore = self.layout().rects.clone();
+        self.main_pending = true;
+        if self.mode == WindowMode::Single {
+            self.sync_dock();
+        }
     }
 
     pub fn mode(&self) -> WindowMode {
@@ -355,5 +436,66 @@ mod tests {
         assert!(!ws.dock().contains(WindowKind::LastQso));
         ws.toggle(WindowKind::LastQso);
         assert!(ws.dock().contains(WindowKind::LastQso));
+    }
+
+    #[test]
+    fn osobne_uklady_trybu_pracy() {
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            let mut s = Settings { window_mode: mode, ..Settings::default() };
+            let mut ws = Workspace::from_settings(&s);
+            ws.open(WindowKind::Map);
+            ws.open(WindowKind::AppLog);
+            ws.set_rect(WindowKind::Log, r(10.0, 10.0, 400.0, 300.0));
+            ws.set_main_rect(r(0.0, 0.0, 1200.0, 800.0));
+            let standard: Vec<_> = ws.open_windows().collect();
+            let _ = ws.take_main_restore();
+
+            // Pierwsze wejście w Contest: kopia układu Standard.
+            ws.set_work_mode(WorkMode::Contest);
+            assert_eq!(ws.work_mode(), WorkMode::Contest);
+            assert_eq!(ws.open_windows().collect::<Vec<_>>(), standard, "{mode:?}");
+            assert_eq!(ws.restore_rect(WindowKind::Log), Some(r(10.0, 10.0, 400.0, 300.0)));
+            assert_eq!(ws.take_main_restore(), Some(Some(r(0.0, 0.0, 1200.0, 800.0))));
+            // Zmiany w Contest nie dotykają układu Standard.
+            ws.close(WindowKind::Map);
+            ws.close(WindowKind::Log);
+            ws.open(WindowKind::Contest);
+            ws.open(WindowKind::BandMap);
+            ws.set_rect(WindowKind::BandMap, r(1300.0, 0.0, 260.0, 560.0));
+            ws.close(WindowKind::AppLog);
+
+            ws.set_work_mode(WorkMode::Standard);
+            assert!(ws.is_open(WindowKind::Map) && ws.is_open(WindowKind::Log), "{mode:?}");
+            assert!(!ws.is_open(WindowKind::Contest) && !ws.is_open(WindowKind::BandMap));
+            assert!(!ws.is_open(WindowKind::AppLog), "Dziennik zachowuje stan z chwili przełączenia");
+            if mode == WindowMode::Single {
+                assert!(ws.dock().contains(WindowKind::Map) && !ws.dock().contains(WindowKind::Contest));
+            }
+            ws.open(WindowKind::Settings);
+
+            ws.set_work_mode(WorkMode::Contest);
+            assert!(ws.is_open(WindowKind::Contest) && !ws.is_open(WindowKind::Map));
+            assert!(ws.is_open(WindowKind::Settings), "Ustawienia zostają otwarte");
+            assert_eq!(ws.restore_rect(WindowKind::BandMap), Some(r(1300.0, 0.0, 260.0, 560.0)));
+
+            // Zapis i odczyt: cztery układy, start w trybie Contest.
+            ws.save_into(&mut s);
+            s.work_mode = WorkMode::Contest;
+            let text = ron::to_string(&s).unwrap();
+            let back: Settings = ron::from_str(&text).unwrap();
+            assert!(back.layout(mode).open.contains(&WindowKind::Map), "układ Standard w starych polach");
+            let ws = Workspace::from_settings(&back);
+            assert!(ws.is_open(WindowKind::Contest) && !ws.is_open(WindowKind::Map));
+            let mut std_back = back.clone();
+            std_back.work_mode = WorkMode::Standard;
+            let ws = Workspace::from_settings(&std_back);
+            assert!(ws.is_open(WindowKind::Map) && !ws.is_open(WindowKind::Contest));
+        }
+        // Stary plik bez układów Contest.
+        let old: Settings = ron::from_str("(work_mode: Contest)").unwrap();
+        assert_eq!((old.contest_single_layout.clone(), old.contest_multi_layout.clone()), (None, None));
+        let ws = Workspace::from_settings(&old);
+        assert_eq!(ws.work_mode(), WorkMode::Contest);
+        assert!(ws.is_open(WindowKind::Log), "kopia układu Standard (domyślnego)");
     }
 }

@@ -398,7 +398,10 @@ impl Logbook {
             qso.dxcc = DxccFields::from_info(&info);
         }
         if let Some(p) = profile {
-            self.profile(p).await?;
+            // Pola stacji równe profilowi są dziedziczone; nadpisaniem zostaje tylko różnica
+            // (wsjtx-inherit-profile-fields D1–D4).
+            let profile = self.profile(p).await?;
+            qso.overrides.retain_different(&profile.station);
         }
         let record = QsoRecord {
             id: new_id(),

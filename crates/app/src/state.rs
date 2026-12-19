@@ -676,12 +676,18 @@ impl Core {
         self.pending.values().any(|kind| matches!(kind, Kind::RestoreProfile))
     }
 
+    /// Informacja na pasku stanu, także jako wpis INFO w dzienniku (add-app-log D4).
     pub fn info(&mut self, msg: impl Into<String>) {
-        self.status = Some((msg.into(), false));
+        let msg = msg.into();
+        crate::applog::info("app", msg.clone());
+        self.status = Some((msg, false));
     }
 
+    /// Błąd na pasku stanu, także jako wpis ERROR w dzienniku (add-app-log D4).
     pub fn error(&mut self, msg: impl Into<String>) {
-        self.status = Some((msg.into(), true));
+        let msg = msg.into();
+        crate::applog::error("app", msg.clone());
+        self.status = Some((msg, true));
     }
 
     pub fn reload(&mut self) {
@@ -752,6 +758,12 @@ impl Core {
             }
             Reply::LoggedAdif(Some(q)) => {
                 self.info(tr!("msg-wsjtx-saved", call = q.call.as_str()));
+                // Pola stacji z WSJT-X różne od profilu: ostrzeżenie w dzienniku, nie na pasku
+                // stanu (wsjtx-inherit-profile-fields D5).
+                let profile = self.log.as_ref().and_then(|l| l.profiles.iter().find(|p| Some(p.id) == q.profile_id));
+                if let Some(text) = crate::wsjtx::override_warning(&q, profile) {
+                    crate::applog::warn("wsjtx", text);
+                }
                 if let Some(log) = &mut self.log {
                     // Kolejne dekody korzystają już z odświeżonego stanu DXCC (D4).
                     log.dxcc.add_qso(&q);

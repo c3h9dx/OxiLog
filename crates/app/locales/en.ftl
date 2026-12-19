@@ -488,3 +488,12 @@ wsjtx-save-failed = The QSO from WSJT-X was not saved: { $error }
 msg-wsjtx-saved = Saved the QSO with { $call } sent by WSJT-X.
 msg-wsjtx-duplicate = This QSO from WSJT-X is already in the log.
 error-log-changed = The log the QSO was meant for has been closed or changed in the meantime.
+
+# Log console (add-app-log)
+log-unknown-arg = Unknown command-line argument { $arg } was ignored.
+window-app-log = Program log
+app-log-level = Show from level
+app-log-empty = No entries.
+wsjtx-override-warning = QSO with { $call } { $time }, profile "{ $profile }": { $fields }
+wsjtx-override-field = { $field }={ $value } (profile: { $profile })
+wsjtx-override-none = none

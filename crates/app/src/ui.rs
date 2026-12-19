@@ -363,6 +363,7 @@ impl App {
             WindowKind::Contest => self.contest_window(),
             WindowKind::Settings => self.settings_contents(),
             WindowKind::EditQso => self.edit_qso_window(),
+            WindowKind::AppLog => self.app_log_window(),
         }
     }
 
@@ -1109,5 +1110,41 @@ impl App {
             col = col.push(weak(tr!("operator-multi-op-required")));
         }
         col.into()
+    }
+}
+
+impl App {
+    /// Okno Dziennik (add-app-log D6): próg poziomu i wpisy sesji od najstarszego,
+    /// przewijane do najnowszego.
+    fn app_log_window(&self) -> El<'_> {
+        use crate::applog::Level;
+        let level = row![
+            text(tr!("app-log-level")).size(SIZE),
+            pick_list(Level::ALL, Some(self.app_log_level), Message::AppLogLevel).style(style::pick).text_size(SIZE),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let lines: Vec<El<'_>> = crate::applog::with(|log| {
+            log.shown(self.app_log_level)
+                .map(|e| {
+                    let style = match e.level {
+                        Level::Error => iced::widget::text::danger,
+                        Level::Warn => iced::widget::text::warning,
+                        Level::Info | Level::Debug => iced::widget::text::default,
+                    };
+                    text(e.line()).size(12).font(iced::Font::MONOSPACE).style(style).into()
+                })
+                .collect()
+        });
+        let body: El<'_> = if lines.is_empty() {
+            container(text(tr!("app-log-empty"))).padding(8).into()
+        } else {
+            scrollable(column(lines).spacing(2).width(Fill).padding(iced::Padding::ZERO.right(12)))
+                .anchor_bottom()
+                .width(Fill)
+                .height(Fill)
+                .into()
+        };
+        column![level, body].spacing(8).into()
     }
 }

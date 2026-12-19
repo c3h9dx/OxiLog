@@ -489,3 +489,12 @@ wsjtx-save-failed = Nie zapisano QSO z WSJT-X: { $error }
 msg-wsjtx-saved = Zapisano QSO z { $call } przesłane przez WSJT-X.
 msg-wsjtx-duplicate = To QSO z WSJT-X jest już w logu.
 error-log-changed = Log, do którego miało trafić QSO, został w międzyczasie zamknięty albo zmieniony.
+
+# Dziennik (add-app-log)
+log-unknown-arg = Nieznany argument wywołania { $arg } został pominięty.
+window-app-log = Dziennik
+app-log-level = Pokaż od poziomu
+app-log-empty = Brak wpisów.
+wsjtx-override-warning = QSO z { $call } { $time }, profil "{ $profile }": { $fields }
+wsjtx-override-field = { $field }={ $value } (profil: { $profile })
+wsjtx-override-none = brak

@@ -47,6 +47,8 @@ pub enum WindowKind {
     EditQso,
     /// Okno wyniku zawodów (add-contest-score-window).
     Contest,
+    /// Okno dziennika programu (add-app-log D6), zawsze osobne okno systemowe.
+    AppLog,
 }
 
 /// Układ okien jednego trybu (D3).
@@ -171,8 +173,12 @@ pub struct Settings {
     pub last_log: Option<PathBuf>,
     /// Ostatnio aktywny profil według identyfikatora logu.
     pub last_profiles: BTreeMap<uuid::Uuid, uuid::Uuid>,
+    /// Układy okien trybu pracy Standard.
     pub single_layout: Layout,
     pub multi_layout: Layout,
+    /// Układy okien trybu pracy Contest; brak to „jeszcze nie zapisany” (work-mode-layouts D1).
+    pub contest_single_layout: Option<Layout>,
+    pub contest_multi_layout: Option<Layout>,
     /// Sterowanie radiem (add-rig-control D5).
     pub rig: crate::rig::RigSettings,
     /// DX Cluster (add-dx-cluster D5).
@@ -213,6 +219,8 @@ impl Default for Settings {
             last_profiles: BTreeMap::new(),
             single_layout: Layout::default(),
             multi_layout: Layout::default(),
+            contest_single_layout: None,
+            contest_multi_layout: None,
             rig: crate::rig::RigSettings::default(),
             cluster: crate::cluster::ClusterSettings::default(),
             band_map: crate::bandmap::BandMapSettings::default(),
@@ -254,6 +262,7 @@ impl Settings {
         self.lang.unwrap_or(Lang::En)
     }
 
+    #[cfg(test)]
     pub fn layout(&self, mode: WindowMode) -> &Layout {
         match mode {
             WindowMode::Single => &self.single_layout,

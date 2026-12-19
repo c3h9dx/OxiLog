@@ -147,15 +147,27 @@ fn tick_text(hz: i64, step: i64, lang_pl: bool) -> String {
 }
 
 /// Okno Band Map: płótno albo informacja, gdy częstotliwość jest nieznana lub poza pasmami.
+/// Spoty do narysowania (bandmap-latest-spot D1–D4): z pasma `band`, najnowszy dla każdej
+/// pary znak i emisja (`spots` są od najnowszych), a dopiero potem z widocznego zakresu,
+/// żeby najnowszy spot poza zakresem ukrywał starsze. Pozostałe nie są rysowane ani liczone
+/// jako pominięte (add-band-map D2).
+pub fn visible_spots<'a>(spots: &'a [Spot], band: &str, range: Range) -> Vec<&'a Spot> {
+    let mut seen = std::collections::HashSet::new();
+    spots
+        .iter()
+        .filter(|s| s.band == Some(band))
+        .filter(|s| seen.insert((s.dx_call.as_str(), s.mode)))
+        .filter(|s| (range.lo..=range.hi).contains(&s.freq_hz))
+        .collect()
+}
+
 pub fn band_map_window(app: &App) -> Element<'_, Message> {
     let Some(freq) = my_freq(app) else { return info(tr!("bandmap-no-freq")) };
     let Some((_, band, span)) = band_of(app, freq) else { return info(tr!("bandmap-no-band")) };
     let range = scale_range(freq, span, band);
     let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
     let band_name = hlog_core::band::band_for_freq(freq).unwrap_or_default();
-    // Tylko spoty z widocznego zakresu (D2): pozostałe nie są rysowane ani liczone jako pominięte.
-    let current: Vec<&Spot> =
-        app.spots.spots().iter().filter(|s| s.band == Some(band_name) && (range.lo..=range.hi).contains(&s.freq_hz)).collect();
+    let current = visible_spots(app.spots.spots(), band_name, range);
     let marks = current.iter().map(|s| {
         if let Some(mark) = app.contest_spot(s) {
             if mark.multiplier { Some(crate::dxcc_state::Mark::New) }
@@ -377,6 +389,49 @@ mod tests {
     use super::*;
 
     const BAND_20M: (i64, i64) = (14_000_000, 14_350_000);
+
+    fn spot(call: &str, khz: f64, mode: Option<&'static str>, time: i64) -> Spot {
+        let freq_hz = (khz * 1000.0).round() as i64;
+        Spot {
+            id: 0,
+            time,
+            dx_call: call.into(),
+            freq_hz,
+            band: hlog_core::band::band_for_freq(freq_hz),
+            mode,
+            spotter: "SP9AAA".into(),
+            comment: String::new(),
+            sota_ref: None,
+            sources: Vec::new(),
+        }
+    }
+
+    fn shown(spots: &[Spot], range: Range) -> Vec<(String, i64)> {
+        visible_spots(spots, "20M", range).iter().map(|s| (s.dx_call.clone(), s.freq_hz)).collect()
+    }
+
+    #[test]
+    fn jeden_podpis_na_stacje_i_emisje() {
+        let all = Range { lo: 14_000_000, hi: 14_350_000 };
+        // Od najnowszych, jak w `SpotList::spots()`.
+        let moved = [spot("DL1ABC", 14_031.0, Some("CW"), 120), spot("OK1XYZ", 14_025.2, Some("CW"), 90), spot("DL1ABC", 14_025.0, Some("CW"), 60)];
+        assert_eq!(shown(&moved, all), vec![("DL1ABC".into(), 14_031_000), ("OK1XYZ".into(), 14_025_200)], "zostaje nowszy");
+
+        let modes = [spot("DL1ABC", 14_250.0, Some("SSB"), 120), spot("DL1ABC", 14_025.0, Some("CW"), 60)];
+        assert_eq!(shown(&modes, all).len(), 2, "dwie emisje");
+
+        let unknown = [spot("DL1ABC", 14_070.0, None, 120), spot("DL1ABC", 14_071.0, None, 60), spot("DL1ABC", 14_025.0, Some("CW"), 30)];
+        assert_eq!(shown(&unknown, all), vec![("DL1ABC".into(), 14_070_000), ("DL1ABC".into(), 14_025_000)], "spoty bez emisji to jedna grupa");
+
+        // Najnowszy spot poza widocznym zakresem ukrywa starszy w zakresie.
+        let near = Range { lo: 14_015_000, hi: 14_035_000 };
+        let away = [spot("DL1ABC", 14_070.0, Some("CW"), 120), spot("DL1ABC", 14_025.0, Some("CW"), 60)];
+        assert!(shown(&away, near).is_empty());
+
+        // Spot z innego pasma nie wpływa na bieżące.
+        let other = [spot("DL1ABC", 7_025.0, Some("CW"), 120), spot("DL1ABC", 14_025.0, Some("CW"), 60)];
+        assert_eq!(shown(&other, all), vec![("DL1ABC".into(), 14_025_000)]);
+    }
 
     #[test]
     fn zakres_skali() {

@@ -219,7 +219,7 @@ async fn run(
             // gdy radio odpowiada wolniej niż rytm, kolejny odczyt idzie od razu (bez nadrabiania).
             let mut tick = tokio::time::interval(settings.poll());
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let debug = std::env::var_os("HLOG_RIG_DEBUG").is_some();
+            let debug = crate::applog::debug_enabled();
             let result: Result<(), Lost> = async {
                 loop {
                     while let Ok(cmd) = cmds.try_recv() {
@@ -228,7 +228,7 @@ async fn run(
                     let started = tokio::time::Instant::now();
                     let state = conn.read_state().await?;
                     if debug {
-                        eprintln!("rig: odczyt {} ms: {} Hz {}", started.elapsed().as_millis(), state.freq_hz, state.mode);
+                        crate::applog::debug("rig", format!("odczyt {} ms: {} Hz {}", started.elapsed().as_millis(), state.freq_hz, state.mode));
                     }
                     connected = true;
                     attempt = 0;

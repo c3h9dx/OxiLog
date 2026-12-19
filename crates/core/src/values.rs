@@ -14,6 +14,18 @@ pub enum Value {
 }
 
 impl Value {
+    /// Równość wartości znormalizowanych: tekst po usunięciu spacji z brzegów
+    /// z rozróżnieniem wielkości liter, liczby rzeczywiste z tolerancją 1e-6.
+    pub fn same_as(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Text(a), Value::Text(b)) => a.trim() == b.trim(),
+            (Value::Integer(a), Value::Integer(b)) => a == b,
+            (Value::Real(a), Value::Real(b)) => (a - b).abs() <= 1e-6,
+            (Value::Real(a), Value::Integer(b)) | (Value::Integer(b), Value::Real(a)) => (a - *b as f64).abs() <= 1e-6,
+            _ => false,
+        }
+    }
+
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Value::Text(s) => Some(s),
@@ -91,6 +103,12 @@ impl StationValues {
             .map(|f| f.column)
             .filter(|c| self.get(c) != other.get(c))
             .collect()
+    }
+
+    /// Usuwa pola równe wartościom `base` (np. profilu), żeby były dziedziczone
+    /// (wsjtx-inherit-profile-fields D1, D2). Pola nieobecne w `base` zostają.
+    pub fn retain_different(&mut self, base: &StationValues) {
+        self.0.retain(|column, v| !base.get(column).is_some_and(|b| v.same_as(b)));
     }
 
     pub(crate) fn insert_raw(&mut self, column: &'static str, value: Value) {

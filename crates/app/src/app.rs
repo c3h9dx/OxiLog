@@ -268,6 +268,8 @@ pub enum Message {
     DxccCountEqsl(bool),
     /// Rozwinięcie listy mnożników w oknie Contest.
     ContestMultsToggle,
+    /// Próg poziomu w oknie Dziennik (add-app-log).
+    AppLogLevel(crate::applog::Level),
     /// Wybór rodzaju importu potwierdzeń: plik, potem import (`None`: rezygnacja).
     ImportQsl(Option<hlog_core::qsl::QslSource>),
     /// Plik wybrany do importu potwierdzeń (`None`: rezygnacja w oknie wyboru).
@@ -322,6 +324,8 @@ pub struct App {
     contest_pending: Option<(Uuid, crate::settings::ContestSession)>,
     pub(crate) active_contest: Option<contest_app::ActiveContest>,
     pub(crate) contest_mults_open: bool,
+    /// Próg poziomu okna Dziennik, na czas sesji (add-app-log D6).
+    pub(crate) app_log_level: crate::applog::Level,
     saved: Option<Settings>,
     save_pending: bool,
     pub ws: Workspace,
@@ -459,14 +463,22 @@ fn after(d: Duration, msg: Message) -> Task<Message> {
 
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
+        // `--debug` w dowolnym miejscu, pierwszy argument bez `--` to log (add-app-log D5).
+        let args = crate::applog::parse_args(std::env::args_os().skip(1));
+        crate::applog::set_debug(args.debug);
         let settings = crate::store::load().upgraded(Lang::system());
-        Self::boot_with(settings, std::env::args_os().nth(1).map(PathBuf::from))
+        let booted = Self::boot_with(settings, args.path);
+        for arg in args.unknown {
+            crate::applog::warn("app", tr!("log-unknown-arg", arg = arg));
+        }
+        booted
     }
 
     fn boot_with(settings: Settings, start_path: Option<PathBuf>) -> (Self, Task<Message>) {
         let (tx, rx) = fmpsc::unbounded();
         let _ = WAKE_TX.set(tx);
         *WAKE_RX.lock().unwrap() = Some(rx);
+        crate::applog::set_waker(wake);
         let svc = Service::start(wake).expect("nie udało się uruchomić rdzenia");
         crate::i18n::set_lang(settings.lang());
         let (menu_tx, menu_rx) = mpsc::channel();
@@ -499,6 +511,7 @@ impl App {
             contest_pending: None,
             active_contest: None,
             contest_mults_open: false,
+            app_log_level: if crate::applog::debug_enabled() { crate::applog::Level::Debug } else { crate::applog::Level::Info },
             ws,
             settings_tab: SettingsTab::default(),
             station_name_edit,
@@ -1167,6 +1180,7 @@ impl App {
             }
             Message::AdifTick => {}
             Message::ContestMultsToggle => self.contest_mults_open = !self.contest_mults_open,
+            Message::AppLogLevel(level) => self.app_log_level = level,
             Message::DxccCountEqsl(on) => {
                 self.settings.dxcc.count_eqsl = on;
                 self.core.count_eqsl = on;
@@ -1353,11 +1367,11 @@ impl App {
         Task::none()
     }
 
-    /// Okno otwarte z menu w trybie wielookienkowym dostaje fokus.
+    /// Okno otwarte z menu, jeśli jest oknem systemowym, dostaje fokus.
     fn raise(&mut self, kind: WindowKind) -> Task<Message> {
-        match (self.ws.mode(), self.os_windows.get(&kind)) {
-            (WindowMode::Multi, Some(id)) => window::gain_focus(*id),
-            _ => Task::none(),
+        match self.os_windows.get(&kind) {
+            Some(id) => window::gain_focus(*id),
+            None => Task::none(),
         }
     }
 
@@ -2232,6 +2246,12 @@ impl App {
             }
         }
 
+        // Zmiana trybu pracy, skądkolwiek przyszła: układ okien tego trybu (work-mode-layouts D3).
+        if self.ws.work_mode() != self.settings.work_mode {
+            self.ws.set_work_mode(self.settings.work_mode);
+            self.panes = None;
+        }
+
         // Okno główne po przełączeniu trybu: rozmiar i położenie zapisane dla nowego trybu (D4).
         if let Some(saved) = self.ws.take_main_restore() {
             let size = saved.map_or_else(|| self.ws.mode().default_main_size(), |r| r.size());
@@ -2244,41 +2264,37 @@ impl App {
             tasks.push(window::resize(self.main_id, to_size(size)));
         }
 
-        match self.ws.mode() {
+        // Okna systemowe: w trybie wielookienkowym wszystkie poza New QSO, w jednookienkowym
+        // tylko okna zawsze osobne (Dziennik, add-app-log D6); reszta to ramki i okna dialogowe.
+        let want: Vec<WindowKind> = match self.ws.mode() {
             WindowMode::Single => {
-                for id in std::mem::take(&mut self.os_windows).into_values() {
-                    tasks.push(window::close(id));
-                }
-                self.os_geom.clear();
                 self.sync_panes();
+                self.visible_windows().into_iter().filter(|k| k.own_window()).collect()
             }
-            WindowMode::Multi => {
-                let want: Vec<WindowKind> = self.visible_windows().into_iter().filter(|k| *k != WindowKind::NewQso).collect();
-                let gone: Vec<WindowKind> = self.os_windows.keys().filter(|k| !want.contains(k)).copied().collect();
-                for k in gone {
-                    if let Some(id) = self.os_windows.remove(&k) {
-                        tasks.push(window::close(id));
-                    }
-                    self.os_geom.remove(&k);
-                }
-                for k in want {
-                    if self.os_windows.contains_key(&k) {
-                        continue;
-                    }
-                    let saved = self.ws.restore_rect(k).map(|r| self.clamp_to_monitor(r));
-                    let size = saved.map_or_else(|| k.default_size(), |r| r.size());
-                    let (id, open) = window::open(window::Settings {
-                        size: to_size(size),
-                        position: saved
-                            .map_or(window::Position::Default, |r| window::Position::Specific(Point::new(r.min.x, r.min.y))),
-                        min_size: Some(os_window_min(k)),
-                        exit_on_close_request: false,
-                        ..window::Settings::default()
-                    });
-                    self.os_windows.insert(k, id);
-                    tasks.push(open.discard());
-                }
+            WindowMode::Multi => self.visible_windows().into_iter().filter(|k| *k != WindowKind::NewQso).collect(),
+        };
+        let gone: Vec<WindowKind> = self.os_windows.keys().filter(|k| !want.contains(k)).copied().collect();
+        for k in gone {
+            if let Some(id) = self.os_windows.remove(&k) {
+                tasks.push(window::close(id));
             }
+            self.os_geom.remove(&k);
+        }
+        for k in want {
+            if self.os_windows.contains_key(&k) {
+                continue;
+            }
+            let saved = self.ws.restore_rect(k).map(|r| self.clamp_to_monitor(r));
+            let size = saved.map_or_else(|| k.default_size(), |r| r.size());
+            let (id, open) = window::open(window::Settings {
+                size: to_size(size),
+                position: saved.map_or(window::Position::Default, |r| window::Position::Specific(Point::new(r.min.x, r.min.y))),
+                min_size: Some(os_window_min(k)),
+                exit_on_close_request: false,
+                ..window::Settings::default()
+            });
+            self.os_windows.insert(k, id);
+            tasks.push(open.discard());
         }
 
         if let Some(t) = self.sync_main_min() {
@@ -2288,7 +2304,8 @@ impl App {
         #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             let open = WindowKind::MENU.iter().map(|k| self.ws.is_open(*k)).collect();
-            menu.update(self.core.log.is_some(), self.ws.mode(), open, self.settings.theme);
+            let app_log = self.ws.is_open(WindowKind::AppLog);
+            menu.update(self.core.log.is_some(), self.ws.mode(), open, app_log, self.settings.theme);
         }
 
         // Zapis ustawień z opóźnieniem (D5).
@@ -2372,6 +2389,21 @@ mod integration {
         let profile = book.create_profile(name, station).await.unwrap();
         book.close().await;
         (path, id, profile.id)
+    }
+
+    #[tokio::test]
+    async fn komunikaty_paska_stanu_w_dzienniku() {
+        use crate::applog::Level;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let err = format!("błąd zapisu {}", Uuid::now_v7());
+        let info = format!("zapisano {}", Uuid::now_v7());
+        app.core.error(err.clone());
+        assert_eq!(app.core.status, Some((err.clone(), true)), "pasek stanu jak dotąd");
+        app.core.info(info.clone());
+        assert_eq!(app.core.status, Some((info.clone(), false)), "nowa informacja zastępuje błąd na pasku");
+        let found = |level: Level, text: &str| crate::applog::with(|l| l.shown(Level::Debug).any(|e| e.level == level && e.source == "app" && e.text == text));
+        assert!(found(Level::Error, &err), "błąd zostaje w dzienniku");
+        assert!(found(Level::Info, &info));
     }
 
     #[tokio::test]
@@ -2668,6 +2700,81 @@ mod integration {
         let checked: Vec<_> = items.iter().filter(|e| e.label.starts_with('✓')).map(|e| e.command).collect();
         assert!(matches!(checked.as_slice(), [Command::SetTheme(ThemePref::Dark)]));
         assert!(items[0].label.contains(&tr!("menu-theme-system")) && items[0].label.contains(&tr!("menu-theme")));
+    }
+
+    #[tokio::test]
+    async fn okno_dziennika_zawsze_osobne_i_bez_logu() {
+        use crate::applog::Level;
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+            app.set_mode(mode);
+            let _task = app.after_update();
+            assert!(app.core.log.is_none());
+            // Pozycja w menu Okno dostępna bez logu.
+            let item = crate::menubar::entries(&app, 2)
+                .into_iter()
+                .find(|e| matches!(e.command, Command::ToggleWindow(WindowKind::AppLog)))
+                .expect("pozycja Dziennik");
+            assert!(item.enabled && item.label.contains(&tr!("window-app-log")) && !item.label.starts_with('✓'));
+            let _task = app.run(Command::ToggleWindow(WindowKind::AppLog));
+            let _task = app.after_update();
+            assert!(app.ws.is_open(WindowKind::AppLog), "{mode:?}");
+            assert!(app.os_windows.contains_key(&WindowKind::AppLog), "okno systemowe w trybie {mode:?}");
+            assert!(!app.ws.dock().panes().contains(&WindowKind::AppLog), "nie jest ramką");
+            assert!(crate::menubar::entries(&app, 2).iter().any(|e| matches!(e.command, Command::ToggleWindow(WindowKind::AppLog)) && e.label.starts_with('✓')));
+            // Filtr progu.
+            assert_eq!(app.app_log_level, Level::Info);
+            let _task = app.update(Message::AppLogLevel(Level::Warn));
+            assert_eq!(app.app_log_level, Level::Warn);
+            // Zamknięcie okna systemowego.
+            let id = app.os_windows[&WindowKind::AppLog];
+            let _task = app.update(Message::Event(id, iced::Event::Window(window::Event::CloseRequested), false));
+            assert!(!app.ws.is_open(WindowKind::AppLog) && !app.os_windows.contains_key(&WindowKind::AppLog));
+        }
+    }
+
+    #[tokio::test]
+    async fn uklady_okien_trybu_pracy() {
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            let path = std::env::temp_dir().join(format!("hlog-work-layout-{}.sqlite", Uuid::now_v7()));
+            hlog_core::Log::create_sqlite(&path).await.unwrap().close().await;
+            let settings = Settings { window_mode: mode, ..Settings::default().upgraded(Lang::Pl) };
+            let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+            until(&mut app, |app| app.core.log.is_some()).await;
+            app.ws.open(WindowKind::Map);
+            app.ws.close(WindowKind::Contest);
+            let _task = app.after_update();
+
+            // Wejście w Contest (jak z `contest_app`): kopia układu Standard, potem własne zmiany.
+            app.settings.work_mode = WorkMode::Contest;
+            let _task = app.after_update();
+            assert_eq!(app.ws.work_mode(), WorkMode::Contest);
+            assert!(app.ws.is_open(WindowKind::Map));
+            let _task = app.run(Command::ToggleWindow(WindowKind::Map));
+            let _task = app.run(Command::ToggleWindow(WindowKind::Contest));
+            let _task = app.after_update();
+            let shown = |app: &App, k: WindowKind| match mode {
+                WindowMode::Multi => app.os_windows.contains_key(&k),
+                WindowMode::Single => app.panes.as_ref().is_some_and(|p| p.iter().any(|(_, w)| *w == k)),
+            };
+            assert!(shown(&app, WindowKind::Contest) && !shown(&app, WindowKind::Map), "{mode:?}");
+
+            // Powrót do Standard odtwarza jego okna, a ponowne wejście układ Contest.
+            app.settings.work_mode = WorkMode::Standard;
+            let _task = app.after_update();
+            assert!(shown(&app, WindowKind::Map) && !shown(&app, WindowKind::Contest), "{mode:?}");
+            app.settings.work_mode = WorkMode::Contest;
+            let _task = app.after_update();
+            assert!(shown(&app, WindowKind::Contest) && !shown(&app, WindowKind::Map), "{mode:?}");
+            let saved = app.snapshot();
+            assert!(saved.layout(mode).open.contains(&WindowKind::Map));
+            let contest = match mode {
+                WindowMode::Single => saved.contest_single_layout.as_ref(),
+                WindowMode::Multi => saved.contest_multi_layout.as_ref(),
+            };
+            assert!(contest.unwrap().open.contains(&WindowKind::Contest));
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     #[tokio::test]

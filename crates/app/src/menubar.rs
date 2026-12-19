@@ -42,6 +42,13 @@ pub fn entries(app: &App, i: usize) -> Vec<Entry> {
                     entry(format!("{mark} {}", tr!(k.title_key())), Command::ToggleWindow(*k), has_log && !main)
                 })
                 .collect();
+            // Dziennik: zawsze osobne okno, dostępne także bez logu (add-app-log).
+            let log_mark = if app.ws.is_open(WindowKind::AppLog) { "✓" } else { "\u{2003}" };
+            out.push(entry(
+                format!("{log_mark} {}", tr!(WindowKind::AppLog.title_key())),
+                Command::ToggleWindow(WindowKind::AppLog),
+                true,
+            ));
             let mark = if mode == WindowMode::Multi { "✓" } else { "\u{2003}" };
             out.push(entry(format!("{mark} {}", tr!("menu-separate-windows")), Command::ToggleMode, true));
             out.push(Entry { shortcut: Some("Ctrl+L".into()), ..entry(tr!("menu-entry-layout"), Command::ToggleWorkMode, has_log) });

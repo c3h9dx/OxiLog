@@ -35,6 +35,8 @@ pub struct MenuState {
     has_log: bool,
     mode: WindowMode,
     open: Vec<bool>,
+    /// Okno Dziennik otwarte (add-app-log).
+    app_log: bool,
     theme: ThemePref,
 }
 
@@ -47,6 +49,8 @@ pub struct NativeMenu {
     needs_log: Vec<(MenuItem, Command)>,
     windows: Vec<(CheckMenuItem, WindowKind)>,
     separate: CheckMenuItem,
+    /// Okno Dziennik, dostępne także bez logu (add-app-log).
+    app_log: CheckMenuItem,
     /// Pozycje podmenu Wygląd (add-theme-switch).
     themes: Vec<(CheckMenuItem, ThemePref)>,
     last: Option<MenuState>,
@@ -78,6 +82,7 @@ impl NativeMenu {
             item.set_enabled(state.has_log && !main);
         }
         self.separate.set_checked(state.mode == WindowMode::Multi);
+        self.app_log.set_checked(state.app_log);
         for (item, theme) in &self.themes {
             item.set_checked(*theme == state.theme);
         }
@@ -87,8 +92,8 @@ impl NativeMenu {
 
 impl NativeMenu {
     /// Stan programu do odzwierciedlenia w menu.
-    pub fn update(&mut self, has_log: bool, mode: WindowMode, open: Vec<bool>, theme: ThemePref) {
-        self.sync(MenuState { has_log, mode, open, theme });
+    pub fn update(&mut self, has_log: bool, mode: WindowMode, open: Vec<bool>, app_log: bool, theme: ThemePref) {
+        self.sync(MenuState { has_log, mode, open, app_log, theme });
     }
 }
 
@@ -135,6 +140,9 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         labels.push((Item::Check(item.clone()), kind.title_key()));
         windows.push((item, kind));
     }
+    let app_log = CheckMenuItem::new(tr!(WindowKind::AppLog.title_key()), true, false, None);
+    commands.insert(app_log.id().clone(), Command::ToggleWindow(WindowKind::AppLog));
+    labels.push((Item::Check(app_log.clone()), WindowKind::AppLog.title_key()));
     let separate = CheckMenuItem::new(tr!("menu-separate-windows"), true, false, None);
     labels.push((Item::Check(separate.clone()), "menu-separate-windows"));
     let separate_id = separate.id().clone();
@@ -172,6 +180,9 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         windows.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
     let sep = PredefinedMenuItem::separator();
     window_refs.push(&sep);
+    window_refs.push(&app_log);
+    let sep2 = PredefinedMenuItem::separator();
+    window_refs.push(&sep2);
     window_refs.push(&separate);
     window_refs.push(&entry_layout);
     window_refs.push(&appearance);
@@ -197,5 +208,5 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let mut needs_log = log_items;
     needs_log.push((change_operator, Command::ChangeOperator));
     needs_log.push((entry_layout, Command::ToggleWorkMode));
-    Some(NativeMenu { _menu: menu, labels, needs_log, windows, separate, themes, last: None })
+    Some(NativeMenu { _menu: menu, labels, needs_log, windows, separate, app_log, themes, last: None })
 }

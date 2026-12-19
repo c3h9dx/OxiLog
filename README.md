@@ -54,6 +54,8 @@ Jeśli aktywny Profil QSO ma identyfikator zawodów (`CONTEST_ID`) i pasuje do n
 Wybierz zawody i profil w oknie **Zawody**. Lista profili pokazuje tylko profile z identyfikatorem wybranych zawodów. Zawsze można też utworzyć nowy profil. Domyślne pola wymiany, numer i wskazania mnożnika wynikają z tego wyboru. W definicji CQ WW pole strefy odbieranej ma postać `Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))`. Pole liczbowe `Serial` trafia do `stx` albo `srx`. Pozostała wymiana trafia do `stx_string` albo `srx_string`, a identyfikator zawodów (`contest_id`) QSO dziedziczy z profilu. Przy tworzeniu profilu w oknie **Zawody** pole wypełnia się z definicji. W Edycji QSO można je nadpisać w sekcji danych profilu. Szczegóły formatu i źródła reguł są w katalogu `contests/` oraz w projekcie OpenSpec.
 
 
+Tryb Standard i tryb Contest mają osobne układy okien, w każdym z trybów okien: które okna są otwarte, ułożenie ramek oraz położenie i rozmiar okien. Przy przejściu w zawody i powrocie program odtwarza układ zapisany dla danego trybu, a zmiany w jednym trybie nie zmieniają drugiego. Przy pierwszym wejściu w tryb Contest jego układ jest kopią bieżącego układu Standard. Ustawienia, Edycja QSO i okno Dziennik zachowują przy przełączeniu swój stan. Układy Contest są w `settings.ron` w polach `contest_single_layout` i `contest_multi_layout`.
+
 W Edycji QSO akcja **Usuń QSO** wymaga potwierdzenia. Po usunięciu łączności z aktywnych zawodów HLog przelicza numerację i oznaczenia mnożników.
 
 ### Okno Contest
@@ -77,6 +79,16 @@ cargo run -p hlog-app --release  # uruchomienie wersji zoptymalizowanej
 
 Do oceny wydajności i zużycia procesora używaj wersji `--release`. Wersja debug interfejsu jest wielokrotnie wolniejsza.
 
+Program przyjmuje argumenty wywołania:
+
+```bash
+hlog moj.hlog            # otwiera wskazany log
+hlog moj.hlog --debug    # to samo, z wpisami DEBUG w dzienniku programu
+cargo run -p hlog-app -- --debug
+```
+
+Pierwszy argument niezaczynający się od `--` to ścieżka logu. `--debug` może stać w dowolnym miejscu. Nieznane argumenty z `--` są pomijane z ostrzeżeniem w dzienniku.
+
 Na macOS pasek menu jest w menu systemowym. Na Windows i Linuksie program ma pasek menu w oknie głównym. Na macOS można go włączyć do testów zmienną `HLOG_MENU_BAR=1`.
 
 ## Ustawienia
@@ -94,6 +106,14 @@ Wygląd wybierasz w menu **Okno → Wygląd** (na Windows i Linuksie pozycje **W
 Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapamiętuje go w ustawieniach tej kopii programu. Log otwierany pierwszy raz oraz log, z którego usunięto zapamiętany profil, otwiera się bez aktywnego profilu. W trybie multi-op nadal trzeba wybrać operatora.
 
 `settings.ron` jest plikiem tekstowym w formacie RON. Możesz go edytować po zamknięciu programu, np. zmienić nazwę stanowiska na `station_name: "RUN1"`. Warto wcześniej zachować kopię pliku. Brakujące pola przyjmują wartości domyślne. Jeśli plik ma błąd składni, program uruchomi się z ustawieniami domyślnymi.
+
+## Dziennik programu
+
+Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrzeżenia (WARN), informacje (INFO) i, po uruchomieniu z `--debug`, komunikaty diagnostyczne (DEBUG), np. czasy odczytu stanu radia. Każdy komunikat z paska stanu trafia też do dziennika, a pasek nadal pokazuje ostatni komunikat.
+
+- Każdy wpis jest wypisywany na konsolę (standardowe wyjście błędów), np. `2026-12-19T12:34:56Z WARN  wsjtx: …`.
+- **Okno → Dziennik** otwiera okno dziennika. Zawsze jest to osobne okno systemowe, także w trybie jednookienkowym, i działa bez otwartego logu. Lista **Pokaż od poziomu** ukrywa wpisy poniżej wybranego poziomu, np. WARN pokazuje WARN i ERROR.
+- Dziennik trzyma do 5000 ostatnich wpisów tylko w pamięci. Nie jest zapisywany w żadnym pliku i znika po zamknięciu programu.
 
 ## Dane z internetu (indeks K i SFI)
 
@@ -186,7 +206,7 @@ HLog może odbierać komunikaty UDP z WSJT-X uruchomionego na tym samym komputer
 
 **Wyróżnianie.** Gdy wiarygodny dekod na żywo pochodzi od stacji z kraju DXCC bez żadnego QSO w otwartym logu, HLog odsyła do tej instancji `HighlightCallsign` (czerwone tło, raz na okres). Wymaga to listy krajów i wczytanego zestawienia DXCC logu. Po zapisaniu QSO z tym krajem kolejne dekody nie są już wyróżniane.
 
-**Zapis QSO.** HLog zapisuje rekord z `LoggedADIF` w logu otwartym w chwili odbioru, z Profilem QSO aktywnym w tej chwili (albo bez profilu, gdy żaden nie jest wybrany), z czasem z ADIF i z danymi stacji z rekordu (`STATION_CALLSIGN`, `MY_GRIDSQUARE`…) jako wartościami QSO. Kraj DXCC uzupełnia lista krajów. Ponownie wysłany ten sam rekord (ten sam znak, czas, pasmo i emisja) nie tworzy drugiego QSO; komunikat `QSOLogged` jest pomijany. Gdy żaden log nie jest otwarty, HLog pokazuje komunikat, a QSO nie jest zapisywane później.
+**Zapis QSO.** HLog zapisuje rekord z `LoggedADIF` w logu otwartym w chwili odbioru, z Profilem QSO aktywnym w tej chwili (albo bez profilu, gdy żaden nie jest wybrany), z czasem z ADIF. Dane stacji z rekordu (`STATION_CALLSIGN`, `MY_GRIDSQUARE`…) równe danym profilu nie są zapisywane w QSO, tylko dziedziczone z profilu. Wartością QSO staje się tylko pole różne od profilu albo nieobecne w profilu, a bez profilu wszystkie pola z rekordu. Gdy QSO z profilem nadpisuje jego dane, w [dzienniku programu](#dziennik-programu) (konsola i okno Dziennik) pojawia się ostrzeżenie WARN ze znakiem, czasem QSO, nazwą profilu i każdym nadpisanym polem, np. `QSO z JA1ABC 2026-12-18T12:34:45Z, profil "Dom": MY_GRIDSQUARE=JO90AB (profil: JO90)`. Kraj DXCC uzupełnia lista krajów. Ponownie wysłany ten sam rekord (ten sam znak, czas, pasmo i emisja) nie tworzy drugiego QSO; komunikat `QSOLogged` jest pomijany. Gdy żaden log nie jest otwarty, HLog pokazuje komunikat, a QSO nie jest zapisywane później.
 
 HLog obsługuje schematy 1–3 protokołu WSJT-X (WSJT-X 2.x i 3.x; sprawdzone z WSJT-X 3.0.2). Kilka instancji WSJT-X (np. z opcją `--rig-name`) może wysyłać na ten sam port; każda ma osobny stan.
 
