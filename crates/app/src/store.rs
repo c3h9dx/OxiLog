@@ -89,6 +89,7 @@ mod tests {
         let d = tmp("zapis");
         let mut s = Settings::default().upgraded(Lang::Pl);
         s.station_name = "RUN1".into();
+        s.last_profiles.insert(uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
         s.single_layout.dock.close(WindowKind::Map);
         save_to(&d, &s).unwrap();
         assert_eq!(load_from(&d), s);
@@ -181,6 +182,17 @@ mod tests {
         save_to(&d, &s).unwrap();
         assert!(fs::read_to_string(d.join(FILE)).unwrap().contains("online_data: false"));
         assert!(!load_from(&d).online_data);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn stare_ustawienia_bez_zapamietanych_profili() {
+        let d = tmp("bez-profili");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), "(lang:Some(en))").unwrap();
+        let s = load_from(&d);
+        assert_eq!(s.lang, Some(Lang::En));
+        assert!(s.last_profiles.is_empty());
         fs::remove_dir_all(d).unwrap();
     }
 

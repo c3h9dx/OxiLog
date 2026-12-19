@@ -26,6 +26,8 @@ type El<'a> = Element<'a, Message>;
 mod cluster_view;
 #[path = "dxcc_view.rs"]
 mod dxcc_view;
+#[path = "contest_view.rs"]
+mod contest_view;
 
 const SIZE: u32 = 13;
 const STATION_LABEL_WIDTH: f32 = 190.0;
@@ -213,13 +215,8 @@ impl App {
         } else {
             body = body.push(pick_list(options, selection, |item| Message::ContestChoose(item.value)).placeholder(tr!("contest-select-title")));
             if let Some(log) = self.core.log.as_ref().filter(|_| picker.selected.is_some()) {
-                let contest_id = picker.selected.as_ref().and_then(|id| self.contest_catalog.definitions.get(id)).map(|d| d.contest_id.as_str());
-                let mut profiles: Vec<_> = log.profiles.iter().collect();
-                profiles.sort_by_key(|profile| {
-                    let matches = profile.station.text("contest_id").zip(contest_id)
-                        .is_some_and(|(profile, contest)| profile.eq_ignore_ascii_case(contest));
-                    (!matches, &profile.name)
-                });
+                let definition = picker.selected.as_ref().and_then(|id| self.contest_catalog.definitions.get(id));
+                let profiles = definition.map(|d| crate::app::contest_app::fitting_profiles(&log.profiles, d)).unwrap_or_default();
                 let options: Vec<_> = std::iter::once(pick(tr!("contest-new-profile"), None))
                     .chain(profiles.into_iter().map(|profile| pick(profile.name.clone(), Some(profile.id)))).collect();
                 let selected = options.iter().find(|item| item.value == picker.profile).cloned();
@@ -363,6 +360,7 @@ impl App {
             WindowKind::Cluster => self.cluster_window(),
             WindowKind::BandMap => crate::bandmap::band_map_window(self),
             WindowKind::Dxcc => self.dxcc_window(),
+            WindowKind::Contest => self.contest_window(),
             WindowKind::Settings => self.settings_contents(),
             WindowKind::EditQso => self.edit_qso_window(),
         }
@@ -958,17 +956,18 @@ impl App {
                 field_label(hlog_core::field::MODE),
                 pick_list(modes, mode, |p: Pick<Option<String>>| Message::FilterMode(p.value)).style(style::pick).text_size(SIZE).into()
             ),
-            combo(
-                tr!("col-profile"),
-                pick_list(profiles, profile, |p: Pick<Option<Option<Uuid>>>| Message::FilterProfile(p.value)).style(style::pick).text_size(SIZE).into()
-            ),
+            combo(tr!("col-profile"), match log.contest_profile {
+                // W trybie Contest filtr profilu jest zablokowany na profilu zawodów.
+                Some(id) => text_input("", &log.profile_name(id)).width(140).size(SIZE).padding(4).style(style::field).into(),
+                None => pick_list(profiles, profile, |p: Pick<Option<Option<Uuid>>>| Message::FilterProfile(p.value)).style(style::pick).text_size(SIZE).into(),
+            }),
             combo(
                 tr!("col-operator"),
                 pick_list(ops, op, |p: Pick<Option<Option<String>>>| Message::FilterOperator(p.value)).style(style::pick).text_size(SIZE).into()
             ),
             labelled(tr!("filter-date-from"), input(&tr!("filter-date-hint"), &f.date_from, 92.0, Message::DateFrom)),
             labelled(tr!("filter-date-to"), input(&tr!("filter-date-hint"), &f.date_to, 92.0, Message::DateTo)),
-            btn(tr!("filter-clear"), (!f.is_empty()).then_some(Message::ClearFilters)),
+            btn(tr!("filter-clear"), (*f != crate::listview::Filter { profile: log.contest_profile.map(Some), ..Default::default() }).then_some(Message::ClearFilters)),
         ]
         .spacing(10)
         .align_y(Alignment::Center)

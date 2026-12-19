@@ -51,12 +51,12 @@ Po utracie połączenia z serwerem, które nie zostało przerwane przez użytkow
 - **THEN** w ciągu minuty okno pokazuje przy tym serwerze brak połączenia, a po powrocie sieci program sam łączy się z nim ponownie
 
 ### Requirement: Lista spotów
-Cluster SHALL pokazywać do 1000 spotów z ostatnich 60 minut od najnowszych. Kolumny obejmują czas UTC, znak DX, częstotliwość, pasmo, emisję, zgłaszającego, komentarz, SOTA i serwer. Jeden spot MUST mieć jeden wiersz z bieżącymi nazwami źródeł w kolejności nadejścia. Tabela MUST wypełniać szerokość okna, rozdzielać nadmiar miejsca proporcjonalnie do podstawowych szerokości kolumn i umożliwiać przewijanie poziome przy ich niedoborze. Inne linie MUST trafiać wyłącznie do konsoli ich serwera.
+Cluster SHALL pokazywać do 1000 spotów z ostatnich 60 minut od najnowszych. Kolumny obejmują czas UTC, znak DX, częstotliwość, emisję, zgłaszającego, komentarz, SOTA i serwer. Jeden spot MUST mieć jeden wiersz z bieżącymi nazwami źródeł w kolejności nadejścia. Tabela MUST wypełniać szerokość okna, rozdzielać nadmiar miejsca proporcjonalnie do podstawowych szerokości kolumn i umożliwiać przewijanie poziome przy ich niedoborze. Inne linie MUST trafiać wyłącznie do konsoli ich serwera.
 
 #### Scenario: Nowy spot
 - **GIVEN** otwarte okno Cluster i połączenie z serwerem
 - **WHEN** serwer przysyła linię `DX de SP9XYZ:    14025.0  DL1ABC       CW up 1          1234Z`
-- **THEN** na górze tabeli pojawia się spot DL1ABC na 14025,0 kHz, pasmo 20M, zgłoszony przez SP9XYZ o 12:34 UTC
+- **THEN** na górze tabeli pojawia się spot DL1ABC na 14025,0 kHz, zgłoszony przez SP9XYZ o 12:34 UTC, a tabela ma kolumnę częstotliwości bez osobnej kolumny pasma
 
 #### Scenario: Stare spoty
 - **GIVEN** spot zgłoszony 61 minut temu
@@ -158,46 +158,46 @@ Okno Ustawień SHALL mieć kartę Cluster z listą serwerów, którą użytkowni
 - **THEN** program łączy się z oboma serwerami
 
 ### Requirement: Stopnie oznaczeń nowości w spotach
-Oznaczenia nowości w oknie Cluster SHALL mieć dwa stopnie: czerwony, gdy w bieżącym logu nie ma żadnego pasującego QSO, i pomarańczowy, gdy pasujące QSO są, ale żadne nie jest potwierdzone (potwierdzenie jak w oknie DXCC). Oznaczenia MUST aktualizować się po zapisie, edycji i usunięciu QSO oraz po imporcie potwierdzeń.
+W trybie Standard oznaczenia nowości w oknie Cluster SHALL mieć dwa stopnie: czerwony, gdy w bieżącym logu nie ma żadnego pasującego QSO, i pomarańczowy, gdy pasujące QSO są, ale żadne nie jest potwierdzone (potwierdzenie jak w oknie DXCC). Oznaczenia MUST aktualizować się po zapisie, edycji i usunięciu QSO oraz po imporcie potwierdzeń.
 
 #### Scenario: Oznaczenie po zapisie QSO
-- **GIVEN** spot JA1ABC na 20M w CW z czerwonym wierszem
+- **GIVEN** spot JA1ABC na 20M w CW z czerwonym znakiem DX
 - **WHEN** użytkownik zapisuje QSO z JA1ABC na 20M w CW
-- **THEN** cały wiersz spotu jest pomarańczowy, a komórki pasma i emisji nie mają czerwonego oznaczenia
+- **THEN** znak DX, częstotliwość i emisja są pomarańczowe
 
 ### Requirement: Nowy kraj w spocie
-Okno Cluster SHALL wyróżniać cały wiersz spotu według QSO z krajem DXCC stacji. Bez listy krajów DXCC wiersz MUST NOT być wyróżniany.
+W trybie Standard okno Cluster SHALL wyróżniać tekst znaku DX według QSO z krajem DXCC stacji. Bez listy krajów DXCC znak MUST mieć zwykły kolor tekstu.
 
 #### Scenario: Spot nowego kraju
 - **GIVEN** log bez QSO z Japonią
 - **WHEN** cluster przysyła spot JA1ABC na 14 025 kHz w CW
-- **THEN** cały wiersz spotu jest czerwony, a komórki pasma i emisji nie mają osobnego oznaczenia
+- **THEN** znak DX, częstotliwość i emisja są czerwone
 
 #### Scenario: Brak listy krajów
 - **GIVEN** lista krajów DXCC jest niedostępna
 - **WHEN** cluster przysyła spot JA1ABC
-- **THEN** wiersz, pasmo i emisja są bez oznaczeń
+- **THEN** znak DX, częstotliwość i emisja mają zwykły kolor tekstu
 
 ### Requirement: Nowe pasmo i emisja w spocie
-Okno Cluster SHALL wyróżniać komórkę pasma według QSO z krajem stacji na paśmie spotu, a komórkę emisji według QSO z tym krajem na paśmie spotu w grupie emisji spotu (CW, fonia, cyfrowe). Gdy cały wiersz jest czerwony, te komórki MUST NOT mieć osobnego oznaczenia. Spot bez emisji MUST NOT mieć oznaczenia emisji.
+W trybie Standard okno Cluster SHALL wyróżniać tekst częstotliwości według QSO z krajem stacji na paśmie spotu, a tekst emisji według QSO z tym krajem na paśmie spotu w grupie emisji spotu (CW, fonia, cyfrowe). Dla nowego kraju Cluster MUST oznaczyć również rozpoznane pasmo i emisję na tym paśmie. Oznaczona częstotliwość i emisja MUST mieć pogrubiony tekst. Spot bez emisji MUST NOT mieć oznaczenia emisji.
 
 #### Scenario: Kraj zrobiony, niepotwierdzony
 - **GIVEN** log z niepotwierdzonym QSO z Japonią na 40M w CW i bez innych QSO z Japonią
 - **WHEN** cluster przysyła spot JA1ABC na 14 025 kHz w CW
-- **THEN** cały wiersz jest pomarańczowy, a komórki pasma 20M i emisji CW są czerwone
+- **THEN** znak DX jest pomarańczowy, a częstotliwość i emisja CW są czerwone
 
 #### Scenario: Nowa emisja na paśmie
 - **GIVEN** log z potwierdzonym QSO z Japonią na 20M w CW
 - **WHEN** cluster przysyła spot JA1ABC na 14 074 kHz z komentarzem FT8
-- **THEN** wiersz i komórka pasma nie są wyróżnione, a komórka emisji jest czerwona
+- **THEN** znak DX i częstotliwość mają zwykły kolor tekstu, a napis FT8 jest czerwony i pogrubiony
 
 ### Requirement: Nowy szczyt SOTA w spocie
-Okno Cluster SHALL wyróżniać komórkę SOTA według QSO z referencją SOTA spotu na dowolnym paśmie, niezależnie od wyróżnienia wiersza i od dostępności listy krajów. Spot bez referencji SOTA MUST NOT mieć tego oznaczenia.
+W trybie Standard okno Cluster SHALL wyróżniać tekst referencji SOTA według QSO z referencją SOTA spotu na dowolnym paśmie, niezależnie od wyróżnienia znaku DX i od dostępności listy krajów. Oznaczona referencja SOTA MUST mieć pogrubiony tekst. Spot bez referencji SOTA MUST NOT mieć tego oznaczenia.
 
 #### Scenario: Nowy szczyt SOTA
 - **GIVEN** log z potwierdzonymi QSO z krajem OK na wszystkich pasmach i bez QSO z referencją OK/KR-001
 - **WHEN** cluster przysyła spot OK1ABC/P z referencją OK/KR-001
-- **THEN** wiersz nie jest wyróżniony, a komórka SOTA jest czerwona
+- **THEN** znak DX ma zwykły kolor tekstu, a napis OK/KR-001 jest czerwony i pogrubiony
 
 ### Requirement: Oznaczenia spotów w trybie Contest
 W trybie Contest okno Cluster SHALL zamiast oznaczeń nowości DXCC wyróżniać komórkę znaku, gdy z tą stacją nie ma QSO w aktywnym profilu zawodów według reguły duplikatu z definicji (dla pasma i emisji spotu), a cały wiersz, gdy łączność da nowy mnożnik. Band Map SHALL używać tych samych oznaczeń w kolorze podpisu.
@@ -239,3 +239,50 @@ Mnożnik spotu w trybie Contest SHALL być oceniany ze znaku (kraj, kontynent, s
 - **GIVEN** w aktywnym profilu IARU HF brak wcześniejszej wymiany z daną stacją
 - **WHEN** Cluster otrzymuje jej spot i ze znaku da się ustalić jedynie przybliżoną strefę ITU
 - **THEN** program nie wyróżnia tła jako nowego mnożnika na podstawie samej podpowiedzi strefy
+
+### Requirement: Tło oznaczeń spotów
+W trybie Standard oznaczenia nowości SHALL wyróżniać tekst bez zmiany tła. W trybie Contest oznaczenie nowej stacji SHALL zmieniać kolor tekstu znaku DX, a nowy mnożnik SHALL zmieniać tło całego wiersza. Tło pozostałych spotów MUST wynikać ze zwykłego stylu tabeli i zaznaczenia. Zaznaczenie wiersza z mnożnikiem MUST pozostawać widoczne razem z oznaczeniem mnożnika.
+
+#### Scenario: Oznaczenie nowości w trybie Standard
+- **GIVEN** spot oznaczony jako nowy kraj DXCC albo nowa referencja SOTA
+- **WHEN** operator przegląda tabelę w trybie Standard i zaznacza ten spot
+- **THEN** oznaczenie nowości dotyczy tekstu, a tło reaguje na zaznaczenie tak jak dla zwykłego spotu
+
+#### Scenario: Nowa stacja bez nowego mnożnika w trybie Contest
+- **GIVEN** aktywny profil zawodów i spot nowej stacji bez nowego mnożnika
+- **WHEN** operator przegląda tabelę w trybie Contest
+- **THEN** znak DX ma wyróżniony kolor tekstu, a wiersz ma zwykłe tło
+
+#### Scenario: Zaznaczenie nowego mnożnika w trybie Contest
+- **GIVEN** aktywny profil zawodów i spot, który da nowy mnożnik
+- **WHEN** operator zaznacza spot w tabeli
+- **THEN** cały wiersz ma tło oznaczające mnożnik, a zaznaczenie jest widoczne
+
+#### Scenario: Zapis QSO z mnożnikiem
+- **GIVEN** spot z tłem oznaczającym nowy mnożnik w aktywnym profilu zawodów
+- **WHEN** operator zapisuje QSO, które zalicza ten mnożnik
+- **THEN** wiersz traci tło mnożnika po ponownej ocenie spotu
+
+### Requirement: Spoty z WSJT-X
+HLog SHALL wyświetlać w Clusterze nowe dekody odebrane na żywo z rozpoznawalnym znakiem nadającej stacji i znaną częstotliwością. Spot MUST pokazywać czas UTC, znak, częstotliwość sygnału, znaną emisję i treść dekodu. Kolumna Serwer MUST zawierać „WSJT-X”. Spoty SHALL podlegać obowiązującym filtrom pasma i limitom listy.
+
+#### Scenario: Dekod CQ
+- **GIVEN** WSJT-X odbiera FT8 przy częstotliwości radia 14 074 kHz
+- **WHEN** wysyła nowy dekod „CQ JA1ABC PM95” z przesunięciem 1 250 Hz
+- **THEN** Cluster pokazuje JA1ABC na 14 075,250 kHz w FT8 ze źródłem „WSJT-X”
+
+#### Scenario: Dekod rozmowy dwóch stacji
+- **WHEN** nowy dekod zawiera „SP9ABC JA1ABC -12”
+- **THEN** spot dotyczy nadającej stacji JA1ABC
+
+#### Scenario: Odtworzenie dekodu
+- **WHEN** HLog odbiera dekod historyczny albo dekod z odtwarzanego pliku audio
+- **THEN** Cluster nie dodaje go jako bieżącego spotu
+
+### Requirement: Widoczność spotów WSJT-X
+Obok przełączników serwerów w oknie Cluster program SHALL udostępniać zapamiętywany przełącznik widoczności „WSJT-X”. Ukrycie źródła MUST wyłączyć z tabeli spoty pochodzące wyłącznie z WSJT-X. Wiersz mający widoczne źródło TCP pozostaje dostępny z nazwami widocznych źródeł. Przełącznik dotyczy wyłącznie widoku Cluster.
+
+#### Scenario: Ukrycie spotów przy działającej integracji
+- **GIVEN** w tabeli są spoty z WSJT-X i z serwera TCP
+- **WHEN** operator wyłącza widoczność „WSJT-X”
+- **THEN** znikają wiersze pochodzące tylko z WSJT-X, a odbiór wiadomości UDP, zapis QSO i odsyłanie wyróżnień działają dalej

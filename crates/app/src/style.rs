@@ -86,6 +86,7 @@ mod tests {
             let red = spot_mark_text(&theme, Mark::New);
             let orange = spot_mark_text(&theme, Mark::Unconfirmed);
             assert_ne!(red, orange);
+            assert!(contrast(red, palette.success.weak.color) >= 4.5, "{theme}: znak DX na tle mnożnika");
             for background in [palette.background.base.color, palette.background.weak.color, palette.primary.weak.color] {
                 assert!(contrast(red, background) >= 4.5, "{theme}: czerwony tekst na {background:?}");
                 assert!(contrast(orange, background) >= 4.5, "{theme}: pomarańczowy tekst na {background:?}");

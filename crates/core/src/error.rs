@@ -119,6 +119,10 @@ pub enum Error {
     #[error("no log is open")]
     NoLogOpen,
 
+    /// Polecenie dotyczyło logu, który został w międzyczasie zamknięty albo zmieniony.
+    #[error("the target log is no longer open")]
+    LogChanged,
+
     #[error("corrupt log data: {0}")]
     Corrupt(String),
 

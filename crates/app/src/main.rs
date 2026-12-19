@@ -27,10 +27,12 @@ mod table;
 mod ui;
 mod windows;
 mod worldmap;
+mod wsjtx;
 
 fn main() -> iced::Result {
     iced::daemon(app::App::boot, app::App::update, app::App::view)
         .title(app::App::title)
+        .theme(app::App::theme)
         .subscription(app::App::subscription)
         .default_font(table::UI_FONT)
         .run()

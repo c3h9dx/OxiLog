@@ -210,6 +210,12 @@ pub enum Message {
     ClusterField(ServerField, String),
     // Okno Cluster
     Cluster(u32, crate::cluster::ClusterEvent),
+    /// Widoczność spotów WSJT-X w oknie Cluster.
+    ClusterShowWsjtx(bool),
+    // WSJT-X (add-wsjt-x-udp)
+    Wsjtx(crate::wsjtx::WsjtxEvent),
+    WsjtxEnabled(bool),
+    WsjtxPort(String),
     /// Połączenie z serwerem (`true`) albo rozłączenie (`false`).
     ClusterToggle(u32, bool),
     /// Serwer, do którego idą polecenia z pola konsoli.
@@ -260,6 +266,8 @@ pub enum Message {
     ReportClose,
     /// Okno DXCC: licz eQSL jako potwierdzenie (add-dxcc D4).
     DxccCountEqsl(bool),
+    /// Rozwinięcie listy mnożników w oknie Contest.
+    ContestMultsToggle,
     /// Wybór rodzaju importu potwierdzeń: plik, potem import (`None`: rezygnacja).
     ImportQsl(Option<hlog_core::qsl::QslSource>),
     /// Plik wybrany do importu potwierdzeń (`None`: rezygnacja w oknie wyboru).
@@ -313,6 +321,7 @@ pub struct App {
     pub(crate) contest_picker: Option<contest_app::ContestPicker>,
     contest_pending: Option<(Uuid, crate::settings::ContestSession)>,
     pub(crate) active_contest: Option<contest_app::ActiveContest>,
+    pub(crate) contest_mults_open: bool,
     saved: Option<Settings>,
     save_pending: bool,
     pub ws: Workspace,
@@ -367,6 +376,10 @@ pub struct App {
     /// Serwer edytowany na karcie Cluster i serwer, do którego idą polecenia z konsoli.
     pub cluster_edit: Option<u32>,
     pub spots: hlog_core::spot::SpotList,
+    /// Integracja UDP z WSJT-X: kanał poleceń zadania, błąd nasłuchu i wysłane wyróżnienia.
+    pub wsjtx: crate::wsjtx::WsjtxState,
+    /// Tekst pola portu WSJT-X w Ustawieniach.
+    pub wsjtx_port_edit: String,
     /// Oznaczenia nowości spotów według numeru spotu (add-dxcc D4): dopisywane dla nowych
     /// spotów, liczone od nowa po zmianie zestawienia, listy krajów albo ustawienia eQSL.
     pub spot_marks: HashMap<u64, crate::dxcc_state::SpotMarks>,
@@ -473,6 +486,7 @@ impl App {
         let station_name_edit = settings.station_name.clone();
         let (rig_port_edit, rig_poll_edit) = (settings.rig.port.to_string(), settings.rig.poll_ms.to_string());
         let cluster_edit = settings.cluster.servers.first().map(|s| s.id);
+        let wsjtx_port_edit = settings.wsjtx.port.to_string();
         let cluster_port_edit = settings.cluster.servers.first().map(|s| s.port.to_string()).unwrap_or_default();
         let menu_bar = cfg!(not(target_os = "macos")) || std::env::var_os("HLOG_MENU_BAR").is_some_and(|v| v == "1");
         let mut app = Self {
@@ -484,6 +498,7 @@ impl App {
             contest_picker: None,
             contest_pending: None,
             active_contest: None,
+            contest_mults_open: false,
             ws,
             settings_tab: SettingsTab::default(),
             station_name_edit,
@@ -522,6 +537,8 @@ impl App {
             clusters: BTreeMap::new(),
             cluster_edit,
             spots: Default::default(),
+            wsjtx: Default::default(),
+            wsjtx_port_edit,
             spot_marks: HashMap::new(),
             spots_changed: false,
             marks_stale: false,
@@ -572,6 +589,11 @@ impl App {
         self.core.send(Request::OpenLog { path, multi_op }, Kind::Open);
     }
 
+    /// Motyw każdego okna programu; `None` to motyw systemu.
+    pub fn theme(&self, _id: window::Id) -> Option<iced::Theme> {
+        self.settings.theme.theme()
+    }
+
     pub fn title(&self, id: window::Id) -> String {
         if id == self.main_id {
             return match self.ws.mode() {
@@ -618,6 +640,10 @@ impl App {
         for (id, conn) in &self.clusters {
             // Nowy cel to nowe zadanie; usunięcie subskrypcji kończy połączenie (D1).
             subs.push(Subscription::run_with((*id, conn.target.clone()), crate::cluster::events).map(|(id, e)| Message::Cluster(id, e)));
+        }
+        if self.settings.wsjtx.enabled {
+            // Nowy port to nowe gniazdo; wyłączenie zamyka gniazdo (add-wsjt-x-udp D1).
+            subs.push(Subscription::run_with(self.settings.wsjtx.port, crate::wsjtx::events).map(Message::Wsjtx));
         }
         if self.settings.online_data {
             // Wyłączenie pobierania usuwa subskrypcję, co kończy pętlę zbioru (D3).
@@ -811,11 +837,24 @@ impl App {
             Message::Search(s) => self.filter(|f| f.search = s),
             Message::FilterBand(v) => self.filter(|f| f.band = v),
             Message::FilterMode(v) => self.filter(|f| f.mode = v),
-            Message::FilterProfile(v) => self.filter(|f| f.profile = v),
+            // W trybie Contest filtr profilu jest zablokowany na profilu zawodów (lock-log-profile-filter-in-contest).
+            Message::FilterProfile(v) => {
+                if self.core.log.as_ref().is_some_and(|log| log.contest_profile.is_none()) {
+                    self.filter(|f| f.profile = v);
+                }
+            }
             Message::FilterOperator(v) => self.filter(|f| f.operator = v),
             Message::DateFrom(s) => self.filter(|f| f.date_from = s),
             Message::DateTo(s) => self.filter(|f| f.date_to = s),
-            Message::ClearFilters => self.filter(|f| f.clear()),
+            Message::ClearFilters => {
+                let locked = self.core.log.as_ref().and_then(|log| log.contest_profile);
+                self.filter(|f| {
+                    f.clear();
+                    if let Some(profile) = locked {
+                        f.profile = Some(Some(profile));
+                    }
+                });
+            }
             Message::SortBy(col) => {
                 if let Some(log) = &mut self.core.log {
                     log.sort.click(col);
@@ -1127,6 +1166,7 @@ impl App {
                 }
             }
             Message::AdifTick => {}
+            Message::ContestMultsToggle => self.contest_mults_open = !self.contest_mults_open,
             Message::DxccCountEqsl(on) => {
                 self.settings.dxcc.count_eqsl = on;
                 self.core.count_eqsl = on;
@@ -1196,6 +1236,10 @@ impl App {
                 self.tune(hz, None);
             }
             m @ (Message::Cluster(..)
+            | Message::ClusterShowWsjtx(_)
+            | Message::Wsjtx(_)
+            | Message::WsjtxEnabled(_)
+            | Message::WsjtxPort(_)
             | Message::ClusterToggle(..)
             | Message::ClusterTarget(_)
             | Message::ClusterInput(_)
@@ -1300,6 +1344,7 @@ impl App {
             }
             Command::SetMode(mode) => self.set_mode(mode),
             Command::ToggleWorkMode => self.toggle_contest(),
+            Command::SetTheme(theme) => self.settings.theme = theme,
             Command::ToggleMode => self.set_mode(match self.ws.mode() {
                 WindowMode::Single => WindowMode::Multi,
                 WindowMode::Multi => WindowMode::Single,
@@ -1822,10 +1867,46 @@ impl App {
                 }
                 let now = unix_now();
                 for mut s in spots {
-                    s.sources = vec![id];
+                    s.sources = vec![hlog_core::spot::SpotSource::Server(id)];
                     self.spots_changed |= self.spots.add(s, now);
                 }
             }
+        }
+    }
+
+    /// Zdarzenie odbiornika WSJT-X (add-wsjt-x-udp D2, D4, D5).
+    fn on_wsjtx(&mut self, ev: crate::wsjtx::WsjtxEvent) {
+        use crate::wsjtx::WsjtxEvent;
+        match ev {
+            WsjtxEvent::Listening(tx) => {
+                self.wsjtx.cmd = Some(tx);
+                self.wsjtx.error = None;
+            }
+            WsjtxEvent::Failed(e) => {
+                self.wsjtx.cmd = None;
+                self.wsjtx.error = Some(e);
+            }
+            WsjtxEvent::Decode { from, period, call, live, low_confidence, spot } => {
+                if let Some(s) = spot {
+                    self.spots_changed |= self.spots.add(*s, unix_now());
+                }
+                if live
+                    && !low_confidence
+                    && let Some(call) = call
+                {
+                    let dxcc = self.core.log.as_ref().map(|l| &l.dxcc);
+                    self.wsjtx.offer_highlight(&from, &call, period, dxcc, self.cty.as_deref());
+                }
+            }
+            WsjtxEvent::LoggedAdif { adif, .. } => match &self.core.log {
+                // Komunikat przy zamkniętym logu przepada: późniejsze otwarcie go nie zapisze.
+                None => self.core.error(tr!("wsjtx-no-log")),
+                Some(log) => {
+                    let (log_id, profile) = (log.info.log_id, log.session.active_profile());
+                    let cty = self.cty.clone();
+                    self.core.send(Request::SaveLoggedAdif { log_id, profile, adif, cty }, crate::state::Kind::WsjtxSaved);
+                }
+            },
         }
     }
 
@@ -1890,6 +1971,22 @@ impl App {
         use crate::cluster::BandFilter;
         match message {
             Message::Cluster(id, ev) => self.on_cluster(id, ev),
+            Message::ClusterShowWsjtx(on) => self.settings.cluster.show_wsjtx = on,
+            Message::Wsjtx(ev) => self.on_wsjtx(ev),
+            Message::WsjtxEnabled(on) => {
+                self.settings.wsjtx.enabled = on;
+                // Wyłączenie zamyka gniazdo; włączenie zaczyna nasłuch od nowa.
+                self.wsjtx = Default::default();
+            }
+            Message::WsjtxPort(v) => {
+                if let Some(port) = v.trim().parse::<u16>().ok().filter(|p| *p > 0)
+                    && port != self.settings.wsjtx.port
+                {
+                    self.settings.wsjtx.port = port;
+                    self.wsjtx = Default::default();
+                }
+                self.wsjtx_port_edit = v;
+            }
             Message::ClusterToggle(id, true) => self.cluster_connect(id),
             Message::ClusterToggle(id, false) => {
                 self.cluster_disconnect(id);
@@ -2063,11 +2160,35 @@ impl App {
         }
     }
 
+    fn restore_profile(&mut self) {
+        if self.core.log_change_pending() || self.contest_pending.is_some() {
+            return;
+        }
+        let Some(log) = self.core.log.as_mut() else { return };
+        if !log.profiles_loaded || !std::mem::take(&mut log.restore_profile) {
+            return;
+        }
+        if log.session.active_profile().is_none()
+            && let Some(&id) = self.settings.last_profiles.get(&log.info.log_id)
+            && log.profiles.iter().any(|profile| profile.id == id)
+        {
+            self.core.send(Request::SetActiveProfile { id }, Kind::RestoreProfile);
+        }
+    }
+
     fn after_update(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
         let mut fx = Effects::default();
         self.core.poll(&mut fx);
+        for (log_id, profile) in std::mem::take(&mut fx.profile_changes) {
+            if let Some(id) = profile {
+                self.settings.last_profiles.insert(log_id, id);
+            } else {
+                self.settings.last_profiles.remove(&log_id);
+            }
+        }
         self.update_contest(&mut fx);
+        self.restore_profile();
         if fx.dxcc_changed || fx.opened { self.duplicate_key = None; }
         self.refresh_duplicate();
         if self.settings.work_mode == WorkMode::Contest
@@ -2088,7 +2209,10 @@ impl App {
             tasks.push(self.show_profiles_tab());
         }
         // Łączenie z clusterem przy starcie, gdy log jest otwarty (znak z aktywnego profilu).
-        if !self.cluster_autostart_done && self.core.log.is_some() {
+        if !self.cluster_autostart_done
+            && self.core.log.as_ref().is_some_and(|log| !log.restore_profile)
+            && !self.core.profile_restore_pending()
+        {
             self.cluster_autostart_done = true;
             let ids: Vec<u32> = self.settings.cluster.servers.iter().filter(|s| s.connect_on_start).map(|s| s.id).collect();
             for id in ids {
@@ -2164,7 +2288,7 @@ impl App {
         #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             let open = WindowKind::MENU.iter().map(|k| self.ws.is_open(*k)).collect();
-            menu.update(self.core.log.is_some(), self.ws.mode(), open);
+            menu.update(self.core.log.is_some(), self.ws.mode(), open, self.settings.theme);
         }
 
         // Zapis ustawień z opóźnieniem (D5).
@@ -2213,7 +2337,7 @@ fn split_ratio(node: &pane_grid::Node, split: pane_grid::Split) -> Option<f32> {
 }
 
 #[cfg(test)]
-mod contest_integration {
+mod integration {
     use super::*;
     use std::path::Path;
 
@@ -2225,6 +2349,10 @@ mod contest_integration {
         assert!(!inserted_space("JO62", "JO62 KN09"));
     }
 
+    fn app_summary(app: &App) -> hlog_core::contest::Summary {
+        app.active_contest.as_ref().and_then(|active| active.summary.clone()).unwrap_or_default()
+    }
+
     async fn until(app: &mut App, done: impl Fn(&App) -> bool) {
         for _ in 0..250 {
             let _task = app.after_update();
@@ -2233,7 +2361,97 @@ mod contest_integration {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        panic!("Nie osiągnięto oczekiwanego stanu zawodów: {:?}", app.core.status);
+        panic!("Nie osiągnięto oczekiwanego stanu aplikacji: {:?}", app.core.status);
+    }
+
+    async fn log_with_profile(name: &str) -> (PathBuf, Uuid, Uuid) {
+        let path = std::env::temp_dir().join(format!("hlog-profile-{}.hlog", Uuid::now_v7()));
+        let book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let id = book.info().log_id;
+        let station = hlog_core::StationValues::new().with("station_call", "SP9ABC").unwrap();
+        let profile = book.create_profile(name, station).await.unwrap();
+        book.close().await;
+        (path, id, profile.id)
+    }
+
+    #[tokio::test]
+    async fn wybor_i_usuniecie_aktywnego_profilu_aktualizuja_ustawienia() {
+        let (path, log_id, profile) = log_with_profile("Dom").await;
+        let (mut app, _task) = App::boot_with(Settings::default(), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.settings.last_profiles.get(&log_id) == Some(&profile)).await;
+        assert!(app.save_pending);
+
+        let req = Request::DeleteProfile { id: profile, mode: DeleteMode::KeepQsos, confirm: Confirm::No };
+        app.core.send(req.clone(), Kind::Confirmable(Box::new(req)));
+        until(&mut app, |app| !app.settings.last_profiles.contains_key(&log_id)).await;
+        assert_eq!(app.core.log.as_ref().unwrap().session.active_profile(), None);
+        drop(app);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn przywraca_profil_po_starcie_i_osobno_dla_kazdego_logu() {
+        let (a, id_a, home) = log_with_profile("Dom").await;
+        let (b, id_b, contest) = log_with_profile("Zawody").await;
+        let (mut app, _task) = App::boot_with(Settings::default(), Some(a.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| !log.restore_profile)).await;
+        assert_eq!(app.core.log.as_ref().unwrap().session.active_profile(), None);
+        let _task = app.handle(Message::PickProfile(home));
+        until(&mut app, |app| app.settings.last_profiles.get(&id_a) == Some(&home)).await;
+
+        app.open_log(b.clone());
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.info.log_id == id_b && !log.restore_profile)).await;
+        let _task = app.handle(Message::PickProfile(contest));
+        until(&mut app, |app| app.settings.last_profiles.get(&id_b) == Some(&contest)).await;
+        let saved = app.snapshot();
+        drop(app);
+
+        let (mut app, _task) = App::boot_with(saved, None);
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.session.active_profile() == Some(contest))).await;
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        assert!(app.submit_qso());
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|row| row.profile_id == Some(contest))).await;
+
+        app.open_log(a.clone());
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.session.active_profile() == Some(home))).await;
+        drop(app);
+        std::fs::remove_file(a).unwrap();
+        std::fs::remove_file(b).unwrap();
+    }
+
+    #[tokio::test]
+    async fn usuniety_profil_z_innej_kopii_nie_jest_aktywowany() {
+        let (path, log_id, profile) = log_with_profile("SOTA").await;
+        let mut book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        book.delete_profile(profile, DeleteMode::KeepQsos, Confirm::No).await.unwrap();
+        book.close().await;
+
+        let mut settings = Settings::default();
+        settings.last_profiles.insert(log_id, profile);
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| !log.restore_profile)).await;
+        assert!(!app.core.profile_restore_pending());
+        assert_eq!(app.core.log.as_ref().unwrap().session.active_profile(), None);
+        assert!(!app.core.status.as_ref().is_some_and(|(_, error)| *error));
+        drop(app);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn przywrocony_profil_nie_pomija_wyboru_operatora() {
+        let (path, log_id, profile) = log_with_profile("RUN").await;
+        let mut settings = Settings { multi_op: true, ..Settings::default() };
+        settings.last_profiles.insert(log_id, profile);
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.session.active_profile() == Some(profile))).await;
+        let session = &app.core.log.as_ref().unwrap().session;
+        assert!(session.operator_pending());
+        assert_eq!(session.operator(), None);
+        drop(app);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2247,6 +2465,8 @@ mod contest_integration {
 
     #[tokio::test]
     async fn sesja_zawodow_zapis_qso_i_powrot() {
+        use crate::dxcc_state::{Mark, SpotMarks};
+
         let path = std::env::temp_dir().join(format!("hlog-contest-{}.sqlite", Uuid::now_v7()));
         let mut book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
         let home = book.create_profile("Dom", hlog_core::StationValues::new().with("station_call", "SP9ABC").unwrap()).await.unwrap();
@@ -2255,15 +2475,40 @@ mod contest_integration {
             call: "JA1ABC".into(), freq_hz: Some(14_025_000), band: Some("20M".into()), mode: "CW".into(),
             ..Default::default()
         }).await.unwrap();
+        let other_station = home.station.clone().with("contest_id", "CQ-WW-CW").unwrap();
+        let other = book.create_profile("Drugi profil CQ WW", other_station).await.unwrap();
+        book.set_active_profile(other.id).await.unwrap();
+        let other_qso = book.save_qso(NewQso {
+            call: "JA1ABC".into(), freq_hz: Some(14_025_000), band: Some("20M".into()), mode: "CW".into(),
+            srx_string: Some("25".into()),
+            dxcc: hlog_core::model::DxccFields { dxcc: Some(339), cqz: Some(25), ..Default::default() },
+            ..Default::default()
+        }).await.unwrap();
         book.close().await;
 
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
         let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
         app.cty = Some(std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
-        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 2 && log.dxcc.is_loaded())).await;
         let _task = app.handle(Message::PickProfile(home.id));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
         let _task = app.handle(Message::FilterProfile(Some(Some(home.id))));
+
+        let now = unix_now();
+        let spot = hlog_core::spot::Spot { id: 0, time: now, dx_call: "JA1ABC".into(), freq_hz: 14_025_000, band: Some("20M"),
+            mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new() };
+        assert!(app.spots.add(spot.clone(), now));
+        assert!(app.spots.add(hlog_core::spot::Spot { band: Some("40M"), freq_hz: 7_025_000, ..spot }, now));
+        app.spots_changed = true;
+        let spot = app.spots.spots().iter().find(|spot| spot.band == Some("20M")).unwrap().clone();
+        let spot_40m = app.spots.spots().iter().find(|spot| spot.band == Some("40M")).unwrap().clone();
+        let _task = app.update(Message::SpotClick(spot.id));
+        let selected = app.spot_selected;
+        assert_eq!(selected, Some(spot.id));
+        let standard_marks = app.cluster_spot_marks(&spot);
+        assert_eq!(standard_marks, (SpotMarks {
+            row: Some(Mark::Unconfirmed), band: Some(Mark::Unconfirmed), mode: Some(Mark::Unconfirmed), sota: None,
+        }, false));
 
         app.toggle_contest();
         app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
@@ -2299,9 +2544,8 @@ mod contest_integration {
         app.rig_cmd = None;
         app.settings.rig.enabled = false;
         app.cw_until = None;
-        let spot = hlog_core::spot::Spot { id: 1, time: 0, dx_call: "JA1ABC".into(), freq_hz: 14_025_000, band: Some("20M"),
-            mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new() };
-        assert!(app.contest_spot(&spot).unwrap().multiplier);
+        let multiplier = (SpotMarks { row: Some(Mark::New), ..Default::default() }, true);
+        assert_eq!(app.cluster_spot_marks(&spot), multiplier);
         let _task = app.handle(Message::ContestExchange { sent: false, name: "zone".into(), value: "41".into() });
         let _task = app.contest_enter();
         assert!(app.core.status.as_ref().is_some_and(|(message, error)| *error && message.contains("zone")));
@@ -2317,8 +2561,14 @@ mod contest_integration {
         assert_eq!(row.stx_string.as_deref(), Some("15"));
         assert_eq!(row.srx_string.as_deref(), Some("25"));
         until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
-        assert_eq!(app.contest_spot(&spot), Some(hlog_core::contest::SpotMark::default()));
-        let saved = app.settings.clone();
+        assert_eq!(app.cluster_spot_marks(&spot), (SpotMarks::default(), false));
+        let summary = || app_summary(&app);
+        // SP9ABC (EU) – JA1ABC (AS): 3 punkty, mnożniki JA i strefa 25 na 20 m.
+        let s = summary();
+        assert_eq!((s.qsos, s.points, s.score()), (1, Some(3), Some(6)));
+        assert_eq!(s.bands.iter().map(|b| (b.band.as_str(), b.multipliers)).collect::<Vec<_>>(), [("20M", 2)]);
+        let mut saved = app.settings.clone();
+        saved.last_profiles.insert(app.core.log.as_ref().unwrap().info.log_id, home.id);
 
         let _task = app.handle(Message::Entry(EntryField::Call, "JA1ABC".into()));
         for mode in [WindowMode::Multi, WindowMode::Single] {
@@ -2334,30 +2584,310 @@ mod contest_integration {
         let _task = app.handle(Message::Edit(EditField::Band, "40M".into()));
         let _task = app.handle(Message::Edit(EditField::Freq, "7025".into()));
         let _task = app.handle(Message::EditSave);
-        until(&mut app, |app| app.contest_spot(&spot).is_some_and(|mark| mark.multiplier)).await;
+        until(&mut app, |app| app.cluster_spot_marks(&spot) == multiplier).await;
+        until(&mut app, |app| app_summary(app).bands.iter().any(|b| b.band == "40M")).await;
+        assert_eq!(app_summary(&app).bands.iter().map(|b| (b.band.as_str(), b.qsos)).collect::<Vec<_>>(), [("40M", 1)]);
 
-        let spot_40m = hlog_core::spot::Spot { band: Some("40M"), freq_hz: 7_025_000, ..spot.clone() };
-        assert_eq!(app.contest_spot(&spot_40m), Some(hlog_core::contest::SpotMark::default()));
+        assert_eq!(app.cluster_spot_marks(&spot_40m), (SpotMarks::default(), false));
         let _task = app.open_edit(id);
         until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|edit| edit.qso.is_some())).await;
         let _task = app.handle(Message::EditDelete);
         let _task = app.handle(Message::EditDeleteConfirm(false));
-        assert_eq!(app.contest_spot(&spot_40m), Some(hlog_core::contest::SpotMark::default()));
+        assert_eq!(app.cluster_spot_marks(&spot_40m), (SpotMarks::default(), false));
         let _task = app.handle(Message::EditDelete);
         let _task = app.handle(Message::EditDeleteConfirm(true));
-        until(&mut app, |app| app.contest_spot(&spot_40m).is_some_and(|mark| mark.multiplier)).await;
-        assert_eq!(app.core.log.as_ref().unwrap().rows.iter().map(|row| row.id).collect::<Vec<_>>(), [home_qso.id]);
+        until(&mut app, |app| app.cluster_spot_marks(&spot_40m) == multiplier).await;
+        until(&mut app, |app| app_summary(app).qsos == 0).await;
+        assert_eq!(app_summary(&app).multipliers, []);
+        assert_eq!(app.core.log.as_ref().unwrap().rows.iter().map(|row| row.id).collect::<Vec<_>>(), [home_qso.id, other_qso.id]);
 
         app.toggle_contest();
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
         assert_eq!(app.core.log.as_ref().unwrap().filter.profile, Some(Some(home.id)));
+        assert_eq!(app.cluster_spot_marks(&spot), standard_marks);
+
+        app.toggle_contest();
+        app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        app.choose_contest("cq-ww-cw".into());
+        let _task = app.handle(Message::ContestProfile(Some(other.id)));
+        app.accept_contest();
+        until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.profile == other.id && active.state.is_some())).await;
+        // QSO drugiego profilu zapisano bez kontynentu: zaliczone, ale bez oceny punktów.
+        let s = app_summary(&app);
+        assert_eq!((s.qsos, s.points, s.unscored), (1, Some(0), 1));
+        // Spóźniona odpowiedź poprzedniej sesji nie nadpisuje bieżącego wyniku.
+        let late = hlog_core::contest::ContestQso {
+            call: "DL1ABC".into(), band: Some("20M".into()), mode: "CW".into(), dxcc: Some(230),
+            contest_id: Some("CQ-WW-CW".into()), ..Default::default()
+        };
+        let mut fx = Effects { contest_rows: Some((profile, vec![late.clone(), late])), ..Effects::default() };
+        app.update_contest(&mut fx);
+        assert_eq!(app_summary(&app).qsos, 1);
+        assert_eq!(app.cluster_spot_marks(&spot), (SpotMarks::default(), false));
+        assert_eq!(app.cluster_spot_marks(&spot_40m), multiplier);
+        assert_eq!(app.spots.get(spot.id), Some(&spot));
+        assert_eq!(app.spot_selected, selected);
         drop(app);
 
         let (mut reopened, _task) = App::boot_with(saved, Some(path.clone()));
         reopened.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
         until(&mut reopened, |app| app.active_contest.as_ref().is_some_and(|contest| contest.state.is_some())).await;
         assert_eq!(reopened.active_contest.as_ref().unwrap().profile, profile);
+        assert_eq!((app_summary(&reopened).qsos, app_summary(&reopened).points), (0, Some(0)));
+        assert_eq!(reopened.core.log.as_ref().unwrap().session.active_profile(), Some(profile));
         drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn wyglad_z_polecenia_dla_wszystkich_okien() {
+        use crate::settings::ThemePref;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let other = window::Id::unique();
+        assert_eq!(app.theme(app.main_id), None);
+        for (pref, expected) in [(ThemePref::Dark, Some(iced::Theme::Dark)), (ThemePref::Light, Some(iced::Theme::Light)), (ThemePref::System, None)] {
+            // Polecenie działa także bez otwartego logu.
+            assert!(app.core.log.is_none());
+            let _task = app.run(Command::SetTheme(pref));
+            assert_eq!(app.settings.theme, pref);
+            assert_eq!(app.theme(app.main_id), expected);
+            assert_eq!(app.theme(other), expected);
+        }
+        let _task = app.run(Command::SetTheme(ThemePref::Dark));
+        assert_eq!(app.snapshot().theme, ThemePref::Dark);
+    }
+
+    #[tokio::test]
+    async fn wyglad_w_pasku_menu_okno() {
+        use crate::settings::ThemePref;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        app.settings.theme = ThemePref::Dark;
+        let items: Vec<_> = crate::menubar::entries(&app, 2).into_iter().filter(|e| matches!(e.command, Command::SetTheme(_))).collect();
+        assert_eq!(items.len(), 3);
+        assert!(app.core.log.is_none() && items.iter().all(|e| e.enabled));
+        let checked: Vec<_> = items.iter().filter(|e| e.label.starts_with('✓')).map(|e| e.command).collect();
+        assert!(matches!(checked.as_slice(), [Command::SetTheme(ThemePref::Dark)]));
+        assert!(items[0].label.contains(&tr!("menu-theme-system")) && items[0].label.contains(&tr!("menu-theme")));
+    }
+
+    #[tokio::test]
+    async fn wsjtx_wlaczenie_i_zmiana_portu() {
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        assert_eq!((app.settings.wsjtx.enabled, app.settings.wsjtx.port, app.wsjtx_port_edit.as_str()), (false, 2237, "2237"));
+        let _task = app.handle(Message::WsjtxEnabled(true));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let _task = app.handle(Message::Wsjtx(crate::wsjtx::WsjtxEvent::Listening(tx)));
+        assert!(app.wsjtx.cmd.is_some());
+        // Niepoprawny port nie zmienia nasłuchu.
+        for bad in ["", "0", "70000", "abc"] {
+            let _task = app.handle(Message::WsjtxPort(bad.into()));
+            assert_eq!(app.settings.wsjtx.port, 2237);
+            assert!(app.wsjtx.cmd.is_some());
+        }
+        // Nowy port: nowe gniazdo (stan zadania od nowa).
+        let _task = app.handle(Message::WsjtxPort("2238".into()));
+        assert_eq!(app.settings.wsjtx.port, 2238);
+        assert!(app.wsjtx.cmd.is_none());
+        let _task = app.handle(Message::Wsjtx(crate::wsjtx::WsjtxEvent::Failed("Address already in use".into())));
+        assert_eq!(app.wsjtx.error.as_deref(), Some("Address already in use"));
+        // Wyłączenie i ponowne włączenie zaczyna nasłuch od nowa; ustawienia trafiają do zapisu.
+        let _task = app.handle(Message::WsjtxEnabled(false));
+        let _task = app.handle(Message::WsjtxEnabled(true));
+        assert!(app.wsjtx.error.is_none());
+        assert_eq!(app.snapshot().wsjtx, crate::wsjtx::WsjtxSettings { enabled: true, port: 2238 });
+    }
+
+    /// add-wsjt-x-udp, zadanie 3.2: lokalny nadawca UDP jak WSJT-X, odbiornik HLog
+    /// i aplikacja z otwartym logiem.
+    #[tokio::test]
+    async fn wsjtx_spoty_wyroznienia_i_zapis_qso() {
+        use crate::wsjtx::{WsjtxEvent, bind, serve};
+        use hlog_core::spot::SpotSource;
+        use hlog_core::wsjtx::{self as proto, Decode, Status, sender};
+
+        let path = std::env::temp_dir().join(format!("hlog-wsjtx-{}.sqlite", Uuid::now_v7()));
+        let mut book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let dom = book.create_profile("Dom", hlog_core::StationValues::new().with("station_call", "SP9ABC").unwrap()).await.unwrap();
+        book.set_active_profile(dom.id).await.unwrap();
+        // Niemcy już zaliczone.
+        let dl = NewQso { call: "DL1ABC".into(), band: Some("20M".into()), mode: "FT8".into(), dxcc: hlog_core::model::DxccFields { dxcc: Some(230), ..Default::default() }, ..Default::default() };
+        book.save_qso(dl).await.unwrap();
+        book.close().await;
+
+        let mut settings = Settings::default().upgraded(Lang::Pl);
+        settings.wsjtx.enabled = true;
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        app.cty = Some(std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1 && log.dxcc.is_loaded() && log.rows.len() == 1)).await;
+        let _task = app.handle(Message::PickProfile(dom.id));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(dom.id)).await;
+
+        // Odbiornik na wolnym porcie; zdarzenia idą do aplikacji jak z subskrypcji.
+        let socket = bind(0).unwrap();
+        let server = socket.local_addr().unwrap();
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(serve(socket, cmd_rx, ev_tx));
+        let _task = app.handle(Message::Wsjtx(WsjtxEvent::Listening(cmd_tx)));
+        let wsjtx = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        macro_rules! send_and_handle {
+            ($data:expr) => {{
+                wsjtx.send_to(&$data, server).await.unwrap();
+                let ev = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv()).await.expect("brak zdarzenia").unwrap();
+                let _task = app.handle(Message::Wsjtx(ev));
+            }};
+        }
+        macro_rules! highlighted {
+            () => {
+                match tokio::time::timeout(Duration::from_millis(300), wsjtx.recv_from(&mut buf)).await {
+                    Ok(r) => Some(proto::decode(&buf[..r.unwrap().0]).unwrap()),
+                    Err(_) => None,
+                }
+            };
+        }
+        wsjtx.send_to(&sender::status(2, "WSJT-X", &Status { dial_hz: 14_074_000, mode: "FT8".into(), dx_call: String::new(), de_call: "SP9ABC".into() }), server).await.unwrap();
+        // Dekody z bieżącej doby, żeby spoty nie były za stare dla listy.
+        let now_ms = (unix_now().rem_euclid(86_400) * 1000) as u32;
+        let cq = |call: &str, period: u32| Decode { new: true, time_ms: period, snr: -12, df_hz: 1250, mode: "~".into(), message: format!("CQ {call} PM95"), ..Default::default() };
+
+        // Nowy podmiot: spot WSJT-X w Clusterze i wyróżnienie w WSJT-X.
+        send_and_handle!(sender::decode(2, "WSJT-X", &cq("JA1ABC", now_ms.saturating_sub(30_000))));
+        let spot = app.spots.spots().iter().find(|s| s.dx_call == "JA1ABC").expect("spot").clone();
+        assert_eq!((spot.freq_hz, spot.mode, spot.sources.as_slice()), (14_075_250, Some("FT8"), &[SpotSource::Wsjtx][..]));
+        let h = highlighted!().expect("wyróżnienie");
+        assert!(matches!(h.body, proto::Body::Other(13)));
+        // Kraj zaliczony: bez wyróżnienia, ale ze spotem.
+        send_and_handle!(sender::decode(2, "WSJT-X", &Decode { message: "CQ DL2ABC JO31".into(), df_hz: 800, ..cq("", now_ms.saturating_sub(15_000)) }));
+        assert!(highlighted!().is_none());
+        assert!(app.spots.spots().iter().any(|s| s.dx_call == "DL2ABC"));
+        // Nowy kraj, ale dekod o niskiej pewności: spot z „?”, bez wyróżnienia.
+        send_and_handle!(sender::decode(2, "WSJT-X", &Decode { low_confidence: true, df_hz: 2000, ..cq("VK2ABC", now_ms.saturating_sub(15_000)) }));
+        assert!(highlighted!().is_none());
+        assert!(app.spots.spots().iter().any(|s| s.dx_call == "VK2ABC" && s.comment.ends_with(" ?")));
+
+        // Ukryte spoty WSJT-X i zamknięty Cluster: zapis QSO działa dalej.
+        let _task = app.handle(Message::ClusterShowWsjtx(false));
+        assert!(!app.settings.cluster.shows(&spot));
+        assert!(!app.ws.is_open(WindowKind::Cluster));
+        let adif = "<adif_ver:5>3.1.0<programid:6>WSJT-X<EOH><call:6>JA1ABC<gridsquare:4>PM95<mode:3>FT8<rst_sent:3>-10<rst_rcvd:3>-12<qso_date:8>20261218<time_on:6>123445<band:3>20m<freq:9>14.075250<EOR>";
+        // QSOLogged przed LoggedADIF dla tej samej łączności: jeden wpis.
+        wsjtx.send_to(&sender::qso_logged(2, "WSJT-X", "JA1ABC"), server).await.unwrap();
+        send_and_handle!(sender::logged_adif(2, "WSJT-X", adif));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2).await;
+        let row = app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == "JA1ABC").unwrap().clone();
+        assert_eq!(row.qso_time, "2026-12-18T12:34:45Z");
+        // Japonia jest już zaliczona: kolejne dekody bez wyróżnienia.
+        send_and_handle!(sender::decode(2, "WSJT-X", &cq("JA1XYZ", now_ms)));
+        assert!(highlighted!().is_none());
+        // Retransmisja tego samego rekordu.
+        send_and_handle!(sender::logged_adif(2, "WSJT-X", adif));
+        until(&mut app, |app| app.core.status.as_ref().is_some_and(|(m, _)| m == &tr!("msg-wsjtx-duplicate"))).await;
+        assert_eq!(app.core.log.as_ref().unwrap().rows.len(), 2);
+
+        // Zamknięty log: informacja, a QSO nie czeka na następne otwarcie.
+        app.core.send(Request::CloseLog, Kind::Close);
+        until(&mut app, |app| app.core.log.is_none()).await;
+        send_and_handle!(sender::logged_adif(2, "WSJT-X", &adif.replace("123445", "130000")));
+        assert_eq!(app.core.status.as_ref().map(|(m, e)| (m.clone(), *e)), Some((tr!("wsjtx-no-log"), true)));
+        drop(app);
+        let book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        assert_eq!(book.qsos().await.unwrap().len(), 2);
+        book.close().await;
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn automatyczny_wybor_zawodow_i_profile_w_oknie() {
+        let path = std::env::temp_dir().join(format!("hlog-auto-contest-{}.sqlite", Uuid::now_v7()));
+        let mut book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let station = hlog_core::StationValues::new().with("station_call", "SP9ABC").unwrap();
+        let home = book.create_profile("Dom", station.clone()).await.unwrap();
+        let cw = book.create_profile("CQ CW", station.clone().with("contest_id", "cq-ww-cw").unwrap()).await.unwrap();
+        book.create_profile("CQ SSB", station.with("contest_id", "CQ-WW-SSB").unwrap()).await.unwrap();
+        for (profile, call, band) in [(home.id, "DL1ABC", "20M"), (cw.id, "JA1ABC", "20M"), (cw.id, "K1ABC", "40M")] {
+            book.set_active_profile(profile).await.unwrap();
+            book.save_qso(NewQso { call: call.into(), band: Some(band.into()), mode: "CW".into(), ..Default::default() }).await.unwrap();
+        }
+        book.close().await;
+        let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 3)).await;
+        let _task = app.handle(Message::PickProfile(cw.id));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(cw.id)).await;
+        let _task = app.handle(Message::FilterProfile(Some(Some(home.id))));
+        let filter = app.core.log.as_ref().unwrap().filter.clone();
+
+        // Jedna pasująca definicja: zawody bez okna wyboru, Log filtruje po profilu zawodów.
+        app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        app.select_contest();
+        assert!(app.contest_picker.is_none());
+        until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
+        let active = app.active_contest.as_ref().unwrap();
+        assert_eq!((active.profile, active.name.as_str()), (cw.id, "CQ WW DX CW"));
+        assert_eq!(app.settings.work_mode, WorkMode::Contest);
+        assert_eq!(app.core.log.as_ref().unwrap().filter.profile, Some(Some(cw.id)));
+
+        // Filtr profilu jest zablokowany; pozostałe filtry działają, a czyszczenie go zostawia.
+        let view = |app: &mut App| {
+            let _task = app.after_update();
+            let log = app.core.log.as_ref().unwrap();
+            log.view.iter().map(|&i| log.rows[i].call.clone()).collect::<Vec<_>>()
+        };
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 3).await;
+        for attempt in [None, Some(None), Some(Some(home.id))] {
+            let _task = app.handle(Message::FilterProfile(attempt));
+            assert_eq!(app.core.log.as_ref().unwrap().filter.profile, Some(Some(cw.id)));
+        }
+        let _task = app.handle(Message::FilterBand(Some("40M".into())));
+        assert_eq!(view(&mut app), ["K1ABC"]);
+        let _task = app.handle(Message::Search("ZZ".into()));
+        assert!(view(&mut app).is_empty());
+        let _task = app.handle(Message::ClearFilters);
+        let locked = crate::listview::Filter { profile: Some(Some(cw.id)), ..Default::default() };
+        assert_eq!(app.core.log.as_ref().unwrap().filter, locked);
+        let mut calls = view(&mut app);
+        calls.sort();
+        assert_eq!(calls, ["JA1ABC", "K1ABC"]);
+        let _task = app.handle(Message::FilterBand(Some("40M".into())));
+
+        // Powrót do Standard: ten sam profil i wcześniejszy filtr, bez filtra pasma z zawodów.
+        app.toggle_contest();
+        assert_eq!(app.settings.work_mode, WorkMode::Standard);
+        assert_eq!(app.core.log.as_ref().unwrap().filter, filter);
+        until(&mut app, |app| !app.core.qso_save_pending() && app.core.log.as_ref().unwrap().session.active_profile() == Some(cw.id)).await;
+        assert_eq!(app.core.log.as_ref().unwrap().session.active_profile(), Some(cw.id));
+        let _task = app.handle(Message::FilterProfile(None));
+        assert_eq!(app.core.log.as_ref().unwrap().filter.profile, None);
+
+        // Profil bez identyfikatora: okno „Zawody” i tryb Standard do zatwierdzenia.
+        let _task = app.handle(Message::PickProfile(home.id));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
+        app.select_contest();
+        assert!(app.contest_picker.is_some());
+        assert_eq!(app.settings.work_mode, WorkMode::Standard);
+        let picked = |app: &App| app.contest_picker.as_ref().unwrap().profile;
+        // Zapamiętany profil sesji CQ WW CW nadal pasuje.
+        app.choose_contest("cq-ww-cw".into());
+        assert_eq!(picked(&app), Some(cw.id));
+        // Zmiana zawodów unieważnia zaznaczenie.
+        app.choose_contest("cq-ww-ssb".into());
+        assert_eq!(picked(&app), None);
+        // Nieaktualne zaznaczenie zostaje odrzucone przy zatwierdzeniu.
+        let _task = app.handle(Message::ContestProfile(Some(cw.id)));
+        app.accept_contest();
+        assert_eq!(picked(&app), None);
+        assert!(app.contest_pending.is_none() && !app.contest_picker.as_ref().unwrap().busy);
+        // Bez pasujących profili: nowy profil z identyfikatorem wybranych zawodów.
+        app.choose_contest("sp-dx".into());
+        assert_eq!(picked(&app), None);
+        app.accept_contest();
+        until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
+        let log = app.core.log.as_ref().unwrap();
+        let created = log.active_profile().unwrap();
+        assert!(![home.id, cw.id].contains(&created.id));
+        assert_eq!(created.station.text("contest_id"), Some("SP-DX"));
+        drop(app);
         std::fs::remove_file(path).unwrap();
     }
 

@@ -47,6 +47,8 @@ pub enum Command {
     SetMode(WindowMode),
     ToggleMode,
     ToggleWorkMode,
+    /// Wygląd interfejsu z menu Okno (add-theme-switch).
+    SetTheme(crate::settings::ThemePref),
 }
 
 impl Command {
@@ -85,6 +87,8 @@ pub enum Kind {
     Open,
     Close,
     Load,
+    LoadProfiles,
+    RestoreProfile,
     ProfileCreated,
     ContestProfileCreated,
     ContestProfileSelected,
@@ -103,6 +107,8 @@ pub enum Kind {
     AdifImport,
     /// Eksport ADIF: zakończenie zamyka okno eksportu.
     AdifExport,
+    /// Zapis QSO z `LoggedADIF` WSJT-X (add-wsjt-x-udp D5).
+    WsjtxSaved,
 }
 
 /// Rodzaj referencji korespondenta (qso-logging, „Referencje korespondenta”).
@@ -502,6 +508,8 @@ pub struct OpenLog {
     pub info: LogInfo,
     pub session: Session,
     pub profiles: Vec<QsoProfile>,
+    pub profiles_loaded: bool,
+    pub restore_profile: bool,
     pub rows: Vec<QsoRow>,
     pub contest_profile: Option<Uuid>,
     pub previous_filter: Option<Filter>,
@@ -543,6 +551,8 @@ impl OpenLog {
             info,
             session,
             profiles: Vec::new(),
+            profiles_loaded: false,
+            restore_profile: true,
             rows: Vec::new(),
             contest_profile: None,
             previous_filter: None,
@@ -623,6 +633,7 @@ pub struct Effects {
     pub show_profiles_tab: bool,
     pub close_edit: bool,
     pub opened: bool,
+    pub profile_changes: BTreeMap<Uuid, Option<Uuid>>,
     pub contest_rows: Option<(Uuid, Vec<hlog_core::contest::ContestQso>)>,
     pub contest_profile_created: Option<Uuid>,
     pub contest_profile_selected: bool,
@@ -657,6 +668,14 @@ impl Core {
         self.pending.values().any(|kind| matches!(kind, Kind::QsoSaved))
     }
 
+    pub fn log_change_pending(&self) -> bool {
+        self.pending.values().any(|kind| matches!(kind, Kind::Open | Kind::Close))
+    }
+
+    pub fn profile_restore_pending(&self) -> bool {
+        self.pending.values().any(|kind| matches!(kind, Kind::RestoreProfile))
+    }
+
     pub fn info(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), false));
     }
@@ -666,7 +685,7 @@ impl Core {
     }
 
     pub fn reload(&mut self) {
-        self.send(Request::ListProfiles, Kind::Load);
+        self.send(Request::ListProfiles, Kind::LoadProfiles);
         self.send(Request::ListQsoRows, Kind::Load);
         self.send(Request::KnownOperators, Kind::Load);
         self.send(Request::GetSession, Kind::Session);
@@ -711,6 +730,7 @@ impl Core {
             Reply::Profiles(p) => {
                 if let Some(log) = &mut self.log {
                     log.profiles = p;
+                    log.profiles_loaded = true;
                 }
             }
             Reply::Qsos(_) => {}
@@ -730,6 +750,16 @@ impl Core {
                     log.operators = o;
                 }
             }
+            Reply::LoggedAdif(Some(q)) => {
+                self.info(tr!("msg-wsjtx-saved", call = q.call.as_str()));
+                if let Some(log) = &mut self.log {
+                    // Kolejne dekody korzystają już z odświeżonego stanu DXCC (D4).
+                    log.dxcc.add_qso(&q);
+                    fx.dxcc_changed = true;
+                }
+                self.send(Request::QsoRow { id: q.id }, Kind::Row);
+            }
+            Reply::LoggedAdif(None) => self.info(tr!("msg-wsjtx-duplicate")),
             Reply::Worked(rows) => {
                 if let Some(log) = &mut self.log {
                     log.dxcc = crate::dxcc_state::DxccState::from_rows(rows, self.count_eqsl);
@@ -790,6 +820,9 @@ impl Core {
             Reply::Session(s) => {
                 fx.contest_profile_selected = matches!(kind, Some(Kind::ContestProfileSelected));
                 if let Some(log) = &mut self.log {
+                    if log.session.active_profile() != s.active_profile() {
+                        fx.profile_changes.insert(log.info.log_id, s.active_profile());
+                    }
                     log.session = s;
                 }
             }
@@ -810,7 +843,7 @@ impl Core {
                         self.send(Request::SetActiveProfile { id }, Kind::Session);
                     }
                 }
-                self.send(Request::ListProfiles, Kind::Load);
+                self.send(Request::ListProfiles, Kind::LoadProfiles);
             }
             Reply::Qso(q) => self.on_qso(kind, q, fx),
             Reply::QsoDeleted(id) => {
@@ -891,6 +924,9 @@ impl Core {
     }
 
     fn on_error(&mut self, kind: Option<Kind>, err: Error, fx: &mut Effects) {
+        if matches!(kind, Some(Kind::LoadProfiles)) && let Some(log) = &mut self.log {
+            log.profiles_loaded = true;
+        }
         if let Some(Kind::QsoDeleted(id)) = kind.as_ref()
             && let Some(edit) = self.log.as_mut().and_then(|log| log.edit.as_mut()).filter(|edit| edit.id == *id)
         {
@@ -932,7 +968,10 @@ impl Core {
         {
             log.entry.focus_call = true;
         }
-        let msg = crate::i18n::core_error(&err);
+        let mut msg = crate::i18n::core_error(&err);
+        if matches!(kind, Some(Kind::WsjtxSaved)) {
+            msg = tr!("wsjtx-save-failed", error = msg.as_str());
+        }
         if let Some(log) = &mut self.log {
             match kind {
                 Some(Kind::AdifImport) => {

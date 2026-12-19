@@ -8,7 +8,7 @@ use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
 use crate::state::Command;
-use crate::settings::{WindowKind, WindowMode};
+use crate::settings::{ThemePref, WindowKind, WindowMode};
 
 /// Pozycja menu z tekstem z tłumaczeń.
 enum Item {
@@ -35,6 +35,7 @@ pub struct MenuState {
     has_log: bool,
     mode: WindowMode,
     open: Vec<bool>,
+    theme: ThemePref,
 }
 
 /// Menu programu. Musi żyć tak długo jak aplikacja.
@@ -46,6 +47,8 @@ pub struct NativeMenu {
     needs_log: Vec<(MenuItem, Command)>,
     windows: Vec<(CheckMenuItem, WindowKind)>,
     separate: CheckMenuItem,
+    /// Pozycje podmenu Wygląd (add-theme-switch).
+    themes: Vec<(CheckMenuItem, ThemePref)>,
     last: Option<MenuState>,
 }
 
@@ -75,14 +78,17 @@ impl NativeMenu {
             item.set_enabled(state.has_log && !main);
         }
         self.separate.set_checked(state.mode == WindowMode::Multi);
+        for (item, theme) in &self.themes {
+            item.set_checked(*theme == state.theme);
+        }
         self.last = Some(state);
     }
 }
 
 impl NativeMenu {
     /// Stan programu do odzwierciedlenia w menu.
-    pub fn update(&mut self, has_log: bool, mode: WindowMode, open: Vec<bool>) {
-        self.sync(MenuState { has_log, mode, open });
+    pub fn update(&mut self, has_log: bool, mode: WindowMode, open: Vec<bool>, theme: ThemePref) {
+        self.sync(MenuState { has_log, mode, open, theme });
     }
 }
 
@@ -132,6 +138,16 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let separate = CheckMenuItem::new(tr!("menu-separate-windows"), true, false, None);
     labels.push((Item::Check(separate.clone()), "menu-separate-windows"));
     let separate_id = separate.id().clone();
+    let mut themes = Vec::new();
+    for theme in ThemePref::ALL {
+        let item = CheckMenuItem::new(tr!(theme.menu_key()), true, false, None);
+        commands.insert(item.id().clone(), Command::SetTheme(theme));
+        labels.push((Item::Check(item.clone()), theme.menu_key()));
+        themes.push((item, theme));
+    }
+    let theme_refs: Vec<&dyn muda::IsMenuItem> = themes.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
+    let appearance = Submenu::with_items(tr!("menu-theme"), true, &theme_refs).ok()?;
+    labels.push((Item::Sub(appearance.clone()), "menu-theme"));
 
     let app = Submenu::with_items(
         "HLog",
@@ -158,6 +174,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     window_refs.push(&sep);
     window_refs.push(&separate);
     window_refs.push(&entry_layout);
+    window_refs.push(&appearance);
     let window = Submenu::with_items(tr!("menu-window"), true, &window_refs).ok()?;
     labels.push((Item::Sub(log.clone()), "menu-log"));
     labels.push((Item::Sub(operator.clone()), "menu-operator"));
@@ -180,5 +197,5 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let mut needs_log = log_items;
     needs_log.push((change_operator, Command::ChangeOperator));
     needs_log.push((entry_layout, Command::ToggleWorkMode));
-    Some(NativeMenu { _menu: menu, labels, needs_log, windows, separate, last: None })
+    Some(NativeMenu { _menu: menu, labels, needs_log, windows, separate, themes, last: None })
 }

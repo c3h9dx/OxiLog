@@ -22,18 +22,31 @@ pub struct Spot {
     pub comment: String,
     /// Referencja SOTA z komentarza, wielkimi literami.
     pub sota_ref: Option<String>,
-    /// Numery serwerów, z których spot przyszedł, w kolejności nadejścia; ustawia program,
-    /// parser zostawia puste (`improve-cluster-window`, D2).
-    pub sources: Vec<u32>,
+    /// Źródła spotu w kolejności nadejścia; ustawia program, parser zostawia puste
+    /// (`improve-cluster-window`, D2; `add-wsjt-x-udp`, D3).
+    pub sources: Vec<SpotSource>,
+}
+
+/// Skąd przyszedł spot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpotSource {
+    /// Serwer DX Cluster o podanym numerze.
+    Server(u32),
+    /// Dekod z lokalnej instancji WSJT-X.
+    Wsjtx,
 }
 
 impl Spot {
     /// Ten sam spot: ten sam znak DX, zgłaszający i czas, częstotliwość różna najwyżej o 1 kHz.
+    /// Dekody WSJT-X o różnych przesunięciach to różne sygnały, więc dla nich częstotliwość
+    /// musi być ta sama (`add-wsjt-x-udp`, D3).
     pub fn is_duplicate(&self, other: &Spot) -> bool {
+        let wsjtx = self.sources.contains(&SpotSource::Wsjtx) || other.sources.contains(&SpotSource::Wsjtx);
+        let tolerance = if wsjtx { 0 } else { 1000 };
         self.dx_call == other.dx_call
             && self.spotter == other.spotter
             && self.time == other.time
-            && (self.freq_hz - other.freq_hz).abs() <= 1000
+            && (self.freq_hz - other.freq_hz).abs() <= tolerance
     }
 }
 
@@ -411,14 +424,25 @@ mod tests {
     fn zrodla_spotu() {
         let now = at(NOW);
         let mut l = SpotList::default();
-        let from = |src: u32| Spot { sources: vec![src], ..spot("DL1ABC", now - 120) };
+        let from = |src: u32| Spot { sources: vec![SpotSource::Server(src)], ..spot("DL1ABC", now - 120) };
         assert!(l.add(from(2), now));
         assert!(l.add(Spot { freq_hz: 14_025_200, ..from(1) }, now), "ten sam spot z drugiego serwera zmienia wiersz");
         assert!(!l.add(from(2), now), "ponowny spot z tego samego serwera niczego nie zmienia");
         assert_eq!(l.spots().len(), 1);
-        assert_eq!(l.spots()[0].sources, [2, 1]);
-        assert!(l.add(Spot { sources: vec![1], ..spot("OK1ABC", now - 60) }, now));
-        assert_eq!(l.spots()[0].sources, [1], "inny spot ma jedno źródło");
+        assert_eq!(l.spots()[0].sources, [SpotSource::Server(2), SpotSource::Server(1)]);
+        assert!(l.add(Spot { sources: vec![SpotSource::Server(1)], ..spot("OK1ABC", now - 60) }, now));
+        assert_eq!(l.spots()[0].sources, [SpotSource::Server(1)], "inny spot ma jedno źródło");
+    }
+
+    #[test]
+    fn dekody_wsjtx_o_roznych_przesunieciach() {
+        let now = at(NOW);
+        let mut l = SpotList::default();
+        let wsjtx = |hz: i64| Spot { freq_hz: hz, sources: vec![SpotSource::Wsjtx], ..spot("JA1ABC", now - 60) };
+        assert!(l.add(wsjtx(14_075_250), now));
+        assert!(l.add(wsjtx(14_075_600), now), "inny sygnał w tolerancji spotu TCP zostaje osobnym wierszem");
+        assert!(!l.add(wsjtx(14_075_250), now), "kolejny dekod tego samego sygnału w tej samej minucie");
+        assert_eq!(l.spots().len(), 2);
     }
 
     #[test]

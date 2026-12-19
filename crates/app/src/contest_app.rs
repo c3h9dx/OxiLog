@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use hlog_core::Request;
-use hlog_core::contest::{Catalog, ContestQso, ContestState, Definition, Field, SpotMark};
+use hlog_core::{QsoProfile, Request};
+use hlog_core::contest::{Catalog, ContestQso, ContestState, Definition, Field, SpotMark, Summary};
 use uuid::Uuid;
 
 use super::App;
@@ -23,7 +23,49 @@ pub(crate) struct ActiveContest {
     pub definition: Definition,
     pub profile: Uuid,
     pub state: Option<ContestState>,
+    /// Ostatnie podsumowanie wyniku; zostaje na czas ponownego odczytu QSO.
+    pub summary: Option<Summary>,
     rows: Vec<ContestQso>,
+}
+
+impl ActiveContest {
+    fn rebuild(&mut self, country: Option<u16>, cty: Option<&hlog_core::dxcc::CtyList>) {
+        let state = ContestState::from_qsos(&self.definition, country, cty, &self.rows);
+        self.summary = Some(state.summary.clone());
+        self.state = Some(state);
+    }
+}
+
+/// Profil pasuje do zawodów, gdy jego niepusty `CONTEST_ID` jest identyfikatorem definicji
+/// (bez rozróżniania wielkości liter).
+pub(crate) fn profile_fits(profile: &QsoProfile, definition: &Definition) -> bool {
+    profile
+        .station
+        .text("contest_id")
+        .map(str::trim)
+        .is_some_and(|id| !id.is_empty() && id.eq_ignore_ascii_case(definition.contest_id.trim()))
+}
+
+/// Profile pasujące do zawodów, uporządkowane według nazwy.
+pub(crate) fn fitting_profiles<'a>(profiles: &'a [QsoProfile], definition: &Definition) -> Vec<&'a QsoProfile> {
+    let mut fitting: Vec<_> = profiles.iter().filter(|p| profile_fits(p, definition)).collect();
+    fitting.sort_by(|a, b| a.name.cmp(&b.name));
+    fitting
+}
+
+/// Klucz jedynej definicji pasującej do profilu; brak profilu, pusty lub nieznany
+/// identyfikator albo kilka pasujących definicji dają `None`.
+pub(crate) fn auto_contest(catalog: &Catalog, profile: Option<&QsoProfile>) -> Option<String> {
+    let profile = profile?;
+    let mut keys = catalog
+        .definitions
+        .iter()
+        .filter(|(_, definition)| profile_fits(profile, definition))
+        .map(|(key, _)| key);
+    match (keys.next(), keys.next()) {
+        (Some(key), None) => Some(key.clone()),
+        _ => None,
+    }
 }
 
 pub(crate) fn path() -> PathBuf {
@@ -38,9 +80,30 @@ impl App {
             self.leave_contest();
         } else if self.core.log.is_some() && self.contest_pending.is_none() {
             self.contest_catalog = Catalog::read(&path());
-            self.contest_picker = Some(ContestPicker::default());
-            self.entry_active = false;
+            self.select_contest();
         }
+    }
+
+    /// Wejście w zawody z aktywnego profilu, gdy jego `CONTEST_ID` wskazuje jedną definicję
+    /// z wczytanego katalogu; w pozostałych przypadkach okno „Zawody”.
+    pub(crate) fn select_contest(&mut self) {
+        let Some(log) = &self.core.log else { return };
+        let active = log.active_profile();
+        if let (Some(contest), Some(profile)) = (auto_contest(&self.contest_catalog, active), active) {
+            let session = ContestSession {
+                contest,
+                profile: profile.id,
+                previous_profile: Some(profile.id),
+            };
+            self.contest_pending = Some((log.info.log_id, session));
+            self.core.send(
+                Request::SetActiveProfile { id: profile.id },
+                Kind::ContestProfileSelected,
+            );
+            return;
+        }
+        self.contest_picker = Some(ContestPicker::default());
+        self.entry_active = false;
     }
 
     pub(crate) fn choose_contest(&mut self, id: String) {
@@ -58,14 +121,16 @@ impl App {
             .log
             .as_ref()
             .and_then(|log| self.settings.contest_sessions.get(&log.info.log_id));
+        // Zapamiętany profil tylko wtedy, gdy nadal istnieje i pasuje do wybranych zawodów.
         picker.profile = previous
             .filter(|session| session.contest == id)
             .map(|session| session.profile)
             .filter(|profile| {
-                self.core
-                    .log
-                    .as_ref()
-                    .is_some_and(|log| log.profiles.iter().any(|p| p.id == *profile))
+                self.core.log.as_ref().is_some_and(|log| {
+                    log.profiles
+                        .iter()
+                        .any(|p| p.id == *profile && profile_fits(p, definition))
+                })
             });
         picker.new_name = format!("{} {}", definition.name, &hlog_core::time::now_utc()[..4]);
         picker.selected = Some(id);
@@ -85,6 +150,13 @@ impl App {
             return;
         }
         let previous = log.session.active_profile();
+        if let Some(profile) = picker.profile
+            && !log.profiles.iter().any(|p| p.id == profile && profile_fits(p, definition))
+        {
+            // Nieaktualne zaznaczenie: profil zniknął albo zmienił identyfikator zawodów.
+            picker.profile = None;
+            return;
+        }
         if let Some(profile) = picker.profile {
             self.contest_pending = Some((
                 log.info.log_id,
@@ -253,6 +325,7 @@ impl App {
                 definition,
                 profile: session.profile,
                 state: None,
+                summary: None,
                 rows: Vec::new(),
             });
             let profile = session.profile;
@@ -285,20 +358,10 @@ impl App {
                 if let Some(log) = self.core.log.as_mut() {
                     log.contest_sent.remove("serial");
                 }
-                active.state = Some(ContestState::from_qsos(
-                    &active.definition,
-                    country,
-                    self.cty.as_deref(),
-                    &active.rows,
-                ));
+                active.rebuild(country, self.cty.as_deref());
                 self.marks_stale = true;
             } else if self.marks_stale && active.state.is_some() {
-                active.state = Some(ContestState::from_qsos(
-                    &active.definition,
-                    country,
-                    self.cty.as_deref(),
-                    &active.rows,
-                ));
+                active.rebuild(country, self.cty.as_deref());
             }
             if fx.dxcc_changed {
                 active.state = None;
@@ -339,8 +402,7 @@ impl App {
             cont: info.as_ref().map(|info| info.cont.clone()),
             cqz: info.as_ref().map(|info| info.cqz),
             ituz: info.as_ref().map(|info| info.ituz),
-            serial: None,
-            exchange: None,
+            ..ContestQso::default()
         })
     }
 
@@ -479,5 +541,54 @@ impl App {
                     )
                 }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hlog_core::StationValues;
+
+    fn catalog() -> Catalog {
+        Catalog::read(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"))
+    }
+
+    fn profile(name: &str, contest_id: Option<&str>) -> QsoProfile {
+        let mut station = StationValues::new().with("station_call", "SP9ABC").unwrap();
+        if let Some(id) = contest_id {
+            station = station.with("contest_id", id).unwrap();
+        }
+        QsoProfile { id: Uuid::now_v7(), name: name.into(), locked: false, station }
+    }
+
+    #[test]
+    fn automatyczny_wybor_z_profilu() {
+        let mut catalog = catalog();
+        assert_eq!(auto_contest(&catalog, Some(&profile("CQ", Some("cq-ww-cw")))).as_deref(), Some("cq-ww-cw"));
+        assert_eq!(auto_contest(&catalog, Some(&profile("SP", Some("SP-DX")))).as_deref(), Some("sp-dx"));
+        assert_eq!(auto_contest(&catalog, None), None);
+        assert_eq!(auto_contest(&catalog, Some(&profile("Dom", None))), None);
+        assert_eq!(auto_contest(&catalog, Some(&profile("Inne", Some("CQ-WPX-CW")))), None);
+        // Dwa pliki z tym samym identyfikatorem ADIF: wybór ręczny.
+        let copy = catalog.definitions["cq-ww-cw"].clone();
+        catalog.definitions.insert("cq-ww-cw-moj".into(), copy);
+        assert_eq!(auto_contest(&catalog, Some(&profile("CQ", Some("CQ-WW-CW")))), None);
+    }
+
+    #[test]
+    fn profile_pasujace_do_zawodow() {
+        let catalog = catalog();
+        let profiles = [
+            profile("Zeta CW", Some("CQ-WW-CW")),
+            profile("SSB", Some("CQ-WW-SSB")),
+            profile("Dom", None),
+            profile("Alfa CW", Some("cq-ww-cw")),
+        ];
+        let names = |key: &str| -> Vec<String> {
+            fitting_profiles(&profiles, &catalog.definitions[key]).iter().map(|p| p.name.clone()).collect()
+        };
+        assert_eq!(names("cq-ww-cw"), ["Alfa CW", "Zeta CW"]);
+        assert_eq!(names("cq-ww-ssb"), ["SSB"]);
+        assert!(names("sp-dx").is_empty());
     }
 }

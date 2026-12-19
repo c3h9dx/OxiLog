@@ -373,6 +373,48 @@ impl Logbook {
         self.qso(record.id).await
     }
 
+    /// Zapis gotowego QSO z `LoggedADIF` WSJT-X (add-wsjt-x-udp D5, D6): dokładnie jeden
+    /// rekord ADIF, czas z `QSO_DATE` i `TIME_ON`, Profil QSO z chwili odbioru komunikatu
+    /// (`None`: bez profilu), operator z rekordu albo sesji. Pola stacji z rekordu są
+    /// wartościami QSO. Kraj DXCC bez pola `DXCC` w rekordzie pochodzi z listy krajów `cty`.
+    /// `Ok(None)`: to samo QSO jest już w logu.
+    pub async fn save_logged_adif(&self, adif: &str, profile: Option<Uuid>, cty: Option<&CtyList>) -> Result<Option<Qso>> {
+        let parsed = crate::adif::parse(adif.as_bytes()).map_err(|_| Error::NotAdif)?;
+        let [rec] = parsed.records.as_slice() else { return Err(Error::NotAdif) };
+        let q = crate::adif::to_qso(rec).map_err(|r| {
+            let (field, kind) = match r {
+                Reject::NoCall => (field::CALL, Invalid::Required),
+                Reject::NoTime => (field::QSO_TIME, Invalid::NotAUtcTime),
+                Reject::NoBandOrFreq => (field::BAND_OR_FREQ, Invalid::Required),
+                Reject::NoMode => (field::MODE, Invalid::Required),
+                Reject::Invalid(f) => (f, Invalid::Required),
+            };
+            Error::Validation { field, kind }
+        })?;
+        let mut qso = validate_qso(q.qso)?;
+        if qso.dxcc.dxcc.is_none()
+            && let Some(info) = cty.and_then(|c| c.lookup(&qso.call))
+        {
+            qso.dxcc = DxccFields::from_info(&info);
+        }
+        if let Some(p) = profile {
+            self.profile(p).await?;
+        }
+        let record = QsoRecord {
+            id: new_id(),
+            profile_id: profile,
+            qso_time: q.qso_time,
+            operator: q.operator.or_else(|| self.session.operator().map(str::to_owned)),
+            qso,
+            qsl: q.qsl,
+            adif_extra: crate::adif::encode_fields(&q.extra),
+        };
+        if !self.log.store().insert_qso_if_new(&record).await? {
+            return Ok(None);
+        }
+        self.qso(record.id).await.map(Some)
+    }
+
     /// Uzupełnia kraj DXCC w QSO, które go nie mają (add-dxcc D3), paczkami po 1000 QSO
     /// w osobnych transakcjach. QSO z zapisanym krajem (także poprawionym ręcznie) nie są
     /// zmieniane.

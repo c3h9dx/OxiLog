@@ -51,6 +51,10 @@ pub trait QsoRepository {
     /// Wstawia paczkę QSO w jednej transakcji (wszystkie albo żadne). `progress` dostaje
     /// liczbę wstawionych dotąd QSO.
     fn insert_qsos(&self, records: &[QsoRecord], progress: Option<&AtomicU64>) -> impl Future<Output = Result<u64>> + Send;
+    /// Wstawia QSO, jeśli w logu nie ma QSO z tym samym znakiem, czasem, pasmem i emisją
+    /// (wielkość liter bez znaczenia); sprawdzenie i wstawienie w jednej transakcji
+    /// (add-wsjt-x-udp D6). Zwraca, czy QSO zostało wstawione.
+    fn insert_qso_if_new(&self, q: &QsoRecord) -> impl Future<Output = Result<bool>> + Send;
     /// Pola dodatkowe ADIF QSO (kolumna `adif_extra`); `None`, gdy ich brak albo QSO nie istnieje.
     fn adif_extra(&self, id: Uuid) -> impl Future<Output = Result<Option<String>>> + Send;
     /// Klucze duplikatów wszystkich QSO: znak, pasmo (z częstotliwości, gdy brak pasma),
@@ -432,23 +436,38 @@ impl ProfileRepository for SqliteStore {
 }
 
 impl SqliteStore {
+    /// QSO profilu do stanu zawodów z wartościami efektywnymi (nadpisania QSO albo profil),
+    /// od najstarszego; o zaliczeniu do zawodów decyduje `contest_id` (add-contest-score-window).
     pub(crate) async fn contest_qsos(&self, profile: Uuid) -> Result<Vec<crate::contest::ContestQso>> {
-        let mut rows = sqlx::query("SELECT call, band, mode, dxcc, cont, cqz, ituz, stx, srx_string
-             FROM qso WHERE profile_id = ? ORDER BY qso_time, id")
-            .bind(profile.to_string())
-            .fetch(&self.pool);
+        let mut rows = sqlx::query(
+            "SELECT call, band, mode, dxcc, cont, cqz, ituz, stx, srx_string, contest_id,
+                    station_call, my_dxcc, my_cq_zone, my_itu_zone
+             FROM qso_effective WHERE profile_id = ? ORDER BY qso_time, id",
+        )
+        .bind(profile.to_string())
+        .fetch(&self.pool);
+        let small = |row: &SqliteRow, column: &str| -> Result<Option<i64>> { Ok(row.try_get::<Option<i64>, _>(column)?) };
         let mut qsos = Vec::new();
         while let Some(row) = rows.try_next().await? {
+            let u16_of = |column| -> Result<Option<u16>> { Ok(small(&row, column)?.and_then(|v| u16::try_from(v).ok())) };
+            let u8_of = |column| -> Result<Option<u8>> { Ok(small(&row, column)?.and_then(|v| u8::try_from(v).ok())) };
             qsos.push(crate::contest::ContestQso {
                 call: row.try_get("call")?,
                 band: row.try_get("band")?,
                 mode: row.try_get("mode")?,
-                dxcc: row.try_get::<Option<i64>, _>("dxcc")?.and_then(|value| u16::try_from(value).ok()),
+                dxcc: u16_of("dxcc")?,
                 cont: row.try_get("cont")?,
-                cqz: row.try_get::<Option<i64>, _>("cqz")?.and_then(|value| u8::try_from(value).ok()),
-                ituz: row.try_get::<Option<i64>, _>("ituz")?.and_then(|value| u8::try_from(value).ok()),
+                cqz: u8_of("cqz")?,
+                ituz: u8_of("ituz")?,
                 serial: row.try_get("stx")?,
                 exchange: row.try_get("srx_string")?,
+                contest_id: row.try_get("contest_id")?,
+                station: crate::contest::StationSide {
+                    call: row.try_get("station_call")?,
+                    dxcc: u16_of("my_dxcc")?,
+                    cqz: u8_of("my_cq_zone")?,
+                    ituz: u8_of("my_itu_zone")?,
+                },
             });
         }
         Ok(qsos)
@@ -611,6 +630,28 @@ impl QsoRepository for SqliteStore {
         }
         tx.commit().await?;
         Ok(records.len() as u64)
+    }
+
+    async fn insert_qso_if_new(&self, r: &QsoRecord) -> Result<bool> {
+        // IMMEDIATE: blokada zapisu od początku, więc równoczesne zapisy tego samego QSO
+        // sprawdzają duplikat po kolei.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let band = r.qso.band.as_deref().map(str::to_owned).or_else(|| r.qso.freq_hz.and_then(crate::band::band_for_freq).map(str::to_owned));
+        let same: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM qso WHERE upper(call) = upper(?) AND qso_time = ? AND upper(mode) = upper(?) AND upper(coalesce(band, '')) = upper(?) LIMIT 1",
+        )
+        .bind(&r.qso.call)
+        .bind(&r.qso_time)
+        .bind(&r.qso.mode)
+        .bind(band.unwrap_or_default())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if same.is_some() {
+            return Ok(false);
+        }
+        insert_query(r).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     async fn adif_extra(&self, id: Uuid) -> Result<Option<String>> {

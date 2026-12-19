@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use hlog_core::spot::{Spot, parse_line};
+use hlog_core::spot::{Spot, SpotSource, parse_line};
 use iced::futures::{SinkExt, Stream};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -65,6 +65,8 @@ pub const FILTER_BANDS: [&str; 12] = ["160M", "80M", "60M", "40M", "30M", "20M",
 pub struct ClusterSettings {
     pub servers: Vec<ClusterServer>,
     pub band_filter: BandFilter,
+    /// Widoczność spotów z WSJT-X w oknie Cluster (add-wsjt-x-udp D3).
+    pub show_wsjtx: bool,
 }
 
 impl Default for ClusterSettings {
@@ -74,6 +76,7 @@ impl Default for ClusterSettings {
         Self {
             servers: vec![server(1, "SOTA", "cluster.sota.org.uk"), server(2, "GB7DJK (DXSpider)", "gb7djk.dxcluster.net")],
             band_filter: BandFilter::All,
+            show_wsjtx: true,
         }
     }
 }
@@ -81,6 +84,31 @@ impl Default for ClusterSettings {
 impl ClusterSettings {
     pub fn server(&self, id: u32) -> Option<&ClusterServer> {
         self.servers.iter().find(|s| s.id == id)
+    }
+
+    /// Czy źródło jest widoczne w oknie Cluster; serwery nie mają przełącznika widoczności.
+    pub fn source_visible(&self, source: SpotSource) -> bool {
+        match source {
+            SpotSource::Server(_) => true,
+            SpotSource::Wsjtx => self.show_wsjtx,
+        }
+    }
+
+    /// Czy spot ma choć jedno widoczne źródło (add-wsjt-x-udp D3).
+    pub fn shows(&self, spot: &Spot) -> bool {
+        spot.sources.iter().any(|s| self.source_visible(*s))
+    }
+
+    /// Nazwy widocznych źródeł spotu do kolumny Serwer; usunięte serwery pomijane.
+    pub fn source_names(&self, spot: &Spot) -> Vec<String> {
+        spot.sources
+            .iter()
+            .filter(|s| self.source_visible(**s))
+            .filter_map(|s| match s {
+                SpotSource::Server(id) => self.server(*id).map(|sv| sv.name.clone()),
+                SpotSource::Wsjtx => Some("WSJT-X".to_owned()),
+            })
+            .collect()
     }
 
     pub fn server_mut(&mut self, id: u32) -> Option<&mut ClusterServer> {
@@ -665,6 +693,26 @@ mod tests {
         c.servers.retain(|s| s.id != 2);
         assert_eq!(c.server(5).map(|s| s.name.as_str()), Some("Nowy"), "numer nie zmienia się po usunięciu innego serwera");
         assert_eq!(c.add("Drugi".into()), 6);
+    }
+
+    #[test]
+    fn widocznosc_zrodel() {
+        let mut c = ClusterSettings::default();
+        let spot = |sources: Vec<SpotSource>| Spot {
+            id: 0, time: 0, dx_call: "JA1ABC".into(), freq_hz: 14_075_250, band: Some("20M"), mode: Some("FT8"),
+            spotter: "SP9XYZ".into(), comment: String::new(), sota_ref: None, sources,
+        };
+        let wsjtx = spot(vec![SpotSource::Wsjtx]);
+        let both = spot(vec![SpotSource::Server(1), SpotSource::Wsjtx]);
+        let tcp = spot(vec![SpotSource::Server(2)]);
+        assert!(c.shows(&wsjtx));
+        assert_eq!(c.source_names(&both), ["SOTA", "WSJT-X"]);
+        c.show_wsjtx = false;
+        assert!(!c.shows(&wsjtx), "spot tylko z WSJT-X znika");
+        assert!(c.shows(&both) && c.shows(&tcp), "wiersz z widocznym serwerem zostaje");
+        assert_eq!(c.source_names(&both), ["SOTA"], "z nazwami widocznych źródeł");
+        let old: ClusterSettings = ron::from_str("(band_filter:All)").unwrap();
+        assert!(old.show_wsjtx, "stary zapis: spoty WSJT-X widoczne");
     }
 
     #[test]

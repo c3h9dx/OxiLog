@@ -2,7 +2,7 @@
 
 ## Context
 
-- `table.rs` rysuje tabelę Log i Last QSO z kolumnami o stałych szerokościach `WIDTHS` (12 kolumn, razem 1123 px). Nagłówek i wiersze mają szerokość `Length::Fixed(total)` i są w przewijaniu poziomym z `width(Fill)`, więc w szerszym oknie na prawo od tabeli zostaje puste tło.
+- `table.rs` rysuje tabelę Log i Last QSO z kolumnami o stałych szerokościach `WIDTHS` (12 kolumn, razem 1073 px). Nagłówek i wiersze mają szerokość `Length::Fixed(total)` i są w przewijaniu poziomym z `width(Fill)`, więc w szerszym oknie na prawo od tabeli zostaje puste tło.
 - Wiersze są wirtualizowane (rysowane tylko widoczne, reszta to odstępy); przewijanie pionowe zgłasza przesunięcie przez `Message::Scrolled`.
 - Specyfikacja: `specs/log-view/spec.md`.
 

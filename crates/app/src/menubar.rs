@@ -2,7 +2,7 @@
 //! polecenia są w menu systemowym (`menu_macos`).
 
 use crate::app::App;
-use crate::settings::{WindowKind, WindowMode};
+use crate::settings::{ThemePref, WindowKind, WindowMode};
 use crate::state::Command;
 
 pub struct Menu {
@@ -45,6 +45,11 @@ pub fn entries(app: &App, i: usize) -> Vec<Entry> {
             let mark = if mode == WindowMode::Multi { "✓" } else { "\u{2003}" };
             out.push(entry(format!("{mark} {}", tr!("menu-separate-windows")), Command::ToggleMode, true));
             out.push(Entry { shortcut: Some("Ctrl+L".into()), ..entry(tr!("menu-entry-layout"), Command::ToggleWorkMode, has_log) });
+            // Wygląd (add-theme-switch): pasek nie ma podmenu, więc pozycje mają nazwę grupy.
+            for theme in ThemePref::ALL {
+                let mark = if app.settings.theme == theme { "✓" } else { "\u{2003}" };
+                out.push(entry(format!("{mark} {}: {}", tr!("menu-theme"), tr!(theme.menu_key())), Command::SetTheme(theme), true));
+            }
             out
         }
         _ => vec![Entry { shortcut: Some("Ctrl+,".into()), ..entry(tr!("menu-settings"), Command::Settings, true) }],
@@ -55,3 +60,4 @@ pub fn entries(app: &App, i: usize) -> Vec<Entry> {
 pub fn offset(i: usize) -> f32 {
     MENUS[..i].iter().map(|m| tr!(m.title).chars().count() as f32 * 7.5 + 22.0).sum::<f32>() + 6.0
 }
+

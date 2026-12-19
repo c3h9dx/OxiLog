@@ -12,7 +12,7 @@ use crate::settings::{Layout, Settings, WindowKind, WindowMode};
 
 impl WindowKind {
     /// Okna dostępne z menu okien, w kolejności menu.
-    pub const MENU: [WindowKind; 7] = [
+    pub const MENU: [WindowKind; 8] = [
         WindowKind::NewQso,
         WindowKind::Log,
         WindowKind::LastQso,
@@ -20,6 +20,7 @@ impl WindowKind {
         WindowKind::Cluster,
         WindowKind::BandMap,
         WindowKind::Dxcc,
+        WindowKind::Contest,
     ];
 
     /// Klucz tłumaczenia tytułu okna.
@@ -32,6 +33,7 @@ impl WindowKind {
             WindowKind::Cluster => "window-cluster",
             WindowKind::BandMap => "window-band-map",
             WindowKind::Dxcc => "window-dxcc",
+            WindowKind::Contest => "window-contest",
             WindowKind::Settings => "settings-title",
             WindowKind::EditQso => "window-edit-qso",
         }
@@ -57,6 +59,7 @@ impl WindowKind {
             WindowKind::Cluster => vec2(820.0, 400.0),
             WindowKind::BandMap => vec2(260.0, 560.0),
             WindowKind::Dxcc => vec2(340.0, 520.0),
+            WindowKind::Contest => vec2(420.0, 480.0),
             WindowKind::Settings => vec2(520.0, 560.0),
             WindowKind::EditQso => vec2(480.0, 520.0),
         }

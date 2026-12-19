@@ -19,6 +19,9 @@ pub struct Definition {
     pub dupe: Dupe,
     pub exchange: Vec<Exchange>,
     pub multipliers: Vec<Multiplier>,
+    /// Reguły punktów za QSO; pusta lista oznacza punktację niedostępną.
+    #[serde(default)]
+    pub scoring: Vec<PointRule>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -88,7 +91,7 @@ impl Check {
             Self::Power => {
                 let digits = value.strip_suffix('W').unwrap_or(&value);
                 let number = match digits {
-                    "KW" | "1K" | "1KW" => Some(1000),
+                    "K" | "1K" => Some(1000),
                     _ => digits.parse::<i64>().ok(),
                 };
                 number
@@ -191,7 +194,7 @@ pub struct Multiplier {
     pub per: Scope,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 pub enum MultKind {
     Dxcc,
     CountrySet(String),
@@ -280,6 +283,7 @@ impl Definition {
         {
             return Err("nieznany zbiór podmiotów dla mnożnika krajowego".into());
         }
+        score::check(&def.scoring, &def.exchange_kinds())?;
         Ok(def)
     }
 
@@ -306,6 +310,24 @@ impl Definition {
             _ => true,
         };
         allows_mode && allows_band && allows_opponent
+    }
+
+    /// Rodzaje wariantów pól `Choice` w odbieranej wymianie.
+    pub fn exchange_kinds(&self) -> Vec<&str> {
+        self.exchange
+            .iter()
+            .flat_map(|exchange| &exchange.rcvd)
+            .flat_map(|field| match field {
+                Field::Choice { alternatives, .. } => alternatives.as_slice(),
+                _ => &[],
+            })
+            .map(|alternative| alternative.kind.as_str())
+            .collect()
+    }
+
+    /// Definicja określa punktację QSO.
+    pub fn has_scoring(&self) -> bool {
+        !self.scoring.is_empty()
     }
 
     pub fn needs_country(&self) -> bool {
@@ -373,8 +395,12 @@ impl Catalog {
     }
 }
 
+mod score;
 mod state;
-pub use state::{ContestQso, ContestState, SpotMark};
+#[cfg(test)]
+mod summary_tests;
+pub use score::{CONTINENTS, Cond, PointRule, Points};
+pub use state::{BandSummary, ContestQso, ContestState, MultEntry, SpotMark, StationSide, Summary};
 
 #[cfg(test)]
 mod tests {
@@ -383,6 +409,24 @@ mod tests {
 
     pub(super) fn repo() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests")
+    }
+
+    /// Stan z QSO oznaczonych identyfikatorem zawodów definicji.
+    pub(super) fn build(
+        def: &Definition,
+        country: Option<u16>,
+        cty: Option<&crate::dxcc::CtyList>,
+        rows: &[ContestQso],
+    ) -> ContestState {
+        let rows: Vec<_> = rows
+            .iter()
+            .cloned()
+            .map(|mut qso| {
+                qso.contest_id.get_or_insert_with(|| def.contest_id.clone());
+                qso
+            })
+            .collect();
+        ContestState::from_qsos(def, country, cty, &rows)
     }
 
     pub(super) fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -447,6 +491,43 @@ mod tests {
             assert_eq!(received.ituz, zone);
             assert_eq!(received.text_value().as_deref(), Some(saved));
         }
+    }
+
+    const LEGACY: &str = r#"(
+        name: "Sprint",
+        contest_id: "SPRINT",
+        modes: ["CW"],
+        dupe: PerBand,
+        exchange: [(when: Any, sent: [Rst, Serial], rcvd: [Rst, Serial])],
+        multipliers: [(when: Any, kind: Dxcc, per: Band)],
+    )"#;
+
+    #[test]
+    fn starsza_definicja_bez_punktacji_i_bledna_regula() {
+        let legacy = Definition::parse(LEGACY).unwrap();
+        assert!(!legacy.has_scoring());
+        let rows = [ContestQso {
+            call: "DL1ABC".into(),
+            band: Some("20M".into()),
+            mode: "CW".into(),
+            dxcc: Some(230),
+            ..ContestQso::default()
+        }];
+        let summary = build(&legacy, Some(269), None, &rows).summary;
+        assert_eq!((summary.qsos, summary.multiplier_count()), (1, 1));
+        assert_eq!((summary.points, summary.score(), summary.unscored), (None, None, 0));
+
+        let with = |rules: &str| {
+            Definition::parse(&LEGACY.replace(
+                "multipliers:",
+                &format!("scoring: {rules}, multipliers:"),
+            ))
+        };
+        assert!(with("[(when: [SameCont], points: 1), (points: 2)]").unwrap().has_scoring());
+        let error = with("[(when: [OtherCont([\"EUROPA\"])], points: 1)]").unwrap_err();
+        assert!(error.contains("scoring[0]"), "{error}");
+        assert!(with("[(when: [Exchange(\"hq\")], points: 1)]").is_err());
+        assert!(with("[(points: -1)]").is_err());
     }
 
     #[test]

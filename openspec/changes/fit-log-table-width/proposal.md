@@ -2,7 +2,7 @@
 
 ## Why
 
-Tabela QSO w oknach Log i Last QSO ma stałą szerokość (suma szerokości kolumn, około 1120 px). W szerszym oknie albo ramce po prawej stronie tabeli zostaje pusty pas, w którym nie ma nagłówków, pasków wierszy ani zaznaczenia. Wygląda to jak błąd i marnuje miejsce, które mogłoby poszerzyć kolumny.
+Tabela QSO w oknach Log i Last QSO ma stałą szerokość (suma szerokości kolumn, około 1070 px). W szerszym oknie albo ramce po prawej stronie tabeli zostaje pusty pas, w którym nie ma nagłówków, pasków wierszy ani zaznaczenia. Wygląda to jak błąd i marnuje miejsce, które mogłoby poszerzyć kolumny.
 
 ## What Changes
 

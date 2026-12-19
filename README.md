@@ -35,7 +35,7 @@ hlog_contest_dir="$HOME/Library/Application Support/hlog/cache/contests"
 # Linux — zamiast powyższej ścieżki
 # hlog_contest_dir="${XDG_DATA_HOME:-$HOME/.local/share}/hlog/cache/contests"
 mkdir -p "$hlog_contest_dir"
-cp -n contests/*.ron "$hlog_contest_dir/"
+cp contests/*.ron "$hlog_contest_dir/"
 ```
 
 W PowerShellu na Windows:
@@ -49,10 +49,16 @@ Get-ChildItem contests -Filter *.ron | ForEach-Object {
 }
 ```
 
-Wybierz zawody i profil w oknie **Zawody**. Domyślne pola wymiany, numer i wskazania mnożnika wynikają z tego wyboru. W definicji CQ WW pole strefy odbieranej ma postać `Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))`. Pole liczbowe `Serial` trafia do `stx` albo `srx`. Pozostała wymiana trafia do `stx_string` albo `srx_string`, a identyfikator zawodów (`contest_id`) QSO dziedziczy z profilu. Przy tworzeniu profilu w oknie **Zawody** pole wypełnia się z definicji. W Edycji QSO można je nadpisać w sekcji danych profilu. Szczegóły formatu i źródła reguł są w katalogu `contests/` oraz w projekcie OpenSpec.
+Jeśli aktywny Profil QSO ma identyfikator zawodów (`CONTEST_ID`) i pasuje do niego dokładnie jedna definicja, przełączenie na tryb Contest od razu wchodzi w te zawody z tym profilem. Wielkość liter nie ma znaczenia. Okno **Zawody** pojawia się, gdy profil nie ma identyfikatora, żadna definicja do niego nie pasuje albo pasuje kilka. Po powrocie do trybu Standard aktywny pozostaje ten sam profil, a Log wraca do wcześniejszego filtra. W trybie Contest okno Log pokazuje tylko QSO profilu zawodów, a filtr profilu jest zablokowany. **Wyczyść filtry** czyści wtedy pozostałe filtry i wyszukiwanie, ale profil zostawia.
+
+Wybierz zawody i profil w oknie **Zawody**. Lista profili pokazuje tylko profile z identyfikatorem wybranych zawodów. Zawsze można też utworzyć nowy profil. Domyślne pola wymiany, numer i wskazania mnożnika wynikają z tego wyboru. W definicji CQ WW pole strefy odbieranej ma postać `Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))`. Pole liczbowe `Serial` trafia do `stx` albo `srx`. Pozostała wymiana trafia do `stx_string` albo `srx_string`, a identyfikator zawodów (`contest_id`) QSO dziedziczy z profilu. Przy tworzeniu profilu w oknie **Zawody** pole wypełnia się z definicji. W Edycji QSO można je nadpisać w sekcji danych profilu. Szczegóły formatu i źródła reguł są w katalogu `contests/` oraz w projekcie OpenSpec.
 
 
 W Edycji QSO akcja **Usuń QSO** wymaga potwierdzenia. Po usunięciu łączności z aktywnych zawodów HLog przelicza numerację i oznaczenia mnożników.
+
+### Okno Contest
+
+Okno **Contest** otwierasz z menu **Okno**. Pokazuje liczbę zaliczonych QSO i duplikatów, punkty, mnożniki i szacowany wynik aktywnych zawodów, a także zestawienie pasm i rozwijaną listę zdobytych mnożników. Wynik obejmuje QSO aktywnego profilu, których identyfikator zawodów pasuje do definicji. HLog przelicza go po każdym zapisie, edycji i usunięciu QSO. Reguły punktacji pochodzą z sekcji `scoring` definicji (opis w `contests/README.md`). Definicja bez tej sekcji pokazuje QSO i mnożniki bez punktów. Wynik to szacunek z lokalnego logu: nie uwzględnia sprawdzania logów przez organizatora.
 
 ## Struktura
 
@@ -75,13 +81,19 @@ Na macOS pasek menu jest w menu systemowym. Na Windows i Linuksie program ma pas
 
 ## Ustawienia
 
-Ustawienia programu (język, tryb okien, układ ramek i okien, ostatni log) są w pliku `settings.ron` w katalogu danych programu:
+Ustawienia programu, w tym język, tryb i układ okien, ostatni log oraz ostatnio aktywny Profil QSO dla każdego logu, są w pliku `settings.ron` w katalogu danych programu.
 
 - macOS: `~/Library/Application Support/hlog/settings.ron`
-- Linux: `~/.local/share/hlog/settings.ron`
+- Linux: `$XDG_DATA_HOME/hlog/settings.ron` lub domyślnie `~/.local/share/hlog/settings.ron`
 - Windows: `%APPDATA%\hlog\settings.ron`
 
 Przy pierwszym uruchomieniu, gdy tego pliku nie ma, program przejmuje ustawienia z wcześniejszej wersji (`app.ron` w tym samym katalogu, na Windows w `data\app.ron`). Nie przejmuje układu podokien trybu jednookienkowego, bo ten tryb ma teraz ramki. Pliku `app.ron` nie zmienia.
+
+Wygląd wybierasz w menu **Okno → Wygląd** (na Windows i Linuksie pozycje **Wygląd: …** w menu Okno). **Systemowy** (domyślny) podąża za jasnym lub ciemnym motywem systemu, także po jego zmianie w trakcie pracy. **Jasny** i **Ciemny** działają niezależnie od systemu. Zmiana obejmuje od razu wszystkie okna, a wybór jest zapisywany w `settings.ron` (`theme: Dark`). Natywne menu macOS i systemowe okna wyboru pliku zostają w motywie systemu.
+
+Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapamiętuje go w ustawieniach tej kopii programu. Log otwierany pierwszy raz oraz log, z którego usunięto zapamiętany profil, otwiera się bez aktywnego profilu. W trybie multi-op nadal trzeba wybrać operatora.
+
+`settings.ron` jest plikiem tekstowym w formacie RON. Możesz go edytować po zamknięciu programu, np. zmienić nazwę stanowiska na `station_name: "RUN1"`. Warto wcześniej zachować kopię pliku. Brakujące pola przyjmują wartości domyślne. Jeśli plik ma błąd składni, program uruchomi się z ustawieniami domyślnymi.
 
 ## Dane z internetu (indeks K i SFI)
 
@@ -161,6 +173,22 @@ Okno Cluster (menu Okno → Cluster) pokazuje spoty z serwerów DX Cluster. Prog
 Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
 
 Konsola (przycisk „Konsola”) ma osobną historię dla każdego serwera. Wybór serwera przy polu poleceń przełącza historię i ustawia, dokąd idzie polecenie (np. `sh/dx 30`). Historia rozłączonego serwera zostaje do zamknięcia programu, ale polecenia można wysyłać tylko do połączonego.
+
+## WSJT-X
+
+HLog może odbierać komunikaty UDP z WSJT-X uruchomionego na tym samym komputerze. Dekody trafiają do okna Cluster, zalogowane w WSJT-X QSO trafiają do otwartego logu, a stacje z krajów DXCC bez QSO w logu są wyróżniane w oknie Band Activity WSJT-X.
+
+1. HLog: Ustawienia → Cluster → WSJT-X. Zaznacz „Odbieraj komunikaty WSJT-X”. Domyślny port to 2237; HLog nasłuchuje tylko na `127.0.0.1`. Gdy port zajmuje inny program, ustawienia pokazują błąd: zmień port albo zamknij tamten program.
+2. WSJT-X: File → Settings → Reporting, sekcja „UDP Server”: adres `127.0.0.1` i ten sam port co w HLog. Zaznacz „Accept UDP requests” (bez tego WSJT-X nie wyróżni znaków). Po zalogowaniu QSO WSJT-X sam wysyła na ten adres komunikat `LoggedADIF`; opcja „Secondary UDP Server” nie jest potrzebna.
+3. Gdy na porcie 2237 słucha już inny program (np. JTAlert albo GridTracker), ustaw w HLog i w WSJT-X inny wspólny port albo skorzystaj z przekazywania UDP w tamtym programie.
+
+**Spoty.** Każdy nowy dekod z rozpoznawalnym znakiem nadawcy (`CQ JA1ABC PM95`, `CQ DX JA1ABC PM95`, `SP9ABC JA1ABC -12`) staje się spotem: czas UTC, znak, częstotliwość sygnału (częstotliwość radia plus przesunięcie), emisja i treść dekodu z SNR, a w kolumnie Serwer „WSJT-X”. Dekod o niskiej pewności ma na końcu znak „?”. HLog pomija wolny tekst, nierozwiązane skróty znaków (`<...>`), dekody odtworzone z historii i dekody z odtwarzanego pliku audio. Spot wymaga wcześniejszego komunikatu `Status` z tej samej instancji WSJT-X, bo dopiero on podaje częstotliwość radia. Pole „WSJT-X” obok serwerów w oknie Cluster ukrywa albo pokazuje spoty pochodzące tylko z WSJT-X; nie wpływa na zapis QSO ani na wyróżnianie.
+
+**Wyróżnianie.** Gdy wiarygodny dekod na żywo pochodzi od stacji z kraju DXCC bez żadnego QSO w otwartym logu, HLog odsyła do tej instancji `HighlightCallsign` (czerwone tło, raz na okres). Wymaga to listy krajów i wczytanego zestawienia DXCC logu. Po zapisaniu QSO z tym krajem kolejne dekody nie są już wyróżniane.
+
+**Zapis QSO.** HLog zapisuje rekord z `LoggedADIF` w logu otwartym w chwili odbioru, z Profilem QSO aktywnym w tej chwili (albo bez profilu, gdy żaden nie jest wybrany), z czasem z ADIF i z danymi stacji z rekordu (`STATION_CALLSIGN`, `MY_GRIDSQUARE`…) jako wartościami QSO. Kraj DXCC uzupełnia lista krajów. Ponownie wysłany ten sam rekord (ten sam znak, czas, pasmo i emisja) nie tworzy drugiego QSO; komunikat `QSOLogged` jest pomijany. Gdy żaden log nie jest otwarty, HLog pokazuje komunikat, a QSO nie jest zapisywane później.
+
+HLog obsługuje schematy 1–3 protokołu WSJT-X (WSJT-X 2.x i 3.x; sprawdzone z WSJT-X 3.0.2). Kilka instancji WSJT-X (np. z opcją `--rig-name`) może wysyłać na ten sam port; każda ma osobny stan.
 
 ## Dostępność
 

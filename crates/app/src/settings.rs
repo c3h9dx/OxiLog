@@ -45,6 +45,8 @@ pub enum WindowKind {
     Dxcc,
     Settings,
     EditQso,
+    /// Okno wyniku zawodów (add-contest-score-window).
+    Contest,
 }
 
 /// Układ okien jednego trybu (D3).
@@ -59,6 +61,37 @@ pub struct Layout {
     pub dock: Dock,
     /// Prostokąt okna głównego w tym trybie.
     pub main: Option<Rect>,
+}
+
+/// Wygląd interfejsu (add-theme-switch): motyw systemu albo wymuszony jasny lub ciemny.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePref {
+    pub const ALL: [ThemePref; 3] = [ThemePref::System, ThemePref::Light, ThemePref::Dark];
+
+    /// Motyw okien; `None` zostawia motyw systemu (iced śledzi też jego zmiany).
+    pub fn theme(self) -> Option<iced::Theme> {
+        match self {
+            ThemePref::System => None,
+            ThemePref::Light => Some(iced::Theme::Light),
+            ThemePref::Dark => Some(iced::Theme::Dark),
+        }
+    }
+
+    /// Klucz tłumaczenia pozycji menu.
+    pub fn menu_key(self) -> &'static str {
+        match self {
+            ThemePref::System => "menu-theme-system",
+            ThemePref::Light => "menu-theme-light",
+            ThemePref::Dark => "menu-theme-dark",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +169,8 @@ pub struct Settings {
     pub multi_op: bool,
     /// Ostatnio otwarty log.
     pub last_log: Option<PathBuf>,
+    /// Ostatnio aktywny profil według identyfikatora logu.
+    pub last_profiles: BTreeMap<uuid::Uuid, uuid::Uuid>,
     pub single_layout: Layout,
     pub multi_layout: Layout,
     /// Sterowanie radiem (add-rig-control D5).
@@ -148,6 +183,10 @@ pub struct Settings {
     pub online_data: bool,
     /// Okno DXCC (add-dxcc D4, D6).
     pub dxcc: DxccSettings,
+    /// Wygląd interfejsu; brak pola w starym pliku daje System.
+    pub theme: ThemePref,
+    /// Integracja UDP z WSJT-X (add-wsjt-x-udp D1).
+    pub wsjtx: crate::wsjtx::WsjtxSettings,
 }
 
 /// Ustawienia okna DXCC.
@@ -171,6 +210,7 @@ impl Default for Settings {
             station_name: String::new(),
             multi_op: false,
             last_log: None,
+            last_profiles: BTreeMap::new(),
             single_layout: Layout::default(),
             multi_layout: Layout::default(),
             rig: crate::rig::RigSettings::default(),
@@ -178,6 +218,8 @@ impl Default for Settings {
             band_map: crate::bandmap::BandMapSettings::default(),
             online_data: true,
             dxcc: DxccSettings::default(),
+            theme: ThemePref::System,
+            wsjtx: crate::wsjtx::WsjtxSettings::default(),
         }
     }
 }
@@ -232,6 +274,19 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::geom::pos2;
+
+    #[test]
+    fn wyglad_domyslnie_systemowy_i_zapamietany() {
+        let old: Settings = ron::from_str("(multi_op:true,cw_wpm:30)").unwrap();
+        assert_eq!(old.theme, ThemePref::System);
+        assert!(old.multi_op);
+        assert_eq!(old.cw_wpm, 30);
+        for theme in ThemePref::ALL {
+            let settings = Settings { theme, ..old.clone() };
+            let loaded: Settings = ron::from_str(&ron::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(loaded, settings);
+        }
+    }
 
     #[test]
     fn stary_plik_i_zapis_ukladu_contest() {

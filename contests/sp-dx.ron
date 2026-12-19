@@ -9,6 +9,12 @@
         (when: Dxcc([269]), sent: [Rst, Text(name: "province", adif: Some(State), from_profile: Some("my_state"), check: Some(OneOf(["B", "C", "D", "F", "G", "J", "K", "L", "M", "O", "P", "R", "S", "U", "W", "Z"])))], rcvd: [Rst, Text(name: "province", adif: Some(State), from_profile: Some("my_state"), check: Some(OneOf(["B", "C", "D", "F", "G", "J", "K", "L", "M", "O", "P", "R", "S", "U", "W", "Z"])))]),
         (when: NotDxcc([269]), sent: [Rst, Serial], rcvd: [Rst, Serial]),
     ],
+    // Regulamin SP DX, punkty 8–10: https://spdxcontest.pzk.org.pl/2026/rules.php
+    scoring: [
+        (when: [Station(Dxcc([269])), OtherCont(["EU"])], points: 1),
+        (when: [Station(Dxcc([269]))], points: 3),
+        (points: 3),
+    ],
     multipliers: [
         (when: Dxcc([269]), kind: Dxcc, per: Band),
         (when: NotDxcc([269]), kind: Field("province"), per: Band),

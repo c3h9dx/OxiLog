@@ -8,13 +8,43 @@ use iced::{Alignment, Fill, Length, Theme};
 use super::{El, SIZE, btn, error, input, labelled, pick, weak};
 use crate::app::{App, ClusterFilterChoice, Message, ServerField, TableId};
 use crate::cluster::{BandFilter, ClusterSettings, ClusterStatus, FILTER_BANDS};
+use crate::dxcc_state::{Mark, SpotMarks};
 use crate::fields::format_khz;
 use crate::style;
 use crate::table::{ROW_H, bold};
 
 const WIDTHS: [f32; 8] = [52.0, 110.0, 76.0, 56.0, 96.0, 260.0, 96.0, 110.0];
 
+fn spot_row_style(theme: &Theme, multiplier: bool, selected: bool, odd: bool) -> container::Style {
+    let palette = theme.extended_palette();
+    let (background, text_color) = if multiplier {
+        (Some(palette.success.weak.color), Some(palette.success.weak.text))
+    } else if selected {
+        (Some(palette.primary.weak.color), Some(palette.primary.weak.text))
+    } else if odd {
+        (Some(palette.background.weak.color), None)
+    } else {
+        (None, None)
+    };
+    let border = if selected && multiplier {
+        iced::Border { color: palette.primary.strong.color, width: 2.0, ..Default::default() }
+    } else {
+        iced::Border::default()
+    };
+    container::Style { background: background.map(Into::into), text_color, border, ..Default::default() }
+}
+
 impl App {
+    pub(crate) fn cluster_spot_marks(&self, spot: &hlog_core::spot::Spot) -> (SpotMarks, bool) {
+        match self.contest_spot(spot) {
+            Some(status) => (
+                SpotMarks { row: status.call_new.then_some(Mark::New), ..Default::default() },
+                status.multiplier,
+            ),
+            None => (self.spot_marks.get(&spot.id).copied().unwrap_or_default(), false),
+        }
+    }
+
     pub(super) fn cluster_window(&self) -> El<'_> {
         let c = &self.settings.cluster;
         // Każdy serwer: pole wyboru „połączony” i stan połączenia (kilka serwerów naraz, D1).
@@ -39,6 +69,12 @@ impl App {
         }
         if c.servers.is_empty() {
             servers = servers.push(weak(tr!("cluster-no-server")));
+        }
+        // Widoczność spotów WSJT-X obok serwerów (add-wsjt-x-udp D3).
+        if self.settings.wsjtx.enabled {
+            servers = servers.push(
+                checkbox(c.show_wsjtx).label("WSJT-X").on_toggle(Message::ClusterShowWsjtx).style(style::check).size(14).text_size(SIZE),
+            );
         }
         let choices = [
             pick(tr!("cluster-filter-all"), ClusterFilterChoice::All),
@@ -107,7 +143,8 @@ impl App {
     fn spot_table_in(&self, available: f32) -> El<'_> {
         let band = self.core.log.as_ref().map(|l| l.entry.band.as_str()).unwrap_or("");
         let filter = &self.settings.cluster.band_filter;
-        let spots: Vec<_> = self.spots.spots().iter().filter(|s| filter.shows(s.band, band)).collect();
+        let cluster = &self.settings.cluster;
+        let spots: Vec<_> = self.spots.spots().iter().filter(|s| filter.shows(s.band, band) && cluster.shows(s)).collect();
         if spots.is_empty() {
             return container(weak(tr!("cluster-empty"))).padding(6).height(Fill).into();
         }
@@ -133,21 +170,13 @@ impl App {
             let t = s.time.rem_euclid(86_400);
             let t13 = |v: String| -> El<'static> { text(v).size(13).into() };
             // Oznaczenie kraju trafia na znak DX, a oznaczenie pasma na częstotliwość.
-            let contest = self.contest_spot(s);
-            let marks = match contest {
-                Some(status) => crate::dxcc_state::SpotMarks {
-                    row: status.call_new.then_some(crate::dxcc_state::Mark::New),
-                    ..Default::default()
-                },
-                None => self.spot_marks.get(&s.id).copied().unwrap_or_default(),
-            };
-            let multiplier = contest.is_some_and(|status| status.multiplier);
+            let (marks, multiplier) = self.cluster_spot_marks(s);
             let marked_text = |value: String, marked: bool| -> El<'static> {
                 let label = text(value).size(13);
                 if marked { label.font(bold()).into() } else { label.into() }
             };
-            // Bieżące nazwy serwerów źródłowych; usunięte serwery pomijane (D2).
-            let servers: Vec<&str> = s.sources.iter().filter_map(|id| self.settings.cluster.server(*id)).map(|sv| sv.name.as_str()).collect();
+            // Bieżące nazwy widocznych źródeł; usunięte serwery pomijane (D2).
+            let servers = cluster.source_names(s);
             let cells: [El<'static>; WIDTHS.len()] = [
                 t13(format!("{:02}:{:02}", t / 3600, t % 3600 / 60)),
                 text(s.dx_call.clone()).size(13).font(bold()).into(),
@@ -170,24 +199,7 @@ impl App {
                     })
                     .into(),
             });
-            let line = container(row(line_cells)).style(move |t: &Theme| {
-                let p = t.extended_palette();
-                let (bg, fg) = if multiplier {
-                    (Some(p.success.weak.color), Some(p.success.weak.text))
-                } else if selected {
-                    (Some(p.primary.weak.color), Some(p.primary.weak.text))
-                } else if odd {
-                    (Some(p.background.weak.color), None)
-                } else {
-                    (None, None)
-                };
-                let border = if selected && multiplier {
-                    iced::Border { color: p.primary.strong.color, width: 2.0, ..Default::default() }
-                } else {
-                    iced::Border::default()
-                };
-                container::Style { background: bg.map(Into::into), text_color: fg, border, ..Default::default() }
-            });
+            let line = container(row(line_cells)).style(move |theme| spot_row_style(theme, multiplier, selected, odd));
             body = body.push(mouse_area(line).on_press(Message::SpotClick(s.id)).on_double_click(Message::SpotOpen(s.id)));
         }
         body = body.push(Space::new().height((spots.len() - first - count) as f32 * ROW_H));
@@ -234,6 +246,52 @@ impl App {
                 checkbox(s.connect_on_start).label(tr!("settings-cluster-on-start")).on_toggle(Message::ClusterOnStart).style(style::check).size(14).text_size(SIZE),
             );
         }
+        col.push(rule::horizontal(1)).push(self.wsjtx_settings()).into()
+    }
+
+    /// WSJT-X (add-wsjt-x-udp D1): włączenie, port i stan nasłuchu.
+    fn wsjtx_settings(&self) -> El<'_> {
+        let w = &self.settings.wsjtx;
+        let mut col = column![
+            text("WSJT-X").font(bold()).size(SIZE),
+            weak(tr!("settings-wsjtx-note")),
+            checkbox(w.enabled).label(tr!("settings-wsjtx-enabled")).on_toggle(Message::WsjtxEnabled).style(style::check).size(14).text_size(SIZE),
+            labelled(tr!("settings-wsjtx-port"), input("2237", &self.wsjtx_port_edit, 80.0, Message::WsjtxPort)),
+        ]
+        .spacing(6);
+        if self.wsjtx_port_edit.trim().parse::<u16>().ok().filter(|p| *p > 0).is_none() {
+            col = col.push(error(tr!("settings-rig-port-invalid")));
+        }
+        if w.enabled {
+            col = col.push(match (&self.wsjtx.error, &self.wsjtx.cmd) {
+                (Some(e), _) => error(tr!("settings-wsjtx-failed", port = w.port.to_string(), error = e.as_str())),
+                (None, Some(_)) => weak(tr!("settings-wsjtx-listening", port = w.port.to_string())),
+                (None, None) => weak(tr!("settings-wsjtx-starting")),
+            });
+        }
         col.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mnoznik_i_zaznaczenie_w_obu_motywach() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let palette = theme.extended_palette();
+            let normal = spot_row_style(&theme, false, false, false);
+            assert_eq!(normal.background, None);
+            let ordinary_selected = spot_row_style(&theme, false, true, true);
+            assert_eq!(ordinary_selected.background, Some(palette.primary.weak.color.into()));
+            let multiplier = spot_row_style(&theme, true, false, false);
+            assert_eq!(multiplier.background, Some(palette.success.weak.color.into()));
+            assert_eq!(multiplier.border.width, 0.0);
+            let selected_multiplier = spot_row_style(&theme, true, true, true);
+            assert_eq!(selected_multiplier.background, multiplier.background);
+            assert_eq!(selected_multiplier.border.color, palette.primary.strong.color);
+            assert_eq!(selected_multiplier.border.width, 2.0);
+        }
     }
 }

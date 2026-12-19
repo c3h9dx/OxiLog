@@ -45,6 +45,14 @@
             (kind: "official", check: OneOf(["AC", "R1", "R2", "R3"])),
         ])]),
     ],
+    // Regulamin IARU HF, sekcja 5: https://contests.arrl.org/ContestRules/IARU-HF-Rules.pdf
+    scoring: [
+        (when: [Exchange("hq")], points: 1),
+        (when: [Exchange("official")], points: 1),
+        (when: [SameItuZone], points: 1),
+        (when: [SameCont], points: 3),
+        (points: 5),
+    ],
     multipliers: [
         (when: Any, kind: Field("itu_or_hq"), per: Band),
     ],

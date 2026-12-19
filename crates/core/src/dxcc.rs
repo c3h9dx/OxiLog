@@ -167,6 +167,12 @@ impl CtyList {
         self.entities.is_empty()
     }
 
+    /// Kraj o podanym numerze DXCC z wartościami jego prefiksu głównego.
+    pub fn entity(&self, dxcc: u16) -> Option<DxccInfo> {
+        let e = self.entities.iter().find(|e| e.dxcc == dxcc)?;
+        self.lookup(&e.prefix).filter(|info| info.dxcc == dxcc)
+    }
+
     fn info(&self, h: Hit) -> DxccInfo {
         let e = &self.entities[h.entity as usize];
         DxccInfo {

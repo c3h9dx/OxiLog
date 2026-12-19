@@ -9,6 +9,10 @@
         (when: Dxcc([291, 1]), sent: [Rst, Text(name: "region", adif: Some(State), from_profile: Some("my_state"), check: Some(OneOf(["AL", "AR", "AZ", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "IA", "ID", "IL", "IN", "KS", "KY", "LA", "MA", "MD", "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE", "NH", "NJ", "NM", "NV", "NY", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VA", "VT", "WA", "WI", "WV", "WY", "AB", "BC", "LB", "MB", "NB", "NF", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"])))], rcvd: [Rst, Text(name: "region", adif: Some(State), from_profile: Some("my_state"), check: Some(OneOf(["AL", "AR", "AZ", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "IA", "ID", "IL", "IN", "KS", "KY", "LA", "MA", "MD", "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE", "NH", "NJ", "NM", "NV", "NY", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VA", "VT", "WA", "WI", "WV", "WY", "AB", "BC", "LB", "MB", "NB", "NF", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"])))]),
         (when: NotDxcc([291, 1]), sent: [Rst, Text(name: "power", from_profile: Some("tx_pwr"), check: Some(Power))], rcvd: [Rst, Text(name: "power", from_profile: Some("tx_pwr"), check: Some(Power))]),
     ],
+    // Regulamin ARRL DX: https://contests.arrl.org/ContestRules/DX-Rules.pdf
+    scoring: [
+        (points: 3),
+    ],
     multipliers: [
         (when: Dxcc([291, 1]), kind: Dxcc, per: Band),
         (when: NotDxcc([291, 1]), kind: Field("region"), per: Band),

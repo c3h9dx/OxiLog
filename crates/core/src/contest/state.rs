@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::score::{self, Context, Points, Side};
 use super::{Definition, Dupe, Field, MultKind, Scope};
 use crate::band::{ModeGroup, mode_group};
 use crate::dxcc::CtyList;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ContestQso {
     pub call: String,
     pub band: Option<String>,
@@ -15,6 +16,19 @@ pub struct ContestQso {
     pub ituz: Option<u8>,
     pub serial: Option<i64>,
     pub exchange: Option<String>,
+    /// Efektywny `CONTEST_ID` łączności (z QSO albo z profilu).
+    pub contest_id: Option<String>,
+    /// Efektywne dane stacji własnej w chwili łączności.
+    pub station: StationSide,
+}
+
+/// Dane własnej stacji z QSO (nadpisania) albo z profilu.
+#[derive(Debug, Clone, Default)]
+pub struct StationSide {
+    pub call: Option<String>,
+    pub dxcc: Option<u16>,
+    pub cqz: Option<u8>,
+    pub ituz: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +39,107 @@ pub struct SpotMark {
 
 type DupeKey = (String, Option<String>, Option<ModeGroup>);
 type MultKey = (MultKind, Option<String>, String);
+type StationKey = (Option<String>, Option<u16>, Option<u8>, Option<u8>);
+
+/// Zdobyty mnożnik: rodzaj, pasmo (`None` – liczony raz w zawodach) i wartość.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MultEntry {
+    pub kind: MultKind,
+    pub band: Option<String>,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BandSummary {
+    pub band: String,
+    pub qsos: u32,
+    pub points: u64,
+    pub multipliers: u32,
+}
+
+/// Podsumowanie wyniku sesji zawodów z lokalnego logu.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// Zaliczone QSO (bez duplikatów i odrzuconych).
+    pub qsos: u32,
+    pub dupes: u32,
+    /// QSO niedopuszczone przez definicję albo z błędną wymianą.
+    pub rejected: u32,
+    /// Zaliczone QSO, których punktów nie dało się ustalić z dostępnych danych.
+    pub unscored: u32,
+    /// Suma punktów; `None`, gdy definicja nie określa punktacji.
+    pub points: Option<u64>,
+    pub bands: Vec<BandSummary>,
+    pub multipliers: Vec<MultEntry>,
+}
+
+impl Summary {
+    pub fn multiplier_count(&self) -> u64 {
+        self.multipliers.len() as u64
+    }
+
+    /// Mnożniki liczone raz w zawodach, bez przypisania do pasma.
+    pub fn common_multipliers(&self) -> impl Iterator<Item = &MultEntry> {
+        self.multipliers.iter().filter(|m| m.band.is_none())
+    }
+
+    /// Wynik: suma punktów QSO razy suma mnożników.
+    pub fn score(&self) -> Option<u64> {
+        self.points.map(|points| points * self.multiplier_count())
+    }
+
+    pub fn incomplete(&self) -> bool {
+        self.unscored > 0
+    }
+
+    fn band(&mut self, def: &Definition, band: &str) -> &mut BandSummary {
+        let i = match self.bands.iter().position(|b| b.band == band) {
+            Some(i) => i,
+            None => {
+                let rank = |name: &str| def.bands.iter().position(|b| b.eq_ignore_ascii_case(name)).unwrap_or(usize::MAX);
+                let at = self.bands.iter().position(|b| rank(&b.band) > rank(band)).unwrap_or(self.bands.len());
+                self.bands.insert(at, BandSummary { band: band.to_owned(), ..BandSummary::default() });
+                at
+            }
+        };
+        &mut self.bands[i]
+    }
+}
+
+/// Dane stacji własnej potrzebne do reguł: kraj, kontynent, strefy i kraj CQ WW.
+#[derive(Debug, Clone, Default)]
+struct Own {
+    dxcc: Option<u16>,
+    cont: Option<String>,
+    cqz: Option<u8>,
+    ituz: Option<u8>,
+    cq_ww: Option<String>,
+}
+
+fn own(side: &StationSide, fallback: Option<u16>, cty: Option<&CtyList>) -> Own {
+    let by_call = cty.zip(side.call.as_deref()).and_then(|(cty, call)| cty.lookup(call));
+    let dxcc = side.dxcc.or(by_call.as_ref().map(|info| info.dxcc)).or(fallback);
+    let entity = match &by_call {
+        Some(info) if Some(info.dxcc) == dxcc => Some(info.clone()),
+        _ => cty.zip(dxcc).and_then(|(cty, id)| cty.entity(id)),
+    };
+    Own {
+        dxcc,
+        cont: entity.as_ref().map(|info| info.cont.clone()),
+        cqz: side.cqz.or(entity.as_ref().map(|info| info.cqz)),
+        ituz: side.ituz.or(entity.as_ref().map(|info| info.ituz)),
+        // Kraj CQ WW ze znaku stacji, a bez znaku z prefiksu głównego kraju DXCC.
+        cq_ww: cty
+            .and_then(|cty| {
+                side.call
+                    .as_deref()
+                    .and_then(|call| cty.lookup_cq_ww(call))
+                    .filter(|info| Some(info.dxcc) == dxcc)
+                    .or_else(|| cty.lookup_cq_ww(&entity.as_ref()?.prefix))
+            })
+            .map(|info| info.prefix),
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct ContestState {
@@ -32,9 +147,13 @@ pub struct ContestState {
     multipliers: HashSet<MultKey>,
     known: HashMap<String, BTreeMap<String, String>>,
     pub max_serial: i64,
+    pub summary: Summary,
 }
 
 impl ContestState {
+    /// Stan zawodów z QSO profilu uporządkowanych według czasu i identyfikatora. Numer
+    /// nadany liczy się ze wszystkich QSO profilu, a duplikaty, mnożniki i wynik tylko
+    /// z łączności, których efektywny `CONTEST_ID` pasuje do definicji.
     pub fn from_qsos(
         def: &Definition,
         station_country: Option<u16>,
@@ -42,41 +161,100 @@ impl ContestState {
         qsos: &[ContestQso],
     ) -> Self {
         let mut state = Self::default();
+        let mut points = 0u64;
+        let mut stations: HashMap<StationKey, Own> = HashMap::new();
         for qso in qsos {
             state.max_serial = state.max_serial.max(qso.serial.unwrap_or(0));
-            if !def.allows(station_country, qso.dxcc, qso.band.as_deref(), &qso.mode) {
+            if !qso
+                .contest_id
+                .as_deref()
+                .is_some_and(|id| id.trim().eq_ignore_ascii_case(def.contest_id.trim()))
+            {
                 continue;
             }
+            let side = &qso.station;
+            let me = stations
+                .entry((side.call.clone(), side.dxcc, side.cqz, side.ituz))
+                .or_insert_with(|| own(side, station_country, cty))
+                .clone();
+            let summary = &mut state.summary;
+            if !def.allows(me.dxcc, qso.dxcc, qso.band.as_deref(), &qso.mode) {
+                summary.rejected += 1;
+                continue;
+            }
+            let Ok(received) = Received::read(def, qso) else {
+                summary.rejected += 1;
+                continue;
+            };
             let call = normalize(&qso.call);
-            state
+            if !state
                 .worked
-                .insert(dupe_key(def.dupe, &call, qso.band.as_deref(), &qso.mode));
-            let fields = def.fields(qso.dxcc, false);
-            let mut values = BTreeMap::new();
-            if let Some(exchange) = &qso.exchange {
-                let fields: Vec<_> = fields
-                    .iter()
-                    .filter(|field| !matches!(field, Field::Rst | Field::Serial))
-                    .collect();
-                match fields.as_slice() {
-                    [field] => {
-                        values.insert(field.name().to_owned(), exchange.clone());
-                    }
-                    _ => values.extend(
-                        fields
-                            .iter()
-                            .zip(exchange.split_whitespace())
-                            .map(|(f, v)| (f.name().to_owned(), v.to_owned())),
-                    ),
-                }
-                if !values.is_empty() {
-                    state.known.insert(call, values.clone());
+                .insert(dupe_key(def.dupe, &call, qso.band.as_deref(), &qso.mode))
+            {
+                summary.dupes += 1;
+                continue;
+            }
+            if !received.values.is_empty() {
+                state.known.insert(call, received.values.clone());
+            }
+            let band = qso.band.as_deref().map(normalize);
+            summary.qsos += 1;
+            let value = if def.has_scoring() && !received.missing {
+                let cq_ww = cty.and_then(|cty| cty.lookup_cq_ww(&qso.call)).map(|info| info.prefix);
+                let cx = Context {
+                    station: Side {
+                        dxcc: me.dxcc,
+                        cont: me.cont.as_deref(),
+                        cqz: me.cqz,
+                        ituz: me.ituz,
+                        cq_ww: me.cq_ww.as_deref(),
+                    },
+                    other: Side {
+                        dxcc: qso.dxcc,
+                        cont: qso.cont.as_deref(),
+                        cqz: received.cqz.or(qso.cqz),
+                        ituz: received.ituz.or(qso.ituz),
+                        cq_ww: cq_ww.as_deref(),
+                    },
+                    exchange: qso.exchange.as_ref().map(|_| received.kind.as_deref()),
+                };
+                score::evaluate(&def.scoring, &cx)
+            } else {
+                Points::Missing
+            };
+            match value {
+                Points::Value(value) => points += u64::from(value),
+                Points::Missing if def.has_scoring() => summary.unscored += 1,
+                Points::Missing => {}
+            }
+            if let Some(band) = &band {
+                let entry = summary.band(def, band);
+                entry.qsos += 1;
+                if let Points::Value(value) = value {
+                    entry.points += u64::from(value);
                 }
             }
-            state
-                .multipliers
-                .extend(mult_keys(def, station_country, cty, qso, &values));
+            let keys: Vec<_> = mult_keys(def, me.dxcc, cty, qso, &received.values).collect();
+            for key in keys {
+                if state.multipliers.insert(key.clone()) {
+                    let summary = &mut state.summary;
+                    if let Some(band) = &key.1 {
+                        summary.band(def, band).multipliers += 1;
+                    }
+                    summary.multipliers.push(MultEntry { kind: key.0, band: key.1, value: key.2 });
+                }
+            }
         }
+        let rank = |band: &Option<String>| {
+            band.as_deref().map_or(0, |band| {
+                1 + def.bands.iter().position(|b| b.eq_ignore_ascii_case(band)).unwrap_or(def.bands.len())
+            })
+        };
+        let value = |value: &str| (value.parse::<u64>().ok(), value.to_owned());
+        state.summary.multipliers.sort_by(|a, b| {
+            (&a.kind, rank(&a.band), &a.band, value(&a.value)).cmp(&(&b.kind, rank(&b.band), &b.band, value(&b.value)))
+        });
+        state.summary.points = def.has_scoring().then_some(points);
         state
     }
 
@@ -138,8 +316,7 @@ impl ContestState {
             cont: info.as_ref().map(|country| country.cont.clone()),
             cqz: info.as_ref().map(|country| country.cqz),
             ituz: info.as_ref().map(|country| country.ituz),
-            serial: None,
-            exchange: None,
+            ..ContestQso::default()
         };
         let empty = BTreeMap::new();
         let known = self.known.get(&normalize(&spot.dx_call)).unwrap_or(&empty);
@@ -149,6 +326,65 @@ impl ContestState {
                 .new_multipliers(def, station_country, cty, &qso, known)
                 .is_empty(),
         }
+    }
+}
+
+/// Odebrana wymiana zapisana w QSO, rozdzielona na pola definicji.
+struct Received {
+    values: BTreeMap<String, String>,
+    kind: Option<String>,
+    cqz: Option<u8>,
+    ituz: Option<u8>,
+    /// Definicja wymaga pól tekstowych, a QSO nie ma zapisanej wymiany.
+    missing: bool,
+}
+
+impl Received {
+    /// Błąd, gdy zapisana wartość nie przechodzi walidacji pola.
+    fn read(def: &Definition, qso: &ContestQso) -> Result<Self, ()> {
+        let fields: Vec<_> = def
+            .fields(qso.dxcc, false)
+            .iter()
+            .filter(|field| !matches!(field, Field::Rst | Field::Serial))
+            .collect();
+        let mut received = Self {
+            values: BTreeMap::new(),
+            kind: None,
+            cqz: None,
+            ituz: None,
+            missing: false,
+        };
+        let Some(exchange) = qso.exchange.as_deref().filter(|e| !e.trim().is_empty()) else {
+            received.missing = !fields.is_empty();
+            return Ok(received);
+        };
+        match fields.as_slice() {
+            [field] => {
+                received.values.insert(field.name().to_owned(), exchange.to_owned());
+            }
+            _ => received.values.extend(
+                fields
+                    .iter()
+                    .zip(exchange.split_whitespace())
+                    .map(|(f, v)| (f.name().to_owned(), v.to_owned())),
+            ),
+        }
+        for field in fields {
+            let Some(value) = received.values.get(field.name()) else {
+                received.missing = true;
+                continue;
+            };
+            let (value, adif, kind) = field.parse(value).ok_or(())?;
+            match adif {
+                Some(super::Adif::Cqz) => received.cqz = value.parse().ok(),
+                Some(super::Adif::Ituz) => received.ituz = value.parse().ok(),
+                _ => {}
+            }
+            if let Some(kind) = kind {
+                received.kind = Some(kind.to_owned());
+            }
+        }
+        Ok(received)
     }
 }
 
@@ -213,7 +449,7 @@ fn mult_keys<'a>(
 mod tests {
     use super::*;
     use crate::contest::Catalog;
-    use crate::contest::tests::{repo, values};
+    use crate::contest::tests::{build, repo, values};
 
     fn qso(call: &str, dxcc: u16, serial: i64, exchange: &str) -> ContestQso {
         ContestQso {
@@ -226,6 +462,7 @@ mod tests {
             ituz: Some(28),
             serial: Some(serial),
             exchange: Some(exchange.into()),
+            ..ContestQso::default()
         }
     }
 
@@ -233,20 +470,20 @@ mod tests {
     fn numer_i_reguly_duplikatu() {
         let mut def = Catalog::read(&repo()).definitions.remove("sp-dx").unwrap();
         let rows = [qso("DL1ABC", 230, 14, "14"), qso("DL2ABC", 230, 15, "14")];
-        let state = ContestState::from_qsos(&def, Some(269), None, &rows);
+        let state = build(&def, Some(269), None, &rows);
         assert_eq!(state.next_serial(), Some(16));
         assert!(state.is_dupe(&def, "dl1abc", Some("20m"), "CW"));
         assert!(!state.is_dupe(&def, "DL1ABC", Some("20M"), "SSB"));
         assert_eq!(
-            ContestState::from_qsos(&def, Some(269), None, &rows[..1]).next_serial(),
+            build(&def, Some(269), None, &rows[..1]).next_serial(),
             Some(15)
         );
         def.dupe = Dupe::PerBand;
-        let state = ContestState::from_qsos(&def, Some(269), None, &rows);
+        let state = build(&def, Some(269), None, &rows);
         assert!(state.is_dupe(&def, "DL1ABC", Some("20M"), "SSB"));
         assert!(!state.is_dupe(&def, "DL1ABC", Some("40M"), "CW"));
         def.dupe = Dupe::Once;
-        let state = ContestState::from_qsos(&def, Some(269), None, &rows);
+        let state = build(&def, Some(269), None, &rows);
         assert!(state.is_dupe(&def, "DL1ABC", Some("40M"), "SSB"));
     }
 
@@ -255,7 +492,7 @@ mod tests {
         let catalog = Catalog::read(&repo());
         let iaru = &catalog.definitions["iaru-hf"];
         let worked = qso("DL1ABC", 230, 1, "28");
-        let state = ContestState::from_qsos(iaru, Some(269), None, &[worked]);
+        let state = build(iaru, Some(269), None, &[worked]);
         let candidate = qso("DL0HQ", 230, 1, "DARC");
         assert_eq!(
             state.new_multipliers(
@@ -276,7 +513,7 @@ mod tests {
         let cq = &catalog.definitions["cq-ww-cw"];
         let cty = CtyList::parse(include_str!("../../testdata/cty.csv")).unwrap();
         let state =
-            ContestState::from_qsos(cq, Some(269), Some(&cty), &[qso("I1ABC", 248, 1, "15")]);
+            build(cq, Some(269), Some(&cty), &[qso("I1ABC", 248, 1, "15")]);
         assert_eq!(cty.lookup("IT9ABC").unwrap().dxcc, 248);
         assert_eq!(
             state.new_multipliers(
@@ -295,7 +532,7 @@ mod tests {
 #[cfg(test)]
 mod spots {
     use super::*;
-    use crate::contest::tests::{repo, values};
+    use crate::contest::tests::{build, repo, values};
     use crate::contest::{Catalog, Scope};
 
     fn station(
@@ -316,6 +553,7 @@ mod spots {
             ituz: None,
             serial: None,
             exchange: Some(exchange.into()),
+            ..ContestQso::default()
         }
     }
 
@@ -340,7 +578,7 @@ mod spots {
         let catalog = Catalog::read(&repo());
         let cq = &catalog.definitions["cq-ww-cw"];
         let worked = station("DL1ABC", 230, "20M", "CW", 14, "14");
-        let state = ContestState::from_qsos(cq, Some(269), Some(&cty), &[worked]);
+        let state = build(cq, Some(269), Some(&cty), &[worked]);
         assert_eq!(
             state.spot_mark(cq, Some(269), Some(&cty), &spot("DL2XYZ")),
             SpotMark {
@@ -362,16 +600,15 @@ mod spots {
 
         let arrl = &catalog.definitions["arrl-dx-cw"];
         let worked = station("W1AW", 291, "40M", "CW", 5, "CT");
-        let state = ContestState::from_qsos(arrl, Some(269), Some(&cty), &[worked]);
+        let state = build(arrl, Some(269), Some(&cty), &[worked]);
         assert!(
             state
                 .spot_mark(arrl, Some(269), Some(&cty), &spot("W1AW"))
                 .multiplier
         );
-        assert!(
-            !state
-                .spot_mark(arrl, Some(269), Some(&cty), &spot("K1XYZ"))
-                .multiplier
+        assert_eq!(
+            state.spot_mark(arrl, Some(269), Some(&cty), &spot("K1XYZ")),
+            SpotMark { call_new: true, multiplier: false }
         );
     }
 
@@ -383,13 +620,13 @@ mod spots {
             .retain(|rule| matches!(rule.kind, MultKind::CqZone));
         let worked = station("DL1ABC", 230, "40M", "CW", 14, "14");
         let target = station("DL2XYZ", 230, "20M", "CW", 14, "14");
-        let state = ContestState::from_qsos(&cq, Some(269), None, std::slice::from_ref(&worked));
+        let state = build(&cq, Some(269), None, std::slice::from_ref(&worked));
         assert_eq!(
             state.new_multipliers(&cq, Some(269), None, &target, &values(&[])),
             ["14"]
         );
         cq.multipliers[0].per = Scope::Once;
-        let state = ContestState::from_qsos(&cq, Some(269), None, &[worked]);
+        let state = build(&cq, Some(269), None, &[worked]);
         assert!(
             state
                 .new_multipliers(&cq, Some(269), None, &target, &values(&[]))
@@ -401,7 +638,7 @@ mod spots {
 #[cfg(test)]
 #[test]
 fn czas_budowy_stanu_dla_10000_qso() {
-    use crate::contest::tests::repo;
+    use crate::contest::tests::{build, repo};
     let definition = super::Catalog::read(&repo())
         .definitions
         .remove("cq-ww-cw")
@@ -418,10 +655,11 @@ fn czas_budowy_stanu_dla_10000_qso() {
             ituz: Some(28),
             serial: Some(id),
             exchange: Some("14".into()),
+            ..ContestQso::default()
         })
         .collect();
     let started = std::time::Instant::now();
-    let state = ContestState::from_qsos(&definition, Some(269), Some(&cty), &rows);
+    let state = build(&definition, Some(269), Some(&cty), &rows);
     println!(
         "Stan 10 000 QSO: {:.2} ms",
         started.elapsed().as_secs_f64() * 1000.0
