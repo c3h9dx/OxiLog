@@ -162,6 +162,10 @@ pub enum Message {
     StartCreate,
     StartOpen,
     StartOpenLast,
+    /// Plik wybrany w oknie zapisu nowego logu (`None`: anulowano).
+    CreateLogAt(Option<PathBuf>),
+    /// Plik wybrany w oknie otwierania logu (`None`: anulowano).
+    OpenLogAt(Option<PathBuf>),
     // New QSO
     Entry(EntryField, String),
     EntryOverride(&'static str, String),
@@ -466,8 +470,16 @@ fn wake_stream() -> impl Stream<Item = Message> {
     rx.map(|()| Message::Wake)
 }
 
-pub fn file_filter(d: rfd::FileDialog) -> rfd::FileDialog {
-    d.add_filter(tr!("file-filter"), &["oxilog", "sqlite"])
+/// Okno wyboru pliku logu. Zawsze asynchroniczne: synchroniczne okno w obsłudze zdarzenia
+/// uruchamia na macOS zagnieżdżoną pętlę zdarzeń, a zdarzenie myszy w tej pętli kończy się
+/// paniką winit, której nie da się przechwycić (program przerywa pracę).
+fn log_dialog() -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new().add_filter(tr!("file-filter"), &["oxilog", "sqlite"])
+}
+
+fn pick_log_file() -> Task<Message> {
+    let dialog = log_dialog().pick_file();
+    Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::OpenLogAt)
 }
 
 fn to_size(v: Vec2) -> Size {
@@ -780,14 +792,19 @@ impl App {
             Message::MenuBar(i) => self.menu_bar_open = i,
             Message::StartBackend(b) => self.core.start.backend = Some(b),
             Message::StartCreate => {
-                if self.core.start.backend.is_some()
-                    && let Some(path) = file_filter(rfd::FileDialog::new()).set_file_name("log.oxilog").save_file()
-                {
+                if self.core.start.backend.is_some() {
+                    let dialog = log_dialog().set_file_name("log.oxilog").save_file();
+                    return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::CreateLogAt);
+                }
+            }
+            Message::StartOpen => return pick_log_file(),
+            Message::CreateLogAt(path) => {
+                if let Some(path) = path {
                     self.create_log(path);
                 }
             }
-            Message::StartOpen => {
-                if let Some(path) = file_filter(rfd::FileDialog::new()).pick_file() {
+            Message::OpenLogAt(path) => {
+                if let Some(path) = path {
                     self.open_log(path);
                 }
             }
@@ -1383,11 +1400,7 @@ impl App {
                 }
                 self.core.start.backend = None;
             }
-            Command::OpenLog => {
-                if let Some(path) = file_filter(rfd::FileDialog::new()).pick_file() {
-                    self.open_log(path);
-                }
-            }
+            Command::OpenLog => return pick_log_file(),
             Command::LogInfo => {
                 if let Some(log) = &mut self.core.log {
                     log.show_info = true;
@@ -2924,6 +2937,21 @@ mod integration {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Synchroniczne okna plików w obsłudze zdarzeń przerywały program na macOS (panika winit
+    /// w zagnieżdżonej pętli zdarzeń okna zapisu); kod aplikacji używa tylko `AsyncFileDialog`.
+    #[test]
+    fn okna_plikow_tylko_asynchroniczne() {
+        let needle = ["rfd::", "FileDialog"].concat();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(&src).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains(&needle), "synchroniczne okno pliku w {}", path.display());
+            }
+        }
+    }
+
     /// rename-project-to-oxilog 3.2: log `log.oxilog` utworzony, zapisany i otwierany ponownie
     /// z menu, jako ostatni log i z argumentu uruchomienia.
     #[tokio::test]
@@ -2935,7 +2963,9 @@ mod integration {
 
         // Utworzenie nowego logu (jak z ekranu startowego) i zapamiętanie go jako ostatniego.
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
-        app.create_log(path.clone());
+        let _ = app.handle(Message::CreateLogAt(None));
+        assert!(app.core.log.is_none() && !path.exists(), "anulowane okno zapisu nic nie tworzy");
+        let _ = app.handle(Message::CreateLogAt(Some(path.clone())));
         until(&mut app, |app| app.core.log.is_some()).await;
         assert!(path.is_file());
         let mut settings = app.settings.clone();
@@ -2950,7 +2980,9 @@ mod integration {
 
         // Ponowne otwarcie z menu Log → Otwórz i zapis QSO.
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
-        app.open_log(path.clone());
+        let _ = app.handle(Message::OpenLogAt(None));
+        assert!(app.core.log.is_none(), "anulowane okno otwierania nic nie otwiera");
+        let _ = app.handle(Message::OpenLogAt(Some(path.clone())));
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
         let _ = app.handle(Message::PickProfile(profile));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
