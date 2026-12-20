@@ -22,6 +22,11 @@ context: |
   jako WARN, działania nieudane jako ERROR, szczegóły diagnostyczne jako DEBUG. Spec ma
   opisać te wpisy, a tasks zawierać test wpisów. Wpisy nie mogą zawierać haseł ani innych
   danych, których program nie może ujawniać.
+  Wpisy, które trafiają tylko do Dziennika, są po angielsku, bez tłumaczenia,
+  niezależnie od języka interfejsu: to stałe teksty w kodzie, poza plikami tłumaczeń
+  (pl.ftl, en.ftl). Komunikat pokazywany także gdzie indziej (pasek stanu, okno)
+  trafia do Dziennika w tej samej, przetłumaczonej postaci. Spec podaje treść wpisów
+  tylko do Dziennika po angielsku.
 
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.

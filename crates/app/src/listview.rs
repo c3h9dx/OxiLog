@@ -23,6 +23,8 @@ pub enum SortColumn {
     StxText,
     SrxText,
     Grid,
+    Name,
+    Qth,
     Operator,
     StationCall,
     MyGrid,
@@ -47,6 +49,8 @@ impl SortColumn {
             SortColumn::StxText => opt(&a.stx_string, &b.stx_string),
             SortColumn::SrxText => opt(&a.srx_string, &b.srx_string),
             SortColumn::Grid => opt(&a.grid, &b.grid),
+            SortColumn::Name => opt(&a.name, &b.name),
+            SortColumn::Qth => opt(&a.qth, &b.qth),
             SortColumn::Operator => opt(&a.operator, &b.operator),
             SortColumn::StationCall => opt(&a.station_call, &b.station_call),
             SortColumn::MyGrid => opt(&a.my_grid, &b.my_grid),
@@ -179,6 +183,8 @@ mod tests {
             state: None,
             contest_id: None,
             grid: None,
+            name: None,
+            qth: None,
             operator: None,
             station_call: Some("SP9XYZ".into()),
             my_grid: Some("KN09AB".into()),
@@ -218,6 +224,20 @@ mod tests {
         sort.click(SortColumn::Call);
         assert!(!sort.ascending, "ponowne kliknięcie odwraca kierunek");
         assert_eq!(calls(&rows, &view(&rows, &Filter::default(), sort)), ["SP9ABC", "OK1XYZ", "DL1ABC", "DL1ABC"]);
+    }
+
+    /// Scenariusz „Imię i QTH w tabeli” (log-view, add-callbook-lookup): sortowanie po imieniu.
+    #[test]
+    fn sortowanie_wedlug_imienia() {
+        let mut rows = sample();
+        for (r, name) in rows.iter_mut().zip([Some("Zenon"), None, Some("Hans"), Some("Anna")]) {
+            r.name = name.map(str::to_owned);
+        }
+        let mut sort = Sort::default();
+        sort.click(SortColumn::Name);
+        let names: Vec<_> = view(&rows, &Filter::default(), sort).iter().map(|&i| rows[i].name.clone()).collect();
+        assert_eq!(names.iter().flatten().collect::<Vec<_>>(), ["Anna", "Hans", "Zenon"]);
+        assert_eq!(names.len(), 4, "QSO bez imienia zostaje na liście");
     }
 
     #[test]

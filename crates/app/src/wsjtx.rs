@@ -249,23 +249,12 @@ pub fn override_warning(qso: &oxilog_core::Qso, profile: Option<&oxilog_core::Qs
         .map(|f| {
             let base = match profile.station.get(f.column) {
                 Some(v) => crate::fields::format_value(Some(v)),
-                None => tr!("wsjtx-override-none"),
+                None => "none".to_owned(),
             };
-            tr!(
-                "wsjtx-override-field",
-                field = f.adif,
-                value = crate::fields::format_value(qso.station.get(f.column)),
-                profile = base
-            )
+            format!("{}={} (profile: {base})", f.adif, crate::fields::format_value(qso.station.get(f.column)))
         })
         .collect();
-    Some(tr!(
-        "wsjtx-override-warning",
-        call = qso.call.as_str(),
-        time = qso.qso_time.as_str(),
-        profile = profile.name.as_str(),
-        fields = fields.join(", ")
-    ))
+    Some(format!("QSO with {} {}, profile \"{}\": {}", qso.call, qso.qso_time, profile.name, fields.join(", ")))
 }
 
 #[cfg(test)]
@@ -480,6 +469,8 @@ mod tests {
             srx: None,
             state: None,
             grid: None,
+            name: None,
+            qth: None,
             refs: Default::default(),
             dxcc: Default::default(),
             qsl: Default::default(),
@@ -517,8 +508,11 @@ mod warning_tests {
 
     #[test]
     fn tresc_ostrzezenia_o_nadpisaniu_profilu() {
+        // Tylko do Dziennika: po angielsku także przy polskim interfejsie (english-app-log).
+        crate::i18n::set_lang(crate::i18n::Lang::Pl);
         let p = profile();
         let one = override_warning(&qso(&[("my_grid", "JO90AB")]), Some(&p)).expect("ostrzeżenie");
+        assert_eq!(one, "QSO with JA1ABC 2026-12-18T12:34:45Z, profile \"Dom\": MY_GRIDSQUARE=JO90AB (profile: JO90)");
         for part in ["JA1ABC", "2026-12-18T12:34:45Z", "Dom", "MY_GRIDSQUARE=JO90AB", "JO90)"] {
             assert!(one.contains(part), "{part} w {one}");
         }
@@ -527,7 +521,7 @@ mod warning_tests {
         // Kilka pól, w tym nieobecne w profilu.
         let many = override_warning(&qso(&[("my_grid", "JO90AB"), ("my_rig", "IC7300")]), Some(&p)).unwrap();
         assert!(many.contains("MY_GRIDSQUARE=JO90AB") && many.contains("MY_RIG=IC7300"), "{many}");
-        assert!(many.contains(&format!("{})", tr!("wsjtx-override-none"))), "pole spoza profilu: {many}");
+        assert!(many.contains("MY_RIG=IC7300 (profile: none)"), "pole spoza profilu: {many}");
 
         // Bez nadpisań, bez profilu albo z profilem innym niż w QSO: brak ostrzeżenia.
         assert_eq!(override_warning(&qso(&[]), Some(&p)), None);

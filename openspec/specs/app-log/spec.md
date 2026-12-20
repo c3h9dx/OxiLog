@@ -49,7 +49,7 @@ Wpisy DEBUG SHALL powstawać tylko wtedy, gdy program uruchomiono z argumentem `
 - **THEN** dziennik nie zawiera wpisów DEBUG
 
 ### Requirement: Okno Dziennik
-Program SHALL udostępniać okno „Dziennik” w menu Okno. Okno MUST być zawsze osobnym oknem systemowym, także w trybie jednookienkowym, i MUST działać bez otwartego logu. Okno SHALL pokazywać wpisy od najstarszego do najnowszego, dopisywać nowe w trakcie pracy i mieć filtr progu poziomu DEBUG, INFO, WARN lub ERROR, który pokazuje wpisy na wybranym poziomie i wyższych.
+Program SHALL udostępniać okno „Dziennik” w menu Okno. Okno MUST być zawsze osobnym oknem systemowym, także w trybie jednookienkowym, i MUST działać bez otwartego logu. Okno SHALL pokazywać wpisy od najstarszego do najnowszego, dopisywać nowe w trakcie pracy i mieć filtr progu poziomu, który pokazuje wpisy na wybranym poziomie i wyższych. Dostępne progi określa wymaganie „Progi filtra Dziennika”.
 
 #### Scenario: Okno w trybie jednookienkowym
 - **GIVEN** program działa w trybie jednookienkowym
@@ -173,3 +173,42 @@ Po otwarciu okna głównego OxiLog SHALL dodać do Dziennika jeden wpis INFO z i
 #### Scenario: Brak informacji o karcie
 - **WHEN** biblioteka rysująca nie poda informacji o karcie
 - **THEN** program działa dalej, a Dziennik nie zawiera wpisu o karcie graficznej
+
+### Requirement: Progi filtra Dziennika
+Gdy program uruchomiono z argumentem `--debug`, filtr progu w oknie Dziennik SHALL oferować DEBUG, INFO, WARN i ERROR, z domyślnym progiem DEBUG. Bez `--debug` filtr MUST oferować tylko INFO, WARN i ERROR, z domyślnym progiem INFO.
+
+#### Scenario: Filtr bez DEBUG
+- **GIVEN** program uruchomiono bez argumentu `--debug`
+- **WHEN** operator rozwija filtr progu w oknie Dziennik
+- **THEN** lista zawiera INFO, WARN i ERROR, bez DEBUG, a wybrany jest próg INFO
+
+#### Scenario: Filtr z DEBUG
+- **GIVEN** program uruchomiono z argumentem `--debug`
+- **WHEN** operator rozwija filtr progu w oknie Dziennik
+- **THEN** lista zawiera DEBUG, INFO, WARN i ERROR, a wybrany jest próg DEBUG
+
+### Requirement: Język wpisów Dziennika
+Wpis, który trafia tylko do Dziennika, SHALL mieć treść po angielsku, taką samą przy każdym języku interfejsu. Treść MUST NOT pochodzić z tłumaczeń interfejsu. Wpis z komunikatem pokazanym także na pasku stanu albo w oknie MUST mieć treść tego komunikatu w języku interfejsu.
+
+#### Scenario: Start programu przy polskim interfejsie
+- **GIVEN** wybrany język polski
+- **WHEN** operator uruchamia OxiLog
+- **THEN** Dziennik ma wpis INFO po angielsku z wersją programu, katalogiem danych i trybem pracy, taki sam jak przy interfejsie angielskim
+
+#### Scenario: Utrata połączenia z clusterem
+- **GIVEN** wybrany język polski i połączenie z serwerem clustera
+- **WHEN** serwer zamyka połączenie
+- **THEN** Dziennik ma wpis WARN po angielsku z nazwą serwera
+
+#### Scenario: Błąd zapisu QSO
+- **GIVEN** wybrany język polski
+- **WHEN** zapis QSO kończy się błędem
+- **THEN** pasek stanu pokazuje błąd po polsku, a Dziennik ma wpis ERROR z tą samą polską treścią
+
+### Requirement: Przyczyny błędów we wpisach Dziennika
+Przyczyna błędu we wpisie, który trafia tylko do Dziennika (np. nieudane pobranie danych albo nieudane sprawdzenie znaku w callbooku), SHALL być opisana po angielsku. Tekst błędu podany przez serwer albo bibliotekę MAY zostać we wpisie bez zmian.
+
+#### Scenario: Przekroczony czas callbooka
+- **GIVEN** wybrany język polski i włączony HamQTH
+- **WHEN** zapytanie do HamQTH przekracza limit czasu
+- **THEN** Dziennik ma wpis WARN po angielsku z nazwą HamQTH, znakiem i przyczyną po angielsku

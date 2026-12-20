@@ -23,6 +23,8 @@ SELECT
     COALESCE(q.contest_id, p.contest_id) AS contest_id,
     q.operator,
     q.grid,
+    q.name,
+    q.qth,
     q.sota_ref,
     q.pota_ref,
     q.wwff_ref,

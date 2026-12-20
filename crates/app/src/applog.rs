@@ -19,6 +19,17 @@ pub enum Level {
 impl Level {
     pub const ALL: [Level; 4] = [Level::Debug, Level::Info, Level::Warn, Level::Error];
 
+    /// Progi filtra okna Dziennik: DEBUG tylko po `--debug`, bo bez niego takie wpisy
+    /// nie powstają (hide-debug-level-without-debug).
+    pub fn thresholds(debug: bool) -> &'static [Level] {
+        if debug { &Level::ALL } else { &Level::ALL[1..] }
+    }
+
+    /// Domyślny próg okna Dziennik: najniższy dostępny.
+    pub fn default_threshold(debug: bool) -> Level {
+        Level::thresholds(debug)[0]
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Level::Debug => "DEBUG",
@@ -202,6 +213,79 @@ mod tests {
 
     fn entry(level: Level, text: &str) -> Entry {
         Entry { time: 1_766_147_696, level, source: "test", text: text.into() }
+    }
+
+    /// Ostatni argument wywołania zaczynającego się w `src` (tuż za `(`), bez nawiasów i
+    /// przecinków wewnątrz zagnieżdżeń i napisów.
+    fn last_argument(src: &str) -> &str {
+        let (mut depth, mut start, mut prev, mut in_str, mut escaped) = (0usize, 0usize, 0usize, false, false);
+        for (i, c) in src.char_indices() {
+            if in_str {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => in_str = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '(' | '[' | '{' => depth += 1,
+                // Przecinek na końcu listy: ostatni jest argument przed nim.
+                ')' | ']' | '}' if depth == 0 => {
+                    let last = src[start..i].trim();
+                    return if last.is_empty() { src[prev..start - 1].trim() } else { last };
+                }
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => (prev, start) = (start, i + 1),
+                _ => {}
+            }
+        }
+        src[start..].trim()
+    }
+
+    /// english-app-log 1.2 (design D4): wpis Dziennika nie bierze tekstu prosto z tłumaczeń.
+    /// Wspólny komunikat z paskiem stanu przechodzi przez zmienną, więc nie jest zgłaszany.
+    #[test]
+    fn wpisy_bez_tlumaczen() {
+        const CALLS: [&str; 6] = ["applog::debug(", "applog::info(", "applog::warn(", "applog::error(", "applog::add(", "LogEntry::new("];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("katalog src") {
+            let path = entry.expect("plik").path();
+            let src = std::fs::read_to_string(&path).expect("plik źródłowy");
+            let code = src.split("#[cfg(test)]").next().unwrap_or_default();
+            for call in CALLS {
+                for (at, _) in code.match_indices(call) {
+                    let arg = last_argument(&code[at + call.len()..]);
+                    if arg.starts_with("tr!(") || arg.starts_with("crate::tr!(") {
+                        let line = code[..at].lines().count();
+                        found.push(format!("{}:{line}", path.file_name().unwrap().to_string_lossy()));
+                    }
+                }
+            }
+        }
+        found.sort();
+        assert_eq!(found, Vec::<String>::new(), "wpisy z tekstem z tłumaczeń");
+    }
+
+    #[test]
+    fn ostatni_argument_wywolania() {
+        assert_eq!(last_argument(r#""app", tr!("a", x = f(1, 2)));"#), r#"tr!("a", x = f(1, 2))"#);
+        assert_eq!(last_argument(r#"Level::Info, format!("a, (b"));"#), r#"format!("a, (b")"#);
+        assert_eq!(last_argument("\n  Level::Warn,\n  tr!(\"k\"),\n)"), r#"tr!("k")"#);
+    }
+
+    #[test]
+    fn progi_filtra_zalezne_od_debug() {
+        assert_eq!(Level::thresholds(false), &[Level::Info, Level::Warn, Level::Error], "bez --debug bez DEBUG");
+        assert_eq!(Level::thresholds(true), &Level::ALL);
+        for debug in [false, true] {
+            assert!(Level::thresholds(debug).contains(&Level::default_threshold(debug)), "domyślny próg na liście");
+        }
+        assert_eq!(Level::default_threshold(false), Level::Info);
+        assert_eq!(Level::default_threshold(true), Level::Debug);
     }
 
     #[test]

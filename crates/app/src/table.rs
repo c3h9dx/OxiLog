@@ -14,7 +14,7 @@ use crate::listview::SortColumn;
 pub const ROW_H: f32 = 24.0;
 /// Kolor oznaczający pole nadpisane w QSO (jak w wersji egui).
 pub const OVERRIDDEN: Color = Color::from_rgb8(230, 140, 20);
-const WIDTHS: [f32; 12] = [175.0, 90.0, 80.0, 60.0, 60.0, 64.0, 64.0, 80.0, 90.0, 100.0, 80.0, 130.0];
+const WIDTHS: [f32; 14] = [175.0, 90.0, 80.0, 60.0, 60.0, 64.0, 64.0, 80.0, 100.0, 120.0, 90.0, 100.0, 80.0, 130.0];
 const CONTEST_WIDTHS: [f32; 4] = [85.0, 85.0, 130.0, 130.0];
 const HEADER_RULE_H: f32 = 1.0;
 const HORIZONTAL_SCROLLBAR_H: f32 = 10.0;
@@ -52,7 +52,7 @@ pub fn bold() -> Font {
     Font { weight: Weight::Bold, ..UI_FONT }
 }
 
-fn columns() -> [(String, SortColumn); 12] {
+fn columns() -> [(String, SortColumn); WIDTHS.len()] {
     [
         (tr!("col-time-utc"), SortColumn::Time),
         (field_label(oxilog_core::field::CALL), SortColumn::Call),
@@ -62,6 +62,8 @@ fn columns() -> [(String, SortColumn); 12] {
         (tr!("col-rst-sent"), SortColumn::RstSent),
         (tr!("col-rst-rcvd"), SortColumn::RstRcvd),
         (tr!("col-grid"), SortColumn::Grid),
+        (tr!("col-name"), SortColumn::Name),
+        (tr!("col-qth"), SortColumn::Qth),
         (tr!("col-operator"), SortColumn::Operator),
         (field_label("station_call"), SortColumn::StationCall),
         (tr!("col-my-grid"), SortColumn::MyGrid),
@@ -153,6 +155,8 @@ fn table_in(app: &App, which: TableId, size: Size) -> Element<'_, Message> {
             opt(&q.rst_sent),
             opt(&q.rst_rcvd),
             opt(&q.grid),
+            opt(&q.name),
+            opt(&q.qth),
             opt(&q.operator),
             station(&q.station_call, "station_call"),
             station(&q.my_grid, "my_grid"),
@@ -218,10 +222,12 @@ mod tests {
 
     #[test]
     fn szerokosci_kolumn_qso() {
+        let total: f32 = WIDTHS.iter().sum();
+        assert_eq!(total, 1293.0, "z kolumnami imienia i QTH");
         assert_eq!(column_widths(800.0), WIDTHS);
-        assert_eq!(column_widths(1073.0), WIDTHS);
-        assert_eq!(column_widths(2146.0), WIDTHS.map(|width| 2.0 * width));
-        for available in [1073.1, 1200.0, 1333.3, 1999.0, 2500.5] {
+        assert_eq!(column_widths(total), WIDTHS);
+        assert_eq!(column_widths(2.0 * total), WIDTHS.map(|width| 2.0 * width));
+        for available in [1293.1, 1333.3, 1999.0, 2500.5] {
             let widths = column_widths(available);
             assert_eq!(widths.iter().sum::<f32>(), available, "suma dla {available}");
             assert!(widths.iter().zip(&WIDTHS).all(|(a, b)| a >= b), "żadna kolumna nie maleje");

@@ -67,7 +67,7 @@ async fn poprawka_lokatora_po_aktywacji() {
 
     let err = lb.edit_profile(p.id, &p.name, st.clone(), Confirm::No).await.unwrap_err();
     assert!(matches!(err, Error::NeedsConfirmation { affected: 28 }), "{err:?}");
-    assert_eq!(lb.edit_profile(p.id, &p.name, st, Confirm::Yes { affected: 28 }).await.unwrap(), 28);
+    assert_eq!(lb.edit_profile(p.id, &p.name, st, Confirm::Yes { affected: 28 }).await.unwrap().affected, 28);
 
     let grids: Vec<_> = lb.qsos().await.unwrap().into_iter().map(|q| q.station.text("my_grid").unwrap().to_owned()).collect();
     assert_eq!(grids.iter().filter(|g| *g == "KN09AC").count(), 28);
@@ -106,7 +106,7 @@ async fn edycja_bez_powiazanych_qso_nie_wymaga_potwierdzenia() {
     let lb = logbook().await;
     let p = profile(&lb, "Dom", &[("station_call", "SP9XYZ")]).await;
     let st = station(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]);
-    assert_eq!(lb.edit_profile(p.id, "Dom", st, Confirm::No).await.unwrap(), 0);
+    assert_eq!(lb.edit_profile(p.id, "Dom", st, Confirm::No).await.unwrap().affected, 0);
     assert_eq!(lb.profile(p.id).await.unwrap().station.text("my_grid"), Some("KN09AB"));
 }
 

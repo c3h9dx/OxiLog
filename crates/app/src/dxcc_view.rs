@@ -3,7 +3,7 @@
 //! Podmoduł `ui`: korzysta z jego pomocniczych widżetów.
 
 use oxilog_core::band::{ModeGroup, mode_group};
-use iced::widget::{Space, checkbox, column, container, row, rule, scrollable, text};
+use iced::widget::{Space, checkbox, column, container, row, rule, text};
 use iced::{Alignment, Fill, Theme};
 
 use super::{El, SIZE, label, strong, weak};
@@ -169,7 +169,7 @@ impl App {
             }
             col.push(refs).into()
         })();
-        column![source_line, scrollable(body).height(Fill), rule::horizontal(1), eqsl].spacing(6).padding(4).width(Fill).into()
+        column![source_line, super::vscroll(body).height(Fill), rule::horizontal(1), eqsl].spacing(6).padding(4).width(Fill).into()
     }
 }
 

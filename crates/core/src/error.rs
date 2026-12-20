@@ -42,6 +42,10 @@ pub mod field {
     pub const MODE: &str = "mode";
     /// Lokator korespondenta (kolumna `qso.grid`).
     pub const GRID: &str = "grid";
+    /// Imię korespondenta (kolumna `qso.name`, ADIF `NAME`).
+    pub const NAME: &str = "name";
+    /// QTH korespondenta (kolumna `qso.qth`, ADIF `QTH`).
+    pub const QTH: &str = "qth";
     /// Referencje korespondenta (kolumny `qso.sota_ref`, `qso.pota_ref`, `qso.wwff_ref`, `qso.iota`).
     pub const SOTA_REF: &str = "sota_ref";
     pub const POTA_REF: &str = "pota_ref";

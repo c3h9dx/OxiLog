@@ -209,6 +209,9 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             "STX_STRING" => q.stx_string = Some(v.to_owned()),
             "SRX_STRING" => q.srx_string = Some(v.to_owned()),
             "STATE" => q.state = Some(v.to_owned()),
+            // Imię i QTH korespondenta: kolumny QSO (add-callbook-lookup D1).
+            "NAME" => q.name = Some(v.to_owned()),
+            "QTH" => q.qth = Some(v.to_owned()),
             "STX" => {
                 q.stx = int_in(v, 1, i64::MAX);
                 keep(q.stx.is_some());
@@ -392,6 +395,8 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "SRX_STRING", q.srx_string.clone());
     push(&mut out, "STATE", q.state.clone());
     push(&mut out, "GRIDSQUARE", q.grid.clone());
+    push(&mut out, "NAME", q.name.clone());
+    push(&mut out, "QTH", q.qth.clone());
     let ContactedRefs { sota_ref, pota_ref, wwff_ref, iota } = &q.refs;
     push(&mut out, "SOTA_REF", sota_ref.clone());
     push(&mut out, "POTA_REF", pota_ref.clone());
@@ -466,6 +471,8 @@ mod tests {
             srx: i.qso.srx,
             state: i.qso.state.clone(),
             grid: i.qso.grid.clone(),
+            name: i.qso.name.clone(),
+            qth: i.qso.qth.clone(),
             refs: i.qso.refs.clone(),
             dxcc: i.qso.dxcc.clone(),
             qsl: i.qsl.clone(),
@@ -578,8 +585,9 @@ mod tests {
         assert_eq!(q.qsl.card, Confirmation::default());
         assert_eq!(
             q.extra,
-            rec(&[("MY_DXCC", "abc"), ("NAME", "Hans"), ("NAME", "Drugi"), ("QSL_RCVD", "N"), ("QSLRDATE", "20240601")])
+            rec(&[("MY_DXCC", "abc"), ("NAME", "Drugi"), ("QSL_RCVD", "N"), ("QSLRDATE", "20240601")])
         );
+        assert_eq!(q.qso.name.as_deref(), Some("Hans"), "pierwsze NAME jest polem QSO, powtórzone zostaje dodatkowe");
     }
 
     #[test]
@@ -636,14 +644,14 @@ mod tests {
 
     #[test]
     fn pola_dodatkowe_w_eksporcie_bez_powtorzen() {
-        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("GRIDSQUARE", "JO9"), ("NAME", "Hans")])).unwrap();
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("GRIDSQUARE", "JO9"), ("COMMENT", "tnx")])).unwrap();
         let extra = encode_fields(&q.extra).unwrap();
-        assert_eq!(extra, "<GRIDSQUARE:3>JO9 <NAME:4>Hans");
+        assert_eq!(extra, "<GRIDSQUARE:3>JO9 <COMMENT:3>tnx");
         assert_eq!(decode_fields(&extra), q.extra);
         let mut qso = qso_from(&q);
         let f = export_record(&qso, Some(&extra));
         assert_eq!(field(&f, "GRIDSQUARE"), Some("JO9"));
-        assert_eq!(field(&f, "NAME"), Some("Hans"));
+        assert_eq!(field(&f, "COMMENT"), Some("tnx"));
         // Lokator poprawiony później w Edycji QSO zastępuje niepoprawny z pliku.
         qso.grid = Some("JO62".into());
         let f = export_record(&qso, Some(&extra));

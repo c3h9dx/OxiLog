@@ -120,6 +120,20 @@ pub const DUPLICATE_WINDOW_SECS: i64 = 300;
 pub struct PendingUploads {
     pub qsos: Vec<Qso>,
     pub other_station: usize,
+    /// QSO bez znaku stacji, pominięte przy wyborze bez znaku konta (add-clublog-upload D8).
+    pub no_station: usize,
+}
+
+/// Wynik edycji Profilu QSO.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileEdited {
+    /// Nazwa profilu po zmianie.
+    pub name: String,
+    /// QSO, które dziedziczą zmieniane pola stacji.
+    pub affected: u64,
+    /// QSO wysłane do Club Log oznaczone jako „zmienione po wysłaniu” po zmianie znaku stacji
+    /// (add-clublog-upload D7).
+    pub clublog_modified: u64,
 }
 
 /// Wynik edycji QSO (add-online-services D6).
@@ -233,6 +247,8 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         srx: q.srx,
         state: q.state,
         grid: validate_grid(q.grid.as_deref())?,
+        name: optional(q.name.as_deref(), false),
+        qth: optional(q.qth.as_deref(), false),
         refs: validate_refs(&q.refs)?,
         dxcc: validate_dxcc(&q.dxcc)?,
         overrides: q.overrides,
@@ -260,6 +276,8 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         srx: e.srx,
         state: e.state,
         grid: e.grid,
+        name: e.name,
+        qth: e.qth,
         refs: e.refs,
         dxcc: e.dxcc,
         overrides: StationValues::new(),
@@ -280,6 +298,8 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         srx: q.srx,
         state: q.state,
         grid: q.grid,
+        name: q.name,
+        qth: q.qth,
         refs: q.refs,
         dxcc: q.dxcc,
         qsl,
@@ -331,8 +351,9 @@ impl Logbook {
     }
 
     /// Zmienia nazwę i pola stacji profilu. Gdy zmiana dotyczy QSO, które dziedziczą
-    /// zmieniane pola, wymaga potwierdzenia. Zwraca liczbę tych QSO.
-    pub async fn edit_profile(&self, id: Uuid, name: &str, station: StationValues, confirm: Confirm) -> Result<u64> {
+    /// zmieniane pola, wymaga potwierdzenia. Zwraca liczbę tych QSO i liczbę QSO oznaczonych
+    /// dla Club Log jako „zmienione po wysłaniu” po zmianie znaku stacji (add-clublog-upload D7).
+    pub async fn edit_profile(&self, id: Uuid, name: &str, station: StationValues, confirm: Confirm) -> Result<ProfileEdited> {
         let current = self.profile(id).await?;
         if current.locked {
             return Err(Error::ProfileLocked);
@@ -341,12 +362,14 @@ impl Logbook {
         let changed = current.station.changed_columns(&station);
         let affected = self.log.store().count_qsos_inheriting(id, &changed).await?;
         check_confirm(affected, confirm)?;
+        let call = |s: &StationValues| s.text("station_call").map(|c| c.trim().to_uppercase());
+        let call_changed = call(&current.station) != call(&station);
         let updated = QsoProfile { id, name, locked: false, station };
-        if !self.log.store().update_profile(&updated).await? {
+        let Some(clublog_modified) = self.log.store().update_profile(&updated, call_changed).await? else {
             // Profil zablokowano albo usunięto w międzyczasie (np. w innej kopii programu).
             return Err(self.profile(id).await.map_or(Error::ProfileNotFound, |_| Error::ProfileLocked));
-        }
-        Ok(affected)
+        };
+        Ok(ProfileEdited { name: updated.name, affected, clublog_modified })
     }
 
     /// Usuwa nadpisania pól stacji we wszystkich QSO profilu, po potwierdzeniu.
@@ -522,17 +545,23 @@ impl Logbook {
 
     /// QSO do wysłania do serwisu (add-online-services D8): stan „do wysłania” (dla Club Log
     /// także `M`) i efektywny znak stacji równy znakowi konta bez rozróżniania wielkości liter.
-    /// Pozostałe QSO do wysłania liczy jako pominięte z powodu innego znaku stacji.
-    pub async fn pending_uploads(&self, service: UploadService, station_call: &str) -> Result<PendingUploads> {
-        let account = station_call.trim().to_uppercase();
-        let (qsos, other): (Vec<Qso>, Vec<Qso>) = self
-            .log
-            .store()
-            .pending_uploads(service)
-            .await?
-            .into_iter()
-            .partition(|q| q.station.text("station_call").is_some_and(|c| c.trim().to_uppercase() == account));
-        Ok(PendingUploads { qsos, other_station: other.len() })
+    /// Pozostałe QSO do wysłania liczy jako pominięte z powodu innego znaku stacji. Bez znaku
+    /// konta (`None`, Club Log) zwraca QSO wszystkich znaków stacji i liczy QSO bez znaku.
+    pub async fn pending_uploads(&self, service: UploadService, station_call: Option<&str>) -> Result<PendingUploads> {
+        let pending = self.log.store().pending_uploads(service).await?;
+        let call = |q: &Qso| q.station.text("station_call").map(|c| c.trim().to_uppercase()).filter(|c| !c.is_empty());
+        Ok(match station_call {
+            Some(account) => {
+                let account = account.trim().to_uppercase();
+                let (qsos, other): (Vec<Qso>, Vec<Qso>) = pending.into_iter().partition(|q| call(q).is_some_and(|c| c == account));
+                PendingUploads { qsos, other_station: other.len(), no_station: 0 }
+            }
+            // Bez znaku konta (Club Log): wszystkie QSO ze znakiem stacji, każde do logu swojego znaku.
+            None => {
+                let (qsos, none): (Vec<Qso>, Vec<Qso>) = pending.into_iter().partition(|q| call(q).is_some());
+                PendingUploads { qsos, other_station: 0, no_station: none.len() }
+            }
+        })
     }
 
     /// Stan „wysłane” z datą `YYYYMMDD` w podanych QSO, w jednej transakcji (D8).

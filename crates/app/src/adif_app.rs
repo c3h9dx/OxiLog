@@ -134,9 +134,9 @@ mod tests {
         crate::i18n::set_lang(crate::i18n::Lang::Pl);
         let mut r = ImportSummary { records: 3, imported: 2, ..Default::default() };
         r.rejected.push((2, Reject::NoMode));
-        r.extra_fields.insert("NAME".into(), 2);
+        r.extra_fields.insert("COMMENT".into(), 2);
         let lines = report_lines(&r);
         assert!(lines.iter().any(|l| l.contains('2') && l.contains("brak emisji")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("NAME: 2")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("COMMENT: 2")), "{lines:?}");
     }
 }

@@ -194,6 +194,51 @@ pub struct Settings {
     pub theme: ThemePref,
     /// Integracja UDP z WSJT-X (add-wsjt-x-udp D1).
     pub wsjtx: crate::wsjtx::WsjtxSettings,
+    /// Konta serwisów internetowych (add-callbook-lookup D5); brak sekcji daje wyłączone serwisy.
+    pub services: ServicesSettings,
+}
+
+/// Dane logowania serwisu: przełącznik, login jawny i hasło zaszyfrowane w pliku ustawień.
+/// (W design D5 nazwane `Account`; ta nazwa w `services.rs` oznacza już konto z protokołami.)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceLogin {
+    pub enabled: bool,
+    pub login: String,
+    pub password: crate::secret::Secret,
+}
+
+impl ServiceLogin {
+    /// Login i hasło są wpisane, a hasło daje się odszyfrować.
+    pub fn has_credentials(&self) -> bool {
+        !self.login.trim().is_empty() && self.password.expose().is_some()
+    }
+}
+
+/// Konta serwisów, w kolejności karty „Serwisy”.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServicesSettings {
+    pub qrz: ServiceLogin,
+    pub hamqth: ServiceLogin,
+    pub clublog: ClubLogSettings,
+}
+
+/// Konto Club Log (add-clublog-upload D3, D8): tylko token REST API, zaszyfrowany w pliku
+/// ustawień. Znak logu Club Log to znak stacji każdego QSO.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClubLogSettings {
+    pub enabled: bool,
+    /// Token utworzony przez użytkownika w Club Log (Settings → API).
+    pub token: crate::secret::Secret,
+}
+
+impl ClubLogSettings {
+    /// Token jest wpisany i daje się odszyfrować.
+    pub fn has_token(&self) -> bool {
+        self.token.expose().is_some()
+    }
 }
 
 /// Ustawienia okna DXCC.
@@ -229,6 +274,7 @@ impl Default for Settings {
             dxcc: DxccSettings::default(),
             theme: ThemePref::System,
             wsjtx: crate::wsjtx::WsjtxSettings::default(),
+            services: ServicesSettings::default(),
         }
     }
 }

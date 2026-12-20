@@ -63,6 +63,9 @@ CREATE TABLE qso (
     rst_sent   TEXT,
     rst_rcvd   TEXT,
     operator   TEXT,
+    -- Imię i QTH korespondenta (ADIF NAME, QTH; add-callbook-lookup D1). NULL = brak.
+    name       TEXT,
+    qth        TEXT,
     -- Stany wysłania do serwisów (add-online-services D5): surowa litera ADIF i data YYYYMMDD;
     -- NULL = brak pola („do wysłania”). Bez migracji: przed wydaniem 1.0.0 schemat zmienia się w miejscu.
     lotw_qsl_sent             TEXT,

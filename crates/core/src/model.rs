@@ -250,6 +250,10 @@ pub struct NewQso {
     pub state: Option<String>,
     /// Lokator korespondenta (Maidenhead).
     pub grid: Option<String>,
+    /// Imię korespondenta (ADIF `NAME`).
+    pub name: Option<String>,
+    /// QTH korespondenta (ADIF `QTH`).
+    pub qth: Option<String>,
     pub refs: ContactedRefs,
     /// Kraj DXCC; pusty, gdy lista krajów jest niedostępna albo znak nie ma kraju.
     pub dxcc: DxccFields,
@@ -274,6 +278,8 @@ pub struct QsoEdit {
     pub srx: Option<i64>,
     pub state: Option<String>,
     pub grid: Option<String>,
+    pub name: Option<String>,
+    pub qth: Option<String>,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
     pub qsl: Confirmations,
@@ -301,6 +307,8 @@ pub struct QsoRow {
     pub state: Option<String>,
     pub contest_id: Option<String>,
     pub grid: Option<String>,
+    pub name: Option<String>,
+    pub qth: Option<String>,
     pub operator: Option<String>,
     pub station_call: Option<String>,
     pub my_grid: Option<String>,
@@ -361,6 +369,8 @@ pub struct Qso {
     pub srx: Option<i64>,
     pub state: Option<String>,
     pub grid: Option<String>,
+    pub name: Option<String>,
+    pub qth: Option<String>,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
     pub qsl: Confirmations,
@@ -393,6 +403,8 @@ impl Qso {
             srx: self.srx,
             state: self.state.clone(),
             grid: self.grid.clone(),
+            name: self.name.clone(),
+            qth: self.qth.clone(),
             refs: self.refs.clone(),
             dxcc: self.dxcc.clone(),
             qsl: self.qsl.clone(),

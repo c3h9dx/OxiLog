@@ -4,7 +4,7 @@
 
 use oxilog_core::contest::{MultKind, Summary};
 use oxilog_core::dxcc::CtyList;
-use iced::widget::{Space, button, column, container, row, rule, scrollable, text};
+use iced::widget::{Space, button, column, container, row, rule, text};
 use iced::{Alignment, Fill};
 
 use super::{El, SIZE, contest_field_label, label, strong, warn, weak};
@@ -164,7 +164,7 @@ impl App {
                 col = col.push(lines);
             }
         }
-        scrollable(col).height(Fill).into()
+        super::vscroll(col).height(Fill).into()
     }
 }
 

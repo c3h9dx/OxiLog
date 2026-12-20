@@ -133,23 +133,8 @@ thread_local! {
     static CURRENT: RefCell<Localizer> = RefCell::new(Localizer::new(Lang::En));
 }
 
-/// Język ustawiony ostatnio przez [`set_lang`], dla tekstów składanych w wątkach tła
-/// (wpisy Dziennika z pobierania danych): 0 angielski, 1 polski.
-static UI_LANG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// Ustawia w bieżącym wątku język interfejsu z [`set_lang`] (wątki tła nie dziedziczą go).
-pub fn follow_ui_lang() {
-    let lang = if UI_LANG.load(std::sync::atomic::Ordering::Relaxed) == 1 { Lang::Pl } else { Lang::En };
-    set_thread_lang(lang);
-}
-
 /// Zmienia język interfejsu (działa od następnej klatki).
 pub fn set_lang(lang: Lang) {
-    UI_LANG.store(u8::from(lang == Lang::Pl), std::sync::atomic::Ordering::Relaxed);
-    set_thread_lang(lang);
-}
-
-fn set_thread_lang(lang: Lang) {
     CURRENT.with(|c| {
         if c.borrow().lang() != lang {
             *c.borrow_mut() = Localizer::new(lang);

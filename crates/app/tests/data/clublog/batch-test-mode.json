@@ -1,0 +1,1 @@
+{"results":[{"status":"created","qsoid":null,"test_mode":true,"message":"Test mode: parameters ok, nothing stored."},{"status":"rejected","qsoid":null,"message":"FREQ 7.0250000 MHz in adif does not match BAND 20M."}]}

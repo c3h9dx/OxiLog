@@ -22,15 +22,7 @@ const CTY_URL: &str = "https://www.country-files.com/cty/cty.csv";
 pub const INTERVAL: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Zbiór `cty`: tekst `cty.csv`.
-pub static DATASET: Dataset<String> = Dataset { id: "cty", name: cty_name, describe: describe_cty, urls: &[CTY_URL], interval: INTERVAL, parse };
-
-fn cty_name() -> String {
-    tr!("online-name-cty")
-}
-
-fn big_name() -> String {
-    tr!("online-name-big-cty")
-}
+pub static DATASET: Dataset<String> = Dataset { id: "cty", log_name: "CTY", log_describe: describe_cty, urls: &[CTY_URL], interval: INTERVAL, parse };
 
 /// Liczba krajów odczytana z tekstu listy (0 dla tekstu nieczytelnego).
 fn entities(text: &str) -> usize {
@@ -40,16 +32,16 @@ fn entities(text: &str) -> usize {
 // Typ wymagany przez `Dataset<String>::describe`.
 #[allow(clippy::ptr_arg)]
 fn describe_cty(text: &String) -> String {
-    tr!("online-cty-details", entities = entities(text))
+    format!("{} entities", entities(text))
 }
 
 fn describe_big(b: &BigCty) -> String {
-    tr!("online-big-cty-details", release = b.release.as_str(), entities = entities(&b.csv))
+    format!("release {}, {} entities", b.release, entities(&b.csv))
 }
 
 /// Tekst pliku przyjmowany tylko wtedy, gdy parser rdzenia odczyta z niego listę krajów.
 fn parse(bodies: &[Vec<u8>]) -> Result<String, String> {
-    let body = bodies.first().ok_or("brak odpowiedzi")?;
+    let body = bodies.first().ok_or("no response")?;
     let text = String::from_utf8_lossy(body).into_owned();
     CtyList::parse(&text).map_err(|e| e.to_string())?;
     Ok(text)
@@ -120,18 +112,18 @@ pub struct BigCty {
 
 /// Zbiór `big-cty`. Pobranie robi [`fetch_big`]: odpowiedzi to archiwum i jego adres.
 pub static BIG_DATASET: Dataset<BigCty> =
-    Dataset { id: "big-cty", name: big_name, describe: describe_big, urls: &[BIG_FEED_URL], interval: INTERVAL, parse: parse_big };
+    Dataset { id: "big-cty", log_name: "Big CTY", log_describe: describe_big, urls: &[BIG_FEED_URL], interval: INTERVAL, parse: parse_big };
 
 /// Adres w witrynie Country Files, bez znaków, które nie należą do adresu.
 fn site_url(url: &str) -> Result<&str, String> {
     let ok = url.starts_with(SITE) && url.bytes().all(|c| c.is_ascii_graphic() && !matches!(c, b'"' | b'<' | b'>' | b'\\'));
-    if ok { Ok(url) } else { Err(format!("adres spoza Country Files: {url}")) }
+    if ok { Ok(url) } else { Err(format!("address outside Country Files: {url}")) }
 }
 
 /// Adres strony najnowszego wydania: `<link>` pierwszego `<item>` kanału.
 pub fn release_link(feed: &str) -> Result<String, String> {
-    let item = feed.split("<item>").nth(1).ok_or("kanał bez wydań")?;
-    let link = item.split("<link>").nth(1).and_then(|l| l.split("</link>").next()).ok_or("wydanie bez odnośnika")?;
+    let item = feed.split("<item>").nth(1).ok_or("feed without releases")?;
+    let link = item.split("<link>").nth(1).and_then(|l| l.split("</link>").next()).ok_or("release without a link")?;
     site_url(link.trim()).map(str::to_owned)
 }
 
@@ -149,7 +141,7 @@ pub fn archive_link(page: &str) -> Result<String, String> {
             return Ok(format!("{ARCHIVE_PREFIX}{tail}.zip"));
         }
     }
-    Err("strona wydania bez odnośnika do archiwum Big CTY".into())
+    Err("release page without a link to the Big CTY archive".into())
 }
 
 /// Identyfikator wydania z adresu archiwum (`bigcty-20261130`).
@@ -158,27 +150,27 @@ fn release_id(url: &str) -> String {
 }
 
 fn u16_at(b: &[u8], i: usize) -> Result<usize, String> {
-    b.get(i..i + 2).map(|x| usize::from(u16::from_le_bytes([x[0], x[1]]))).ok_or_else(|| "uszkodzone archiwum".into())
+    b.get(i..i + 2).map(|x| usize::from(u16::from_le_bytes([x[0], x[1]]))).ok_or_else(|| "damaged archive".into())
 }
 
 fn u32_at(b: &[u8], i: usize) -> Result<u32, String> {
-    b.get(i..i + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]])).ok_or_else(|| "uszkodzone archiwum".into())
+    b.get(i..i + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]])).ok_or_else(|| "damaged archive".into())
 }
 
 /// Plik `cty.csv` z archiwum ZIP (bez katalogów): odczyt katalogu centralnego, zapis
 /// bez kompresji albo deflate, limit rozmiaru i suma CRC-32.
 pub fn extract_cty_csv(zip: &[u8]) -> Result<String, String> {
     if zip.len() > MAX_ZIP {
-        return Err("archiwum za duże".into());
+        return Err("archive too large".into());
     }
     // Koniec katalogu centralnego: sygnatura w ostatnich 64 KiB + 22 B.
     let from = zip.len().saturating_sub(22 + 0xFFFF);
-    let eocd = (from..zip.len().saturating_sub(21)).rev().find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]).ok_or("to nie jest archiwum ZIP")?;
+    let eocd = (from..zip.len().saturating_sub(21)).rev().find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]).ok_or("not a ZIP archive")?;
     let count = u16_at(zip, eocd + 10)?;
     let mut at = u32_at(zip, eocd + 16)? as usize;
     for _ in 0..count {
         if u32_at(zip, at)? != 0x0201_4b50 {
-            return Err("uszkodzone archiwum".into());
+            return Err("damaged archive".into());
         }
         let method = u16_at(zip, at + 10)?;
         let crc = u32_at(zip, at + 16)?;
@@ -186,41 +178,41 @@ pub fn extract_cty_csv(zip: &[u8]) -> Result<String, String> {
         let size = u32_at(zip, at + 24)? as usize;
         let (name_len, extra_len, comment_len) = (u16_at(zip, at + 28)?, u16_at(zip, at + 30)?, u16_at(zip, at + 32)?);
         let local = u32_at(zip, at + 42)? as usize;
-        let name = zip.get(at + 46..at + 46 + name_len).ok_or("uszkodzone archiwum")?;
+        let name = zip.get(at + 46..at + 46 + name_len).ok_or("damaged archive")?;
         at += 46 + name_len + extra_len + comment_len;
         if !name.eq_ignore_ascii_case(b"cty.csv") {
             continue;
         }
         if size > MAX_CSV || packed > MAX_ZIP {
-            return Err("cty.csv w archiwum za duży".into());
+            return Err("cty.csv in the archive too large".into());
         }
         if u32_at(zip, local)? != 0x0403_4b50 {
-            return Err("uszkodzone archiwum".into());
+            return Err("damaged archive".into());
         }
         let start = local + 30 + u16_at(zip, local + 26)? + u16_at(zip, local + 28)?;
-        let data = zip.get(start..start + packed).ok_or("uszkodzone archiwum")?;
+        let data = zip.get(start..start + packed).ok_or("damaged archive")?;
         let mut out = Vec::with_capacity(size);
         match method {
             0 => out.extend_from_slice(data),
             8 => {
-                flate2::read::DeflateDecoder::new(data).take(MAX_CSV as u64 + 1).read_to_end(&mut out).map_err(|_| "uszkodzone archiwum")?;
+                flate2::read::DeflateDecoder::new(data).take(MAX_CSV as u64 + 1).read_to_end(&mut out).map_err(|_| "damaged archive")?;
             }
-            m => return Err(format!("nieobsługiwana kompresja {m}")),
+            m => return Err(format!("unsupported compression {m}")),
         }
         let mut sum = flate2::Crc::new();
         sum.update(&out);
         if out.len() != size || sum.sum() != crc {
-            return Err("uszkodzone archiwum (rozmiar albo CRC)".into());
+            return Err("damaged archive (size or CRC)".into());
         }
         return Ok(String::from_utf8_lossy(&out).into_owned());
     }
-    Err("archiwum bez cty.csv".into())
+    Err("archive without cty.csv".into())
 }
 
 /// Odczyt pobrania Big CTY: archiwum i jego adres; przyjęte tylko, gdy parser rdzenia
 /// odczyta listę krajów.
 fn parse_big(bodies: &[Vec<u8>]) -> Result<BigCty, String> {
-    let [zip, url] = bodies else { return Err("niepełne pobranie Big CTY".into()) };
+    let [zip, url] = bodies else { return Err("incomplete Big CTY download".into()) };
     let url = std::str::from_utf8(url).map_err(|e| e.to_string())?;
     let csv = extract_cty_csv(zip)?;
     CtyList::parse(&csv).map_err(|e| e.to_string())?;
@@ -230,13 +222,13 @@ fn parse_big(bodies: &[Vec<u8>]) -> Result<BigCty, String> {
 /// Pobranie Big CTY w trzech krokach: kanał, strona wydania, archiwum. Każdy adres musi być
 /// w witrynie Country Files, a każda odpowiedź mieścić się w limicie.
 pub async fn fetch_big(client: reqwest::Client, urls: &'static [&'static str]) -> Result<Vec<Vec<u8>>, String> {
-    let feed_url = urls.first().ok_or("brak adresu kanału")?;
+    let feed_url = urls.first().ok_or("no feed address")?;
     let feed = crate::online::get_limited(&client, feed_url, MAX_PAGE).await?;
     let page_url = release_link(&String::from_utf8_lossy(&feed))?;
-    crate::applog::debug(crate::online::SOURCE, format!("Big CTY: strona wydania {page_url}"));
+    crate::applog::debug(crate::online::SOURCE, format!("Big CTY: release page {page_url}"));
     let page = crate::online::get_limited(&client, &page_url, MAX_PAGE).await?;
     let zip_url = archive_link(&String::from_utf8_lossy(&page))?;
-    crate::applog::debug(crate::online::SOURCE, format!("Big CTY: archiwum {zip_url}"));
+    crate::applog::debug(crate::online::SOURCE, format!("Big CTY: archive {zip_url}"));
     let zip = crate::online::get_limited(&client, &zip_url, MAX_ZIP).await?;
     Ok(vec![zip, zip_url.into_bytes()])
 }
@@ -362,15 +354,15 @@ mod tests {
 
     #[test]
     fn uszkodzone_duze_i_bez_cty_csv() {
-        assert_eq!(extract_cty_csv(&zip(&[("cty.dat", b"x", true)])).unwrap_err(), "archiwum bez cty.csv");
+        assert_eq!(extract_cty_csv(&zip(&[("cty.dat", b"x", true)])).unwrap_err(), "archive without cty.csv");
         assert!(extract_cty_csv(b"<html>nie archiwum</html>").is_err());
         let mut z = zip(&[("cty.csv", WZOR.as_bytes(), true)]);
         z[60] ^= 0xff;
         assert!(extract_cty_csv(&z).is_err(), "uszkodzone dane");
         assert!(extract_cty_csv(&z[..z.len() / 2]).is_err(), "ucięte archiwum");
-        assert!(extract_cty_csv(&vec![0u8; MAX_ZIP + 1]).unwrap_err().contains("za duże"));
+        assert!(extract_cty_csv(&vec![0u8; MAX_ZIP + 1]).unwrap_err().contains("archive too large"));
         let big = vec![b' '; MAX_CSV + 1];
-        assert!(extract_cty_csv(&zip(&[("cty.csv", &big, true)])).unwrap_err().contains("za duży"));
+        assert!(extract_cty_csv(&zip(&[("cty.csv", &big, true)])).unwrap_err().contains("cty.csv in the archive too large"));
         // Archiwum z innym plikiem zamiast listy krajów.
         let z = zip(&[("cty.csv", b"<html>Service unavailable</html>", true)]);
         assert!(parse_big(&[z, ARCHIVE.as_bytes().to_vec()]).is_err());
@@ -421,17 +413,15 @@ mod tests {
 
     #[test]
     fn opisy_do_dziennika() {
+        // Opisy są tylko w Dzienniku: po angielsku przy każdym języku interfejsu.
         crate::i18n::set_lang(crate::i18n::Lang::Pl);
-        assert_eq!(cty_name(), "CTY");
-        assert_eq!(big_name(), "Big CTY");
+        assert_eq!((DATASET.log_name, BIG_DATASET.log_name), ("CTY", "Big CTY"));
         let n = CtyList::parse(WZOR).unwrap().len();
         assert!(n >= 300);
-        assert_eq!(describe_cty(&WZOR.to_owned()), format!("{n} krajów"));
+        assert_eq!(describe_cty(&WZOR.to_owned()), format!("{n} entities"));
         let big = BigCty { release: "bigcty-20261130".into(), csv: include_str!("../../core/testdata/big-cty.csv").into() };
         let nb = CtyList::parse(&big.csv).unwrap().len();
-        assert_eq!(describe_big(&big), format!("wydanie bigcty-20261130, {nb} krajów"));
-        crate::i18n::set_lang(crate::i18n::Lang::En);
-        assert_eq!(describe_cty(&WZOR.to_owned()), format!("{n} entities"));
+        assert_eq!(describe_big(&big), format!("release bigcty-20261130, {nb} entities"));
     }
 
     #[test]

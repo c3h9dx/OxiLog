@@ -58,9 +58,9 @@ Import SHALL pomijać rekord, gdy w logu albo wcześniej w tym samym pliku jest 
 Po imporcie program SHALL pokazać raport: liczbę zaimportowanych QSO, duplikatów, rekordów odrzuconych (z numerami i powodami) oraz nazwy pól zachowanych jako dodatkowe z liczbą wystąpień. Import MUST być wykonany w całości albo wcale: błąd zapisu w trakcie MUST zostawić log bez QSO z tego importu.
 
 #### Scenario: Pola dodatkowe w raporcie
-- **GIVEN** plik, którego rekordy mają pola `NAME` i `QTH`
+- **GIVEN** plik, którego rekordy mają pola `COMMENT` i `QSL_VIA`
 - **WHEN** użytkownik importuje plik
-- **THEN** raport wymienia `NAME` i `QTH` jako pola zachowane w QSO
+- **THEN** raport wymienia `COMMENT` i `QSL_VIA` jako pola zachowane w QSO
 
 ### Requirement: Eksport do pliku ADIF
 Eksport SHALL zapisywać do wybranego pliku `.adi` QSO z wybranego zakresu: cały log albo QSO widoczne w oknie Log po bieżących filtrach. Każdy rekord MUST zawierać znak, datę i czas UTC, pasmo, emisję (z `SUBMODE` tam, gdzie ADIF go wymaga), częstotliwość, raporty, lokator i referencje korespondenta, operatora, wartości efektywne pól stacji oraz pola dodatkowe QSO. Nagłówek pliku MUST podawać wersję ADIF i nazwę programu.
@@ -87,3 +87,15 @@ Eksport logu, do którego zaimportowano plik ADIF, SHALL zawierać wszystkie pol
 - **GIVEN** plik z rekordem z `TIME_ON` 1830
 - **WHEN** użytkownik importuje plik i eksportuje log
 - **THEN** rekord w nowym pliku ma `TIME_ON` 183000
+
+### Requirement: Imię i QTH w ADIF
+Import SHALL przyjmować `NAME` i `QTH` jako pola QSO, a eksport MUST zapisywać je z wartości QSO, gdy nie są puste. Pola te MUST NOT być wymieniane w raporcie importu jako pola dodatkowe.
+
+#### Scenario: Import imienia
+- **WHEN** użytkownik importuje rekord z `NAME` Hans i `QTH` Berlin
+- **THEN** QSO ma imię „Hans” i QTH „Berlin”, a raport importu nie wymienia `NAME` ani `QTH` jako pól dodatkowych
+
+#### Scenario: Eksport imienia
+- **GIVEN** QSO z imieniem „Hans” i bez QTH
+- **WHEN** użytkownik eksportuje log
+- **THEN** rekord ma `NAME` Hans i nie ma pola `QTH`

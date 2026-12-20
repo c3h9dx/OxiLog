@@ -13,28 +13,17 @@ const SFI_URL: &str = "https://services.swpc.noaa.gov/json/f107_cm_flux.json";
 /// Zbiór „space-weather”: K i SFI, odświeżane co 3 godziny.
 pub static DATASET: Dataset<SpaceWeather> = Dataset {
     id: "space-weather",
-    name,
-    describe,
+    log_name: "space weather (K, SFI)",
+    log_describe: describe,
     urls: &[KP_URL, SFI_URL],
     interval: Duration::from_secs(3 * 3600),
     parse,
 };
 
-fn name() -> String {
-    tr!("online-name-space-weather")
-}
-
-/// Opis do Dziennika: K i SFI z czasami pomiarów UTC.
+/// Opis do Dziennika, po angielsku: K i SFI z czasami pomiarów UTC.
 fn describe(sw: &SpaceWeather) -> String {
-    let pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
     let time = |t: i64| oxilog_core::time::format_utc(t);
-    tr!(
-        "online-space-weather-details",
-        kp = kp_text(sw.kp, pl),
-        kp_time = time(sw.kp_time),
-        sfi = format!("{:.0}", sw.sfi),
-        sfi_time = time(sw.sfi_time)
-    )
+    format!("K {} ({}), SFI {:.0} ({})", kp_text(sw.kp, false), time(sw.kp_time), sw.sfi, time(sw.sfi_time))
 }
 
 /// Wartości z lokalnej kopii przy starcie, z wpisem w Dzienniku.
@@ -78,8 +67,8 @@ fn noaa_time(v: &Value) -> Option<i64> {
 /// Wiersze pliku: tablica obiektów (obecny format) albo tablica tablic z nagłówkiem w
 /// pierwszym wierszu (format sprzed 2025). Kolumny są szukane po nazwach (D1).
 fn rows(body: &[u8]) -> Result<Vec<serde_json::Map<String, Value>>, String> {
-    let v: Value = serde_json::from_slice(body).map_err(|e| format!("niepoprawny JSON: {e}"))?;
-    let arr = v.as_array().ok_or("nieznany format: oczekiwana tablica")?;
+    let v: Value = serde_json::from_slice(body).map_err(|e| format!("invalid JSON: {e}"))?;
+    let arr = v.as_array().ok_or("unknown format: array expected")?;
     match arr.first() {
         Some(Value::Array(header)) => {
             let names: Vec<String> = header.iter().map(|h| h.as_str().unwrap_or_default().to_owned()).collect();
@@ -109,7 +98,7 @@ pub fn parse_kp(body: &[u8]) -> Result<(f32, i64), String> {
         .filter_map(|r| Some((number(r.get("Kp").or_else(|| r.get("kp")))?, noaa_time(r.get("time_tag")?)? + KP_PERIOD)))
         .filter(|(kp, _)| (0.0..=9.0).contains(kp))
         .max_by_key(|&(_, t)| t)
-        .ok_or_else(|| "nieznany format: brak wierszy Kp".to_owned())
+        .ok_or_else(|| "unknown format: no Kp rows".to_owned())
 }
 
 /// Najnowszy czytelny pomiar strumienia 10,7 cm (2800 MHz).
@@ -120,11 +109,11 @@ pub fn parse_sfi(body: &[u8]) -> Result<(f32, i64), String> {
         .filter_map(|r| Some((number(r.get("flux"))?, noaa_time(r.get("time_tag")?)?)))
         .filter(|(f, _)| *f > 0.0)
         .max_by_key(|&(_, t)| t)
-        .ok_or_else(|| "nieznany format: brak pomiarów SFI".to_owned())
+        .ok_or_else(|| "unknown format: no SFI measurements".to_owned())
 }
 
 fn parse(bodies: &[Vec<u8>]) -> Result<SpaceWeather, String> {
-    let [kp, sfi] = bodies else { return Err("oczekiwane dwie odpowiedzi".to_owned()) };
+    let [kp, sfi] = bodies else { return Err("two responses expected".to_owned()) };
     let (kp, kp_time) = parse_kp(kp)?;
     let (sfi, sfi_time) = parse_sfi(sfi)?;
     Ok(SpaceWeather { kp, kp_time, sfi, sfi_time })
@@ -161,7 +150,7 @@ mod tests {
         crate::i18n::set_lang(crate::i18n::Lang::Pl);
         let sw = parse(&[KP.to_vec(), SFI.to_vec()]).unwrap();
         assert_eq!(describe(&sw), "K 1 (2026-12-18T18:00:00Z), SFI 86 (2026-12-17T22:00:00Z)");
-        assert_eq!(name(), "pogoda kosmiczna (K, SFI)");
+        assert_eq!(DATASET.log_name, "space weather (K, SFI)");
     }
 
     #[test]

@@ -65,7 +65,8 @@ pub enum Request {
     /// Import potwierdzeń z zawartości pliku ADIF (add-dxcc D5).
     ImportConfirmations { source: crate::qsl::QslSource, data: Vec<u8> },
     /// QSO do wysłania do serwisu `key` ze znakiem stacji konta (add-online-services D8).
-    PendingUploads { key: String, service: crate::model::UploadService, station_call: String },
+    /// `station_call: None`: QSO wszystkich znaków stacji (add-clublog-upload D8).
+    PendingUploads { key: String, service: crate::model::UploadService, station_call: Option<String> },
     /// Stan „wysłane” z datą `YYYYMMDD` w podanych QSO.
     MarkUploaded { service: crate::model::UploadService, ids: Vec<Uuid>, date: String },
     /// Data ostatniego udanego pobrania potwierdzeń z serwisu `key`.
@@ -102,6 +103,7 @@ pub enum Reply {
     Qso(Qso),
     /// QSO po edycji, ze znacznikiem zmiany stanu Club Log na „zmienione po wysłaniu”.
     QsoEdited(crate::logbook::QsoEdited),
+    ProfileEdited(crate::logbook::ProfileEdited),
     QsoDeleted(Uuid),
     Rows(Vec<QsoRow>),
     Row(QsoRow),
@@ -210,7 +212,7 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::ListProfiles => Ok(Reply::Profiles(b.profiles().await?)),
                 R::CreateProfile { name, station } => Ok(Reply::Profile(b.create_profile(&name, station).await?)),
                 R::EditProfile { id, name, station, confirm } => {
-                    Ok(Reply::Count(b.edit_profile(id, &name, station, confirm).await?))
+                    Ok(Reply::ProfileEdited(b.edit_profile(id, &name, station, confirm).await?))
                 }
                 R::RestoreProfileData { id, confirm } => Ok(Reply::Count(b.restore_profile_data(id, confirm).await?)),
                 R::SetProfileLocked { id, locked } => {
@@ -258,7 +260,7 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::WorkedSummary => Ok(Reply::Worked(b.worked_summary().await?)),
                 R::ImportConfirmations { source, data } => Ok(Reply::Imported(b.import_confirmations(source, &data).await?)),
                 R::PendingUploads { key, service, station_call } => {
-                    Ok(Reply::PendingUploads { pending: b.pending_uploads(service, &station_call).await?, key })
+                    Ok(Reply::PendingUploads { pending: b.pending_uploads(service, station_call.as_deref()).await?, key })
                 }
                 R::MarkUploaded { service, ids, date } => Ok(Reply::Count(b.mark_uploaded(service, &ids, &date).await?)),
                 R::LastDownload { key } => Ok(Reply::LastDownload { last: b.last_download(&key).await?, key }),

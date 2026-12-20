@@ -228,7 +228,7 @@ async fn run(
                     let started = tokio::time::Instant::now();
                     let state = conn.read_state().await?;
                     if debug {
-                        crate::applog::debug("rig", format!("odczyt {} ms: {} Hz {}", started.elapsed().as_millis(), state.freq_hz, state.mode));
+                        crate::applog::debug("rig", format!("read {} ms: {} Hz {}", started.elapsed().as_millis(), state.freq_hz, state.mode));
                     }
                     connected = true;
                     attempt = 0;

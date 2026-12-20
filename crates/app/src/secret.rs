@@ -129,7 +129,7 @@ fn key(create: bool) -> Result<Option<[u8; 32]>, String> {
             let mut key = [0u8; 32];
             getrandom::fill(&mut key).map_err(|e| e.to_string())?;
             write_key(&ctx.dir, &key).map_err(|e| e.to_string())?;
-            crate::applog::info("app", tr!("secret-key-created", path = ctx.dir.join(KEY_FILE).display().to_string()));
+            crate::applog::info("app", format!("Created the key of this installation for encrypting passwords: {}", ctx.dir.join(KEY_FILE).display()));
             ctx.key = Some(key);
         }
         Ok(ctx.key)

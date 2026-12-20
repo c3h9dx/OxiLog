@@ -57,6 +57,8 @@ pub enum ServiceError {
     AuthRejected,
     Tls(String),
     Protocol(String),
+    /// Serwis odmówił z powodu limitu zapytań; czas oczekiwania w sekundach, gdy go podał.
+    RateLimited(Option<u64>),
 }
 
 impl ServiceError {
@@ -73,6 +75,30 @@ impl ServiceError {
             ServiceError::Server(code) => tr!("service-server", code = *code as i64),
             ServiceError::Tls(e) => tr!("service-tls", error = e.as_str()),
             ServiceError::Protocol(e) => tr!("service-protocol", error = e.as_str()),
+            ServiceError::RateLimited(Some(s)) => tr!("service-rate-limited", seconds = *s as i64),
+            ServiceError::RateLimited(None) => tr!("service-rate-limited-later"),
+        }
+    }
+}
+
+/// Przyczyna po angielsku do wpisów tylko do Dziennika (english-app-log D3), bez danych
+/// logowania. Pasek stanu używa [`ServiceError::reason`].
+impl std::fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ServiceError::Offline => f.write_str("internet connections are disabled"),
+            ServiceError::Disabled => f.write_str("the service is disabled"),
+            ServiceError::Busy => f.write_str("another action of this service is in progress"),
+            ServiceError::AuthBlocked => f.write_str("the login details were rejected earlier"),
+            ServiceError::AuthRejected => f.write_str("the service rejected the login details"),
+            ServiceError::NoCredentials => f.write_str("no login details"),
+            ServiceError::Network(e) => write!(f, "network error: {e}"),
+            ServiceError::Timeout => f.write_str("timeout"),
+            ServiceError::Server(code) => write!(f, "server error {code}"),
+            ServiceError::Tls(e) => write!(f, "TLS error: {e}"),
+            ServiceError::Protocol(e) => write!(f, "unreadable response: {e}"),
+            ServiceError::RateLimited(Some(s)) => write!(f, "rate limit reached; retry after {s} s"),
+            ServiceError::RateLimited(None) => f.write_str("rate limit reached"),
         }
     }
 }
@@ -140,7 +166,7 @@ pub struct LogEntry {
 }
 
 impl LogEntry {
-    fn new(level: Level, text: String) -> Self {
+    pub fn new(level: Level, text: String) -> Self {
         Self { level, text }
     }
 }
@@ -156,9 +182,9 @@ pub fn log(entries: &[LogEntry]) {
 pub fn start_entry(service: ServiceId, action: &Action) -> LogEntry {
     let name = service.name();
     let text = match action {
-        Action::Upload { qsos } => tr!("service-upload-start", service = name, count = *qsos as i64),
-        Action::Download => tr!("service-download-start", service = name),
-        Action::Lookup { call } => tr!("service-lookup-start", service = name, call = call.as_str()),
+        Action::Upload { qsos } => format!("{name}: uploading {qsos} QSO(s)"),
+        Action::Download => format!("{name}: downloading confirmations"),
+        Action::Lookup { call } => format!("{name}: looking up {call}"),
     };
     LogEntry::new(Level::Info, text)
 }
@@ -242,7 +268,7 @@ pub fn from_reqwest(e: reqwest::Error) -> ServiceError {
 
 /// Nazwy parametrów zapytania z sekretami (porównanie bez wielkości liter).
 const SECRET_PARAMS: &[&str] =
-    &["password", "pass", "passwd", "pwd", "api", "apikey", "api_key", "key", "token", "session", "s", "secret", "auth"];
+    &["password", "pass", "passwd", "pwd", "p", "api", "apikey", "api_key", "key", "token", "session", "s", "id", "secret", "auth"];
 
 /// Adres do wpisów Dziennika: wartości parametrów z sekretami zastąpione `***`. Adres, którego
 /// nie da się odczytać, traci całe zapytanie.
@@ -285,6 +311,9 @@ pub enum QsoResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UploadOutcome {
     pub results: Vec<(Uuid, QsoResult)>,
+    /// Wysyłka przerwana tym błędem po części QSO (add-clublog-upload D4): wyniki w `results`
+    /// są ważne, a QSO bez wyniku nie zostały wysłane.
+    pub interrupted: Option<ServiceError>,
 }
 
 /// Protokół wysyłki QSO; dostarczają go zmiany poszczególnych serwisów (D8).
@@ -305,8 +334,9 @@ pub trait ConfirmationSource: Send + Sync {
 #[derive(Clone)]
 pub struct Account {
     pub config: ServiceConfig,
-    /// Znak stacji konta (dla serwisów przyjmujących QSO).
-    pub station_call: String,
+    /// Znak stacji konta (dla serwisów przyjmujących QSO); `None`: QSO wszystkich znaków stacji,
+    /// każde do logu swojego znaku (Club Log, add-clublog-upload D8).
+    pub station_call: Option<String>,
     pub upload: Option<(UploadService, Arc<dyn Uploader>)>,
     pub confirmations: Option<Arc<dyn ConfirmationSource>>,
 }
@@ -328,6 +358,10 @@ pub struct UploadReport {
     pub rejected: Vec<Rejected>,
     /// Pominięte z powodu innego znaku stacji.
     pub skipped: usize,
+    /// Pominięte, bo QSO nie ma znaku stacji (add-clublog-upload D8).
+    pub no_station: usize,
+    /// Niewysłane, bo wysyłka została przerwana (add-clublog-upload D4).
+    pub not_sent: usize,
 }
 
 impl UploadReport {
@@ -344,6 +378,12 @@ impl UploadReport {
         ];
         lines.extend(self.rejected.iter().map(|r| format!("  {} {} UTC: {}", r.call, r.time, r.reason)));
         lines.push(tr!("report-upload-skipped", count = self.skipped));
+        if self.no_station > 0 {
+            lines.push(tr!("report-upload-no-station", count = self.no_station));
+        }
+        if self.not_sent > 0 {
+            lines.push(tr!("report-upload-not-sent", count = self.not_sent));
+        }
         lines
     }
 
@@ -352,10 +392,7 @@ impl UploadReport {
         self.rejected
             .iter()
             .map(|r| {
-                LogEntry::new(
-                    Level::Warn,
-                    tr!("service-upload-rejected", service = service.name(), call = r.call.as_str(), time = r.time.as_str(), reason = r.reason.as_str()),
-                )
+                LogEntry::new(Level::Warn, format!("{}: rejected QSO with {} at {} UTC: {}", service.name(), r.call, r.time, r.reason))
             })
             .collect()
     }
@@ -370,7 +407,7 @@ fn qso_time(q: &QsoForUpload) -> String {
 /// wyniku w odpowiedzi serwisu zachowuje stan i jest liczone jako odrzucone.
 pub fn upload_report(pending: &PendingUploads, outcome: &UploadOutcome) -> (UploadReport, Vec<Uuid>) {
     let results: BTreeMap<Uuid, &QsoResult> = outcome.results.iter().map(|(id, r)| (*id, r)).collect();
-    let mut report = UploadReport { skipped: pending.other_station, ..Default::default() };
+    let mut report = UploadReport { skipped: pending.other_station, no_station: pending.no_station, ..Default::default() };
     let mut uploaded = Vec::new();
     for q in &pending.qsos {
         match results.get(&q.id) {
@@ -385,6 +422,7 @@ pub fn upload_report(pending: &PendingUploads, outcome: &UploadOutcome) -> (Uplo
             Some(QsoResult::Rejected(reason)) => {
                 report.rejected.push(Rejected { call: q.call.clone(), time: qso_time(q), reason: reason.clone() })
             }
+            None if outcome.interrupted.is_some() => report.not_sent += 1,
             None => report.rejected.push(Rejected { call: q.call.clone(), time: qso_time(q), reason: tr!("service-no-result") }),
         }
     }
@@ -441,7 +479,8 @@ pub struct MenuCommand {
 pub fn menu_commands(accounts: &[(ServiceId, Account)], runtime: &Runtime, has_log: bool) -> Vec<MenuCommand> {
     let mut out = Vec::new();
     for (id, account) in accounts.iter().filter(|(_, a)| a.config.enabled) {
-        let enabled = has_log && runtime.state(*id, &account.config) != ServiceState::Busy;
+        // Brak danych logowania też blokuje polecenie (spec club-log „Brak klucza API”).
+        let enabled = has_log && account.config.has_credentials && runtime.state(*id, &account.config) != ServiceState::Busy;
         let name = id.name();
         if account.upload.is_some() {
             out.push(MenuCommand { label: tr!("menu-service-upload", service = name), command: Command::ServiceUpload(*id), enabled });
@@ -456,6 +495,12 @@ pub fn menu_commands(accounts: &[(ServiceId, Account)], runtime: &Runtime, has_l
 /// Serwis internetowy. Kolejne zmiany dodają warianty (eQSL, Club Log, LoTW, QRZ.com, HamQTH).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ServiceId {
+    /// Callbook QRZ.com XML (add-callbook-lookup).
+    Qrz,
+    /// Callbook HamQTH XML (add-callbook-lookup).
+    HamQth,
+    /// Wysyłka QSO do Club Log (add-clublog-upload).
+    ClubLog,
     /// Atrapa serwisu do testów szkieletu.
     #[cfg(test)]
     Test,
@@ -464,6 +509,9 @@ pub enum ServiceId {
 impl ServiceId {
     /// Wszystkie serwisy w kolejności menu.
     pub const ALL: &'static [ServiceId] = &[
+        ServiceId::Qrz,
+        ServiceId::HamQth,
+        ServiceId::ClubLog,
         #[cfg(test)]
         ServiceId::Test,
     ];
@@ -471,6 +519,9 @@ impl ServiceId {
     /// Nazwa serwisu dla operatora (wpisy Dziennika, menu, raporty).
     pub fn name(self) -> &'static str {
         match self {
+            ServiceId::Qrz => "QRZ.com",
+            ServiceId::HamQth => "HamQTH",
+            ServiceId::ClubLog => "Club Log",
             #[cfg(test)]
             ServiceId::Test => "Serwis testowy",
         }
@@ -479,6 +530,9 @@ impl ServiceId {
     /// Klucz serwisu w tabeli `service_sync` logu.
     pub fn key(self) -> &'static str {
         match self {
+            ServiceId::Qrz => "qrz",
+            ServiceId::HamQth => "hamqth",
+            ServiceId::ClubLog => "clublog",
             #[cfg(test)]
             ServiceId::Test => "test",
         }
@@ -489,8 +543,52 @@ impl ServiceId {
     }
 
     /// Konto serwisu z ustawień programu.
-    pub fn account(self, _settings: &crate::settings::Settings) -> Account {
+    /// Dane logowania serwisu w ustawieniach; `None` dla serwisu bez nich.
+    pub fn login(self, settings: &crate::settings::Settings) -> Option<&crate::settings::ServiceLogin> {
         match self {
+            ServiceId::Qrz => Some(&settings.services.qrz),
+            ServiceId::HamQth => Some(&settings.services.hamqth),
+            ServiceId::ClubLog => None,
+            #[cfg(test)]
+            ServiceId::Test => None,
+        }
+    }
+
+    pub fn login_mut(self, settings: &mut crate::settings::Settings) -> Option<&mut crate::settings::ServiceLogin> {
+        match self {
+            ServiceId::Qrz => Some(&mut settings.services.qrz),
+            ServiceId::HamQth => Some(&mut settings.services.hamqth),
+            ServiceId::ClubLog => None,
+            #[cfg(test)]
+            ServiceId::Test => None,
+        }
+    }
+
+    /// Czy serwis jest callbookiem (sprawdzanie znaku w New QSO).
+    pub fn is_callbook(self) -> bool {
+        matches!(self, ServiceId::Qrz | ServiceId::HamQth)
+    }
+
+    pub fn account(self, settings: &crate::settings::Settings) -> Account {
+        match self {
+            ServiceId::Qrz | ServiceId::HamQth => {
+                let login = self.login(settings).expect("callbook ma dane logowania");
+                Account {
+                    config: ServiceConfig { enabled: login.enabled, has_credentials: login.has_credentials() },
+                    station_call: None,
+                    upload: None,
+                    confirmations: None,
+                }
+            }
+            ServiceId::ClubLog => {
+                let c = &settings.services.clublog;
+                Account {
+                    config: ServiceConfig { enabled: c.enabled, has_credentials: c.has_token() },
+                    station_call: None,
+                    upload: Some((UploadService::ClubLog, Arc::new(crate::clublog::ClubLogUploader::new(c)))),
+                    confirmations: None,
+                }
+            }
             #[cfg(test)]
             ServiceId::Test => test_service::account(),
         }
@@ -556,13 +654,13 @@ pub mod test_service {
         FAKE.with(|f| match f.borrow().as_ref() {
             Some((config, call, fake)) => Account {
                 config: *config,
-                station_call: call.clone(),
+                station_call: Some(call.clone()),
                 upload: Some((UploadService::Eqsl, fake.clone() as Arc<dyn Uploader>)),
                 confirmations: Some(fake.clone() as Arc<dyn ConfirmationSource>),
             },
             None => Account {
                 config: ServiceConfig { enabled: false, has_credentials: false },
-                station_call: String::new(),
+                station_call: None,
                 upload: None,
                 confirmations: None,
             },
@@ -573,6 +671,44 @@ pub mod test_service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// english-app-log 1.1 (design D3): przyczyna do Dziennika po angielsku przy polskim
+    /// interfejsie, bez danych logowania.
+    #[test]
+    fn przyczyna_bledu_po_angielsku() {
+        crate::i18n::set_lang(crate::i18n::Lang::Pl);
+        let cases = [
+            (ServiceError::Offline, "internet connections are disabled"),
+            (ServiceError::Disabled, "the service is disabled"),
+            (ServiceError::Busy, "another action of this service is in progress"),
+            (ServiceError::AuthBlocked, "the login details were rejected earlier"),
+            (ServiceError::AuthRejected, "the service rejected the login details"),
+            (ServiceError::NoCredentials, "no login details"),
+            (ServiceError::Network("dns error".into()), "network error: dns error"),
+            (ServiceError::Timeout, "timeout"),
+            (ServiceError::Server(503), "server error 503"),
+            (ServiceError::Tls("bad certificate".into()), "TLS error: bad certificate"),
+            (ServiceError::Protocol("no <Session>".into()), "unreadable response: no <Session>"),
+            (ServiceError::RateLimited(Some(300)), "rate limit reached; retry after 300 s"),
+            (ServiceError::RateLimited(None), "rate limit reached"),
+        ];
+        for (e, text) in cases {
+            assert_eq!(e.to_string(), text);
+            assert_ne!(e.to_string(), e.reason(), "pasek stanu zostaje przetłumaczony");
+        }
+    }
+
+    /// add-clublog-upload 2.4 (design D8): raport podaje QSO pominięte bez znaku stacji,
+    /// tylko gdy takie są.
+    #[test]
+    fn raport_qso_bez_znaku_stacji() {
+        let pending = PendingUploads { qsos: Vec::new(), other_station: 0, no_station: 2 };
+        let (report, _) = upload_report(&pending, &UploadOutcome::default());
+        let lines = report.lines();
+        assert_eq!(lines.last().map(String::as_str), Some(tr!("report-upload-no-station", count = 2).as_str()), "{lines:?}");
+        let (report, _) = upload_report(&PendingUploads::default(), &UploadOutcome::default());
+        assert_eq!(report.lines().len(), lines.len() - 1);
+    }
 
     const ON: ServiceConfig = ServiceConfig { enabled: true, has_credentials: true };
 
@@ -631,6 +767,27 @@ mod tests {
         assert!(!done.status.1);
     }
 
+    /// english-app-log 2.4: wpisy tylko do Dziennika (start działania, odrzucone QSO) są po
+    /// angielsku przy polskim interfejsie; wynik działania zostaje w języku interfejsu (D1).
+    #[test]
+    fn wpisy_serwisow_po_angielsku() {
+        crate::i18n::set_lang(crate::i18n::Lang::Pl);
+        let texts: Vec<String> = [Action::Upload { qsos: 3 }, Action::Download, Action::Lookup { call: "SP9ABC".into() }]
+            .iter()
+            .map(|a| start_entry(ServiceId::Qrz, a).text)
+            .collect();
+        assert_eq!(texts, ["QRZ.com: uploading 3 QSO(s)", "QRZ.com: downloading confirmations", "QRZ.com: looking up SP9ABC"]);
+        let report = UploadReport {
+            rejected: vec![Rejected { call: "DL1ABC".into(), time: "2026-12-01 12:34".into(), reason: "That callsign is not on this account.".into() }],
+            ..Default::default()
+        };
+        let w = report.warnings(ServiceId::ClubLog);
+        assert_eq!((w[0].level, w[0].text.as_str()), (Level::Warn, "Club Log: rejected QSO with DL1ABC at 2026-12-01 12:34 UTC: That callsign is not on this account."));
+        let done = on_result(ServiceId::Qrz, &Err(ServiceError::Timeout), 0);
+        assert_eq!(done.entries[0].text, done.status.0, "wspólny komunikat z paskiem stanu");
+        assert_eq!(done.status.0, tr!("service-failed", service = "QRZ.com", reason = tr!("service-timeout")));
+    }
+
     /// Każdy błąd i każde działanie ma tekst z nazwą serwisu.
     #[test]
     fn teksty_bledow_i_dzialan() {
@@ -673,6 +830,11 @@ mod tests {
         assert!(r.contains("callsign=SP9ABC") && r.contains("ok=1") && r.contains("password=***"), "{r}");
         assert_eq!(redact_url("https://user:tajne123@example.org/x"), "https://user@example.org/x");
         assert_eq!(redact_url("nie adres?password=tajne123"), "nie adres");
+        // HamQTH: hasło w `p`, sesja w `id` (add-callbook-lookup 3.2).
+        let r = redact_url("https://www.hamqth.com/xml.php?u=sp9abc&p=tajne123");
+        assert!(!r.contains("tajne123") && r.contains("u=sp9abc"), "{r}");
+        let r = redact_url("https://www.hamqth.com/xml.php?id=sesja123&callsign=DL1ABC&prg=OxiLog");
+        assert!(!r.contains("sesja123") && r.contains("callsign=DL1ABC"), "{r}");
     }
 
     /// Scenariusz „Diagnostyka zapytania”: wpis DEBUG z adresem i wynik bez hasła.

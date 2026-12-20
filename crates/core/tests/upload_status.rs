@@ -132,18 +132,18 @@ async fn reczne_oznaczenie_wyslania() {
 #[tokio::test]
 async fn ustawienie_stanu_usuwa_niepoprawna_wartosc() {
     let (lb, p) = z_profilem().await;
-    let (q, summary) = import(&lb, &p, "<LOTW_QSL_SENT:1>X<NAME:4>Hans<EQSL_QSL_SENT:1>Z").await;
+    let (q, summary) = import(&lb, &p, "<LOTW_QSL_SENT:1>X<COMMENT:4>Hans<EQSL_QSL_SENT:1>Z").await;
     assert_eq!(summary.extra_fields.get("LOTW_QSL_SENT"), Some(&1));
     let mut e = q.to_edit();
     e.upload.lotw = change(SentView::Excluded, None);
     lb.edit_qso(q.id, e).await.unwrap();
     let names: Vec<_> = lb.adif_extra(q.id).await.unwrap().into_iter().map(|f| format!("{}={}", f.name, f.value)).collect();
-    assert_eq!(names, ["NAME=Hans", "EQSL_QSL_SENT=Z"]);
+    assert_eq!(names, ["COMMENT=Hans", "EQSL_QSL_SENT=Z"]);
     let out = export(&lb).await;
     let rec = &out.records[0];
     assert_eq!(rec.iter().filter(|f| f.name == "LOTW_QSL_SENT").count(), 1);
     assert_eq!(get(rec, "LOTW_QSL_SENT"), Some("I"));
-    assert_eq!(get(rec, "NAME"), Some("Hans"));
+    assert_eq!(get(rec, "COMMENT"), Some("Hans"));
     assert_eq!(get(rec, "EQSL_QSL_SENT"), Some("Z"));
 }
 
@@ -297,9 +297,9 @@ async fn qso_z_innym_znakiem_stacji() {
     let home = z_stanem(&lb, &p, "DL1ABC", 1, UploadStatus::default()).await;
     let portable = z_stanem(&lb, &p, "DL2ABC", 2, UploadStatus::default()).await;
     lb.set_qso_override(portable, "station_call", "SP9ABC/P").await.unwrap();
-    let pending = lb.pending_uploads(UploadService::Eqsl, "sp9abc").await.unwrap();
+    let pending = lb.pending_uploads(UploadService::Eqsl, Some("sp9abc")).await.unwrap();
     assert_eq!((ids(&pending), pending.other_station), (vec![home], 1));
-    let pending = lb.pending_uploads(UploadService::Eqsl, "SP9ABC/P").await.unwrap();
+    let pending = lb.pending_uploads(UploadService::Eqsl, Some("SP9ABC/P")).await.unwrap();
     assert_eq!((ids(&pending), pending.other_station), (vec![portable], 1));
 }
 
@@ -323,7 +323,7 @@ async fn wybor_stanow_do_wyslania() {
         }
     }
     for service in UploadService::ALL {
-        let pending = lb.pending_uploads(service, "SP9ABC").await.unwrap();
+        let pending = lb.pending_uploads(service, Some("SP9ABC")).await.unwrap();
         assert_eq!(ids(&pending), expected[&service], "{service:?}");
         assert_eq!(pending.other_station, 0);
     }
@@ -335,7 +335,7 @@ async fn wybor_stanow_do_wyslania() {
 #[tokio::test]
 async fn zapis_wyniku_wysylki() {
     let (lb, p) = z_profilem().await;
-    let (a, _) = import(&lb, &p, "<EQSL_QSL_SENT:3>Bad<EQSL_QSLSDATE:3>zle<NAME:4>Hans").await;
+    let (a, _) = import(&lb, &p, "<EQSL_QSL_SENT:3>Bad<EQSL_QSLSDATE:3>zle<COMMENT:4>Hans").await;
     let b = z_stanem(&lb, &p, "DL2ABC", 5, UploadStatus::default()).await;
     let c = z_stanem(&lb, &p, "DL3ABC", 6, UploadStatus::default()).await;
     assert!(lb.mark_uploaded(UploadService::Eqsl, &[a.id, b], "2026-12-20").await.is_err());
@@ -348,8 +348,8 @@ async fn zapis_wyniku_wysylki() {
     }
     assert_eq!(lb.qso(c).await.unwrap().upload, UploadStatus::default());
     let extra: Vec<String> = lb.adif_extra(a.id).await.unwrap().into_iter().map(|f| f.name).collect();
-    assert_eq!(extra, ["NAME"]);
-    assert!(lb.pending_uploads(UploadService::Eqsl, "SP9ABC").await.unwrap().qsos.iter().all(|q| q.id == c));
+    assert_eq!(extra, ["COMMENT"]);
+    assert!(lb.pending_uploads(UploadService::Eqsl, Some("SP9ABC")).await.unwrap().qsos.iter().all(|q| q.id == c));
 }
 
 /// Pobranie potwierdzeń z serwisu: te same zasady co import z pliku, data pobrania
@@ -370,4 +370,70 @@ async fn pobranie_potwierdzen_z_data() {
     assert_eq!(lb.qso(id).await.unwrap().qsl.eqsl.date.as_deref(), Some("20261220"));
     assert_eq!(lb.last_download("eqsl").await.unwrap().as_deref(), Some("20261220"));
     assert_eq!(lb.last_download("lotw").await.unwrap(), None, "osobno dla każdego serwisu");
+}
+
+// ---- Zmiana znaku stacji w Profilu QSO (add-clublog-upload 5.1, design D7) ----
+
+use oxilog_core::Confirm;
+
+/// Scenariusz „Nowy znak w profilu”: `M` dostaje tylko QSO wysłane do Club Log, które dziedziczy
+/// znak z profilu; QSO z własnym znakiem, niewysłane i „nie wysyłać” bez zmian; data zostaje.
+#[tokio::test]
+async fn nowy_znak_w_profilu() {
+    let (lb, p) = z_profilem().await;
+    let clublog = |code: Option<char>, date: Option<&str>| UploadStatus { clublog: sent(code, date), ..Default::default() };
+    let wyslane = z_stanem(&lb, &p, "DL1ABC", 1, clublog(Some('Y'), Some("20261202"))).await;
+    let portable = z_stanem(&lb, &p, "DL2ABC", 2, clublog(Some('Y'), Some("20261202"))).await;
+    lb.set_qso_override(portable, "station_call", "SP9ABC/P").await.unwrap();
+    let niewyslane = z_stanem(&lb, &p, "DL3ABC", 3, UploadStatus::default()).await;
+    let nie_wysylac = z_stanem(&lb, &p, "DL4ABC", 4, clublog(Some('N'), None)).await;
+    let mut st = p.station.clone();
+    st.set("station_call", "SQ9ABC").unwrap();
+    let r = lb.edit_profile(p.id, &p.name, st, Confirm::Yes { affected: 3 }).await.unwrap();
+    assert_eq!((r.affected, r.clublog_modified, r.name.as_str()), (3, 1, p.name.as_str()));
+    let state = |q: oxilog_core::Qso| (q.upload.clublog.code, q.upload.clublog.date);
+    assert_eq!(state(lb.qso(wyslane).await.unwrap()), (Some('M'), Some("20261202".into())));
+    assert_eq!(state(lb.qso(portable).await.unwrap()), (Some('Y'), Some("20261202".into())));
+    assert_eq!(state(lb.qso(niewyslane).await.unwrap()), (None, None));
+    assert_eq!(state(lb.qso(nie_wysylac).await.unwrap()).0, Some('N'));
+}
+
+/// Scenariusz „Zmiana lokatora w profilu”: inne pola stacji nie zmieniają stanu Club Log.
+#[tokio::test]
+async fn zmiana_lokatora_w_profilu() {
+    let (lb, p) = z_profilem().await;
+    let id = z_stanem(&lb, &p, "DL1ABC", 1, UploadStatus { clublog: sent(Some('Y'), Some("20261202")), ..Default::default() }).await;
+    let mut st = p.station.clone();
+    st.set("my_grid", "KN09ac").unwrap();
+    let r = lb.edit_profile(p.id, &p.name, st, Confirm::Yes { affected: 1 }).await.unwrap();
+    assert_eq!(r.clublog_modified, 0);
+    assert_eq!(lb.qso(id).await.unwrap().upload.clublog.code, Some('Y'));
+}
+
+/// add-clublog-upload 2.4 (design D8): wybór bez znaku konta zwraca QSO wszystkich znaków
+/// stacji, a QSO bez znaku stacji liczy osobno.
+#[tokio::test]
+async fn wybor_bez_znaku_konta() {
+    let (lb, p) = z_profilem().await;
+    let home = z_stanem(&lb, &p, "DL1ABC", 1, UploadStatus::default()).await;
+    let portable = z_stanem(&lb, &p, "DL2ABC", 2, UploadStatus::default()).await;
+    lb.set_qso_override(portable, "station_call", "SP9ABC/P").await.unwrap();
+    let bez_znaku = uuid::Uuid::now_v7();
+    lb.import_qsos(
+        vec![QsoRecord {
+            id: bez_znaku,
+            profile_id: None,
+            qso_time: "2026-12-01T10:03:00Z".into(),
+            operator: None,
+            qso: qso("DL3ABC"),
+            qsl: Default::default(),
+            upload: UploadStatus::default(),
+            adif_extra: None,
+        }],
+        None,
+    )
+    .await
+    .unwrap();
+    let pending = lb.pending_uploads(UploadService::ClubLog, None).await.unwrap();
+    assert_eq!((ids(&pending), pending.other_station, pending.no_station), (vec![home, portable], 0, 1));
 }

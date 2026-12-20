@@ -119,11 +119,11 @@ async fn emisja_z_submode_i_pasmo_z_czestotliwosci() {
 #[tokio::test]
 async fn pola_dodatkowe_w_raporcie() {
     let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
-    let text = "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NAME:4>Hans<QTH:6>Berlin<EOR>\n\
-                <CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NAME:3>Jan<EOR>\n\
-                <CALL:5>SP9AC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<NAME:3>Bez<EOR>";
+    let text = "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<COMMENT:3>tnx<QSL_VIA:5>SP9ZZ<EOR>\n\
+                <CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<COMMENT:2>73<EOR>\n\
+                <CALL:5>SP9AC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<COMMENT:3>Bez<EOR>";
     let r = import(&lb, &p, text).await;
-    assert_eq!(r.extra_fields.into_iter().collect::<Vec<_>>(), vec![("NAME".into(), 2), ("QTH".into(), 1)], "tylko z zaimportowanych QSO");
+    assert_eq!(r.extra_fields.into_iter().collect::<Vec<_>>(), vec![("COMMENT".into(), 2), ("QSL_VIA".into(), 1)], "tylko z zaimportowanych QSO");
 }
 
 #[tokio::test]
@@ -174,13 +174,13 @@ async fn blad_zapisu_w_polowie_paczki_zostawia_log_bez_zmian() {
 #[tokio::test]
 async fn edycja_qso_z_polami_dodatkowymi() {
     let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
-    import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NAME:4>Hans<EOR>").await;
+    import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<COMMENT:3>tnx<EOR>").await;
     let q = lb.qsos().await.unwrap().remove(0);
     let mut e = q.to_edit();
     e.rst_rcvd = Some("579".into());
     let q = lb.edit_qso(q.id, e).await.unwrap();
     assert_eq!(q.rst_rcvd.as_deref(), Some("579"));
-    assert_eq!(lb.adif_extra(q.id).await.unwrap(), vec![Field { name: "NAME".into(), value: "Hans".into() }]);
+    assert_eq!(lb.adif_extra(q.id).await.unwrap(), vec![Field { name: "COMMENT".into(), value: "tnx".into() }]);
 }
 
 // ---- Eksport (2.3) ----
@@ -200,6 +200,27 @@ async fn eksport_po_filtrze() {
     assert_eq!(export(&lb, None).await.records.len(), 3);
     assert_eq!(get(&a.header, "PROGRAMID"), Some("OxiLog"));
     assert_eq!(get(&a.header, "ADIF_VER"), Some("3.1.5"));
+}
+
+/// Scenariusz „Import imienia” (adif-exchange, add-callbook-lookup).
+#[tokio::test]
+async fn import_imienia() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let r = import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NAME:4>Hans<QTH:6>Berlin<EOR>").await;
+    let q = lb.qsos().await.unwrap().remove(0);
+    assert_eq!((q.name.as_deref(), q.qth.as_deref()), (Some("Hans"), Some("Berlin")));
+    assert!(r.extra_fields.is_empty(), "NAME i QTH nie są polami dodatkowymi: {:?}", r.extra_fields);
+    assert!(lb.adif_extra(q.id).await.unwrap().is_empty());
+}
+
+/// Scenariusz „Eksport imienia”.
+#[tokio::test]
+async fn eksport_imienia() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    lb.save_qso(NewQso { name: Some("Hans".into()), ..qso("DL1ABC") }).await.unwrap();
+    let a = export(&lb, None).await;
+    assert_eq!(get(&a.records[0], "NAME"), Some("Hans"));
+    assert_eq!(get(&a.records[0], "QTH"), None);
 }
 
 #[tokio::test]

@@ -21,8 +21,11 @@ pub trait SecretFields {
 
 impl SecretFields for Settings {
     fn secrets(&self) -> Vec<(&'static str, &Secret)> {
-        // Serwisy z hasłami dodają kolejne zmiany (add-online-services D3).
-        Vec::new()
+        // Kolejne serwisy z hasłami dopisują się tutaj (add-online-services D3).
+        let mut out: Vec<(&'static str, &Secret)> =
+            crate::services::ServiceId::ALL.iter().filter_map(|id| id.login(self).map(|l| (id.name(), &l.password))).collect();
+        out.push(("Club Log", &self.services.clublog.token));
+        out
     }
 }
 
@@ -32,7 +35,10 @@ fn read<T: DeserializeOwned + Default + SecretFields>(dir: &Path) -> T {
     let s: T = with_key_dir(dir, || fs::read_to_string(dir.join(FILE)).ok().and_then(|text| ron::from_str(&text).ok())).unwrap_or_default();
     for (service, secret) in s.secrets() {
         if secret.is_unavailable() {
-            crate::applog::warn("app", tr!("secret-unavailable", service = service));
+            crate::applog::warn(
+                "app",
+                format!("{service}: the saved password cannot be decrypted (no installation key or a key from another installation). Enter the password again"),
+            );
         }
     }
     s
@@ -115,6 +121,55 @@ mod tests {
 
     fn with_account(password: &str) -> WithAccount {
         WithAccount { station_name: "RUN1".into(), login: "sp9abc".into(), password: Secret::new(password) }
+    }
+
+    /// add-clublog-upload 1.1: konto Club Log w pliku ustawień: tylko zaszyfrowany token, bez
+    /// znaku logu; brak sekcji daje wyłączony Club Log.
+    #[test]
+    fn konto_club_log_w_ustawieniach() {
+        use crate::settings::ClubLogSettings;
+        let d = tmp("clublog");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), "()").unwrap();
+        let mut s = load_from(&d);
+        assert_eq!(s.services.clublog, ClubLogSettings::default());
+        s.services.clublog = ClubLogSettings { enabled: true, token: Secret::new("cl_token-123") };
+        save_to(&d, &s).unwrap();
+        let text = fs::read_to_string(d.join(FILE)).unwrap();
+        assert!(!text.contains("cl_token-123"), "{text}");
+        assert!(!text.contains("callsign"), "{text}");
+        assert_eq!(text.matches("enc:v1:").count(), 1, "{text}");
+        assert_eq!(load_from(&d).services.clublog, s.services.clublog);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// add-callbook-lookup 2.1: konta callbooków w ustawieniach programu: login jawny, hasło
+    /// zaszyfrowane, a brak sekcji `services` w pliku daje wyłączone serwisy.
+    #[test]
+    fn konta_callbookow_w_ustawieniach() {
+        use crate::settings::ServiceLogin;
+        use crate::services::ServiceId;
+        let d = tmp("callbook");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), "(multi_op:true)").unwrap();
+        let s = load_from(&d);
+        assert!(s.multi_op);
+        assert_eq!(s.services, Default::default());
+        assert!(ServiceId::ALL.iter().filter(|id| id.is_callbook()).all(|id| !id.account(&s).config.enabled));
+
+        let mut s = s;
+        s.services.hamqth = ServiceLogin { enabled: true, login: "sp9abc".into(), password: Secret::new("tajne123") };
+        save_to(&d, &s).unwrap();
+        let text = fs::read_to_string(d.join(FILE)).unwrap();
+        assert!(!text.contains("tajne123"), "{text}");
+        assert!(text.contains("login: \"sp9abc\""), "{text}");
+        let loaded = load_from(&d);
+        assert_eq!(loaded.services.hamqth, s.services.hamqth);
+        let cfg = ServiceId::HamQth.account(&loaded).config;
+        assert!(cfg.enabled && cfg.has_credentials);
+        let qrz = ServiceId::Qrz.account(&loaded).config;
+        assert!(!qrz.enabled && !qrz.has_credentials);
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// Scenariusze „Podgląd pliku ustawień” i „Hasło w pliku ustawień”: login jawny, hasło

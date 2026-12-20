@@ -318,18 +318,21 @@ Program potrzebuje sterownika grafiki z Vulkan albo OpenGL oraz sesji X11 albo W
 
 ## Ikona programu
 
-Źródłem ikony jest `assets/icon.icns` (rozmiary od 16 do 1024 px, z przezroczystością). Z niego powstają pliki pochodne, które też są w repozytorium:
+Wzorem ikony jest grafika Księżyc QSL Koral z pliku `assets/ksiezyc-qsl-koral.icns`. Program i paczka korzystają z jej kopii `assets/icon.icns` (rozmiary od 16 do 1024 px, z przezroczystością). Z niej powstają pliki pochodne, które też są w repozytorium:
 
 - `assets/icon-256.png`: ikona okien, wbudowana w program. Widać ją na pasku zadań i w tytułach okien na Windows i Linuksie;
 - `assets/icon.ico` (16, 32, 48 i 256 px): ikona pliku `oxilog.exe`, wbudowywana przy budowaniu na Windows.
 
 Na macOS ikona `.icns` trafia do paczki `OxiLog.app`. Program uruchomiony bez paczki (np. `cargo run`) sam ustawia ikonę w Docku.
 
-Po zmianie `icon.icns` odtwórz pliki pochodne na macOS:
+Po zmianie wzoru skopiuj go do `icon.icns` i odtwórz pliki pochodne na macOS (`iconutil`, `sips`, `python3`):
 
 ```bash
+cp assets/ksiezyc-qsl-koral.icns assets/icon.icns
 assets/make-icons.sh
 ```
+
+Wariant 48 px w `icon.ico` powstaje przez zmniejszenie obrazu 64 px, pozostałe rozmiary są kopiami obrazów z pliku `.icns`.
 
 Jeśli ikony nie da się wczytać, program działa z ikoną domyślną systemu, a Dziennik ma wpis WARN z przyczyną.
 

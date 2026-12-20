@@ -23,6 +23,8 @@ mod secret;
 mod services;
 mod settings;
 mod space_weather;
+mod callbook;
+mod clublog;
 mod cty;
 mod dxcc_state;
 mod state;

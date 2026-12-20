@@ -195,6 +195,33 @@ async fn poprawka_znaku() {
     assert_eq!(q.qso_time, saved.qso_time);
 }
 
+// ---- Imię i QTH korespondenta (add-callbook-lookup 1.1) ----
+
+#[tokio::test]
+async fn zapis_imienia_i_qth() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let q = lb
+        .save_qso(NewQso { name: Some("  Hans ".into()), qth: Some(" Berlin  ".into()), ..qso("DL1ABC") })
+        .await
+        .unwrap();
+    assert_eq!((q.name.as_deref(), q.qth.as_deref()), (Some("Hans"), Some("Berlin")), "bez spacji na brzegach, bez zmiany wielkości liter");
+    assert_eq!(lb.qsos().await.unwrap(), vec![q.clone()]);
+    let row = lb.qso_row(q.id).await.unwrap();
+    assert_eq!((row.name.as_deref(), row.qth.as_deref()), (Some("Hans"), Some("Berlin")));
+    let empty = lb.save_qso(NewQso { name: Some("   ".into()), ..qso("OK1XYZ") }).await.unwrap();
+    assert_eq!((empty.name, empty.qth), (None, None), "puste pola to brak wartości");
+}
+
+/// Scenariusz „Poprawka imienia” (qso-logging).
+#[tokio::test]
+async fn poprawka_imienia() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let saved = lb.save_qso(NewQso { name: Some("Jon".into()), ..qso("DL1ABC") }).await.unwrap();
+    let q = lb.edit_qso(saved.id, QsoEdit { name: Some("John".into()), ..saved.to_edit() }).await.unwrap();
+    assert_eq!(q.name.as_deref(), Some("John"));
+    assert_eq!(lb.qso_row(saved.id).await.unwrap().name.as_deref(), Some("John"), "Log pokazuje nową wartość");
+}
+
 #[tokio::test]
 async fn edycja_pol_lacznosci() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
@@ -266,6 +293,7 @@ async fn wiersze_listy_zgodne_z_rekordem() {
         assert_eq!(r.rst_sent, q.rst_sent);
         assert_eq!(r.rst_rcvd, q.rst_rcvd);
         assert_eq!(r.grid, q.grid);
+        assert_eq!((&r.name, &r.qth), (&q.name, &q.qth));
         assert_eq!(r.operator, q.operator);
         assert_eq!(r.station_call.as_deref(), q.station.text("station_call"));
         assert_eq!(r.my_grid.as_deref(), q.station.text("my_grid"));

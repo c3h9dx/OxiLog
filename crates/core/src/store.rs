@@ -28,7 +28,10 @@ pub trait ProfileRepository {
     fn list_profiles(&self) -> impl Future<Output = Result<Vec<QsoProfile>>> + Send;
     /// Zapisuje nazwę i pola stacji niezablokowanego profilu. `false`, gdy profil
     /// nie istnieje albo jest zablokowany.
-    fn update_profile(&self, p: &QsoProfile) -> impl Future<Output = Result<bool>> + Send;
+    /// Zapisuje profil, gdy nie jest zablokowany; `None`, gdy go nie zapisano. Przy
+    /// `mark_clublog` w tej samej transakcji ustawia `M` w QSO profilu, które dziedziczą znak
+    /// stacji i mają stan Club Log `Y`, i zwraca ich liczbę (add-clublog-upload D7).
+    fn update_profile(&self, p: &QsoProfile, mark_clublog: bool) -> impl Future<Output = Result<Option<u64>>> + Send;
     /// `false`, gdy profil nie istnieje.
     fn set_profile_locked(&self, id: Uuid, locked: bool) -> impl Future<Output = Result<bool>> + Send;
     fn count_profile_qsos(&self, id: Uuid) -> impl Future<Output = Result<u64>> + Send;
@@ -233,6 +236,8 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
         srx: row.try_get("srx")?,
         state: row.try_get("state")?,
         grid: row.try_get("grid")?,
+        name: row.try_get("name")?,
+        qth: row.try_get("qth")?,
         refs: ContactedRefs {
             sota_ref: row.try_get("sota_ref")?,
             pota_ref: row.try_get("pota_ref")?,
@@ -271,7 +276,7 @@ fn qso_select(where_order: &str) -> String {
 /// Zapytanie o lekkie wiersze listy QSO.
 fn row_select(where_order: &str) -> String {
     format!(
-        "SELECT e.id, e.qso_time, e.call, e.freq_hz, e.band, e.mode, e.rst_sent, e.rst_rcvd, e.grid,
+        "SELECT e.id, e.qso_time, e.call, e.freq_hz, e.band, e.mode, e.rst_sent, e.rst_rcvd, e.grid, e.name, e.qth,
                 e.stx_string, e.srx_string, e.stx, e.srx, e.state, e.contest_id,
                 e.operator, e.station_call, e.my_grid, e.profile_id, p.name AS profile_name,
                 (q.station_call IS NOT NULL) AS o_station_call, (q.my_grid IS NOT NULL) AS o_my_grid,
@@ -310,6 +315,8 @@ fn read_row(row: &SqliteRow) -> Result<QsoRow> {
         state: row.try_get("state")?,
         contest_id: row.try_get("contest_id")?,
         grid: row.try_get("grid")?,
+        name: row.try_get("name")?,
+        qth: row.try_get("qth")?,
         operator: row.try_get("operator")?,
         station_call: row.try_get("station_call")?,
         my_grid: row.try_get("my_grid")?,
@@ -322,12 +329,12 @@ fn read_row(row: &SqliteRow) -> Result<QsoRow> {
 /// Zapytanie wstawiające QSO ze wszystkimi kolumnami zapisu.
 fn insert_query(r: &QsoRecord) -> Q<'_> {
     let sql = format!(
-        "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid,
+        "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth,
              sota_ref, pota_ref, wwff_ref, iota, dxcc, country, cont, cqz, ituz, stx_string, srx_string, stx, srx, state, operator,
              lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate,
              lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date,
              adif_extra, {})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
         cols(""),
         ", ?".repeat(STATION_FIELDS.len())
     );
@@ -342,6 +349,8 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.qso.rst_sent.clone())
         .bind(r.qso.rst_rcvd.clone())
         .bind(r.qso.grid.clone())
+        .bind(r.qso.name.clone())
+        .bind(r.qso.qth.clone())
         .bind(r.qso.refs.sota_ref.clone())
         .bind(r.qso.refs.pota_ref.clone())
         .bind(r.qso.refs.wwff_ref.clone())
@@ -409,12 +418,28 @@ impl ProfileRepository for SqliteStore {
         rows.iter().map(read_profile).collect()
     }
 
-    async fn update_profile(&self, p: &QsoProfile) -> Result<bool> {
+    async fn update_profile(&self, p: &QsoProfile, mark_clublog: bool) -> Result<Option<u64>> {
         let set = STATION_FIELDS.iter().map(|f| format!("{} = ?", f.column)).collect::<Vec<_>>().join(", ");
         let sql = format!("UPDATE qso_profile SET name = ?, {set} WHERE id = ? AND locked = 0");
+        let mut tx = self.pool.begin().await?;
         let q = sqlx::query(AssertSqlSafe(sql)).bind(p.name.clone());
-        let r = bind_station(q, &p.station).bind(p.id.to_string()).execute(&self.pool).await?;
-        Ok(r.rows_affected() == 1)
+        let r = bind_station(q, &p.station).bind(p.id.to_string()).execute(&mut *tx).await?;
+        if r.rows_affected() != 1 {
+            return Ok(None);
+        }
+        let mut marked = 0;
+        if mark_clublog {
+            marked = sqlx::query(
+                "UPDATE qso SET clublog_qso_upload_status = 'M' \
+                 WHERE profile_id = ? AND station_call IS NULL AND UPPER(TRIM(clublog_qso_upload_status)) = 'Y'",
+            )
+            .bind(p.id.to_string())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        }
+        tx.commit().await?;
+        Ok(Some(marked))
     }
 
     async fn set_profile_locked(&self, id: Uuid, locked: bool) -> Result<bool> {
@@ -791,7 +816,7 @@ impl QsoRepository for SqliteStore {
 
     async fn update_qso(&self, id: Uuid, e: &QsoEdit, upload: &UploadStatus, adif_extra: Option<Option<String>>) -> Result<bool> {
         let r = sqlx::query(
-            "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?,
+            "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?,
                  sota_ref = ?, pota_ref = ?, wwff_ref = ?, iota = ?,
                  dxcc = ?, country = ?, cont = ?, cqz = ?, ituz = ?, stx_string = ?, srx_string = ?, stx = ?, srx = ?, state = ?,
                  lotw_qsl_rcvd = ?, lotw_qslrdate = ?, eqsl_qsl_rcvd = ?, eqsl_qslrdate = ?, qsl_rcvd = ?, qslrdate = ?,
@@ -808,6 +833,8 @@ impl QsoRepository for SqliteStore {
         .bind(e.rst_sent.clone())
         .bind(e.rst_rcvd.clone())
         .bind(e.grid.clone())
+        .bind(e.name.clone())
+        .bind(e.qth.clone())
         .bind(e.refs.sota_ref.clone())
         .bind(e.refs.pota_ref.clone())
         .bind(e.refs.wwff_ref.clone())

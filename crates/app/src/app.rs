@@ -79,6 +79,8 @@ pub enum EntryField {
     RstSent,
     RstRcvd,
     Grid,
+    Name,
+    Qth,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +99,8 @@ pub enum EditField {
     ReceivedText,
     State,
     Grid,
+    Name,
+    Qth,
     /// Kraj DXCC i strefy (add-dxcc 2.3).
     Dxcc,
     Country,
@@ -208,6 +212,14 @@ pub enum Message {
     MultiOp(bool),
     /// Pobieranie danych z internetu (add-space-weather D5); wyłączenie usuwa subskrypcje zbiorów.
     Internet(bool),
+    /// Wyjście z pola znaku w New QSO (add-callbook-lookup D3).
+    CallBlur,
+    /// Wynik sprawdzenia znaku w callbookach dla generacji formularza.
+    CallbookResult { call: String, generation: u64, resolution: crate::callbook::Resolution },
+    /// Karta Serwisy: przełącznik, login albo hasło serwisu.
+    ServiceLogin(crate::services::ServiceId, crate::state::LoginEdit),
+    /// Karta Serwisy: pole konta Club Log.
+    ClubLogEdit(crate::state::ClubLogEdit),
     /// Odpowiedź protokołu serwisu na wysyłkę (add-online-services D8).
     ServiceUploaded(crate::services::ServiceId, Result<crate::services::UploadOutcome, crate::services::ServiceError>),
     /// Odpowiedź protokołu serwisu na pobranie potwierdzeń (ADIF).
@@ -341,6 +353,8 @@ pub struct App {
     pub core: Core,
     /// Stan serwisów internetowych i działania w toku (add-online-services D1, D8).
     pub(crate) services: crate::services::Runtime,
+    /// Callbooki: sesje i pamięć podręczna (add-callbook-lookup).
+    pub(crate) callbook: crate::callbook::Runtime,
     pub settings: Settings,
     pub(crate) contest_catalog: oxilog_core::contest::Catalog,
     pub(crate) contest_picker: Option<contest_app::ContestPicker>,
@@ -511,7 +525,7 @@ impl App {
         let settings = crate::store::load().upgraded(Lang::system());
         let booted = Self::boot_with(settings, args.path);
         for arg in args.unknown {
-            crate::applog::warn("app", tr!("log-unknown-arg", arg = arg));
+            crate::applog::warn("app", format!("Unknown command-line argument {arg} was ignored."));
         }
         booted
     }
@@ -528,9 +542,9 @@ impl App {
             WorkMode::Contest => "Contest",
         };
         let dir = crate::store::dir().map_or_else(|| "-".to_owned(), |d| d.display().to_string());
-        crate::applog::info("app", tr!("log-start", version = env!("CARGO_PKG_VERSION"), dir = dir, mode = mode));
+        crate::applog::info("app", format!("OxiLog {} started; data directory: {dir}; {mode} mode", env!("CARGO_PKG_VERSION")));
         if !settings.internet {
-            crate::applog::info("online", tr!("online-internet-off-start"));
+            crate::applog::info("online", "Internet connections are disabled: only local copies of data are used");
         }
         let (menu_tx, menu_rx) = mpsc::channel();
         let mut ws = Workspace::from_settings(&settings);
@@ -566,7 +580,7 @@ impl App {
             active_contest: None,
             contest_mults_open: false,
             awards_view: Default::default(),
-            app_log_level: if crate::applog::debug_enabled() { crate::applog::Level::Debug } else { crate::applog::Level::Info },
+            app_log_level: crate::applog::Level::default_threshold(crate::applog::debug_enabled()),
             ws,
             settings_tab: SettingsTab::default(),
             station_name_edit,
@@ -628,6 +642,7 @@ impl App {
             spot_armed: false,
             cluster_autostart_done: false,
             services: crate::services::Runtime::default(),
+            callbook: crate::callbook::Runtime::default(),
         };
         app.open_at_start(start_path);
         let monitor = window::monitor_size(main_id).map(Message::Monitor);
@@ -793,7 +808,7 @@ impl App {
                 }
             }
             Message::GraphicsInfo { backend, adapter } => {
-                crate::applog::info("app", tr!("log-graphics", backend = backend, adapter = adapter));
+                crate::applog::info("app", format!("Graphics: {backend}, adapter: {adapter}"));
             }
             Message::Settled => {
                 self.settling = false;
@@ -860,6 +875,8 @@ impl App {
                         EntryField::RstSent => &mut e.rst_sent,
                         EntryField::RstRcvd => &mut e.rst_rcvd,
                         EntryField::Grid => &mut e.grid,
+                        EntryField::Name => &mut e.name,
+                        EntryField::Qth => &mut e.qth,
                         EntryField::Ref(_) => unreachable!("obsłużone wyżej"),
                     };
                     if self.settings.work_mode == WorkMode::Contest
@@ -875,8 +892,18 @@ impl App {
                             operation::focus(next.unwrap_or_else(|| CALL_ID.to_owned()))
                         };
                     }
-                    // Znak: najwyżej 15 znaków.
-                    *slot = if f == EntryField::Call { v.chars().take(15).collect() } else { v };
+                    // Znak: najwyżej 15 znaków; zmiana znaku to nowa generacja formularza.
+                    if f == EntryField::Call {
+                        *slot = v.chars().take(15).collect();
+                        e.next_generation();
+                    } else {
+                        *slot = v;
+                        // Pole znaku opuszczone myszą: pierwszy wpis w innym polu działa jak
+                        // wyjście z pola znaku (iced nie zgłasza utraty fokusu).
+                        if !e.looked_up && !e.call.trim().is_empty() {
+                            return self.call_blur();
+                        }
+                    }
                 }
             }
             Message::EntryOverride(col, v) => {
@@ -991,7 +1018,7 @@ impl App {
                 if on != self.settings.rig.enabled {
                     self.settings.rig.enabled = on;
                     self.rig_fail_logged = false;
-                    let text = if on { tr!("log-rig-enabled", address = self.rig_address()) } else { tr!("log-rig-disabled") };
+                    let text = if on { format!("Radio control enabled (rigctld {})", self.rig_address()) } else { "Radio control disabled".to_owned() };
                     crate::applog::info("rig", text);
                 }
             }
@@ -1023,10 +1050,21 @@ impl App {
                 }
                 Err(e) => self.service_done(id, Err(e)),
             },
+            Message::ServiceLogin(id, edit) => self.edit_service_login(id, edit),
+            Message::ClubLogEdit(edit) => self.edit_clublog(edit),
+            Message::CallBlur => return self.call_blur(),
+            Message::CallbookResult { call, generation, resolution } => self.callbook_result(call, generation, resolution),
             Message::Internet(on) => {
                 if self.settings.internet != on {
                     self.settings.internet = on;
-                    crate::applog::info("online", tr!(if on { "online-internet-on" } else { "online-internet-off" }));
+                    crate::applog::info(
+                        "online",
+                        if on {
+                            "Internet connections enabled"
+                        } else {
+                            "Internet connections disabled: no data downloads and no connections to online services"
+                        },
+                    );
                 }
             }
             Message::MultiOp(on) => {
@@ -1140,6 +1178,8 @@ impl App {
                         EditField::ReceivedText => &mut e.srx_string,
                         EditField::State => &mut e.state,
                         EditField::Grid => &mut e.grid,
+                        EditField::Name => &mut e.name,
+                        EditField::Qth => &mut e.qth,
                         EditField::Dxcc => &mut e.dxcc.dxcc,
                         EditField::Country => &mut e.dxcc.country,
                         EditField::Cont => &mut e.dxcc.cont,
@@ -1503,7 +1543,6 @@ impl App {
                 self.ws.open(kind);
                 return self.raise(kind);
             }
-            Command::SetMode(mode) => self.set_mode(mode),
             Command::ToggleWorkMode => self.toggle_contest(),
             Command::SetTheme(theme) => self.settings.theme = theme,
             Command::ToggleMode => self.set_mode(match self.ws.mode() {
@@ -1660,6 +1699,8 @@ impl App {
                 srx: None,
                 state: None,
                 grid: Some(e.grid.clone()),
+                name: Some(e.name.clone()),
+                qth: Some(e.qth.clone()),
                 refs: e.refs.to_refs(),
                 // Kraj ze znaku według listy w chwili zapisu; bez listy QSO zapisuje się bez DXCC.
                 dxcc: self
@@ -1695,6 +1736,9 @@ impl App {
         match result {
             Ok(q) => {
                 self.core.send(Request::SaveQso(Box::new(q)), Kind::QsoSaved);
+                if let Some(log) = &mut self.core.log {
+                    log.entry.next_generation();
+                }
                 true
             }
             Err(msg) => {
@@ -1758,6 +1802,8 @@ impl App {
                 srx: parse_contest_serial(&edit.srx, "SRX")?,
                 state: contest_text(&edit.state),
                 grid: Some(edit.grid.clone()),
+                name: Some(edit.name.clone()),
+                qth: Some(edit.qth.clone()),
                 refs: edit.refs.to_refs(),
                 dxcc: edit.dxcc.to_fields().map_err(|field| {
                     crate::i18n::core_error(&oxilog_core::Error::Validation { field, kind: oxilog_core::Invalid::OutOfRange })
@@ -1868,7 +1914,7 @@ impl App {
             }
             Event::Window(window::Event::CloseRequested) => {
                 if id == self.main_id {
-                    crate::applog::info("app", tr!("log-exit"));
+                    crate::applog::info("app", "Closing OxiLog");
                     self.save_if_changed();
                     return iced::exit();
                 }
@@ -1904,7 +1950,12 @@ impl App {
                     return self.handle(Message::ToggleRun);
                 }
                 keyboard::Key::Named(Named::Tab) if !captured => {
-                    return if modifiers.shift() { operation::focus_previous() } else { operation::focus_next() };
+                    // Przed przejściem dalej: czy fokus opuszcza pole znaku (sprawdzenie w callbooku).
+                    let back = modifiers.shift();
+                    return operation::is_focused(CALL_ID).then(move |left_call| {
+                        let next = if back { operation::focus_previous() } else { operation::focus_next() };
+                        if left_call { Task::batch([Task::done(Message::CallBlur), next]) } else { next }
+                    });
                 }
                 keyboard::Key::Named(Named::Escape) if self.entry_active && id == self.main_id
                     && self.cw_until.is_some_and(|end| end > std::time::Instant::now()) =>
@@ -1984,7 +2035,7 @@ impl App {
             RigEvent::State(s) => {
                 if self.rig_state.is_none() {
                     self.rig_fail_logged = false;
-                    crate::applog::info("rig", tr!("log-rig-connected", address = self.rig_address()));
+                    crate::applog::info("rig", format!("Connected to the radio (rigctld {})", self.rig_address()));
                 }
                 if let Some(log) = &mut self.core.log {
                     log.entry.follow_rig(self.rig_last.as_ref(), &s);
@@ -1997,10 +2048,10 @@ impl App {
                 if self.rig_state.is_some() {
                     // Ponowienia po utracie bez kolejnych wpisów, do następnego połączenia.
                     self.rig_fail_logged = true;
-                    crate::applog::warn("rig", tr!("log-rig-lost", address = self.rig_address()));
+                    crate::applog::warn("rig", format!("Lost connection to the radio (rigctld {}); retrying", self.rig_address()));
                 } else if !self.rig_fail_logged {
                     self.rig_fail_logged = true;
-                    crate::applog::warn("rig", tr!("log-rig-failed", address = self.rig_address()));
+                    crate::applog::warn("rig", format!("Cannot connect to the radio (rigctld {}); retrying", self.rig_address()));
                 }
                 self.rig_state = None;
                 self.cw_until = None;
@@ -2067,23 +2118,23 @@ impl App {
                 match s {
                     ClusterStatus::Connecting if !conn.announced => {
                         conn.announced = true;
-                        crate::applog::info("cluster", tr!("log-cluster-connecting", server = server));
+                        crate::applog::info("cluster", format!("Connecting to cluster {server}"));
                     }
                     ClusterStatus::Connecting => {}
                     ClusterStatus::Connected => {
                         conn.was_connected = true;
                         conn.fail_logged = false;
-                        crate::applog::info("cluster", tr!("log-cluster-connected", server = server));
+                        crate::applog::info("cluster", format!("Connected to cluster {server}"));
                     }
                     ClusterStatus::Disconnected if conn.was_connected => {
                         // Ponowienia po utracie bez kolejnych wpisów, do następnego połączenia.
                         conn.was_connected = false;
                         conn.fail_logged = true;
-                        crate::applog::warn("cluster", tr!("log-cluster-lost", server = server));
+                        crate::applog::warn("cluster", format!("Lost connection to cluster {server}; retrying"));
                     }
                     ClusterStatus::Disconnected if !conn.fail_logged => {
                         conn.fail_logged = true;
-                        crate::applog::warn("cluster", tr!("log-cluster-failed", server = server));
+                        crate::applog::warn("cluster", format!("Cannot connect to cluster {server}; retrying"));
                     }
                     ClusterStatus::Disconnected => {}
                 }
@@ -2107,12 +2158,12 @@ impl App {
         use crate::wsjtx::WsjtxEvent;
         match ev {
             WsjtxEvent::Listening(tx) => {
-                crate::applog::info("wsjtx", tr!("log-wsjtx-listening", port = self.settings.wsjtx.port));
+                crate::applog::info("wsjtx", format!("Listening for WSJT-X on UDP port {}", self.settings.wsjtx.port));
                 self.wsjtx.cmd = Some(tx);
                 self.wsjtx.error = None;
             }
             WsjtxEvent::Failed(e) => {
-                crate::applog::error("wsjtx", tr!("log-wsjtx-failed", port = self.settings.wsjtx.port, error = e.as_str()));
+                crate::applog::error("wsjtx", format!("Cannot open UDP port {} for WSJT-X: {e}", self.settings.wsjtx.port));
                 self.wsjtx.cmd = None;
                 self.wsjtx.error = Some(e);
             }
@@ -2169,7 +2220,7 @@ impl App {
         if let Some(conn) = self.clusters.remove(&id) {
             let name = self.settings.cluster.server(id).map(|s| s.name.trim().to_owned()).filter(|n| !n.is_empty());
             let server = format!("{} ({}:{})", name.as_deref().unwrap_or(&conn.target.host), conn.target.host, conn.target.port);
-            crate::applog::info("cluster", tr!("log-cluster-disconnected", server = server));
+            crate::applog::info("cluster", format!("Disconnected from cluster {server}"));
             if let Some(tx) = conn.cmd {
                 let _ = tx.send(crate::cluster::ClusterCommand::Disconnect);
             }
@@ -2211,7 +2262,7 @@ impl App {
             Message::Wsjtx(ev) => self.on_wsjtx(ev),
             Message::WsjtxEnabled(on) => {
                 if self.settings.wsjtx.enabled && !on {
-                    crate::applog::info("wsjtx", tr!("log-wsjtx-disabled"));
+                    crate::applog::info("wsjtx", "WSJT-X integration disabled");
                 }
                 self.settings.wsjtx.enabled = on;
                 // Wyłączenie zamyka gniazdo; włączenie zaczyna nasłuch od nowa.
@@ -2447,9 +2498,9 @@ impl App {
             WorkMode::Contest => "Contest",
         };
         let text = if self.dxcc_list().is_some() {
-            tr!("log-dxcc-source", from = before.name(), to = now.name(), mode = mode)
+            format!("DXCC source: {} → {} ({mode} mode)", before.name(), now.name())
         } else {
-            tr!("log-dxcc-source-missing", from = before.name(), to = now.name(), mode = mode)
+            format!("DXCC source: {} → {} ({mode} mode); the {} list is not available", before.name(), now.name(), now.name())
         };
         crate::applog::info("dxcc", text);
         self.dxcc_source_changes += 1;
@@ -2573,7 +2624,12 @@ impl App {
         if let Some(log) = &mut self.core.log {
             log.report = Some((tr!("report-upload-title", service = id.name()), report.lines()));
         }
-        self.service_done(id, Ok(report.outcome()));
+        // Przerwana wysyłka (D4): przyjęte QSO są już oznaczone, a błąd kończy działanie tak jak
+        // błąd całej wysyłki (`AuthRejected` blokuje serwis).
+        match outcome.interrupted {
+            Some(e) => self.service_done(id, Err(e)),
+            None => self.service_done(id, Ok(report.outcome())),
+        }
     }
 
     /// Polecenia podmenu Log → Serwisy dla bieżącego stanu (menu w oknie i menu macOS).
@@ -2721,6 +2777,141 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Callbooki do sprawdzenia znaku, w kolejności QRZ.com, HamQTH: tylko te, które przechodzą
+    /// `services::guard` (internet, przełącznik, stan, hasło).
+    fn callbook_sources(&self) -> Vec<crate::callbook::Source> {
+        use crate::services::{ServiceId, guard};
+        ServiceId::ALL
+            .iter()
+            .filter(|id| id.is_callbook())
+            .filter_map(|&id| {
+                let cfg = id.account(&self.settings).config;
+                if let Err(why) = guard(self.settings.internet, &cfg, self.services.state(id, &cfg)) {
+                    if cfg.enabled {
+                        crate::services::log(&[crate::callbook::skipped_entry(id, &why)]);
+                    }
+                    return None;
+                }
+                let login = id.login(&self.settings)?;
+                let credentials = crate::callbook::Credentials { login: login.login.clone(), password: login.password.clone() };
+                Some(crate::callbook::Source { provider: self.callbook.provider(id)?, credentials })
+            })
+            .collect()
+    }
+
+    /// Wyjście z niepustego pola znaku w układzie Standard: sprawdzenie w tle (spec „Sprawdzenie
+    /// znaku po wyjściu z pola”), najpierw w pamięci podręcznej.
+    fn call_blur(&mut self) -> Task<Message> {
+        let Some((call, generation, run)) = self.callbook_request() else { return Task::none() };
+        Task::perform(run, move |resolution| Message::CallbookResult { call: call.clone(), generation, resolution })
+    }
+
+    /// Zapytanie do callbooków dla bieżącego znaku: `(znak, generacja, zapytanie)`; `None`,
+    /// gdy nie trzeba pytać (Contest, pusty znak, już sprawdzony, wynik w pamięci podręcznej,
+    /// brak dostępnego callbooka).
+    pub(crate) fn callbook_request(
+        &mut self,
+    ) -> Option<(String, u64, impl std::future::Future<Output = crate::callbook::Resolution> + Send + 'static)> {
+        if self.settings.work_mode != WorkMode::Standard {
+            return None;
+        }
+        let log = self.core.log.as_mut()?;
+        let call = log.entry.call.trim().to_uppercase();
+        if call.is_empty() || log.entry.looked_up {
+            return None;
+        }
+        log.entry.looked_up = true;
+        let generation = log.entry.generation;
+        if let Some(hit) = self.callbook.cache.get(&call).cloned() {
+            crate::services::log(&[crate::callbook::cache_entry(&call, &hit)]);
+            if let Some(d) = hit {
+                let fill = log.entry.fill_from_callbook(&d);
+                crate::services::log(&[crate::callbook::fill_entry(&call, &fill)]);
+            }
+            return None;
+        }
+        let sources = self.callbook_sources();
+        if sources.is_empty() {
+            return None;
+        }
+        let run = crate::callbook::resolve(call.clone(), sources, self.callbook.sessions.clone());
+        Some((call, generation, run))
+    }
+
+    /// Wynik callbooka: odrzucone hasła wstrzymują serwis, wynik bez błędu trafia do pamięci
+    /// podręcznej, a formularz jest uzupełniany tylko dla tej samej generacji i znaku.
+    fn callbook_result(&mut self, call: String, generation: u64, r: crate::callbook::Resolution) {
+        crate::services::log(&crate::callbook::resolution_entries(&call, &r));
+        let now = oxilog_core::time::parse_utc(&oxilog_core::time::now_utc()).unwrap_or_default();
+        for a in &r.attempts {
+            if a.result == Err(crate::services::ServiceError::AuthRejected) {
+                self.services.set(a.service, crate::services::ServiceState::AuthRejected { at: now });
+            }
+        }
+        if let Ok(data) = &r.data {
+            self.callbook.cache.insert(call.clone(), data.clone());
+        }
+        let Some(log) = &mut self.core.log else { return };
+        let e = &mut log.entry;
+        if e.generation != generation || e.call.trim().to_uppercase() != call {
+            if matches!(r.data, Ok(Some(_))) {
+                crate::services::log(&[crate::callbook::stale_entry(&call, generation, e.generation)]);
+            }
+            return;
+        }
+        if let Ok(Some(d)) = &r.data {
+            let fill = e.fill_from_callbook(d);
+            crate::services::log(&[crate::callbook::fill_entry(&call, &fill)]);
+        }
+    }
+
+    /// Zmiana konta Club Log działa od razu, tak jak u callbooków; włączenie i wyłączenie
+    /// trafia do Dziennika (wpis tylko do Dziennika, po angielsku).
+    fn edit_clublog(&mut self, edit: crate::state::ClubLogEdit) {
+        use crate::state::ClubLogEdit;
+        let c = &mut self.settings.services.clublog;
+        match edit {
+            ClubLogEdit::Enabled(on) => {
+                if c.enabled == on {
+                    return;
+                }
+                c.enabled = on;
+                crate::applog::info("services", format!("Club Log: service {}", if on { "enabled" } else { "disabled" }));
+            }
+            ClubLogEdit::Token(v) => c.token = v,
+        }
+        let id = crate::services::ServiceId::ClubLog;
+        let cfg = id.account(&self.settings).config;
+        let state = crate::services::settings_changed(self.services.state(id, &cfg), cfg.enabled);
+        self.services.set(id, state);
+    }
+
+    /// Zmiana na karcie Serwisy działa od razu: nowy stan serwisu (zmiana danych logowania
+    /// czyści odrzucenie), a włączenie i wyłączenie trafia do Dziennika. Zapis ustawień robi
+    /// `after_update`.
+    fn edit_service_login(&mut self, id: crate::services::ServiceId, edit: crate::state::LoginEdit) {
+        use crate::state::LoginEdit;
+        let Some(login) = id.login_mut(&mut self.settings) else { return };
+        match edit {
+            LoginEdit::Enabled(on) => {
+                if login.enabled == on {
+                    return;
+                }
+                login.enabled = on;
+                crate::applog::info("services", format!("{}: service {}", id.name(), if on { "enabled" } else { "disabled" }));
+            }
+            LoginEdit::Login(v) => login.login = v,
+            LoginEdit::Password(v) => login.password = v,
+        }
+        let enabled = login.enabled;
+        if id.is_callbook() {
+            self.callbook.reset();
+        }
+        let cfg = id.account(&self.settings).config;
+        let state = crate::services::settings_changed(self.services.state(id, &cfg), enabled);
+        self.services.set(id, state);
+    }
+
     /// Ustawienia razem z bieżącym układem okien.
     fn snapshot(&self) -> Settings {
         let mut s = self.settings.clone();
@@ -2855,6 +3046,7 @@ mod integration {
         let rejected = log_count(Warn, "services", &["DL3REJ", "2026-12-01 12:34 UTC", "Bad mode"]);
         let outcome = UploadOutcome {
             results: vec![(ids[0], QsoResult::Accepted), (ids[1], QsoResult::Present), (ids[2], QsoResult::Rejected("Bad mode".into()))],
+            interrupted: None,
         };
         let _ = app.handle(Message::ServiceUploaded(ServiceId::Test, Ok(outcome)));
         assert!(log_count(Warn, "services", &["DL3REJ", "2026-12-01 12:34 UTC", "Bad mode"]) > rejected);
@@ -2876,6 +3068,152 @@ mod integration {
         assert_eq!(book.qso(ids[3]).await.unwrap().upload.eqsl.code, None);
         assert_eq!(book.qso(ids[4]).await.unwrap().upload.eqsl.code, Some('I'));
         book.close().await;
+    }
+
+    /// add-clublog-upload 2.2 (design D4): przerwana wysyłka zapisuje przyjęte QSO, pozostałe
+    /// zostawia bez zmian, raport podaje niewysłane, a `AuthRejected` blokuje serwis.
+    #[tokio::test]
+    async fn przerwana_wysylka_z_czesciowym_wynikiem() {
+        use crate::services::{QsoResult, ServiceError, ServiceId, ServiceState, UploadOutcome, test_service};
+        let _fake = test_service::install("SP9ABC");
+        let (path, ids) = log_for_services(&[("DL1PRZ", 1, None, None), ("DL2PRZ", 2, None, None), ("DL3PRZ", 3, None, None)], None).await;
+        let mut app = boot_services(&path, 3).await;
+        let _ = app.run(Command::ServiceUpload(ServiceId::Test));
+        until(&mut app, |app| app.services.uploading.contains_key(&ServiceId::Test)).await;
+        let outcome = UploadOutcome { results: vec![(ids[0], QsoResult::Accepted)], interrupted: Some(ServiceError::AuthRejected) };
+        let _ = app.handle(Message::ServiceUploaded(ServiceId::Test, Ok(outcome)));
+        assert!(matches!(app.services.state(ServiceId::Test, &fake_config()), ServiceState::AuthRejected { .. }));
+        let (_, error) = app.core.status.clone().unwrap();
+        assert!(error, "pasek stanu pokazuje błąd");
+        let (_, lines) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        assert!(lines.iter().any(|l| l.contains("Wysłane") && l.ends_with('1')), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("Niewysłane") && l.ends_with('2')), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("Odrzucone") && l.ends_with('0')), "{lines:?}");
+
+        until(&mut app, |app| app.core.pending_count() == 0).await;
+        let book = open_book(&path).await;
+        assert_eq!(book.qso(ids[0]).await.unwrap().upload.eqsl.code, Some('Y'));
+        for id in &ids[1..] {
+            assert_eq!(book.qso(*id).await.unwrap().upload.eqsl.code, None, "bez wyniku: stan bez zmian");
+        }
+        book.close().await;
+    }
+
+    /// add-clublog-upload 2.4: Club Log w przebiegu „Wyślij oczekujące” na atrapie transportu:
+    /// QSO `M` i „do wysłania” idą do Club Log i po przyjęciu mają stan „wysłane”, a QSO `N`
+    /// („nie wysyłać”) i `Y` nie są wysyłane. Znak logu to znak stacji QSO: QSO z nadpisanym
+    /// SP9ABC/P idzie z tym znakiem (design D8).
+    #[tokio::test]
+    async fn wysylka_do_club_log() {
+        use crate::clublog::tests::{FakeTransport, install};
+        use crate::services::{ServiceId, ServiceState};
+        use oxilog_core::model::{QsoRecord, SentState, UploadStatus};
+        let fake = std::sync::Arc::new(FakeTransport::default());
+        install(fake.clone());
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let book = open_book(&path).await;
+        let mut ids = Vec::new();
+        for (i, (call, code)) in
+            [("DL1CLM", Some('M')), ("DL2CLD", None), ("DL3CLN", Some('N')), ("DL4CLY", Some('Y')), ("DL5CLP", None)].into_iter().enumerate()
+        {
+            let id = Uuid::now_v7();
+            let upload = UploadStatus { clublog: SentState { code, date: None }, ..Default::default() };
+            let qso = oxilog_core::NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() };
+            let record = QsoRecord { id, profile_id: Some(profile), qso_time: format!("2026-12-01T12:{i:02}:00Z"), operator: None, qso, qsl: Default::default(), upload, adif_extra: None };
+            book.import_qsos(vec![record], None).await.unwrap();
+            ids.push(id);
+        }
+        book.set_qso_override(ids[4], "station_call", "SP9ABC/P").await.unwrap();
+        book.close().await;
+        let mut settings = Settings::default().upgraded(Lang::Pl);
+        settings.services.clublog =
+            crate::settings::ClubLogSettings { enabled: true, token: crate::secret::Secret::new("cl_token") };
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 5)).await;
+        let _ = app.run(Command::ServiceUpload(ServiceId::ClubLog));
+        until(&mut app, |app| app.services.uploading.contains_key(&ServiceId::ClubLog)).await;
+        let qsos = app.services.uploading[&ServiceId::ClubLog].qsos.clone();
+        assert_eq!(qsos.iter().map(|q| q.id).collect::<Vec<_>>(), [ids[0], ids[1], ids[4]], "tylko M i „do wysłania”, każdego znaku");
+        let (_, uploader) = ServiceId::ClubLog.account(&app.settings).upload.unwrap();
+        let outcome = uploader.upload(qsos).await;
+        let body = fake.bodies.lock().unwrap()[0].clone();
+        assert!(body["qsos"][0]["adif"].as_str().unwrap().contains("DL1CLM"), "{body}");
+        let calls: Vec<&str> = body["qsos"].as_array().unwrap().iter().map(|i| i["call"].as_str().unwrap()).collect();
+        assert_eq!(calls, ["SP9ABC", "SP9ABC", "SP9ABC/P"]);
+        let _ = app.handle(Message::ServiceUploaded(ServiceId::ClubLog, outcome));
+        assert_eq!(app.services.state(ServiceId::ClubLog, &fake_config()), ServiceState::Ready);
+        until(&mut app, |app| app.core.pending_count() == 0).await;
+        drop(app);
+        let book = open_book(&path).await;
+        let today = oxilog_core::time::today_adif();
+        for id in [ids[0], ids[1], ids[4]] {
+            let q = book.qso(id).await.unwrap();
+            assert_eq!((q.upload.clublog.code, q.upload.clublog.date.as_deref()), (Some('Y'), Some(today.as_str())));
+        }
+        assert_eq!(book.qso(ids[2]).await.unwrap().upload.clublog.code, Some('N'));
+        assert_eq!(book.qso(ids[3]).await.unwrap().upload.clublog.date, None, "już wysłane: bez zmian");
+        book.close().await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// add-clublog-upload 5.2: wpis INFO po zmianie znaku w Profilu QSO z liczbą QSO oznaczonych
+    /// `M` i nazwą profilu; zmiana samego lokatora nie daje wpisu.
+    #[tokio::test]
+    async fn zmiana_znaku_w_profilu_w_dzienniku() {
+        use crate::applog::Level;
+        use oxilog_core::model::{QsoRecord, SentState, UploadStatus};
+        let name = format!("Dom {}", Uuid::now_v7());
+        let (path, _, profile) = log_with_profile(&name).await;
+        let book = open_book(&path).await;
+        let upload = UploadStatus { clublog: SentState { code: Some('Y'), date: Some("20261202".into()) }, ..Default::default() };
+        let qso = oxilog_core::NewQso { call: "DL1ABC".into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() };
+        let record = QsoRecord { id: Uuid::now_v7(), profile_id: Some(profile), qso_time: "2026-12-01T12:00:00Z".into(), operator: None, qso, qsl: Default::default(), upload, adif_extra: None };
+        book.import_qsos(vec![record], None).await.unwrap();
+        let station = book.profile(profile).await.unwrap().station;
+        book.close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 1)).await;
+        let entry = format!("Club Log: 1 QSO(s) marked as modified after the station callsign changed in QSO Profile \"{name}\"");
+        let count = |text: &str| crate::applog::with(|l| l.shown(Level::Debug).filter(|e| e.level == Level::Info && e.text.contains(text)).count());
+        let edit = |app: &mut App, station: oxilog_core::StationValues| {
+            let req = Request::EditProfile { id: profile, name: name.clone(), station, confirm: oxilog_core::Confirm::Yes { affected: 1 } };
+            app.core.send(req.clone(), Kind::Confirmable(Box::new(req)));
+        };
+        let mut grid = station.clone();
+        grid.set("my_grid", "KN09ac").unwrap();
+        edit(&mut app, grid.clone());
+        until(&mut app, |app| app.core.pending_count() == 0).await;
+        assert_eq!(count(&format!("QSO Profile \"{name}\"")), 0, "sam lokator: bez wpisu");
+        let mut call = grid;
+        call.set("station_call", "SQ9ABC").unwrap();
+        edit(&mut app, call);
+        until(&mut app, |app| app.core.pending_count() == 0 && count(&entry) == 1).await;
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// english-app-log 2.2: wpis o QSO zmienionym po wysłaniu do Club Log jest po angielsku
+    /// przy polskim interfejsie.
+    #[tokio::test]
+    async fn zmiana_qso_po_wysylce_w_dzienniku() {
+        use oxilog_core::model::{QsoRecord, SentState, UploadStatus};
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let book = open_book(&path).await;
+        let call = format!("DL{}", &Uuid::now_v7().simple().to_string()[..5]).to_uppercase();
+        let upload = UploadStatus { clublog: SentState { code: Some('Y'), date: Some("20261202".into()) }, ..Default::default() };
+        let qso = oxilog_core::NewQso { call: call.clone(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() };
+        let id = Uuid::now_v7();
+        let record = QsoRecord { id, profile_id: Some(profile), qso_time: "2026-12-01T12:34:00Z".into(), operator: None, qso, qsl: Default::default(), upload, adif_extra: None };
+        book.import_qsos(vec![record], None).await.unwrap();
+        let edit = oxilog_core::QsoEdit { rst_rcvd: Some("559".into()), ..book.qso(id).await.unwrap().to_edit() };
+        book.close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 1)).await;
+        app.core.send(Request::EditQso { id, edit: Box::new(edit) }, Kind::EditSaved);
+        let text = format!("QSO with {call} at 2026-12-01 12:34 UTC was changed after upload to Club Log");
+        until(&mut app, |_| log_count(crate::applog::Level::Info, "app", &[&text]) == 1).await;
+        drop(app);
+        let _ = std::fs::remove_file(&path);
     }
 
     fn fake_config() -> crate::services::ServiceConfig {
@@ -2969,6 +3307,30 @@ mod integration {
         (path, id, profile.id)
     }
 
+    /// english-app-log 3.1, scenariusz „Błąd zapisu QSO”: komunikat z paska stanu trafia do
+    /// Dziennika w tej samej polskiej postaci.
+    #[tokio::test]
+    async fn blad_zapisu_qso_po_polsku_w_dzienniku() {
+        let (path, _, _) = log_with_profile("Bez aktywnego").await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        let call = format!("SP{}", &Uuid::now_v7().simple().to_string()[..6]).to_uppercase();
+        let _task = app.handle(Message::Entry(EntryField::Call, call));
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        let _task = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| app.core.status.as_ref().is_some_and(|(_, err)| *err)).await;
+        let expected = crate::i18n::core_error(&oxilog_core::Error::NoActiveProfile);
+        assert_eq!(app.core.status, Some((expected.clone(), true)));
+        crate::i18n::set_lang(Lang::En);
+        assert_ne!(expected, crate::i18n::core_error(&oxilog_core::Error::NoActiveProfile), "komunikat po polsku");
+        crate::i18n::set_lang(Lang::Pl);
+        let logged = crate::applog::with(|l| l.shown(crate::applog::Level::Error).any(|e| e.source == "app" && e.text == expected));
+        assert!(logged, "wpis ERROR z tą samą polską treścią");
+        assert!(app.core.log.as_ref().unwrap().rows.is_empty());
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
     #[tokio::test]
     async fn komunikaty_paska_stanu_w_dzienniku() {
         use crate::applog::Level;
@@ -3024,8 +3386,8 @@ mod integration {
             status(&mut app, ClusterStatus::Connecting);
             status(&mut app, ClusterStatus::Disconnected);
         }
-        assert_eq!(log_count(Info, "cluster", &[&format!("Łączenie z clusterem {server}")]), 1);
-        assert_eq!(log_count(Warn, "cluster", &[&format!("Nie można połączyć z clusterem {server}")]), 1, "bez wpisu po każdej próbie");
+        assert_eq!(log_count(Info, "cluster", &[&format!("Connecting to cluster {server}")]), 1);
+        assert_eq!(log_count(Warn, "cluster", &[&format!("Cannot connect to cluster {server}; retrying")]), 1, "bez wpisu po każdej próbie");
         status(&mut app, ClusterStatus::Connecting);
         status(&mut app, ClusterStatus::Connected);
         status(&mut app, ClusterStatus::Disconnected);
@@ -3033,13 +3395,13 @@ mod integration {
             status(&mut app, ClusterStatus::Connecting);
             status(&mut app, ClusterStatus::Disconnected);
         }
-        assert_eq!(log_count(Warn, "cluster", &[&format!("Nie można połączyć z clusterem {server}")]), 1, "po utracie bez wpisu przy ponowieniach");
+        assert_eq!(log_count(Warn, "cluster", &[&format!("Cannot connect to cluster {server}; retrying")]), 1, "po utracie bez wpisu przy ponowieniach");
         status(&mut app, ClusterStatus::Connecting);
         status(&mut app, ClusterStatus::Connected);
-        assert_eq!(log_count(Info, "cluster", &[&format!("Połączono z clusterem {server}")]), 2);
-        assert_eq!(log_count(Warn, "cluster", &[&format!("Utracono połączenie z clusterem {server}")]), 1);
+        assert_eq!(log_count(Info, "cluster", &[&format!("Connected to cluster {server}")]), 2);
+        assert_eq!(log_count(Warn, "cluster", &[&format!("Lost connection to cluster {server}; retrying")]), 1);
         app.cluster_disconnect(77);
-        assert_eq!(log_count(Info, "cluster", &[&format!("Rozłączono z clusterem {server}")]), 1);
+        assert_eq!(log_count(Info, "cluster", &[&format!("Disconnected from cluster {server}")]), 1);
         assert_eq!(log_count(Info, "cluster", &[&tag, "SP9ABC"]), 0, "login nie trafia do wpisów");
         // Brak znaku do logowania.
         let bez = format!("Bez znaku {tag}");
@@ -3052,62 +3414,62 @@ mod integration {
         app.settings.rig.port = port;
         let address = format!("rig-{tag}:{port}");
         let _ = app.handle(Message::RigEnabled(true));
-        assert_eq!(log_count(Info, "rig", &[&format!("Włączono sterowanie radiem (rigctld {address})")]), 1);
+        assert_eq!(log_count(Info, "rig", &[&format!("Radio control enabled (rigctld {address})")]), 1);
         for _ in 0..4 {
             let _ = app.handle(Message::Rig(RigEvent::Disconnected));
         }
-        assert_eq!(log_count(Warn, "rig", &[&format!("Nie można połączyć z radiem (rigctld {address})")]), 1);
+        assert_eq!(log_count(Warn, "rig", &[&format!("Cannot connect to the radio (rigctld {address}); retrying")]), 1);
         let state = RigState { freq_hz: 14_025_000, mode: "CW".into() };
         let _ = app.handle(Message::Rig(RigEvent::State(state.clone())));
         let _ = app.handle(Message::Rig(RigEvent::State(RigState { freq_hz: 14_026_000, ..state })));
-        assert_eq!(log_count(Info, "rig", &[&format!("Połączono z radiem (rigctld {address})")]), 1, "kolejne odczyty bez wpisu");
+        assert_eq!(log_count(Info, "rig", &[&format!("Connected to the radio (rigctld {address})")]), 1, "kolejne odczyty bez wpisu");
         let _ = app.handle(Message::Rig(RigEvent::Disconnected));
         let _ = app.handle(Message::Rig(RigEvent::Disconnected));
-        assert_eq!(log_count(Warn, "rig", &[&format!("Utracono połączenie z radiem (rigctld {address})")]), 1);
-        assert_eq!(log_count(Warn, "rig", &[&format!("Nie można połączyć z radiem (rigctld {address})")]), 1, "po utracie bez wpisu o nieudanym połączeniu");
+        assert_eq!(log_count(Warn, "rig", &[&format!("Lost connection to the radio (rigctld {address}); retrying")]), 1);
+        assert_eq!(log_count(Warn, "rig", &[&format!("Cannot connect to the radio (rigctld {address}); retrying")]), 1, "po utracie bez wpisu o nieudanym połączeniu");
         let _ = app.handle(Message::Rig(RigEvent::MorseRejected));
         assert!(log_count(Warn, "rig", &[&tr!("cw-radio-unsupported")]) >= 1);
-        let before = log_count(Info, "rig", &["Wyłączono sterowanie radiem"]);
+        let before = log_count(Info, "rig", &["Radio control disabled"]);
         let _ = app.handle(Message::RigEnabled(false));
-        assert!(log_count(Info, "rig", &["Wyłączono sterowanie radiem"]) > before);
+        assert!(log_count(Info, "rig", &["Radio control disabled"]) > before);
 
         // WSJT-X: nasłuch, zajęty port (ERROR z portem i przyczyną), wyłączenie.
         let _ = app.handle(Message::WsjtxEnabled(true));
         let _ = app.handle(Message::WsjtxPort(port.to_string()));
         let cause = format!("Address already in use {tag}");
         let _ = app.handle(Message::Wsjtx(WsjtxEvent::Failed(cause.clone())));
-        assert_eq!(log_count(Error, "wsjtx", &[&format!("Nie można otworzyć portu UDP {port} dla WSJT-X: {cause}")]), 1);
+        assert_eq!(log_count(Error, "wsjtx", &[&format!("Cannot open UDP port {port} for WSJT-X: {cause}")]), 1);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let _ = app.handle(Message::Wsjtx(WsjtxEvent::Listening(tx)));
-        assert!(log_count(Info, "wsjtx", &[&format!("Nasłuch WSJT-X na porcie UDP {port}")]) >= 1);
-        let before = log_count(Info, "wsjtx", &["Wyłączono integrację z WSJT-X"]);
+        assert!(log_count(Info, "wsjtx", &[&format!("Listening for WSJT-X on UDP port {port}")]) >= 1);
+        let before = log_count(Info, "wsjtx", &["WSJT-X integration disabled"]);
         let _ = app.handle(Message::WsjtxEnabled(false));
-        assert!(log_count(Info, "wsjtx", &["Wyłączono integrację z WSJT-X"]) > before);
+        assert!(log_count(Info, "wsjtx", &["WSJT-X integration disabled"]) > before);
     }
 
     #[tokio::test]
     async fn wpisy_startu_profilu_operatora_i_zawodow() {
         use crate::applog::Level::{Info, Warn};
-        let before = log_count(Info, "app", &["OxiLog ", "uruchomiony; katalog danych:", "tryb Standard"]);
+        let before = log_count(Info, "app", &["OxiLog ", "started; data directory:", "Standard mode"]);
         let name = format!("Profil {}", Uuid::now_v7().simple());
         let (path, _, profile) = log_with_profile(&name).await;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
         let dir = crate::store::dir().map_or_else(|| "-".to_owned(), |d| d.display().to_string());
         assert!(dir == "-" || dir.ends_with("oxilog"), "własny katalog danych OxiLog: {dir}");
-        assert!(log_count(Info, "app", &[&format!("OxiLog {} uruchomiony", env!("CARGO_PKG_VERSION")), &format!("katalog danych: {dir}"), "tryb Standard"]) > before);
+        assert!(log_count(Info, "app", &[&format!("OxiLog {} started; data directory: {dir}; Standard mode", env!("CARGO_PKG_VERSION"))]) > before);
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
         assert!(log_count(Info, "app", &["Otwarto log", &path.display().to_string()]) >= 1, "otwarcie logu w Dzienniku");
 
         // Profil i operator sesji.
         let _ = app.handle(Message::PickProfile(profile));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
-        assert_eq!(log_count(Info, "session", &[&format!("Aktywny Profil QSO: \"{name}\"")]), 1);
+        assert_eq!(log_count(Info, "session", &[&format!("Active QSO Profile: \"{name}\"")]), 1);
         let call = format!("SP{}", &Uuid::now_v7().simple().to_string()[..6]).to_uppercase();
         let _ = app.run(Command::ChangeOperator);
         until(&mut app, App::operator_dialog_open).await;
         let _ = app.handle(Message::OpChoose(Some(call.clone())));
         until(&mut app, |app| !app.operator_dialog_open()).await;
-        assert_eq!(log_count(Info, "session", &[&format!("Operator sesji: {call}")]), 1);
+        assert_eq!(log_count(Info, "session", &[&format!("Session operator: {call}")]), 1);
 
         // Zawody: wejście z nazwą zawodów i profilu, powrót do Standard.
         let catalog = oxilog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
@@ -3117,11 +3479,11 @@ mod integration {
         app.accept_contest();
         until(&mut app, |app| app.active_contest.as_ref().is_some_and(|c| c.state.is_some())).await;
         let contest = app.active_contest.as_ref().unwrap().name.clone();
-        assert_eq!(log_count(Info, "mode", &[&format!("Tryb Contest: zawody {contest}, profil \"")]).min(1), 1);
-        let before = log_count(Info, "mode", &["Tryb Standard"]);
+        assert_eq!(log_count(Info, "mode", &[&format!("Contest mode: {contest}, profile \"")]).min(1), 1);
+        let before = log_count(Info, "mode", &["Standard mode"]);
         app.toggle_contest();
         let _ = app.after_update();
-        assert!(log_count(Info, "mode", &["Tryb Standard"]) > before);
+        assert!(log_count(Info, "mode", &["Standard mode"]) > before);
         assert_eq!(log_count(Warn, "mode", &[&name]), 0);
 
         // Import ADIF.
@@ -3143,13 +3505,13 @@ mod integration {
     #[tokio::test]
     async fn nieudane_przywrocenie_zawodow_w_dzienniku() {
         use crate::applog::Level::Warn;
-        let before = log_count(Warn, "mode", &["Nie udało się przywrócić sesji zawodów"]);
+        let before = log_count(Warn, "mode", &["Could not restore the contest session"]);
         let (path, _, _) = log_with_profile("Bez sesji").await;
         let settings = Settings { work_mode: WorkMode::Contest, ..Settings::default().upgraded(Lang::Pl) };
         let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
         until(&mut app, |app| app.core.log.is_some()).await;
         assert_eq!(app.settings.work_mode, WorkMode::Standard);
-        assert!(log_count(Warn, "mode", &["Nie udało się przywrócić sesji zawodów; tryb Standard"]) > before);
+        assert!(log_count(Warn, "mode", &["Could not restore the contest session; Standard mode"]) > before);
         drop(app);
         let _ = std::fs::remove_file(path);
     }
@@ -3795,6 +4157,75 @@ mod integration {
         }
     }
 
+    /// add-clublog-upload 1.1, scenariusz „Brak tokenu”: polecenie niedostępne, a sekcja
+    /// wskazuje brak tokenu; po wpisaniu tokenu polecenie jest dostępne.
+    #[tokio::test]
+    async fn club_log_bez_tokenu() {
+        use crate::secret::Secret;
+        use crate::services::ServiceId;
+        use crate::state::ClubLogEdit;
+        let (path, _, _) = log_with_profile("Dom").await;
+        let settings = Settings { window_mode: WindowMode::Multi, ..Settings::default().upgraded(Lang::Pl) };
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        let _task = app.handle(Message::ClubLogEdit(ClubLogEdit::Enabled(true)));
+        assert!(!app.settings.services.clublog.has_token());
+        let upload = |app: &App| app.service_menu().into_iter().find(|c| c.command == Command::ServiceUpload(ServiceId::ClubLog)).unwrap();
+        let cmd = upload(&app);
+        assert!(!cmd.enabled, "bez tokenu polecenie niedostępne");
+        assert!(cmd.label.contains("Club Log"), "{}", cmd.label);
+        let _task = app.run(Command::Settings);
+        let _task = app.after_update();
+        let _task = app.handle(Message::SettingsTab(SettingsTab::Services));
+        drop(app.view(app.os_windows[&WindowKind::Settings]));
+        assert!(tr!("settings-clublog-no-token").contains("token"));
+        let _task = app.handle(Message::ClubLogEdit(ClubLogEdit::Token(Secret::new("cl_token"))));
+        assert!(upload(&app).enabled);
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// add-callbook-lookup 2.2, scenariusz „Karta bez otwartego logu”: karta Serwisy z sekcjami
+    /// QRZ.com i HamQTH, zmiany od razu w ustawieniach i stanie serwisu, wpis INFO bez hasła.
+    #[tokio::test]
+    async fn karta_serwisy_bez_logu() {
+        use crate::services::{ServiceId, ServiceState};
+        use crate::state::LoginEdit;
+        let settings = Settings { window_mode: WindowMode::Multi, ..Settings::default().upgraded(Lang::Pl) };
+        let (mut app, _task) = App::boot_with(settings, None);
+        assert!(app.core.log.is_none());
+        let _task = app.run(Command::Settings);
+        let _task = app.after_update();
+        let _task = app.handle(Message::SettingsTab(SettingsTab::Services));
+        let id = app.os_windows[&WindowKind::Settings];
+        drop(app.view(id));
+        for edit in [
+            LoginEdit::Enabled(true),
+            LoginEdit::Login("sp9abc".into()),
+            LoginEdit::Password(crate::secret::Secret::new("tajne-hamqth")),
+        ] {
+            let _task = app.handle(Message::ServiceLogin(ServiceId::HamQth, edit));
+        }
+        drop(app.view(id));
+        let saved = app.snapshot().services;
+        assert!(saved.hamqth.enabled && saved.hamqth.has_credentials());
+        assert_eq!(saved.hamqth.login, "sp9abc");
+        assert!(!saved.qrz.enabled);
+        let cfg = ServiceId::HamQth.account(&app.settings).config;
+        assert_eq!(app.services.state(ServiceId::HamQth, &cfg), ServiceState::Ready);
+        // Zmiana danych logowania czyści odrzucenie (add-online-services).
+        app.services.set(ServiceId::HamQth, ServiceState::AuthRejected { at: 1 });
+        let _task = app.handle(Message::ServiceLogin(ServiceId::HamQth, LoginEdit::Password(crate::secret::Secret::new("nowe"))));
+        assert_eq!(app.services.state(ServiceId::HamQth, &cfg), ServiceState::Ready);
+        let _task = app.handle(Message::ServiceLogin(ServiceId::HamQth, LoginEdit::Enabled(false)));
+        assert_eq!(app.services.state(ServiceId::HamQth, &cfg), ServiceState::Disabled);
+        let lines: Vec<String> = crate::applog::with(|l| l.shown(crate::applog::Level::Debug).map(|e| e.line()).filter(|t| t.contains("HamQTH")).collect());
+        assert!(lines.iter().any(|t| t.contains("HamQTH: service enabled")), "{lines:?}");
+        assert!(lines.iter().any(|t| t.contains("HamQTH: service disabled")), "{lines:?}");
+        assert!(lines.iter().all(|t| !t.contains("tajne-hamqth") && !t.contains("nowe")), "{lines:?}");
+        assert!(app.service_menu().is_empty(), "callbooki nie mają poleceń w menu Log");
+    }
+
     #[tokio::test]
     async fn okno_dziennika_zawsze_osobne_i_bez_logu() {
         use crate::applog::Level;
@@ -3873,6 +4304,211 @@ mod integration {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// add-callbook-lookup 1.3, scenariusz „Zapis z imieniem” (qso-entry): imię i QTH trafiają
+    /// do QSO, a po zapisie pola New QSO są puste.
+    #[tokio::test]
+    async fn zapis_z_imieniem() {
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let settings = Settings { window_mode: WindowMode::Multi, ..Settings::default().upgraded(Lang::Pl) };
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        for (field, value) in [(EntryField::Call, "DL1ABC"), (EntryField::Freq, "14025"), (EntryField::Name, "Hans"), (EntryField::Qth, "Berlin")] {
+            let _task = app.handle(Message::Entry(field, value.into()));
+        }
+        let _task = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        let row = &app.core.log.as_ref().unwrap().rows[0];
+        assert_eq!((row.name.as_deref(), row.qth.as_deref()), (Some("Hans"), Some("Berlin")));
+        let e = &app.core.log.as_ref().unwrap().entry;
+        assert_eq!((e.call.as_str(), e.name.as_str(), e.qth.as_str()), ("", "", ""), "pola wyczyszczone po zapisie");
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Aplikacja z otwartym logiem, aktywnym profilem i włączonym HamQTH, z atrapą callbooka.
+    async fn app_with_callbook(lookups: Vec<Result<crate::callbook::Lookup, crate::services::ServiceError>>) -> (App, std::sync::Arc<crate::callbook::fake::Fake>, PathBuf) {
+        use crate::callbook::{Login, fake::Fake};
+        use crate::services::ServiceId;
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let mut settings = Settings { window_mode: WindowMode::Multi, ..Settings::default().upgraded(Lang::Pl) };
+        settings.services.hamqth =
+            crate::settings::ServiceLogin { enabled: true, login: "sp9abc".into(), password: crate::secret::Secret::new("tajne-ham") };
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        let logins = (0..4).map(|_| Ok(Login { session: crate::secret::Secret::new("sesja-ham"), message: None })).collect();
+        let fake = Fake::new(ServiceId::HamQth, logins, lookups);
+        app.callbook.providers.insert(ServiceId::HamQth, fake.clone());
+        (app, fake, path)
+    }
+
+    /// Wykonuje zapytanie do callbooka tak jak zadanie iced i podaje wynik aplikacji.
+    async fn run_lookup(app: &mut App) -> bool {
+        let Some((call, generation, run)) = app.callbook_request() else { return false };
+        let resolution = run.await;
+        let _task = app.handle(Message::CallbookResult { call, generation, resolution });
+        true
+    }
+
+    fn hans() -> Result<crate::callbook::Lookup, crate::services::ServiceError> {
+        Ok(crate::callbook::Lookup::Found(crate::callbook::CallbookData {
+            name: Some("Johann".into()),
+            qth: Some("Berlin".into()),
+            grid: Some("JO62QM".into()),
+            raw: vec![],
+        }))
+    }
+
+    fn entry_of(app: &App) -> (String, String, String) {
+        let e = &app.core.log.as_ref().unwrap().entry;
+        (e.name.clone(), e.qth.clone(), e.grid.clone())
+    }
+
+    fn filled(name: &str, qth: &str, grid: &str) -> (String, String, String) {
+        (name.into(), qth.into(), grid.into())
+    }
+
+    /// add-callbook-lookup 4.1: scenariusze „Wyjście Tabem z pola znaku”, „Układ Contest”,
+    /// „Wpisane imię” i wynik z niepoprawnym lokatorem.
+    #[tokio::test]
+    async fn sprawdzenie_znaku_w_callbooku() {
+        let bad_grid = Ok(crate::callbook::Lookup::Found(crate::callbook::CallbookData {
+            name: Some("Petr".into()),
+            qth: None,
+            grid: Some("XX99".into()),
+            raw: vec![],
+        }));
+        let (mut app, fake, path) = app_with_callbook(vec![hans(), hans(), bad_grid]).await;
+        // Wyjście z pola znaku: wynik uzupełnia puste pola.
+        let _task = app.handle(Message::Entry(EntryField::Call, "dl1abc".into()));
+        let _task = app.handle(Message::CallBlur);
+        let _task = app.handle(Message::CallBlur);
+        assert!(!run_lookup(&mut app).await, "znak tej generacji już wysłany do sprawdzenia");
+        app.core.log.as_mut().unwrap().entry.looked_up = false;
+        assert!(run_lookup(&mut app).await);
+        assert_eq!(entry_of(&app), filled("Johann", "Berlin", "JO62QM"));
+        assert_eq!(fake.seen.lock().unwrap().join("|"), "login sp9abc tajne-ham|lookup sesja-ham DL1ABC");
+        // Wpisane imię zostaje; wpis w innym polu po opuszczeniu znaku myszą też uruchamia sprawdzenie.
+        let _task = app.handle(Message::Entry(EntryField::Call, "".into()));
+        app.core.log.as_mut().unwrap().entry.clear_contact();
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL2ABC".into()));
+        let _task = app.handle(Message::Entry(EntryField::Name, "Hans".into()));
+        assert!(app.core.log.as_ref().unwrap().entry.looked_up, "pierwszy wpis w innym polu");
+        app.core.log.as_mut().unwrap().entry.looked_up = false;
+        assert!(run_lookup(&mut app).await);
+        assert_eq!(entry_of(&app), filled("Hans", "Berlin", "JO62QM"));
+        // Niepoprawny lokator z callbooka jest pomijany.
+        app.core.log.as_mut().unwrap().entry.clear_contact();
+        let _task = app.handle(Message::Entry(EntryField::Call, "OK2CQR".into()));
+        assert!(run_lookup(&mut app).await);
+        assert_eq!(entry_of(&app), filled("Petr", "", ""));
+        // Układ Contest: bez połączenia z callbookiem.
+        let asked = fake.seen.lock().unwrap().len();
+        app.settings.work_mode = WorkMode::Contest;
+        app.core.log.as_mut().unwrap().entry.clear_contact();
+        let _task = app.handle(Message::Entry(EntryField::Call, "SP9XYZ".into()));
+        let _task = app.handle(Message::CallBlur);
+        assert!(!run_lookup(&mut app).await);
+        assert_eq!(fake.seen.lock().unwrap().len(), asked);
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Scenariusz „Zapis przed odpowiedzią”: wynik dla zapisanego QSO nie zmienia ani QSO, ani
+    /// pustych pól nowego QSO; wynik dla zmienionego znaku też jest pomijany.
+    #[tokio::test]
+    async fn wynik_callbooka_po_zapisie() {
+        let (mut app, _fake, path) = app_with_callbook(vec![hans(), hans()]).await;
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        let (call, generation, run) = app.callbook_request().unwrap();
+        let _task = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        let _task = app.handle(Message::CallbookResult { call, generation, resolution: run.await });
+        assert_eq!(entry_of(&app), filled("", "", ""));
+        assert_eq!(app.core.log.as_ref().unwrap().rows[0].name, None, "zapisane QSO bez zmian");
+        // Znak zmieniony przed odpowiedzią.
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL2ABC".into()));
+        let (call, generation, run) = app.callbook_request().unwrap();
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL2ABD".into()));
+        let _task = app.handle(Message::CallbookResult { call, generation, resolution: run.await });
+        assert_eq!(entry_of(&app), filled("", "", ""));
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// add-callbook-lookup 4.2: scenariusz „Drugie QSO z tym samym znakiem”, „nie znaleziono”
+    /// w pamięci, brak wpisu po błędzie i czyszczenie po zmianie hasła.
+    #[tokio::test]
+    async fn pamiec_podreczna_callbooka() {
+        use crate::callbook::Lookup;
+        use crate::services::{ServiceError, ServiceId};
+        let (mut app, fake, path) =
+            app_with_callbook(vec![hans(), Ok(Lookup::NotFound), Err(ServiceError::Timeout), Ok(Lookup::NotFound), hans()]).await;
+        let lookups = |fake: &crate::callbook::fake::Fake| fake.seen.lock().unwrap().iter().filter(|s| s.starts_with("lookup")).count();
+        let check = async |app: &mut App, call: &str| {
+            app.core.log.as_mut().unwrap().entry.clear_contact();
+            let _task = app.handle(Message::Entry(EntryField::Call, call.into()));
+            run_lookup(app).await
+        };
+        assert!(check(&mut app, "DL1ABC").await);
+        assert!(!check(&mut app, "dl1abc").await, "drugie QSO: z pamięci, bez łączenia");
+        assert_eq!(entry_of(&app), filled("Johann", "Berlin", "JO62QM"));
+        assert!(check(&mut app, "SP9XYZ").await);
+        assert!(!check(&mut app, "SP9XYZ").await, "„nie znaleziono” też jest zapamiętane");
+        assert!(check(&mut app, "OK1AAA").await);
+        assert_eq!(app.callbook.cache.get("OK1AAA"), None, "błąd nie trafia do pamięci");
+        assert!(check(&mut app, "OK1AAA").await, "następne wyjście z pola pyta ponownie");
+        assert_eq!(lookups(&fake), 4);
+        let _task = app.handle(Message::ServiceLogin(ServiceId::HamQth, crate::state::LoginEdit::Password(crate::secret::Secret::new("nowe"))));
+        assert!(app.callbook.cache.is_empty() && app.callbook.sessions.lock().unwrap().is_empty());
+        assert!(check(&mut app, "DL1ABC").await, "po zmianie hasła pyta ponownie");
+        assert_eq!(fake.seen.lock().unwrap().last().map(String::as_str), Some("lookup sesja-ham DL1ABC"));
+        assert!(fake.seen.lock().unwrap().iter().any(|s| s == "login sp9abc nowe"));
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// add-callbook-lookup 4.3: scenariusze „Nieudane sprawdzenie” i „Brak sieci”: wpis WARN
+    /// bez klucza sesji, pola bez zmian, bez okna z komunikatem, a QSO można zapisać.
+    #[tokio::test]
+    async fn nieudane_sprawdzenie_w_dzienniku() {
+        use crate::services::ServiceError;
+        let (mut app, _fake, path) =
+            app_with_callbook(vec![Err(ServiceError::Server(503)), Err(ServiceError::Network("connection refused".into())), Err(ServiceError::Timeout)])
+                .await;
+        let lines = |call: &str| -> Vec<String> {
+            crate::applog::with(|l| l.shown(crate::applog::Level::Info).map(|e| e.line()).filter(|t| t.contains(call)).collect())
+        };
+        // Przy polskim interfejsie przyczyna jest po angielsku; DL6ABC to scenariusz „Przekroczony
+        // czas callbooka” (english-app-log 2.4).
+        let reasons = [("DL7ABC", "server error 503"), ("DL8ABC", "network error: connection refused"), ("DL6ABC", "timeout")];
+        for (call, reason) in reasons {
+            app.core.log.as_mut().unwrap().entry.clear_contact();
+            let _task = app.handle(Message::Entry(EntryField::Call, call.into()));
+            assert!(run_lookup(&mut app).await);
+            let warn = lines(call);
+            let text = format!("HamQTH: could not check call {call}: {reason}");
+            assert!(warn.iter().any(|t| t.contains("WARN") && t.ends_with(&text)), "{warn:?}");
+            assert!(warn.iter().all(|t| !t.contains("sesja-ham") && !t.contains("tajne-ham")), "{warn:?}");
+            assert_eq!(entry_of(&app), filled("", "", ""));
+            assert!(app.core.log.as_ref().unwrap().confirm.is_none(), "bez okna z komunikatem");
+        }
+        // Wyłączony internet: bez połączenia z callbookiem, a QSO zapisuje się normalnie.
+        let _task = app.handle(Message::Internet(false));
+        app.core.log.as_mut().unwrap().entry.clear_contact();
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL9ABC".into()));
+        assert!(!run_lookup(&mut app).await);
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        let _task = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// use-big-cty-in-standard 2.1–2.3: Big CTY w Standard, CTY w Contest (wejście i wyjście
     /// z sesji asynchronicznie), etykieta w oknie DXCC, wpisy w Dzienniku i brak listy.
     #[tokio::test]
@@ -3920,7 +4556,7 @@ mod integration {
         until(&mut app, |app| app.active_contest.as_ref().is_some_and(|c| c.state.is_some())).await;
         assert_eq!(app.settings.work_mode, WorkMode::Contest);
         assert_eq!(app.dxcc_source_changes, 1);
-        assert!(logged("Źródło DXCC: Big CTY → CTY (tryb Contest)"));
+        assert!(logged("DXCC source: Big CTY → CTY (Contest mode)"));
         assert_eq!(app.dxcc_source_text(), ("Lista krajów: CTY".to_owned(), true));
         drop(app.view(win));
         assert_eq!(lookup(&app), Some(209), "wynik z CTY bez ręcznego odświeżenia");
@@ -3945,7 +4581,7 @@ mod integration {
         let _task = app.after_update();
         assert_eq!(app.settings.work_mode, WorkMode::Standard);
         assert_eq!(app.dxcc_source_changes, 2);
-        assert!(logged("Źródło DXCC: CTY → Big CTY (tryb Standard)"));
+        assert!(logged("DXCC source: CTY → Big CTY (Standard mode)"));
         assert_eq!(lookup(&app), Some(13));
 
         // Brak Big CTY w Standard: etykieta wskazuje brak, zapis bez danych DXCC.
@@ -3961,7 +4597,7 @@ mod integration {
         let _task = app.after_update();
         app.settings.work_mode = WorkMode::Standard;
         let _task = app.after_update();
-        assert!(logged("Źródło DXCC: CTY → Big CTY (tryb Standard); lista Big CTY jest niedostępna"));
+        assert!(logged("DXCC source: CTY → Big CTY (Standard mode); the Big CTY list is not available"));
         assert_eq!(app.dxcc_source_changes, 4);
 
         // Zapisane QSO zachowują dane z listy użytej przy zapisie.
@@ -3981,9 +4617,9 @@ mod integration {
     #[test]
     fn wpisy_wylacznika_internetu() {
         use crate::applog::Level::Info;
-        let start = || log_count(Info, "online", &["Łączenie z internetem jest wyłączone"]);
-        let off = || log_count(Info, "online", &["Łączenie z internetem wyłączone"]);
-        let on = || log_count(Info, "online", &["Łączenie z internetem włączone"]);
+        let start = || log_count(Info, "online", &["Internet connections are disabled: only local copies"]);
+        let off = || log_count(Info, "online", &["Internet connections disabled: no data downloads"]);
+        let on = || log_count(Info, "online", &["Internet connections enabled"]);
         let before = start();
         let settings = Settings { internet: false, ..Settings::default().upgraded(Lang::Pl) };
         let (mut app, _task) = App::boot_with(settings, None);

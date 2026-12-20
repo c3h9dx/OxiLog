@@ -18,7 +18,7 @@ fn icon_or_log(data: &[u8]) -> Option<window::Icon> {
     match decode(data).and_then(|(rgba, w, h)| window::icon::from_rgba(rgba, w, h).map_err(|e| e.to_string())) {
         Ok(icon) => Some(icon),
         Err(e) => {
-            crate::applog::warn("app", tr!("log-icon-failed", error = e));
+            crate::applog::warn("app", format!("Cannot load the program icon: {e}"));
             None
         }
     }
@@ -50,7 +50,7 @@ pub fn set_dock_icon() {
     let data = NSData::with_bytes(ICNS);
     match NSImage::initWithData(NSImage::alloc(), &data) {
         Some(image) => unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) },
-        None => crate::applog::warn("app", tr!("log-icon-failed", error = "icon.icns")),
+        None => crate::applog::warn("app", "Cannot load the program icon: icon.icns"),
     }
 }
 
@@ -74,7 +74,7 @@ mod tests {
         bad.extend_from_slice(format!("uszkodzone {}", std::process::id()).as_bytes());
         assert!(icon_or_log(&bad).is_none());
         assert!(icon_or_log(b"nie png").is_none());
-        let n = crate::applog::with(|l| l.shown(Level::Warn).filter(|e| e.source == "app" && e.text.starts_with("Nie można wczytać ikony programu: ")).count());
+        let n = crate::applog::with(|l| l.shown(Level::Warn).filter(|e| e.source == "app" && e.text.starts_with("Cannot load the program icon: ")).count());
         assert!(n >= 2);
     }
 

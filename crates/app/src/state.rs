@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::fields::format_value;
 use crate::listview::{Filter, Sort};
-use crate::settings::{WindowKind, WindowMode};
+use crate::settings::WindowKind;
 
 /// Karta okna Ustawień (app-settings).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -23,6 +23,24 @@ pub enum SettingsTab {
     Radio,
     Cluster,
     Messages,
+    /// Konta serwisów internetowych (add-callbook-lookup D5).
+    Services,
+}
+
+/// Zmiana konta Club Log na karcie Serwisy; token od razu jako `Secret`.
+#[derive(Debug, Clone)]
+pub enum ClubLogEdit {
+    Enabled(bool),
+    Token(crate::secret::Secret),
+}
+
+/// Zmiana danych logowania serwisu na karcie Serwisy. Hasło jest od razu typem `Secret`,
+/// więc nie pojawi się w `Debug` komunikatu.
+#[derive(Debug, Clone)]
+pub enum LoginEdit {
+    Enabled(bool),
+    Login(String),
+    Password(crate::secret::Secret),
 }
 
 /// Polecenia programu, wspólne dla menu systemowego macOS i skrótów (D8).
@@ -45,8 +63,6 @@ pub enum Command {
     ToggleWindow(WindowKind),
     /// Otwarcie okna (albo fokus, gdy jest otwarte) bez zamykania: przycisk Dyplomy (add-awards).
     ShowWindow(WindowKind),
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    SetMode(WindowMode),
     ToggleMode,
     ToggleWorkMode,
     /// Wygląd interfejsu z menu Okno (add-theme-switch).
@@ -319,6 +335,8 @@ pub struct EditQso {
     pub srx_string: String,
     pub state: String,
     pub grid: String,
+    pub name: String,
+    pub qth: String,
     pub refs: RefFields,
     pub dxcc: DxccForm,
     /// Potwierdzenia w kolejności [`QslKind::ALL`].
@@ -350,6 +368,8 @@ impl EditQso {
             srx_string: String::new(),
             state: String::new(),
             grid: String::new(),
+            name: String::new(),
+            qth: String::new(),
             refs: RefFields::default(),
             dxcc: DxccForm::default(),
             qsl: Default::default(),
@@ -376,6 +396,8 @@ impl EditQso {
         self.srx_string = q.srx_string.clone().unwrap_or_default();
         self.state = q.state.clone().unwrap_or_default();
         self.grid = q.grid.clone().unwrap_or_default();
+        self.name = q.name.clone().unwrap_or_default();
+        self.qth = q.qth.clone().unwrap_or_default();
         self.refs = RefFields::from_refs(&q.refs);
         self.dxcc = DxccForm::from_fields(&q.dxcc);
         self.qsl = QslKind::ALL.map(|k| {
@@ -468,13 +490,48 @@ pub struct Entry {
     pub rst_rcvd: String,
     pub duplicate: bool,
     pub grid: String,
+    pub name: String,
+    pub qth: String,
     pub refs: RefFields,
     pub overrides: BTreeMap<&'static str, String>,
     pub show_station: bool,
     pub focus_call: bool,
+    /// Generacja formularza (add-callbook-lookup D3): rośnie przy każdej zmianie znaku,
+    /// zapisie i wyczyszczeniu; wynik callbooka z inną generacją jest pomijany.
+    pub generation: u64,
+    /// Znak bieżącej generacji został już wysłany do sprawdzenia w callbooku.
+    pub looked_up: bool,
 }
 
 impl Entry {
+    /// Nowa generacja formularza: nieaktualne wyniki callbooka będą pominięte.
+    pub fn next_generation(&mut self) {
+        self.generation += 1;
+        self.looked_up = false;
+    }
+
+    /// Uzupełnia puste pola imienia, QTH i lokatora danymi z callbooka (spec „Uzupełnianie
+    /// pustych pól”); niepoprawny lokator jest pomijany.
+    pub fn fill_from_callbook(&mut self, d: &crate::callbook::CallbookData) -> crate::callbook::Fill {
+        let mut filled = Vec::new();
+        let raw = d.grid.as_deref().map(str::to_uppercase);
+        let grid = raw.clone().filter(|g| oxilog_core::logbook::is_maidenhead(g));
+        let rejected_grid = raw.filter(|g| !oxilog_core::logbook::is_maidenhead(g));
+        for (field, slot, value) in [
+            ("name", &mut self.name, d.name.clone()),
+            ("qth", &mut self.qth, d.qth.clone()),
+            ("grid", &mut self.grid, grid),
+        ] {
+            if let Some(v) = value
+                && slot.trim().is_empty()
+            {
+                *slot = v;
+                filled.push(field);
+            }
+        }
+        crate::callbook::Fill { filled, rejected_grid }
+    }
+
     /// Wpis częstotliwości; gdy leży w paśmie, ustawia też pole pasma (qso-entry,
     /// „Pasmo z częstotliwości”). Częstotliwość poza pasmami zostawia pasmo bez zmian.
     pub fn set_freq(&mut self, khz: String) {
@@ -530,6 +587,7 @@ impl Entry {
             band: std::mem::take(&mut self.band),
             mode: std::mem::take(&mut self.mode),
             show_station: self.show_station,
+            generation: self.generation + 1,
             ..Entry::default()
         };
     }
@@ -546,10 +604,14 @@ impl Default for Entry {
             rst_rcvd: String::new(),
             duplicate: false,
             grid: String::new(),
+            name: String::new(),
+            qth: String::new(),
             refs: RefFields::default(),
             overrides: empty_fields(),
             show_station: false,
             focus_call: true,
+            generation: 0,
+            looked_up: false,
         }
     }
 }
@@ -965,14 +1027,14 @@ impl Core {
                         fx.profile_changes.insert(log.info.log_id, s.active_profile());
                         let name = s.active_profile().and_then(|id| log.profiles.iter().find(|p| p.id == id)).map(|p| p.name.clone());
                         crate::applog::info("session", match name {
-                            Some(name) => tr!("log-profile", profile = name),
-                            None => tr!("log-profile-none"),
+                            Some(name) => format!("Active QSO Profile: \"{name}\""),
+                            None => "No active QSO Profile".to_owned(),
                         });
                     }
                     if matches!(kind, Some(Kind::OperatorChosen)) || (log.session.operator() != s.operator() && !s.operator_pending()) {
                         crate::applog::info("session", match s.operator() {
-                            Some(op) => tr!("log-operator", operator = op),
-                            None => tr!("log-operator-none"),
+                            Some(op) => format!("Session operator: {op}"),
+                            None => "Session operator: no operator".to_owned(),
                         });
                     }
                     if s.operator_pending() && !log.session.operator_pending() {
@@ -1009,7 +1071,7 @@ impl Core {
                 if r.clublog_modified {
                     // add-online-services 3.2: QSO wysłane do Club Log zmienione po wysłaniu.
                     let time = r.qso.qso_time.get(..16).unwrap_or(&r.qso.qso_time).replace('T', " ");
-                    crate::applog::info("app", tr!("msg-clublog-modified", call = r.qso.call.as_str(), time = time));
+                    crate::applog::info("app", format!("QSO with {} at {time} UTC was changed after upload to Club Log", r.qso.call));
                 }
                 self.on_qso(kind, r.qso, fx)
             }
@@ -1028,6 +1090,19 @@ impl Core {
                     fx.dxcc_changed = true;
                 }
                 self.info(tr!("msg-qso-deleted"));
+            }
+            Reply::ProfileEdited(e) => {
+                if e.clublog_modified > 0 {
+                    // add-clublog-upload D7: wpis tylko do Dziennika, po angielsku.
+                    crate::applog::info(
+                        "app",
+                        format!(
+                            "Club Log: {} QSO(s) marked as modified after the station callsign changed in QSO Profile \"{}\"",
+                            e.clublog_modified, e.name
+                        ),
+                    );
+                }
+                self.on_reply(kind, Reply::Count(e.affected), fx)
             }
             Reply::Count(n) => match kind {
                 Some(Kind::DeleteCount(id)) => {

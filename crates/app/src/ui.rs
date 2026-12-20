@@ -22,6 +22,18 @@ use crate::style::{self, WINDOW_RADIUS, rounded};
 
 type El<'a> = Element<'a, Message>;
 
+/// Odstęp zawartości od prawej krawędzi przewijanego obszaru: miejsce na pływający pasek.
+const SCROLLBAR_GAP: f32 = 12.0;
+
+/// Pionowo przewijany obszar okna albo listy: pełna szerokość, więc pasek jest przy prawej
+/// krawędzi okna, a kółko przewija w każdym miejscu (fix-scrollbar-at-window-edge D1, D2).
+/// Wysokość i identyfikator ustawia wywołujący.
+pub(crate) fn vscroll<'a, M: 'a, R: iced::advanced::text::Renderer + 'a>(
+    content: impl Into<Element<'a, M, Theme, R>>,
+) -> scrollable::Scrollable<'a, M, Theme, R> {
+    scrollable(container(content).padding(iced::Padding::ZERO.right(SCROLLBAR_GAP))).width(Fill)
+}
+
 #[path = "about_view.rs"]
 mod about_view;
 pub(crate) use about_view::browser_command;
@@ -145,13 +157,11 @@ fn input<'a>(placeholder: &str, value: &str, width: f32, on_input: impl Fn(Strin
 
 /// Teksty pola hasła albo klucza API: wartość dla zamaskowanego pola i opisy pod nim
 /// (add-online-services 5.4). Opisy nigdy nie zawierają wartości.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct SecretFieldText {
     pub value: String,
     pub notes: Vec<(String, bool)>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn secret_field_text(secret: &crate::secret::Secret) -> SecretFieldText {
     let mut notes = vec![(tr!("secret-protection-note"), false)];
     if secret.is_unavailable() {
@@ -162,7 +172,6 @@ pub(crate) fn secret_field_text(secret: &crate::secret::Secret) -> SecretFieldTe
 
 /// Pole hasła albo klucza API w sekcji serwisu: zamaskowane, z informacją o zakresie ochrony
 /// i ze wskazaniem, gdy zapisanej wartości nie da się odszyfrować. Używają go sekcje serwisów.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn secret_field<'a>(name: String, secret: &crate::secret::Secret, on_input: impl Fn(String) -> Message + 'a) -> El<'a> {
     let t = secret_field_text(secret);
     let mut col = column![labelled(name, input("", &t.value, 200.0, on_input).secure(true))].spacing(2);
@@ -603,7 +612,7 @@ impl App {
                 for l in lines {
                     list = list.push(label(l.clone()));
                 }
-                body = body.push(scrollable(list).height(Length::Fixed(320.0_f32.min(18.0 * lines.len() as f32 + 8.0))));
+                body = body.push(vscroll(list).height(Length::Fixed(320.0_f32.min(18.0 * lines.len() as f32 + 8.0))));
                 buttons = buttons.push(btn(tr!("report-close"), close.clone()));
             }
             ImportStage::Failed(e) => {
@@ -657,7 +666,7 @@ impl App {
         }
         column![
             row![strong(title.clone()), Space::new().width(Fill), button(text("×")).style(button::text).on_press(Message::ReportClose)],
-            scrollable(body).height(iced::Length::Shrink),
+            vscroll(body).height(iced::Length::Shrink),
             btn(tr!("report-close"), Some(Message::ReportClose)),
         ]
         .spacing(8)
@@ -688,6 +697,7 @@ impl App {
             (SettingsTab::Radio, "settings-tab-radio"),
             (SettingsTab::Cluster, "settings-tab-cluster"),
             (SettingsTab::Messages, "settings-tab-messages"),
+            (SettingsTab::Services, "settings-tab-services"),
         ]
         .into_iter()
         .map(|(tab, key)| {
@@ -702,8 +712,9 @@ impl App {
             SettingsTab::Radio => self.radio_tab(),
             SettingsTab::Cluster => self.cluster_tab(),
             SettingsTab::Messages => self.messages_tab(),
+            SettingsTab::Services => self.services_tab(),
         };
-        column![tabs, rule::horizontal(1), scrollable(body).height(Fill)].spacing(8).into()
+        column![tabs, rule::horizontal(1), vscroll(body).height(Fill)].spacing(8).into()
     }
 
     fn messages_tab(&self) -> El<'_> {
@@ -737,6 +748,64 @@ impl App {
             .push(checkbox(self.settings.internet).label(tr!("settings-internet-connect")).on_toggle(Message::Internet).style(style::check).size(14).text_size(SIZE))
             .push(weak(tr!("settings-internet-note")))
             .into()
+    }
+
+    /// Karta Serwisy (add-callbook-lookup D5): sekcja z przełącznikiem, loginem i hasłem dla
+    /// każdego serwisu z danymi logowania. Działa bez otwartego logu, zmiany działają od razu.
+    fn services_tab(&self) -> El<'_> {
+        use crate::services::ServiceId;
+        use crate::state::LoginEdit;
+        let mut col = column![weak(tr!("settings-local-note"))].spacing(6);
+        if !self.settings.internet {
+            col = col.push(error(tr!("service-offline")));
+        }
+        for &id in ServiceId::ALL {
+            let Some(login) = id.login(&self.settings) else { continue };
+            col = col.push(rule::horizontal(1)).push(strong(id.name().to_owned())).push(
+                checkbox(login.enabled)
+                    .label(tr!("settings-service-enabled"))
+                    .on_toggle(move |on| Message::ServiceLogin(id, LoginEdit::Enabled(on)))
+                    .style(style::check)
+                    .size(14)
+                    .text_size(SIZE),
+            );
+            col = col.push(labelled(
+                tr!("settings-service-login"),
+                input("", &login.login, 200.0, move |v| Message::ServiceLogin(id, LoginEdit::Login(v))),
+            ));
+            col = col.push(secret_field(tr!("settings-service-password"), &login.password, move |v| {
+                Message::ServiceLogin(id, LoginEdit::Password(crate::secret::Secret::new(v)))
+            }));
+            if id == ServiceId::Qrz {
+                col = col.push(weak(tr!("settings-qrz-subscription")));
+            }
+        }
+        col.push(rule::horizontal(1)).push(self.clublog_section()).into()
+    }
+
+    /// Sekcja Club Log (add-clublog-upload 1.1): przełącznik i token API, ze wskazaniem braku
+    /// tokenu. Znak logu Club Log to znak stacji każdego QSO (design D8).
+    fn clublog_section(&self) -> El<'_> {
+        use crate::secret::Secret;
+        use crate::state::ClubLogEdit;
+        let c = &self.settings.services.clublog;
+        let mut col = column![
+            strong("Club Log".to_owned()),
+            checkbox(c.enabled)
+                .label(tr!("settings-service-enabled"))
+                .on_toggle(|on| Message::ClubLogEdit(ClubLogEdit::Enabled(on)))
+                .style(style::check)
+                .size(14)
+                .text_size(SIZE),
+            secret_field(tr!("settings-clublog-token"), &c.token, |v| Message::ClubLogEdit(ClubLogEdit::Token(Secret::new(v)))),
+            weak(tr!("settings-clublog-token-note")),
+            weak(tr!("settings-clublog-calls-note")),
+        ]
+        .spacing(6);
+        if c.enabled && !c.has_token() {
+            col = col.push(error(tr!("settings-clublog-no-token")));
+        }
+        col.push(weak(tr!("settings-clublog-changes-note"))).into()
     }
 
     /// Karta Radio (add-rig-control D5): zmiany działają od razu.
@@ -857,7 +926,7 @@ impl App {
         if ed.locked {
             col = col.push(warn(tr!("profile-editor-locked")));
         }
-        col = col.push(scrollable(fields).height(Length::Fixed(380.0)));
+        col = col.push(vscroll(fields).height(Length::Fixed(380.0)));
         if let Some(err) = &ed.error {
             col = col.push(error(err.clone()));
         }
@@ -962,7 +1031,7 @@ impl App {
             if let Some(error) = &self.cw_error {
                 body = body.push(warn(error.clone()));
             }
-            return scrollable(body).height(Fill).into();
+            return vscroll(body).height(Fill).into();
         }
         let line1 = row![
             call_field,
@@ -989,6 +1058,12 @@ impl App {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
+        // Imię i QTH po lokatorze, w kolejności Tab (add-callbook-lookup, qso-entry).
+        let line_name = row![
+            field(field_label(oxilog_core::field::NAME), &e.name, 140.0, EntryField::Name),
+            field(field_label(oxilog_core::field::QTH), &e.qth, 140.0, EntryField::Qth),
+        ]
+        .spacing(10);
         // Referencje korespondenta: nazwy programów są takie same w każdym języku.
         let mut line3 = row![].spacing(10);
         for k in RefKind::ALL {
@@ -1001,6 +1076,7 @@ impl App {
             profile_row,
             line1,
             line2,
+            line_name,
             line3,
             button(text(format!("{arrow} {}", tr!("entry-station"))).size(SIZE)).style(button::text).padding([2, 0]).on_press(Message::ToggleStation),
         ]
@@ -1020,7 +1096,7 @@ impl App {
                 ));
             }
         }
-        scrollable(col.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Fill).into()
+        vscroll(col).height(Fill).into()
     }
 
     // ---- Log -------------------------------------------------------------------------------------
@@ -1102,6 +1178,8 @@ impl App {
             (tr!("entry-exchange-received"), &edit.srx_string, EditField::ReceivedText),
             (tr!("contest-region"), &edit.state, EditField::State),
             (field_label(oxilog_core::field::GRID), &edit.grid, EditField::Grid),
+            (field_label(oxilog_core::field::NAME), &edit.name, EditField::Name),
+            (field_label(oxilog_core::field::QTH), &edit.qth, EditField::Qth),
         ] {
             form = form.push(
                 row![container(label(name)).width(150), input("", value, 200.0, move |s| Message::Edit(f, s))]
@@ -1197,7 +1275,7 @@ impl App {
                 btn(tr!("edit-delete"), (!edit.deleting).then_some(Message::EditDelete)),
             ].spacing(8));
         }
-        column![scrollable(form.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Fill), rule::horizontal(1), bottom]
+        column![vscroll(form).height(Fill), rule::horizontal(1), bottom]
             .spacing(6)
             .into()
     }
@@ -1224,7 +1302,7 @@ impl App {
                 );
             }
             let height = (self.main_size.height - 132.0).clamp(OPERATOR_ROW_HEIGHT, 196.0);
-            col = col.push(scrollable(list).id(OPERATOR_LIST_ID).height(height.min(operator_list_height(count))));
+            col = col.push(vscroll(list).id(OPERATOR_LIST_ID).height(height.min(operator_list_height(count))));
         }
         let ok = !log.new_operator.trim().is_empty();
         col = col.push(rule::horizontal(1)).push(
@@ -1250,7 +1328,7 @@ impl App {
         use crate::applog::Level;
         let level = row![
             text(tr!("app-log-level")).size(SIZE),
-            pick_list(Level::ALL, Some(self.app_log_level), Message::AppLogLevel).style(style::pick).text_size(SIZE),
+            pick_list(Level::thresholds(crate::applog::debug_enabled()), Some(self.app_log_level), Message::AppLogLevel).style(style::pick).text_size(SIZE),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -1321,4 +1399,23 @@ fn pole_sekretu_bez_jawnej_wartosci() {
     assert!(t.notes.iter().all(|(n, _)| !n.contains("enc:v1")));
     assert_eq!(t.notes.iter().filter(|(_, warning)| *warning).count(), 1, "wpisz hasło ponownie");
     let _ = secret_field(String::from("Hasło"), &Secret::new("tajne123"), |_| Message::Wake);
+}
+
+/// fix-scrollbar-at-window-edge D3: przewijany obszar zajmuje szerokość okna, nie zawartości.
+#[cfg(test)]
+#[test]
+fn przewijany_obszar_na_szerokosc_okna() {
+    use iced::advanced::layout::{Limits, Node};
+    use iced::advanced::widget::Tree;
+    use iced::{Size, widget::Space};
+
+    fn width(mut element: Element<'_, (), Theme, ()>) -> f32 {
+        let mut tree = Tree::new(&element);
+        let limits = Limits::new(Size::ZERO, Size::new(800.0, 400.0));
+        let node: Node = element.as_widget_mut().layout(&mut tree, &(), &limits);
+        node.size().width
+    }
+    let content = || Space::new().width(300).height(1000);
+    assert_eq!(width(vscroll(content()).height(Fill).into()), 800.0);
+    assert_eq!(width(scrollable(content()).height(Fill).into()), 300.0, "goły scrollable: szerokość zawartości");
 }
