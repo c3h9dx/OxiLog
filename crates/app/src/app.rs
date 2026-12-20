@@ -141,6 +141,8 @@ pub enum Message {
     SpaceWeather(crate::online::Cached<crate::space_weather::SpaceWeather>),
     /// Lista krajów DXCC z usługi `online` (add-dxcc D1).
     Cty(crate::online::Cached<String>),
+    /// Lista Big CTY z usługi `online` (use-big-cty-in-standard).
+    BigCty(crate::online::Cached<crate::cty::BigCty>),
     /// Zapis ustawień po opóźnieniu (D5).
     SaveNow,
     /// Koniec ustalania rozmiaru okna głównego po przełączeniu trybu (D4).
@@ -262,6 +264,7 @@ pub enum Message {
     OpChoose(Option<String>),
     OpNew(String),
     OpSubmit,
+    OpConfirm,
     LogInfoClose,
     ReportClose,
     /// Okno DXCC: licz eQSL jako potwierdzenie (add-dxcc D4).
@@ -270,6 +273,8 @@ pub enum Message {
     ContestMultsToggle,
     /// Próg poziomu w oknie Dziennik (add-app-log).
     AppLogLevel(crate::applog::Level),
+    /// Zdarzenia okna Dyplomy (add-awards).
+    Awards(crate::ui::awards_view::AwardsMsg),
     /// Wybór rodzaju importu potwierdzeń: plik, potem import (`None`: rezygnacja).
     ImportQsl(Option<hlog_core::qsl::QslSource>),
     /// Plik wybrany do importu potwierdzeń (`None`: rezygnacja w oknie wyboru).
@@ -326,6 +331,8 @@ pub struct App {
     pub(crate) contest_mults_open: bool,
     /// Próg poziomu okna Dziennik, na czas sesji (add-app-log D6).
     pub(crate) app_log_level: crate::applog::Level,
+    /// Stan widoku okna Dyplomy (add-awards D6).
+    pub(crate) awards_view: crate::ui::awards_view::AwardsView,
     saved: Option<Settings>,
     save_pending: bool,
     pub ws: Workspace,
@@ -395,8 +402,15 @@ pub struct App {
     marks_log_open: bool,
     /// Ostatnie wartości indeksu K i SFI; w stanie aplikacji, więc gotowe przy otwarciu Mapy (D5).
     pub space_weather: Option<crate::space_weather::SpaceWeather>,
-    /// Lista krajów DXCC; `None`: lista niedostępna (brak kopii i brak pobrania).
+    /// Lista CTY (tryb Contest i funkcje zawodów); `None`: lista niedostępna (brak kopii i
+    /// brak pobrania). Bieżące rozpoznania używają [`App::dxcc_list`].
     pub cty: Option<std::sync::Arc<hlog_core::dxcc::CtyList>>,
+    /// Lista Big CTY (tryb Standard); `None`: lista niedostępna.
+    pub big_cty: Option<std::sync::Arc<hlog_core::dxcc::CtyList>>,
+    /// Źródło DXCC z ostatniego sprawdzenia: punkt odniesienia wpisu o zmianie źródła.
+    dxcc_source_seen: crate::cty::Source,
+    /// Liczba wpisów o zmianie źródła DXCC w tej sesji (sprawdzenie w testach).
+    dxcc_source_changes: u32,
     pub console: crate::cluster::Consoles,
     pub cluster_input: String,
     pub cluster_error: Option<String>,
@@ -501,6 +515,8 @@ impl App {
         let wsjtx_port_edit = settings.wsjtx.port.to_string();
         let cluster_port_edit = settings.cluster.servers.first().map(|s| s.port.to_string()).unwrap_or_default();
         let menu_bar = cfg!(not(target_os = "macos")) || std::env::var_os("HLOG_MENU_BAR").is_some_and(|v| v == "1");
+        // Punkt odniesienia wpisu o zmianie źródła DXCC: tryb z chwili startu.
+        let dxcc_source_seen = crate::cty::Source::for_mode(settings.work_mode);
         let mut app = Self {
             core,
             saved: crate::store::exists().then(|| settings.clone()),
@@ -511,6 +527,7 @@ impl App {
             contest_pending: None,
             active_contest: None,
             contest_mults_open: false,
+            awards_view: Default::default(),
             app_log_level: if crate::applog::debug_enabled() { crate::applog::Level::Debug } else { crate::applog::Level::Info },
             ws,
             settings_tab: SettingsTab::default(),
@@ -559,9 +576,10 @@ impl App {
             // Kopia lokalna od razu, także przy wyłączonym pobieraniu (wymaganie „Wyłącznik
             // pobierania z internetu”: program korzysta wtedy z lokalnych kopii).
             cty: crate::cty::load_cached(),
-            space_weather: crate::online::cache_dir()
-                .and_then(|d| crate::online::load::<crate::space_weather::SpaceWeather>(&d, crate::space_weather::DATASET.id))
-                .map(|c| c.data),
+            big_cty: crate::cty::load_cached_big(),
+            dxcc_source_seen,
+            dxcc_source_changes: 0,
+            space_weather: crate::space_weather::load_cached(),
             console: Default::default(),
             cluster_input: String::new(),
             cluster_error: None,
@@ -625,6 +643,12 @@ impl App {
         self.os_windows.iter().find(|(_, w)| **w == id).map(|(k, _)| *k)
     }
 
+    /// Zbiory pobierane w tle, każdy z własną pętlą i kopią; żadne przy wyłączonym pobieraniu
+    /// (wtedy tylko kopie lokalne wczytane przy starcie).
+    pub(crate) fn online_feeds(&self) -> &'static [&'static str] {
+        if self.settings.online_data { &["space-weather", "cty", "big-cty"] } else { &[] }
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             Subscription::run(wake_stream),
@@ -658,10 +682,14 @@ impl App {
             // Nowy port to nowe gniazdo; wyłączenie zamyka gniazdo (add-wsjt-x-udp D1).
             subs.push(Subscription::run_with(self.settings.wsjtx.port, crate::wsjtx::events).map(Message::Wsjtx));
         }
-        if self.settings.online_data {
-            // Wyłączenie pobierania usuwa subskrypcję, co kończy pętlę zbioru (D3).
-            subs.push(Subscription::run(|| crate::online::stream(&crate::space_weather::DATASET)).map(Message::SpaceWeather));
-            subs.push(Subscription::run(|| crate::online::stream(&crate::cty::DATASET)).map(Message::Cty));
+        // Wyłączenie pobierania usuwa subskrypcje, co kończy pętle zbiorów (D3).
+        for id in self.online_feeds() {
+            subs.push(match *id {
+                "space-weather" => Subscription::run(|| crate::online::stream(&crate::space_weather::DATASET)).map(Message::SpaceWeather),
+                "cty" => Subscription::run(|| crate::online::stream(&crate::cty::DATASET)).map(Message::Cty),
+                "big-cty" => Subscription::run(crate::cty::big_stream).map(Message::BigCty),
+                _ => continue,
+            });
         }
         if !self.spots.is_empty() {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::ClusterTick));
@@ -699,7 +727,14 @@ impl App {
             Message::Cty(c) => {
                 if let Some(l) = crate::cty::list(&c) {
                     self.cty = Some(l);
-                    self.marks_stale = true;
+                    // Oznaczenia spotów zależą od listy tylko wtedy, gdy jest aktywna.
+                    self.marks_stale |= self.dxcc_source() == crate::cty::Source::Cty;
+                }
+            }
+            Message::BigCty(c) => {
+                if let Some(l) = crate::cty::big_list(&c) {
+                    self.big_cty = Some(l);
+                    self.marks_stale |= self.dxcc_source() == crate::cty::Source::BigCty;
                 }
             }
             Message::SaveNow => {
@@ -792,7 +827,9 @@ impl App {
                 }
             }
             Message::EntrySubmit => {
-                self.submit_qso();
+                if !self.operator_dialog_open() {
+                    self.submit_qso();
+                }
             }
             Message::ContestChoose(id) => self.choose_contest(id),
             Message::ContestProfile(profile) => {
@@ -818,7 +855,11 @@ impl App {
                     fields.insert(name, value);
                 }
             }
-            Message::ContestEnter => return self.contest_enter(),
+            Message::ContestEnter => {
+                if !self.operator_dialog_open() {
+                    return self.contest_enter();
+                }
+            }
             Message::EditCwTemplate(mode, index, label, value) => {
                 if let Some(message) = self.settings.messages.bank_mut(mode).get_mut(index) {
                     if label { message.label = value; } else { message.text = value; }
@@ -1061,22 +1102,34 @@ impl App {
             }
             Message::EditCancel => return self.handle(Message::Close(WindowKind::EditQso)),
             Message::OpChoose(call) => {
-                self.core.send(Request::ChooseOperator(call), Kind::Session);
-                self.core.send(Request::KnownOperators, Kind::Load);
+                if self.operator_dialog_open()
+                    && !self.core.operator_choice_pending()
+                    && !self.core.log_change_pending()
+                {
+                    self.core.send(Request::ChooseOperator(call), Kind::OperatorChosen);
+                    self.core.send(Request::KnownOperators, Kind::Load);
+                }
             }
             Message::OpNew(s) => {
                 self.entry_active = false;
                 if let Some(log) = &mut self.core.log {
                     log.new_operator = s;
+                    log.highlighted_operator = None;
                 }
+            }
+            Message::OpConfirm => {
+                if let Some(choice) = self.core.log.as_ref().and_then(|log| log.highlighted_operator.clone()) {
+                    return self.handle(Message::OpChoose(choice));
+                }
+                return self.handle(Message::OpSubmit);
             }
             Message::OpSubmit => {
                 let call = self
                     .core
                     .log
-                    .as_mut()
+                    .as_ref()
                     .filter(|l| !l.new_operator.trim().is_empty())
-                    .map(|l| std::mem::take(&mut l.new_operator));
+                    .map(|l| l.new_operator.clone());
                 if let Some(call) = call {
                     return self.handle(Message::OpChoose(Some(call)));
                 }
@@ -1181,6 +1234,7 @@ impl App {
             Message::AdifTick => {}
             Message::ContestMultsToggle => self.contest_mults_open = !self.contest_mults_open,
             Message::AppLogLevel(level) => self.app_log_level = level,
+            Message::Awards(m) => self.awards_view.update(m),
             Message::DxccCountEqsl(on) => {
                 self.settings.dxcc.count_eqsl = on;
                 self.core.count_eqsl = on;
@@ -1313,10 +1367,10 @@ impl App {
                     log.show_info = true;
                 }
             }
-            Command::RecalcDxcc => match &self.cty {
+            Command::RecalcDxcc => match self.dxcc_list().cloned() {
                 Some(list) => {
                     self.core.info(tr!("msg-dxcc-recalc-running"));
-                    self.core.send(Request::RecalcDxcc(list.clone()), Kind::Load);
+                    self.core.send(Request::RecalcDxcc(list), Kind::Load);
                 }
                 None => self.core.error(tr!("dxcc-unavailable")),
             },
@@ -1355,6 +1409,10 @@ impl App {
                 if self.ws.is_open(kind) {
                     return self.raise(kind);
                 }
+            }
+            Command::ShowWindow(kind) => {
+                self.ws.open(kind);
+                return self.raise(kind);
             }
             Command::SetMode(mode) => self.set_mode(mode),
             Command::ToggleWorkMode => self.toggle_contest(),
@@ -1516,8 +1574,7 @@ impl App {
                 refs: e.refs.to_refs(),
                 // Kraj ze znaku według listy w chwili zapisu; bez listy QSO zapisuje się bez DXCC.
                 dxcc: self
-                    .cty
-                    .as_ref()
+                    .dxcc_list()
                     .and_then(|l| l.lookup(&e.call))
                     .map(|i| hlog_core::model::DxccFields::from_info(&i))
                     .unwrap_or_default(),
@@ -1676,6 +1733,10 @@ impl App {
         self.handle(msg)
     }
 
+    fn operator_dialog_open(&self) -> bool {
+        self.core.log.as_ref().is_some_and(|log| log.session.operator_pending())
+    }
+
     fn on_event(&mut self, id: window::Id, e: Event, captured: bool) -> Task<Message> {
         match e {
             Event::Window(window::Event::Opened { position, size }) => {
@@ -1724,6 +1785,23 @@ impl App {
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key.as_ref() {
+                keyboard::Key::Named(named @ (Named::ArrowUp | Named::ArrowDown))
+                    if id == self.main_id && modifiers.command() && self.operator_dialog_open() =>
+                {
+                    if let Some(index) = self.core.log.as_mut().and_then(|log| log.move_operator_highlight(named == Named::ArrowDown)) {
+                        return crate::ui::reveal_operator(index);
+                    }
+                }
+                keyboard::Key::Named(Named::Enter) if id == self.main_id && self.operator_dialog_open() => {
+                    return if captured { Task::none() } else { self.handle(Message::OpConfirm) };
+                }
+                // Esc w oknie Operator, także z fokusem w polu nowego znaku: bez multi-op jawny
+                // wybór „brak operatora”, przy multi-op okno zostaje otwarte. Nie dociera do
+                // obsługi Esc pod dialogiem (czyszczenie New QSO, CW, inne dialogi).
+                keyboard::Key::Named(Named::Escape) if id == self.main_id && self.operator_dialog_open() => {
+                    let allows = self.core.log.as_ref().is_some_and(|log| log.session.allows_no_operator());
+                    return if allows { self.handle(Message::OpChoose(None)) } else { Task::none() };
+                }
                 keyboard::Key::Character("l") if cfg!(not(target_os = "macos")) && modifiers.command() => {
                     return self.run(Command::ToggleWorkMode);
                 }
@@ -1863,7 +1941,8 @@ impl App {
         self.spot_marks.retain(|id, _| ids.contains(id));
         let default = crate::dxcc_state::DxccState::default();
         let state = self.core.log.as_ref().map_or(&default, |l| &l.dxcc);
-        let cty = self.cty.as_deref();
+        let list = self.dxcc_list().cloned();
+        let cty = list.as_deref();
         for s in self.spots.spots() {
             self.spot_marks.entry(s.id).or_insert_with(|| state.spot_marks(cty, s));
         }
@@ -1909,7 +1988,8 @@ impl App {
                     && let Some(call) = call
                 {
                     let dxcc = self.core.log.as_ref().map(|l| &l.dxcc);
-                    self.wsjtx.offer_highlight(&from, &call, period, dxcc, self.cty.as_deref());
+                    let list = self.dxcc_list().cloned();
+                    self.wsjtx.offer_highlight(&from, &call, period, dxcc, list.as_deref());
                 }
             }
             WsjtxEvent::LoggedAdif { adif, .. } => match &self.core.log {
@@ -1917,7 +1997,7 @@ impl App {
                 None => self.core.error(tr!("wsjtx-no-log")),
                 Some(log) => {
                     let (log_id, profile) = (log.info.log_id, log.session.active_profile());
-                    let cty = self.cty.clone();
+                    let cty = self.dxcc_list().cloned();
                     self.core.send(Request::SaveLoggedAdif { log_id, profile, adif, cty }, crate::state::Kind::WsjtxSaved);
                 }
             },
@@ -2190,6 +2270,50 @@ impl App {
         }
     }
 
+    /// Źródło listy krajów dla bieżącego trybu: Big CTY w Standard, CTY w Contest.
+    pub(crate) fn dxcc_source(&self) -> crate::cty::Source {
+        crate::cty::Source::for_mode(self.settings.work_mode)
+    }
+
+    /// Lista krajów bieżącego trybu; `None`, gdy tej listy brakuje (bez zastępowania drugą).
+    pub(crate) fn dxcc_list(&self) -> Option<&std::sync::Arc<hlog_core::dxcc::CtyList>> {
+        match self.dxcc_source() {
+            crate::cty::Source::Cty => self.cty.as_ref(),
+            crate::cty::Source::BigCty => self.big_cty.as_ref(),
+        }
+    }
+
+    /// Po zmianie trybu, skądkolwiek przyszła: jeden wpis INFO o zmianie źródła i nowe
+    /// oznaczenia spotów. Odświeżenie tej samej listy nie zmienia źródła.
+    fn check_dxcc_source(&mut self) {
+        let now = self.dxcc_source();
+        let before = std::mem::replace(&mut self.dxcc_source_seen, now);
+        if before == now {
+            return;
+        }
+        self.marks_stale = true;
+        let mode = match self.settings.work_mode {
+            WorkMode::Standard => "Standard",
+            WorkMode::Contest => "Contest",
+        };
+        let text = if self.dxcc_list().is_some() {
+            tr!("log-dxcc-source", from = before.name(), to = now.name(), mode = mode)
+        } else {
+            tr!("log-dxcc-source-missing", from = before.name(), to = now.name(), mode = mode)
+        };
+        crate::applog::info("dxcc", text);
+        self.dxcc_source_changes += 1;
+    }
+
+    /// Etykieta źródła w oknie DXCC i to, czy lista jest dostępna.
+    pub(crate) fn dxcc_source_text(&self) -> (String, bool) {
+        let source = self.dxcc_source().name();
+        match self.dxcc_list() {
+            Some(_) => (tr!("dxcc-source", source = source), true),
+            None => (tr!("dxcc-source-missing", source = source), false),
+        }
+    }
+
     fn after_update(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
         let mut fx = Effects::default();
@@ -2202,6 +2326,7 @@ impl App {
             }
         }
         self.update_contest(&mut fx);
+        self.check_dxcc_source();
         self.restore_profile();
         if fx.dxcc_changed || fx.opened { self.duplicate_key = None; }
         self.refresh_duplicate();
@@ -2238,11 +2363,12 @@ impl App {
             if log.edit.is_none() {
                 self.ws.close(WindowKind::EditQso);
             }
-            if std::mem::take(&mut log.entry.focus_call) {
+            if log.session.operator_pending() {
+                if std::mem::take(&mut log.focus_operator) {
+                    tasks.push(operation::focus(OPERATOR_ID));
+                }
+            } else if std::mem::take(&mut log.entry.focus_call) {
                 tasks.push(operation::focus(CALL_ID));
-            }
-            if log.session.operator_pending() && log.operators.is_empty() {
-                tasks.push(operation::focus(OPERATOR_ID));
             }
         }
 
@@ -2486,6 +2612,165 @@ mod integration {
         std::fs::remove_file(path).unwrap();
     }
 
+    fn operator_key(key: Named, modifiers: keyboard::Modifiers) -> Event {
+        let key = keyboard::Key::Named(key);
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn operator_keyboard_confirms_highlight_once_and_uses_typed_call_after_editing() {
+        let (path, _, _) = log_with_profile("Operator").await;
+        let (mut app, _task) = App::boot_with(Settings::default(), Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        let main = app.main_id;
+        let other = window::Id::unique();
+        let _ = app.run(Command::ChangeOperator);
+        until(&mut app, App::operator_dialog_open).await;
+        let _ = app.handle(Message::OpChoose(Some("SP9ABC".into())));
+        until(&mut app, |app| !app.operator_dialog_open()).await;
+        let _ = app.run(Command::ChangeOperator);
+        until(&mut app, App::operator_dialog_open).await;
+
+        app.core.log.as_mut().unwrap().operators = vec!["SP9DEF".into()];
+        let _ = app.handle(Message::OpNew("SP9GHI".into()));
+        let _ = app.on_event(other, operator_key(Named::ArrowDown, keyboard::Modifiers::COMMAND), false);
+        let _ = app.on_event(other, operator_key(Named::Enter, keyboard::Modifiers::empty()), false);
+        assert_eq!(app.core.log.as_ref().unwrap().highlighted_operator, None);
+        assert!(!app.core.operator_choice_pending());
+        let _ = app.on_event(main, operator_key(Named::ArrowDown, keyboard::Modifiers::COMMAND), true);
+        assert_eq!(app.core.log.as_ref().unwrap().session.operator(), Some("SP9ABC"));
+        let _ = app.on_event(main, operator_key(Named::Enter, keyboard::Modifiers::empty()), true);
+        assert!(!app.core.operator_choice_pending());
+        let _ = app.handle(Message::OpConfirm);
+        let _ = app.handle(Message::OpConfirm);
+        assert_eq!(app.core.pending_operator_choices(), 1);
+        until(&mut app, |app| !app.operator_dialog_open()).await;
+        assert_eq!(app.core.log.as_ref().unwrap().session.operator(), Some("SP9DEF"));
+
+        let _ = app.run(Command::ChangeOperator);
+        until(&mut app, App::operator_dialog_open).await;
+        let now = hlog_core::time::parse_utc("2026-12-19T12:34:00Z").unwrap();
+        let spot = hlog_core::spot::parse_line("DX de SP1ABC: 14030.0 DL1ABC CW 1234Z", now).unwrap();
+        app.spots.add(spot, now);
+        let _ = app.handle(Message::SpotClick(app.spots.spots()[0].id));
+        let _ = app.handle(Message::EntrySubmit);
+        assert!(!app.core.qso_save_pending());
+        let _ = app.on_event(main, operator_key(Named::Enter, keyboard::Modifiers::empty()), false);
+        assert!(!app.core.operator_choice_pending());
+        assert!(app.spot_armed);
+        assert!(app.core.log.as_ref().unwrap().entry.call.is_empty());
+        let _ = app.on_event(main, operator_key(Named::ArrowDown, keyboard::Modifiers::COMMAND), false);
+        let _ = app.handle(Message::OpNew("SP9GHI".into()));
+        let _ = app.on_event(main, operator_key(Named::Enter, keyboard::Modifiers::empty()), false);
+        until(&mut app, |app| !app.operator_dialog_open()).await;
+        assert_eq!(app.core.log.as_ref().unwrap().session.operator(), Some("SP9GHI"));
+        drop(app);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// refine-operator-picker 2.1: bez multi-op Esc w oknie Operator wybiera „brak operatora”.
+    #[tokio::test]
+    async fn esc_w_oknie_operatora_wybiera_brak_operatora() {
+        let (path, _, profile) = log_with_profile("Operator").await;
+        let (mut app, _task) = App::boot_with(Settings::default(), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        let _ = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        let (main, other) = (app.main_id, window::Id::unique());
+        let _ = app.run(Command::ChangeOperator);
+        until(&mut app, App::operator_dialog_open).await;
+        let _ = app.handle(Message::OpChoose(Some("SP9ABC".into())));
+        until(&mut app, |app| !app.operator_dialog_open()).await;
+        let save = |app: &mut App, call: &str| {
+            let _ = app.handle(Message::Entry(EntryField::Call, call.into()));
+            let _ = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+            let _ = app.handle(Message::EntrySubmit);
+        };
+        save(&mut app, "DL1ABC");
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+
+        // Okno Operator przy gotowych danych w New QSO, z wyróżnieniem i wpisywanym znakiem.
+        let _ = app.run(Command::ChangeOperator);
+        until(&mut app, App::operator_dialog_open).await;
+        let _ = app.handle(Message::Entry(EntryField::Call, "OK1ABC".into()));
+        app.core.log.as_mut().unwrap().operators = vec!["SP9DEF".into()];
+        let _ = app.on_event(main, operator_key(Named::ArrowDown, keyboard::Modifiers::COMMAND), false);
+        let _ = app.handle(Message::OpNew("SP9GH".into()));
+        // Esc w innym oknie nie zmienia wyboru.
+        let _ = app.on_event(other, operator_key(Named::Escape, keyboard::Modifiers::empty()), false);
+        assert!(app.operator_dialog_open() && !app.core.operator_choice_pending());
+        // Esc z fokusem w polu (przechwycony) i powtórzenia podczas zapisu: jedno żądanie.
+        for _ in 0..3 {
+            let _ = app.on_event(main, operator_key(Named::Escape, keyboard::Modifiers::empty()), true);
+        }
+        assert_eq!(app.core.pending_operator_choices(), 1);
+        until(&mut app, |app| !app.operator_dialog_open()).await;
+        let log = app.core.log.as_ref().unwrap();
+        assert_eq!(log.session.operator(), None);
+        assert_eq!(log.entry.call, "OK1ABC", "Esc nie czyści New QSO pod dialogiem");
+        save(&mut app, "OK1ABC");
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2).await;
+        drop(app);
+
+        let book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let qsos = book.qsos().await.unwrap();
+        let op = |call: &str| qsos.iter().find(|q| q.call == call).unwrap().operator.clone();
+        assert_eq!(op("DL1ABC").as_deref(), Some("SP9ABC"), "wcześniejsze QSO zachowuje operatora");
+        assert_eq!(op("OK1ABC"), None);
+        book.close().await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// refine-operator-picker 2.2: przy multi-op Esc zostawia okno Operator otwarte i nic nie robi w tle.
+    #[tokio::test]
+    async fn esc_przy_multi_op_zostawia_okno() {
+        let (path, _, _) = log_with_profile("Operator").await;
+        let (mut app, _task) = App::boot_with(Settings { multi_op: true, ..Settings::default() }, Some(path.clone()));
+        until(&mut app, App::operator_dialog_open).await;
+        let main = app.main_id;
+        let _ = app.handle(Message::Entry(EntryField::Call, "OK1ABC".into()));
+        let _ = app.handle(Message::OpNew("SP9X".into()));
+        for captured in [false, true] {
+            let _ = app.on_event(main, operator_key(Named::Escape, keyboard::Modifiers::empty()), captured);
+        }
+        assert!(app.operator_dialog_open() && !app.core.operator_choice_pending());
+        let log = app.core.log.as_ref().unwrap();
+        assert_eq!((log.entry.call.as_str(), log.new_operator.as_str()), ("OK1ABC", "SP9X"));
+        // Nawigacja i Enter nadal wybierają operatora.
+        app.core.log.as_mut().unwrap().operators = vec!["SP9DEF".into()];
+        let _ = app.on_event(main, operator_key(Named::ArrowDown, keyboard::Modifiers::COMMAND), false);
+        let _ = app.on_event(main, operator_key(Named::Enter, keyboard::Modifiers::empty()), false);
+        until(&mut app, |app| !app.operator_dialog_open()).await;
+        assert_eq!(app.core.log.as_ref().unwrap().session.operator(), Some("SP9DEF"));
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn operator_keyboard_can_retry_after_rejected_choice() {
+        let (path, _, _) = log_with_profile("Operator").await;
+        let (mut app, _task) = App::boot_with(Settings { multi_op: true, ..Settings::default() }, Some(path.clone()));
+        until(&mut app, App::operator_dialog_open).await;
+        let _ = app.handle(Message::OpNew("SP9DEF".into()));
+        let _ = app.handle(Message::OpChoose(None));
+        until(&mut app, |app| !app.core.operator_choice_pending()).await;
+        assert!(app.operator_dialog_open());
+        assert_eq!(app.core.log.as_ref().unwrap().new_operator, "SP9DEF");
+        let _ = app.handle(Message::OpConfirm);
+        until(&mut app, |app| !app.operator_dialog_open()).await;
+        assert_eq!(app.core.log.as_ref().unwrap().session.operator(), Some("SP9DEF"));
+        drop(app);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn edycja_numeru_zawodow_odrzuca_nieprawidlowa_wartosc() {
         assert_eq!(parse_contest_serial(" 132 ", "SRX").unwrap(), Some(132));
@@ -2521,6 +2806,7 @@ mod integration {
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
         let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
         app.cty = Some(std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        app.big_cty = app.cty.clone();
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 2 && log.dxcc.is_loaded())).await;
         let _task = app.handle(Message::PickProfile(home.id));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
@@ -2694,7 +2980,7 @@ mod integration {
         use crate::settings::ThemePref;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
         app.settings.theme = ThemePref::Dark;
-        let items: Vec<_> = crate::menubar::entries(&app, 2).into_iter().filter(|e| matches!(e.command, Command::SetTheme(_))).collect();
+        let items: Vec<_> = crate::menubar::entries(&app, 3).into_iter().filter(|e| matches!(e.command, Command::SetTheme(_))).collect();
         assert_eq!(items.len(), 3);
         assert!(app.core.log.is_none() && items.iter().all(|e| e.enabled));
         let checked: Vec<_> = items.iter().filter(|e| e.label.starts_with('✓')).map(|e| e.command).collect();
@@ -2711,7 +2997,7 @@ mod integration {
             let _task = app.after_update();
             assert!(app.core.log.is_none());
             // Pozycja w menu Okno dostępna bez logu.
-            let item = crate::menubar::entries(&app, 2)
+            let item = crate::menubar::entries(&app, 3)
                 .into_iter()
                 .find(|e| matches!(e.command, Command::ToggleWindow(WindowKind::AppLog)))
                 .expect("pozycja Dziennik");
@@ -2721,7 +3007,7 @@ mod integration {
             assert!(app.ws.is_open(WindowKind::AppLog), "{mode:?}");
             assert!(app.os_windows.contains_key(&WindowKind::AppLog), "okno systemowe w trybie {mode:?}");
             assert!(!app.ws.dock().panes().contains(&WindowKind::AppLog), "nie jest ramką");
-            assert!(crate::menubar::entries(&app, 2).iter().any(|e| matches!(e.command, Command::ToggleWindow(WindowKind::AppLog)) && e.label.starts_with('✓')));
+            assert!(crate::menubar::entries(&app, 3).iter().any(|e| matches!(e.command, Command::ToggleWindow(WindowKind::AppLog)) && e.label.starts_with('✓')));
             // Filtr progu.
             assert_eq!(app.app_log_level, Level::Info);
             let _task = app.update(Message::AppLogLevel(Level::Warn));
@@ -2730,6 +3016,230 @@ mod integration {
             let id = app.os_windows[&WindowKind::AppLog];
             let _task = app.update(Message::Event(id, iced::Event::Window(window::Event::CloseRequested), false));
             assert!(!app.ws.is_open(WindowKind::AppLog) && !app.os_windows.contains_key(&WindowKind::AppLog));
+        }
+    }
+
+    /// add-awards 3.1: Dyplomy zawsze w osobnym oknie, tylko przy otwartym logu.
+    /// explain-dxcc-callsign-matches 2.1 i 2.2: podgląd KL7 → KL7S → KL7AR w otwartym oknie DXCC,
+    /// zapis z New QSO z danymi podglądu i statystyki DXCC oraz WAZ z zapisanych pól.
+    #[tokio::test]
+    async fn podglad_i_zapis_dopasowan_dxcc() {
+        use crate::awards::{ClosedAward, Group, Key};
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let settings = Settings { window_mode: WindowMode::Multi, ..Settings::default().upgraded(Lang::Pl) };
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        let cty = std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap());
+        app.cty = Some(cty.clone());
+        app.big_cty = app.cty.clone();
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1 && log.dxcc.is_loaded())).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        let _task = app.run(Command::ToggleWindow(WindowKind::Dxcc));
+        let _task = app.after_update();
+        let id = app.os_windows[&WindowKind::Dxcc];
+        for call in ["KL7", "KL7S", "KL7AR", "DL/SP9ABC/P", "RA0LQ/MM"] {
+            let _task = app.handle(Message::Entry(EntryField::Call, call.into()));
+            drop(app.view(id));
+        }
+        // Zapis KL7AR i RA0LQ/MM z New QSO.
+        for (n, call) in ["KL7AR", "RA0LQ/MM"].into_iter().enumerate() {
+            let _task = app.handle(Message::Entry(EntryField::Call, call.into()));
+            let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+            let _task = app.handle(Message::EntrySubmit);
+            until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == n + 1).await;
+        }
+        let log = app.core.log.as_ref().unwrap();
+        assert!(log.dxcc.entity(291).is_some() && log.dxcc.zone(4).is_some(), "stan DXCC z zapisanych pól");
+        assert!(log.dxcc.entity(6).is_none(), "Alaska tylko w podglądzie prefiksu");
+        let waz = log.awards.closed(ClosedAward::Waz);
+        assert!(waz.cell(Key::Num(4), "20M", Group::Cw).is_some(), "WAZ ze strefy pełnego znaku");
+        assert!(waz.cell(Key::Num(1), "20M", Group::Cw).is_none());
+        drop(app);
+        let book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let qsos = book.qsos().await.unwrap();
+        let get = |call: &str| qsos.iter().find(|q| q.call == call).unwrap().dxcc.clone();
+        let ar = get("KL7AR");
+        assert_eq!((ar.dxcc, ar.cont.as_deref(), ar.cqz, ar.ituz), (Some(291), Some("NA"), Some(4), Some(7)));
+        assert_eq!(hlog_core::model::DxccFields::from_info(&cty.explain("KL7AR").unwrap().info), ar, "zapis jak podgląd");
+        assert_eq!(get("RA0LQ/MM").dxcc, None, "stacja morska bez kraju DXCC");
+        book.close().await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// use-big-cty-in-standard 2.1–2.3: Big CTY w Standard, CTY w Contest (wejście i wyjście
+    /// z sesji asynchronicznie), etykieta w oknie DXCC, wpisy w Dzienniku i brak listy.
+    #[tokio::test]
+    async fn zrodlo_dxcc_wedlug_trybu() {
+        use crate::applog::Level;
+        use std::sync::Arc;
+        let parse = |t: &str| Arc::new(hlog_core::dxcc::CtyList::parse(t).unwrap());
+        let (cty, big) = (parse(include_str!("../../core/testdata/cty.csv")), parse(include_str!("../../core/testdata/big-cty.csv")));
+        assert_eq!(cty.lookup("OR4TN").unwrap().dxcc, 209, "CTY: Belgia po prefiksie");
+        assert_eq!(big.lookup("OR4TN").unwrap().dxcc, 13, "Big CTY: pełny znak w Antarktydzie");
+
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let settings = Settings { window_mode: WindowMode::Multi, ..Settings::default().upgraded(Lang::Pl) };
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        app.cty = Some(cty.clone());
+        app.big_cty = Some(big.clone());
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1 && log.dxcc.is_loaded())).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        let _task = app.run(Command::ToggleWindow(WindowKind::Dxcc));
+        let _task = app.after_update();
+        let win = app.os_windows[&WindowKind::Dxcc];
+        let logged = |text: &str| crate::applog::with(|l| l.shown(Level::Info).any(|e| e.source == "dxcc" && e.text == text));
+        let lookup = |app: &App| app.dxcc_list().and_then(|l| l.lookup("OR4TN")).map(|i| i.dxcc);
+
+        // Standard: Big CTY, etykieta także przy pustym znaku i bez rozpoznania.
+        assert_eq!(app.dxcc_source_text(), ("Lista krajów: Big CTY".to_owned(), true));
+        drop(app.view(win));
+        let _task = app.handle(Message::Entry(EntryField::Call, "Q0XYZ".into()));
+        drop(app.view(win));
+        let _task = app.handle(Message::Entry(EntryField::Call, "OR4TN".into()));
+        drop(app.view(win));
+        assert_eq!(lookup(&app), Some(13));
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        let _task = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        assert_eq!(app.dxcc_source_changes, 0, "start ustala punkt odniesienia bez wpisu");
+
+        // Wejście w Contest: odpowiedź rdzenia przychodzi później, źródło zmienia się z trybem.
+        let catalog = hlog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
+        app.toggle_contest();
+        app.contest_catalog = catalog;
+        app.choose_contest("cq-ww-cw".into());
+        app.accept_contest();
+        until(&mut app, |app| app.active_contest.as_ref().is_some_and(|c| c.state.is_some())).await;
+        assert_eq!(app.settings.work_mode, WorkMode::Contest);
+        assert_eq!(app.dxcc_source_changes, 1);
+        assert!(logged("Źródło DXCC: Big CTY → CTY (tryb Contest)"));
+        assert_eq!(app.dxcc_source_text(), ("Lista krajów: CTY".to_owned(), true));
+        drop(app.view(win));
+        assert_eq!(lookup(&app), Some(209), "wynik z CTY bez ręcznego odświeżenia");
+
+        // Nowe wydanie Big CTY w czasie zawodów: kopia się zmienia, CTY i źródło nie.
+        let release = crate::cty::BigCty { release: "bigcty-20261201".into(), csv: include_str!("../../core/testdata/big-cty.csv").into() };
+        let _task = app.update(Message::BigCty(crate::online::Cached { fetched_at: unix_now(), data: release }));
+        assert!(!Arc::ptr_eq(app.big_cty.as_ref().unwrap(), &big), "nowa kopia Big CTY");
+        assert!(Arc::ptr_eq(app.dxcc_list().unwrap(), &cty) && Arc::ptr_eq(app.cty.as_ref().unwrap(), &cty));
+        assert_eq!(app.dxcc_source_changes, 1, "odświeżenie tej samej listy to nie zmiana źródła");
+
+        // Zapis w Contest z danymi CTY.
+        let _task = app.handle(Message::Entry(EntryField::Call, "OR4TN".into()));
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        let _task = app.handle(Message::ContestExchange { sent: true, name: "zone".into(), value: "15".into() });
+        let _task = app.handle(Message::ContestExchange { sent: false, name: "zone".into(), value: "14".into() });
+        let _task = app.contest_enter();
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2).await;
+
+        // Powrót do Standard.
+        app.toggle_contest();
+        let _task = app.after_update();
+        assert_eq!(app.settings.work_mode, WorkMode::Standard);
+        assert_eq!(app.dxcc_source_changes, 2);
+        assert!(logged("Źródło DXCC: CTY → Big CTY (tryb Standard)"));
+        assert_eq!(lookup(&app), Some(13));
+
+        // Brak Big CTY w Standard: etykieta wskazuje brak, zapis bez danych DXCC.
+        app.big_cty = None;
+        assert_eq!(app.dxcc_source_text(), ("Lista krajów: Big CTY – niedostępna w tym trybie (brak poprawnej kopii)".to_owned(), false));
+        drop(app.view(win));
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        let _task = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 3).await;
+        // Przełączenie na brakującą listę: wpis z informacją o niedostępności.
+        app.settings.work_mode = WorkMode::Contest;
+        let _task = app.after_update();
+        app.settings.work_mode = WorkMode::Standard;
+        let _task = app.after_update();
+        assert!(logged("Źródło DXCC: CTY → Big CTY (tryb Standard); lista Big CTY jest niedostępna"));
+        assert_eq!(app.dxcc_source_changes, 4);
+
+        // Zapisane QSO zachowują dane z listy użytej przy zapisie.
+        drop(app);
+        let book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let qsos = book.qsos().await.unwrap();
+        let dxcc: Vec<_> = qsos.iter().map(|q| (q.call.as_str(), q.dxcc.dxcc)).collect();
+        assert!(dxcc.contains(&("OR4TN", Some(13))), "{dxcc:?}");
+        assert!(dxcc.contains(&("OR4TN", Some(209))), "{dxcc:?}");
+        assert!(dxcc.contains(&("DL1ABC", None)), "{dxcc:?}");
+        book.close().await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Bez pobierania danych z internetu nie ma żadnej pętli pobierania; obie listy mają
+    /// własne pętle, gdy pobieranie jest włączone.
+    #[test]
+    fn pobieranie_list_wylaczone() {
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        assert_eq!(app.online_feeds(), ["space-weather", crate::cty::DATASET.id, crate::cty::BIG_DATASET.id]);
+        app.settings.online_data = false;
+        assert!(app.online_feeds().is_empty());
+    }
+
+    #[tokio::test]
+    async fn okno_dyplomow_osobne_i_z_logiem() {
+        use crate::awards::{Award, Group, RefAward};
+        use crate::ui::awards_view::AwardsMsg;
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            // Bez logu: jedyna pozycja menu Dyplomy (między Operator a Okno) nieaktywna, bez znacznika.
+            let (app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+            assert_eq!(crate::menubar::MENUS[2].title, "menu-awards");
+            let items = crate::menubar::entries(&app, 2);
+            assert_eq!(items.len(), 1);
+            assert!(matches!(items[0].command, Command::ShowWindow(WindowKind::Awards)));
+            assert!(!items[0].enabled && items[0].label == tr!("window-awards"));
+            drop(app);
+
+            let path = std::env::temp_dir().join(format!("hlog-awards-{}.sqlite", Uuid::now_v7()));
+            hlog_core::Log::create_sqlite(&path).await.unwrap().close().await;
+            let settings = Settings { window_mode: mode, ..Settings::default().upgraded(Lang::Pl) };
+            let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+            until(&mut app, |app| app.core.log.is_some()).await;
+            let _task = app.update(Message::Cmd(Command::ShowWindow(WindowKind::Awards)));
+            let _task = app.after_update();
+            assert!(app.ws.is_open(WindowKind::Awards), "{mode:?}");
+            assert!(app.os_windows.contains_key(&WindowKind::Awards), "okno systemowe w trybie {mode:?}");
+            assert!(!app.ws.dock().panes().contains(&WindowKind::Awards), "nie jest ramką");
+            assert!(!crate::menubar::entries(&app, 3).iter().any(|e| matches!(e.command, Command::ToggleWindow(WindowKind::Awards))), "nie ma go w menu Okno");
+            assert!(crate::menubar::entries(&app, 2)[0].enabled);
+            // Ponowne kliknięcie nie zamyka okna.
+            let _task = app.update(Message::Cmd(Command::ShowWindow(WindowKind::Awards)));
+            let _task = app.after_update();
+            assert!(app.ws.is_open(WindowKind::Awards) && app.os_windows.contains_key(&WindowKind::Awards));
+            // Stan widoku: wybór dyplomu, grupy, filtrów; szukanie osobno dla każdego dyplomu.
+            let _task = app.update(Message::Awards(AwardsMsg::Group(Group::Cw)));
+            let _task = app.update(Message::Awards(AwardsMsg::Search("mon".into())));
+            let sota = Award::Ref(RefAward::Sota);
+            let _task = app.update(Message::Awards(AwardsMsg::Select(sota)));
+            let _task = app.update(Message::Awards(AwardsMsg::Search("sp/".into())));
+            let _task = app.update(Message::Awards(AwardsMsg::Select(Award::Ref(RefAward::Pota))));
+            let _task = app.update(Message::Awards(AwardsMsg::Search("sp-".into())));
+            let _task = app.update(Message::Awards(AwardsMsg::Select(sota)));
+            let v = &app.awards_view;
+            assert_eq!((v.award, v.group, v.closed_search[0].as_str()), (sota, Group::Cw, "mon"));
+            assert_eq!(v.ref_search, ["sp/".to_owned(), "sp-".into(), String::new(), String::new()], "osobne szukanie dla każdego dyplomu");
+            let names: Vec<&str> = Award::ALL.iter().map(|a| a.name()).collect();
+            assert_eq!(names, ["DXCC", "WAZ", "WAC", "WAS", "SOTA", "POTA", "WWFF", "IOTA"]);
+            // Rysowanie obu dyplomów, z listą krajów i bez niej.
+            let id = app.os_windows[&WindowKind::Awards];
+            drop(app.view(id));
+            app.cty = Some(std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+            app.big_cty = app.cty.clone();
+            let _task = app.update(Message::Awards(AwardsMsg::HideUnworked(true)));
+            // Rysowanie każdego dyplomu.
+            for a in Award::ALL {
+                let _task = app.update(Message::Awards(AwardsMsg::Select(a)));
+                drop(app.view(id));
+            }
+            // Zamknięcie logu zamyka okno systemowe.
+            app.core.send(Request::CloseLog, Kind::Close);
+            until(&mut app, |app| app.core.log.is_none()).await;
+            let _task = app.after_update();
+            assert!(!app.os_windows.contains_key(&WindowKind::Awards), "{mode:?}");
+            let _ = std::fs::remove_file(&path);
         }
     }
 
@@ -2743,6 +3253,7 @@ mod integration {
             until(&mut app, |app| app.core.log.is_some()).await;
             app.ws.open(WindowKind::Map);
             app.ws.close(WindowKind::Contest);
+            app.ws.open(WindowKind::Awards);
             let _task = app.after_update();
 
             // Wejście w Contest (jak z `contest_app`): kopia układu Standard, potem własne zmiany.
@@ -2763,6 +3274,8 @@ mod integration {
             app.settings.work_mode = WorkMode::Standard;
             let _task = app.after_update();
             assert!(shown(&app, WindowKind::Map) && !shown(&app, WindowKind::Contest), "{mode:?}");
+            // Dyplomy poza układami trybu pracy (add-awards): otwarte w obu trybach pracy.
+            assert!(app.ws.is_open(WindowKind::Awards) && app.os_windows.contains_key(&WindowKind::Awards), "{mode:?}");
             app.settings.work_mode = WorkMode::Contest;
             let _task = app.after_update();
             assert!(shown(&app, WindowKind::Contest) && !shown(&app, WindowKind::Map), "{mode:?}");
@@ -2773,6 +3286,7 @@ mod integration {
                 WindowMode::Multi => saved.contest_multi_layout.as_ref(),
             };
             assert!(contest.unwrap().open.contains(&WindowKind::Contest));
+            assert!(app.ws.is_open(WindowKind::Awards) && app.os_windows.contains_key(&WindowKind::Awards), "{mode:?}");
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -2825,6 +3339,7 @@ mod integration {
         settings.wsjtx.enabled = true;
         let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
         app.cty = Some(std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        app.big_cty = app.cty.clone();
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1 && log.dxcc.is_loaded() && log.rows.len() == 1)).await;
         let _task = app.handle(Message::PickProfile(dom.id));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(dom.id)).await;
@@ -2884,6 +3399,15 @@ mod integration {
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2).await;
         let row = app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == "JA1ABC").unwrap().clone();
         assert_eq!(row.qso_time, "2026-12-18T12:34:45Z");
+        // Dyplomy (add-awards 2.2): Niemcy z wczytanego zestawienia, Japonia dopisana bez ponownego wczytania.
+        {
+            use crate::awards::{ClosedAward, Group, Key};
+            use crate::dxcc_state::Status;
+            let aw = app.core.log.as_ref().unwrap().awards.closed(ClosedAward::Dxcc);
+            assert_eq!(aw.cell(Key::Num(230), "20M", Group::Data), Some(Status::Worked));
+            assert_eq!(aw.cell(Key::Num(339), "20M", Group::Data), Some(Status::Worked));
+            assert_eq!(aw.cell(Key::Num(339), "20M", Group::Cw), None);
+        }
         // Japonia jest już zaliczona: kolejne dekody bez wyróżnienia.
         send_and_handle!(sender::decode(2, "WSJT-X", &cq("JA1XYZ", now_ms)));
         assert!(highlighted!().is_none());
@@ -3018,6 +3542,7 @@ mod integration {
             book.close().await;
             let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
             app.cty = Some(countries.clone());
+            app.big_cty = app.cty.clone();
             until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
             let _task = app.handle(Message::PickProfile(home.id));
             until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;

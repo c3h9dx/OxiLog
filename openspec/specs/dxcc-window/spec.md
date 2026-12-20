@@ -69,3 +69,29 @@ Stan w oknie DXCC SHALL uwzględniać QSO zapisane, zmienione i potwierdzone w c
 - **GIVEN** okno DXCC wyróżnia Japonię jako nowy kraj
 - **WHEN** użytkownik zapisuje QSO z JA1ABC i wpisuje kolejny znak JA2ABC
 - **THEN** okno DXCC pokazuje Japonię jako zrobioną na paśmie i w emisji zapisanego QSO i nie wyróżnia nowego kraju
+
+### Requirement: Reguła dopasowania w podglądzie DXCC
+Przy rozpoznanym znaku okno DXCC SHALL wskazywać, czy Country Files dopasował pełny znak czy prefiks, oraz podawać dopasowaną wartość. Jeżeli pełny znak zmienia podmiot względem dopasowania prefiksowego, okno MUST pokazać również podmiot wynikający z prefiksu jako informację pomocniczą. Wyświetlane strefy i podmiot główny MUST pochodzić z reguły użytej do zapisu.
+
+#### Scenario: Prefiks wskazuje Alaskę, pełny znak USA
+- **GIVEN** Country Files ma prefiks KL dla Alaski i dokładny wyjątek KL7AR dla USA
+- **WHEN** operator dopisuje AR do wpisanego KL7
+- **THEN** okno pokazuje USA jako wynik, wyróżnia źródło „pełny znak KL7AR” i podaje Alaskę jako wynik z prefiksu KL
+- **AND** strefy CQ i ITU pochodzą z dokładnego wpisu, a nie z prefiksu
+
+#### Scenario: Dopasowanie części znaku łamanego
+- **WHEN** operator wpisuje DL/SP9ABC/P i lista dopasowuje prefiks DL
+- **THEN** podgląd pokazuje Niemcy i wskazuje prefiks DL jako podstawę rozpoznania
+
+### Requirement: Aktywna lista Country Files w oknie DXCC
+Okno DXCC SHALL pokazywać nazwę źródła odpowiedniego dla aktywnego trybu pracy. Zmiana trybu MUST automatycznie odświeżyć nazwę i bieżący wynik. Etykieta MUST pozostawać widoczna przy pustym znaku i braku dopasowania, a przy braku listy MUST wskazywać niedostępność tego źródła.
+
+#### Scenario: Źródło widoczne po zmianie trybu
+- **GIVEN** otwarte okno DXCC w trybie Standard i obie listy są dostępne
+- **WHEN** operator przełącza na Contest
+- **THEN** etykieta zmienia się z Big CTY na CTY, a wynik dla wpisanego znaku jest obliczany z CTY bez ręcznego odświeżenia
+
+#### Scenario: Brak Big CTY
+- **GIVEN** aktywny tryb Standard i brak poprawnej kopii Big CTY
+- **WHEN** operator otwiera okno DXCC
+- **THEN** okno wskazuje Big CTY jako niedostępne źródło dla bieżącego trybu

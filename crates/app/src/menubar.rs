@@ -10,8 +10,13 @@ pub struct Menu {
 }
 
 /// Menu paska, w kolejności.
-pub const MENUS: [Menu; 4] =
-    [Menu { title: "menu-log" }, Menu { title: "menu-operator" }, Menu { title: "menu-window" }, Menu { title: "menu-settings" }];
+pub const MENUS: [Menu; 5] = [
+    Menu { title: "menu-log" },
+    Menu { title: "menu-operator" },
+    Menu { title: "menu-awards" },
+    Menu { title: "menu-window" },
+    Menu { title: "menu-settings" },
+];
 
 /// Pozycja rozwiniętego menu.
 pub struct Entry {
@@ -31,7 +36,9 @@ pub fn entries(app: &App, i: usize) -> Vec<Entry> {
     match i {
         0 => Command::LOG_MENU.iter().map(|(cmd, key)| entry(tr!(key), *cmd, has_log || !cmd.needs_log())).collect(),
         1 => vec![Entry { shortcut: Some("Ctrl+O".into()), ..entry(tr!("menu-change-operator"), Command::ChangeOperator, has_log) }],
-        2 => {
+        // Dyplomy (add-awards): otwarcie okna, bez znacznika; aktywne przy otwartym logu.
+        2 => vec![entry(tr!(WindowKind::Awards.title_key()), Command::ShowWindow(WindowKind::Awards), has_log)],
+        3 => {
             let mode = app.ws.mode();
             let mut out: Vec<Entry> = WindowKind::MENU
                 .iter()

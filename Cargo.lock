@@ -1738,6 +1738,7 @@ name = "hlog-app"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "flate2",
  "fluent-bundle",
  "fluent-syntax",
  "hlog-core",

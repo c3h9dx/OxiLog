@@ -527,11 +527,13 @@ impl QsoRepository for SqliteStore {
     async fn worked_summary(&self) -> Result<Vec<WorkedRow>> {
         // Częstotliwość tylko dla QSO bez pasma, żeby grupowanie nie rozbijało się na kHz.
         let sql = "SELECT dxcc, band, CASE WHEN band IS NULL THEN freq_hz END AS freq, mode, cqz,
+                          UPPER(cont) AS cnt, NULLIF(UPPER(TRIM(state)), '') AS st,
                           sota_ref, pota_ref, wwff_ref, iota,
                           MAX(IFNULL(lotw_qsl_rcvd, '') = 'Y' OR IFNULL(qsl_rcvd, '') = 'Y') AS confirmed,
-                          MAX(IFNULL(eqsl_qsl_rcvd, '') = 'Y') AS eqsl
+                          MAX(IFNULL(eqsl_qsl_rcvd, '') = 'Y') AS eqsl,
+                          COUNT(*) AS qsos, MIN(qso_time) AS first
                    FROM qso
-                   GROUP BY dxcc, band, freq, mode, cqz, sota_ref, pota_ref, wwff_ref, iota";
+                   GROUP BY dxcc, band, freq, mode, cqz, cnt, st, sota_ref, pota_ref, wwff_ref, iota";
         let mut out = Vec::new();
         let mut rows = sqlx::query(sql).fetch(&self.pool);
         while let Some(row) = rows.try_next().await? {
@@ -542,6 +544,8 @@ impl QsoRepository for SqliteStore {
                 band: band.map(|b| b.to_uppercase()).or_else(|| freq.and_then(crate::band::band_for_freq).map(str::to_owned)),
                 mode: row.try_get("mode")?,
                 cqz: row.try_get::<Option<i64>, _>("cqz")?.and_then(|v| u8::try_from(v).ok()),
+                cont: row.try_get("cnt")?,
+                state: row.try_get("st")?,
                 refs: ContactedRefs {
                     sota_ref: row.try_get("sota_ref")?,
                     pota_ref: row.try_get("pota_ref")?,
@@ -550,6 +554,8 @@ impl QsoRepository for SqliteStore {
                 },
                 confirmed: row.try_get::<i64, _>("confirmed")? != 0,
                 eqsl: row.try_get::<i64, _>("eqsl")? != 0,
+                qsos: u32::try_from(row.try_get::<i64, _>("qsos")?).unwrap_or(u32::MAX),
+                first: row.try_get("first")?,
             });
         }
         Ok(out)

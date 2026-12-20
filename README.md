@@ -113,6 +113,7 @@ Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrze�
 
 - Każdy wpis jest wypisywany na konsolę (standardowe wyjście błędów), np. `2026-12-19T12:34:56Z WARN  wsjtx: …`.
 - **Okno → Dziennik** otwiera okno dziennika. Zawsze jest to osobne okno systemowe, także w trybie jednookienkowym, i działa bez otwartego logu. Lista **Pokaż od poziomu** ukrywa wpisy poniżej wybranego poziomu, np. WARN pokazuje WARN i ERROR.
+- Pobieranie danych z internetu (CTY, Big CTY, indeks K i SFI) ma wpisy ze źródłem `online`: INFO przy każdej próbie i po aktualizacji, WARN po błędzie (z przyczyną i czasem następnej próby) albo nieudanym zapisie kopii. Przy starcie każdy zbiór dostaje jeden wpis o wczytanej kopii, jej braku albo uszkodzeniu. Szczegóły w sekcji „Dane z internetu”.
 - Dziennik trzyma do 5000 ostatnich wpisów tylko w pamięci. Nie jest zapisywany w żadnym pliku i znika po zamknięciu programu.
 
 ## Dane z internetu (indeks K i SFI)
@@ -128,19 +129,53 @@ Zapytania zawierają tylko adres i nagłówek `User-Agent: HLog/<wersja>`. Nie m
 
 Pobieranie wyłącza się w Ustawieniach, na karcie Ogólne, polem „Pobieraj dane z internetu”. Po wyłączeniu program nie łączy się z żadnym serwerem i korzysta tylko z lokalnej kopii. Przy pierwszym połączeniu zapora systemu (np. Little Snitch, zapora Windows) może zapytać o zgodę.
 
+Każdą próbę pobrania i jej wynik widać w Dzienniku programu (źródło `online`), np.:
+
+```
+2026-12-20T09:00:00Z INFO  online: Pobieranie: pogoda kosmiczna (K, SFI)
+2026-12-20T09:00:01Z INFO  online: Zaktualizowano pogoda kosmiczna (K, SFI): K 1 (2026-12-18T18:00:00Z), SFI 86 (2026-12-17T22:00:00Z); kopia zapisana
+2026-12-20T09:00:01Z WARN  online: Pobieranie CTY nie powiodło się: <przyczyna>. Następna próba: 2026-12-20T09:05:01Z
+```
+
+Przy starcie Dziennik ma wpis o kopii każdego zbioru, np. `Wczytano kopię CTY z 2026-12-18T10:00:00Z`, `Brak lokalnej kopii Big CTY` albo WARN `Lokalna kopia CTY jest nieczytelna`. Po wyłączeniu pobierania wpisów o próbach nie ma. Pośrednie kroki pobierania Big CTY (strona wydania, archiwum) są widoczne tylko z `--debug`.
+
 W wersji debug zmienna `HLOG_ONLINE_INTERVAL_S` (sekundy, co najmniej 10) skraca odstęp odświeżania, do ręcznego sprawdzania.
 
 ## Lista krajów DXCC
 
-Kraj DXCC, kontynent i strefy CQ/ITU program ustala ze znaku według listy `cty.csv` z Country Files (Jim Reisert, AD1C, https://www.country-files.com/). Lista jest na licencji MIT: kopia pliku musi mieć dołączoną notę o prawach autorskich. Kopia testowa jest w `crates/core/testdata/cty.csv`, nota w `crates/core/testdata/cty.LICENSE.txt`. Kraje tylko dla dyplomu WAE (wiersze z `*`, np. Sycylia) program traktuje jako część kraju DXCC.
+Kraj DXCC, kontynent i strefy CQ/ITU program ustala ze znaku według listy Country Files (Jim Reisert, AD1C, https://www.country-files.com/): w trybie Standard według Big CTY, w trybie Contest według CTY. Listy są na licencji MIT: kopia pliku musi mieć dołączoną notę o prawach autorskich. Kopie testowe są w `crates/core/testdata/cty.csv` i `crates/core/testdata/big-cty.csv`, noty w plikach `*.LICENSE.txt` obok. Kraje tylko dla dyplomu WAE (wiersze z `*`, np. Sycylia) program traktuje jako część kraju DXCC.
 
-Program pobiera listę z `https://www.country-files.com/cty/cty.csv` co 7 dni (gdy włączone jest „Pobieraj dane z internetu”) i trzyma kopię w `cache/cty.json`. Plik, z którego da się odczytać mniej niż 300 krajów, jest odrzucany i zostaje poprzednia kopia. Bez listy (pierwsze uruchomienie bez sieci) QSO zapisuje się bez kraju, a okno DXCC informuje, że lista jest niedostępna.
+Program pobiera obie listy niezależnie co 7 dni (gdy włączone jest „Pobieraj dane z internetu”): CTY z `https://www.country-files.com/cty/cty.csv` do kopii `cache/cty.json`, a Big CTY z archiwum najnowszego wydania do kopii `cache/big-cty.json`. Plik, z którego da się odczytać mniej niż 300 krajów, jest odrzucany i zostaje poprzednia kopia. Bez listy bieżącego trybu (np. pierwsze uruchomienie bez sieci) QSO zapisuje się bez kraju, a okno DXCC informuje, że ta lista jest niedostępna. Okno DXCC pokazuje nazwę używanej listy, a zmiana listy po przełączeniu trybu trafia do Dziennika programu. Szczegóły, w tym pomiar czasu wyszukiwania w obu listach, opisuje [docs/zrodla-danych-dxcc.md](docs/zrodla-danych-dxcc.md).
 
 - **Zapis QSO:** kraj, kontynent i strefy trafiają do QSO przy zapisie. W Edycji QSO można je poprawić ręcznie.
 - **Log → Przelicz DXCC:** uzupełnia kraj w QSO, które go nie mają (np. zapisanych bez listy albo zaimportowanych). Ręcznych poprawek nie zmienia. Raport podaje liczbę uzupełnionych QSO i QSO bez kraju (np. `/MM`, `/AM`).
 - **Okno DXCC** (menu Okno → DXCC): kraj i strefy dla znaku z New QSO, tabela pasm × CW/fonia/cyfrowe (· brak QSO, ○ zrobione, ◉ potwierdzone), wyróżnienie nowości (nowy kraj, pasmo, grupa emisji, strefa CQ, referencje SOTA/POTA/WWFF/IOTA). Potwierdzenie to LoTW albo karta QSL; eQSL liczy się po zaznaczeniu „Licz eQSL jako potwierdzenie”.
+- **Reguła dopasowania w oknie DXCC:** wiersz „Country Files: …” pod krajem i strefami mówi, skąd pochodzi wynik:
+  - pełny znak: wyjątek z listy, np. `KL7AR`, który Country Files przypisuje USA, ze strefami CQ 4 i ITU 7;
+  - prefiks, np. `KL` dla `KL7`;
+  - prefiks z części znaku łamanego, np. `DL` dla `DL/SP9ABC/P`.
+
+  Gdy pełny znak wskazuje inny kraj niż sam prefiks, wiersz podaje też kraj z prefiksu (dla `KL7AR`: Alaska). To tylko informacja: zapisane QSO dostaje kraj i strefy z reguły pokazanej jako wynik. Znaki z `/MM` i `/AM` nie dostają kraju DXCC, także gdy lista ma dla nich wpis pełnego znaku. Jeśli rzeczywiste QTH korespondenta w czasie łączności było inne, popraw kraj i strefy QSO w Edycji QSO. Przelicz DXCC nie zmienia takiej poprawki.
 - **Nowości w Clusterze i na Band Mapie:** czerwony oznacza brak pasującego QSO, pomarańczowy QSO bez potwierdzenia. W Clusterze kolor tekstu znaku DX dotyczy kraju, kolor częstotliwości kraju na paśmie spotu, a kolor emisji kraju na tym paśmie w grupie CW, fonia lub cyfrowe. Kolor tekstu SOTA dotyczy szczytu na dowolnym paśmie. Na Band Mapie kolor ma podpis stacji.
 - **Mapa:** bez lokatora korespondenta mapa zaznacza środek kraju ze znaku, a azymut na mapie i w New QSO zaczyna się od „≈”.
+
+## Dyplomy
+
+**Dyplomy → Dyplomy** (menu między Operator a Okno) otwiera zestawienie postępu w programach dyplomowych, a gdy okno jest już otwarte, przenosi je na wierzch. Okno jest zawsze osobnym oknem systemowym, także w trybie jednookienkowym, i jest dostępne tylko przy otwartym logu. Nie należy do układów trybu pracy, więc zostaje otwarte przy przejściu do trybu Contest i z powrotem. Po lewej jest lista dyplomów (DXCC, WAZ, WAC, WAS, SOTA, POTA, WWFF, IOTA) z liczbą zrobionych podmiotów (dla DXCC, WAZ, WAC i WAS „zrobione / wszystkie”), po prawej szczegóły wybranego. Dokładne reguły liczenia każdego dyplomu opisuje [docs/awards.md](docs/awards.md). Liczby pochodzą z QSO w logu i odświeżają się po zapisie, edycji, imporcie i potwierdzeniach.
+
+- **Oznaczenia:** w każdym dyplomie komórka pasma ma litery grup emisji: C (CW), D (Data), P (Phone), w kolejności C, D, P. Kolor litery to stan: zielony oznacza potwierdzone, pomarańczowy zrobione bez potwierdzenia. `.` oznacza brak łączności na paśmie. Pod podsumowaniem jest legenda tych oznaczeń.
+- **Potwierdzenie:** zależy od dyplomu. WAZ uznaje LoTW, kartę QSL i eQSL, pozostałe dyplomy tylko LoTW i kartę QSL. Ustawienie „Licz eQSL” w oknie DXCC nie wpływa na dyplomy. Wiersz „Potwierdzenia:” w nagłówku szczegółów pokazuje, co uznaje wybrany dyplom.
+- **Pasma:** każdy dyplom ma stały zestaw kolumn (DXCC, WAZ, WAC, WAS i IOTA 160M–6M, SOTA, POTA i WWFF 160M–70CM). Pasma spoza zestawu, na których są łączności, dochodzą jako dodatkowe kolumny.
+- **DXCC:** pełna lista aktualnych krajów z `cty.csv` (bez usuniętych), posortowana po prefiksie, z kolumnami Prefiks, Kraj i Kont. Przełącznik Mix / CW / Fonia / Cyfrowe działa jak filtr: przy CW komórki pokazują tylko literę C, a przy Mix wszystkie litery. „Ukryj nierobione” chowa kraje bez QSO w wybranej grupie, a pole szukania filtruje po prefiksie i nazwie. Pod tabelą jest stałe podsumowanie: liczba różnych krajów per pasmo w wierszach CW, Data, Phone i Mix, każdy jako wkd (zrobione) i cfd (potwierdzone). Kolumna Razem liczy różne kraje na wszystkich pasmach, a nie sumę wiersza. Podsumowanie nie zależy od filtrów.
+- **WAZ, WAC i WAS:** działają jak DXCC (pełna lista, przełącznik grupy, ukrycie nierobionych, szukanie, podsumowanie):
+  - WAZ: 40 stref CQ ze strefy zapisanej w QSO;
+  - WAC: 6 kontynentów (AF, AS, EU, NA, OC, SA) z kontynentu w QSO. Antarktyda (AN) się nie liczy;
+  - WAS: 50 stanów z pola stanu w QSO z USA, Alaską i Hawajami. DC liczy się jako Maryland. Nagłówek pokazuje liczbę QSO z USA bez rozpoznanego stanu.
+- **SOTA, POTA, WWFF i IOTA (dyplomy referencyjne):** tylko zrobione referencje, z kolumnami Referencja, QSO (liczba łączności), Pierwsza (data pierwszego QSO) i pasmami. Pole szukania filtruje po referencji, osobno w każdym dyplomie. Pod tabelą jest podsumowanie liczby różnych referencji per pasmo w wierszach CW, Data, Phone i Mix z kolumną Razem. Nagłówek pokazuje liczniki:
+  - SOTA: szczyty, asocjacje (część przed „/”) i regiony (część przed „-”);
+  - POTA: parki i programy (część przed „-”, np. `SP`). QSO z kilkoma parkami (`SP-0001,SP-0002`) liczy się w każdym z nich;
+  - WWFF: obszary i programy (np. `SPFF`);
+  - IOTA: wyspy i kontynenty (np. `EU`).
 
 ## Potwierdzenia QSL
 

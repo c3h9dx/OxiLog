@@ -43,6 +43,8 @@ pub enum Command {
     ChangeOperator,
     Settings,
     ToggleWindow(WindowKind),
+    /// Otwarcie okna (albo fokus, gdy jest otwarte) bez zamykania: przycisk Dyplomy (add-awards).
+    ShowWindow(WindowKind),
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     SetMode(WindowMode),
     ToggleMode,
@@ -75,7 +77,7 @@ impl Command {
             | Command::CloseLog
             | Command::ChangeOperator
             | Command::ToggleWorkMode => true,
-            Command::ToggleWindow(k) => k.needs_log(),
+            Command::ToggleWindow(k) | Command::ShowWindow(k) => k.needs_log(),
             _ => false,
         }
     }
@@ -96,6 +98,7 @@ pub enum Kind {
     Confirmable(Box<Request>),
     DeleteCount(Uuid),
     Session,
+    OperatorChosen,
     QsoSaved,
     Duplicate(Uuid, Uuid, String, String, String),
     Row,
@@ -532,6 +535,8 @@ pub struct OpenLog {
     pub confirm: Option<ConfirmDialog>,
     pub delete: Option<DeleteDialog>,
     pub new_operator: String,
+    pub highlighted_operator: Option<Option<String>>,
+    pub focus_operator: bool,
     pub show_info: bool,
     /// Raport z polecenia (przeliczenie DXCC, import potwierdzeń): tytuł i wiersze.
     pub report: Option<(String, Vec<String>)>,
@@ -543,10 +548,13 @@ pub struct OpenLog {
     pub adif_export: Option<crate::adif_app::AdifExport>,
     /// Stan „zrobione/potwierdzone” logu (add-dxcc D4).
     pub dxcc: crate::dxcc_state::DxccState,
+    /// Stan okna Dyplomy (add-awards D2).
+    pub awards: crate::awards::AwardsState,
 }
 
 impl OpenLog {
     pub fn new(info: LogInfo, session: Session) -> Self {
+        let focus_operator = session.operator_pending();
         Self {
             info,
             session,
@@ -573,17 +581,51 @@ impl OpenLog {
             confirm: None,
             delete: None,
             new_operator: String::new(),
+            highlighted_operator: None,
+            focus_operator,
             show_info: false,
             report: None,
             import_dialog: false,
             adif_import: None,
             adif_export: None,
             dxcc: Default::default(),
+            awards: Default::default(),
         }
     }
 
     pub fn rows_changed(&mut self) {
         self.views_dirty = true;
+    }
+
+    pub fn operator_options(&self) -> impl Iterator<Item = Option<&str>> {
+        self.operators.iter().map(|call| Some(call.as_str())).chain(self.session.allows_no_operator().then_some(None))
+    }
+
+    pub fn move_operator_highlight(&mut self, down: bool) -> Option<usize> {
+        let len = self.operator_options().count();
+        let last = len.checked_sub(1)?;
+        // Na krańcach listy wyróżnienie zawija się na drugi koniec.
+        let index = match self.highlighted_operator.as_ref().and_then(|selected| {
+            self.operator_options().position(|option| option == selected.as_deref())
+        }) {
+            Some(index) if down => (index + 1) % len,
+            Some(index) => (index + len - 1) % len,
+            None if down => 0,
+            None => last,
+        };
+        let highlight = self.operator_options().nth(index).map(|call| call.map(str::to_owned));
+        self.highlighted_operator = highlight;
+        Some(index)
+    }
+
+    fn sync_operator_highlight(&mut self) {
+        if !self.session.operator_pending()
+            || self.highlighted_operator.as_ref().is_some_and(|selected| {
+                !self.operator_options().any(|option| option == selected.as_deref())
+            })
+        {
+            self.highlighted_operator = None;
+        }
     }
 
     pub fn upsert_row(&mut self, row: QsoRow) {
@@ -672,6 +714,10 @@ impl Core {
         self.pending.values().any(|kind| matches!(kind, Kind::Open | Kind::Close))
     }
 
+    pub fn operator_choice_pending(&self) -> bool {
+        self.pending.values().any(|kind| matches!(kind, Kind::OperatorChosen))
+    }
+
     pub fn profile_restore_pending(&self) -> bool {
         self.pending.values().any(|kind| matches!(kind, Kind::RestoreProfile))
     }
@@ -754,6 +800,7 @@ impl Core {
             Reply::Operators(o) => {
                 if let Some(log) = &mut self.log {
                     log.operators = o;
+                    log.sync_operator_highlight();
                 }
             }
             Reply::LoggedAdif(Some(q)) => {
@@ -767,6 +814,7 @@ impl Core {
                 if let Some(log) = &mut self.log {
                     // Kolejne dekody korzystają już z odświeżonego stanu DXCC (D4).
                     log.dxcc.add_qso(&q);
+                    log.awards.add_qso(&q);
                     fx.dxcc_changed = true;
                 }
                 self.send(Request::QsoRow { id: q.id }, Kind::Row);
@@ -774,6 +822,7 @@ impl Core {
             Reply::LoggedAdif(None) => self.info(tr!("msg-wsjtx-duplicate")),
             Reply::Worked(rows) => {
                 if let Some(log) = &mut self.log {
+                    log.awards = crate::awards::AwardsState::from_rows(&rows);
                     log.dxcc = crate::dxcc_state::DxccState::from_rows(rows, self.count_eqsl);
                     fx.dxcc_changed = true;
                 }
@@ -835,7 +884,14 @@ impl Core {
                     if log.session.active_profile() != s.active_profile() {
                         fx.profile_changes.insert(log.info.log_id, s.active_profile());
                     }
+                    if s.operator_pending() && !log.session.operator_pending() {
+                        log.focus_operator = true;
+                    }
+                    if !s.operator_pending() && log.session.operator_pending() {
+                        log.new_operator.clear();
+                    }
                     log.session = s;
+                    log.sync_operator_highlight();
                 }
             }
             Reply::Profile(p) => {
@@ -908,6 +964,7 @@ impl Core {
         match kind {
             Some(Kind::QsoSaved) => {
                 log.dxcc.add_qso(&q);
+                log.awards.add_qso(&q);
                 fx.dxcc_changed = true;
                 log.entry.clear_contact();
                 log.contest_rcvd.clear();
@@ -1017,8 +1074,69 @@ impl Core {
 }
 
 #[cfg(test)]
+impl Core {
+    pub fn pending_operator_choices(&self) -> usize {
+        self.pending.values().filter(|kind| matches!(kind, Kind::OperatorChosen)).count()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operator_highlight_follows_visible_options() {
+        let mut log = OpenLog::new(
+            LogInfo { log_id: Uuid::nil(), backend: Backend::Sqlite, created_at: String::new(), path: None },
+            Session::start(false),
+        );
+        log.session.request_operator_change();
+        log.operators = vec!["SP9ABC".into(), "SP9DEF".into()];
+        assert_eq!(log.move_operator_highlight(true), Some(0));
+        // ↑ na pierwszej pozycji: ostatnia, czyli „brak operatora”.
+        assert_eq!(log.move_operator_highlight(false), Some(2));
+        assert_eq!(log.highlighted_operator, Some(None));
+        // ↓ na „brak operatora”: pierwszy znak, a ↑ wraca na „brak operatora”.
+        assert_eq!(log.move_operator_highlight(true), Some(0));
+        assert_eq!(log.highlighted_operator, Some(Some("SP9ABC".into())));
+        assert_eq!(log.move_operator_highlight(false), Some(2));
+        assert_eq!(log.move_operator_highlight(true), Some(0));
+        assert_eq!(log.move_operator_highlight(true), Some(1));
+        assert_eq!(log.move_operator_highlight(true), Some(2));
+        log.highlighted_operator = None;
+        assert_eq!(log.move_operator_highlight(false), Some(2));
+        assert_eq!(log.move_operator_highlight(false), Some(1));
+
+        log.operators.reverse();
+        log.sync_operator_highlight();
+        assert_eq!(log.highlighted_operator, Some(Some("SP9DEF".into())));
+        log.operators.remove(0);
+        log.sync_operator_highlight();
+        assert_eq!(log.highlighted_operator, None);
+
+        log.move_operator_highlight(true);
+        log.session = Session::start(false);
+        log.sync_operator_highlight();
+        assert_eq!(log.highlighted_operator, None);
+
+        log.operators.clear();
+        log.session = Session::start(true);
+        assert_eq!(log.move_operator_highlight(true), None);
+        assert_eq!(log.move_operator_highlight(false), None);
+
+        // Multi-op (bez „brak operatora”): zawijanie między znakami.
+        log.operators = vec!["SP9ABC".into(), "SP9DEF".into()];
+        assert_eq!(log.move_operator_highlight(false), Some(1));
+        assert_eq!(log.move_operator_highlight(true), Some(0));
+        assert_eq!(log.move_operator_highlight(false), Some(1));
+        assert_eq!(log.highlighted_operator, Some(Some("SP9DEF".into())));
+        // Jedna pozycja: zostaje na niej w obu kierunkach.
+        log.operators = vec!["SP9ABC".into()];
+        log.highlighted_operator = None;
+        for down in [true, true, false, false] {
+            assert_eq!(log.move_operator_highlight(down), Some(0));
+        }
+    }
 
     #[test]
     fn polecenia_adif_w_menu_log_wymagaja_logu() {

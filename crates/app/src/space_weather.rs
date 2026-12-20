@@ -11,8 +11,36 @@ const KP_URL: &str = "https://services.swpc.noaa.gov/products/noaa-planetary-k-i
 const SFI_URL: &str = "https://services.swpc.noaa.gov/json/f107_cm_flux.json";
 
 /// Zbiór „space-weather”: K i SFI, odświeżane co 3 godziny.
-pub static DATASET: Dataset<SpaceWeather> =
-    Dataset { id: "space-weather", urls: &[KP_URL, SFI_URL], interval: Duration::from_secs(3 * 3600), parse };
+pub static DATASET: Dataset<SpaceWeather> = Dataset {
+    id: "space-weather",
+    name,
+    describe,
+    urls: &[KP_URL, SFI_URL],
+    interval: Duration::from_secs(3 * 3600),
+    parse,
+};
+
+fn name() -> String {
+    tr!("online-name-space-weather")
+}
+
+/// Opis do Dziennika: K i SFI z czasami pomiarów UTC.
+fn describe(sw: &SpaceWeather) -> String {
+    let pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
+    let time = |t: i64| hlog_core::time::format_utc(t);
+    tr!(
+        "online-space-weather-details",
+        kp = kp_text(sw.kp, pl),
+        kp_time = time(sw.kp_time),
+        sfi = format!("{:.0}", sw.sfi),
+        sfi_time = time(sw.sfi_time)
+    )
+}
+
+/// Wartości z lokalnej kopii przy starcie, z wpisem w Dzienniku.
+pub fn load_cached() -> Option<SpaceWeather> {
+    crate::online::load_logged(&DATASET, crate::online::cache_dir().as_deref(), |_| true).map(|c| c.data)
+}
 
 /// Okres, z którego liczony jest Kp.
 const KP_PERIOD: i64 = 3 * 3600;
@@ -126,6 +154,14 @@ mod tests {
 
     fn t(s: &str) -> i64 {
         parse_utc(s).unwrap()
+    }
+
+    #[test]
+    fn opis_do_dziennika() {
+        crate::i18n::set_lang(crate::i18n::Lang::Pl);
+        let sw = parse(&[KP.to_vec(), SFI.to_vec()]).unwrap();
+        assert_eq!(describe(&sw), "K 1 (2026-12-18T18:00:00Z), SFI 86 (2026-12-17T22:00:00Z)");
+        assert_eq!(name(), "pogoda kosmiczna (K, SFI)");
     }
 
     #[test]

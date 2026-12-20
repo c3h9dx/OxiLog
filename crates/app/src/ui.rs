@@ -28,10 +28,62 @@ mod cluster_view;
 mod dxcc_view;
 #[path = "contest_view.rs"]
 mod contest_view;
+#[path = "awards_view.rs"]
+pub(crate) mod awards_view;
 
 const SIZE: u32 = 13;
 const STATION_LABEL_WIDTH: f32 = 190.0;
 const UNDO_WIDTH: f32 = 28.0;
+const OPERATOR_LIST_ID: &str = "operator-list";
+const OPERATOR_ROW_HEIGHT: f32 = 28.0;
+/// Odstęp między wierszami listy operatorów, jak na liście Dyplomów.
+const OPERATOR_ROW_SPACING: f32 = 4.0;
+
+/// Wysokość treści listy `count` wierszy: wiersze i odstępy tylko między nimi.
+fn operator_list_height(count: usize) -> f32 {
+    count as f32 * OPERATOR_ROW_HEIGHT + count.saturating_sub(1) as f32 * OPERATOR_ROW_SPACING
+}
+
+fn operator_scroll_target(index: usize, offset: f32, viewport_height: f32) -> Option<f32> {
+    let top = index as f32 * (OPERATOR_ROW_HEIGHT + OPERATOR_ROW_SPACING);
+    let bottom = top + OPERATOR_ROW_HEIGHT;
+    if top < offset {
+        Some(top)
+    } else if bottom > offset + viewport_height {
+        Some(bottom - viewport_height)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn reveal_operator(index: usize) -> iced::Task<Message> {
+    use iced::advanced::widget::{Id, Operation, operate, operation::Scrollable};
+
+    struct RevealOperator(usize);
+
+    impl Operation<Message> for RevealOperator {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: iced::Rectangle,
+            _content_bounds: iced::Rectangle,
+            translation: iced::Vector,
+            state: &mut dyn Scrollable,
+        ) {
+            if id == Some(&Id::new(OPERATOR_LIST_ID))
+                && let Some(y) = operator_scroll_target(self.0, translation.y, bounds.height)
+            {
+                state.scroll_to(iced::widget::operation::AbsoluteOffset { x: None, y: Some(y) });
+            }
+        }
+    }
+
+    operate(RevealOperator(index))
+}
 
 /// Pozycja listy rozwijanej: tekst i wartość.
 #[derive(Debug, Clone, PartialEq)]
@@ -364,6 +416,7 @@ impl App {
             WindowKind::Settings => self.settings_contents(),
             WindowKind::EditQso => self.edit_qso_window(),
             WindowKind::AppLog => self.app_log_window(),
+            WindowKind::Awards => self.awards_window(),
         }
     }
 
@@ -1090,17 +1143,29 @@ impl App {
         let Some(log) = &self.core.log else { return Space::new().into() };
         let current = log.session.operator().map_or_else(|| tr!("value-none"), str::to_owned);
         let mut col = column![text(tr!("operator-title")).size(17).font(bold()), label(tr!("operator-current", operator = current))].spacing(6);
-        for op in &log.operators {
-            col = col.push(btn(op.clone(), Some(Message::OpChoose(Some(op.clone())))));
-        }
-        if log.session.allows_no_operator() {
-            col = col.push(btn(tr!("operator-none"), Some(Message::OpChoose(None))));
+        let count = log.operator_options().count();
+        if count > 0 {
+            let mut list = column![].spacing(OPERATOR_ROW_SPACING);
+            for option in log.operator_options() {
+                let label = option.map_or_else(|| tr!("operator-none"), str::to_owned);
+                let highlighted = log.highlighted_operator.as_ref().is_some_and(|selected| selected.as_deref() == option);
+                // Bez wyróżnienia: styl niewybranej pozycji listy Dyplomów.
+                let style = if highlighted { button::success } else { button::secondary };
+                list = list.push(
+                    btn(label, Some(Message::OpChoose(option.map(str::to_owned))))
+                        .height(OPERATOR_ROW_HEIGHT)
+                        .width(Fill)
+                        .style(rounded(style)),
+                );
+            }
+            let height = (self.main_size.height - 132.0).clamp(OPERATOR_ROW_HEIGHT, 196.0);
+            col = col.push(scrollable(list).id(OPERATOR_LIST_ID).height(height.min(operator_list_height(count))));
         }
         let ok = !log.new_operator.trim().is_empty();
         col = col.push(rule::horizontal(1)).push(
             row![
                 label(tr!("operator-new-call")),
-                input(&tr!("operator-hint"), &log.new_operator, 110.0, Message::OpNew).id(OPERATOR_ID).on_submit(Message::OpSubmit),
+                input(&tr!("operator-hint"), &log.new_operator, 110.0, Message::OpNew).id(OPERATOR_ID).on_submit(Message::OpConfirm),
                 btn(tr!("operator-choose"), ok.then_some(Message::OpSubmit)),
             ]
             .spacing(6)
@@ -1147,4 +1212,31 @@ impl App {
         };
         column![level, body].spacing(8).into()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn operator_list_scrolls_only_to_reveal_highlight() {
+    let step = OPERATOR_ROW_HEIGHT + OPERATOR_ROW_SPACING;
+    // Krótka lista: wysokość bez odstępu po ostatnim wierszu.
+    assert_eq!(operator_list_height(0), 0.0);
+    assert_eq!(operator_list_height(1), OPERATOR_ROW_HEIGHT);
+    assert_eq!(operator_list_height(3), 3.0 * OPERATOR_ROW_HEIGHT + 2.0 * OPERATOR_ROW_SPACING);
+    // Widok na 5 wierszy z odstępami: ostatni widoczny to indeks 4.
+    let height = operator_list_height(5);
+    assert_eq!(operator_scroll_target(0, 0.0, height), None);
+    assert_eq!(operator_scroll_target(4, 0.0, height), None);
+    // Ostatni z 20: dolna krawędź wiersza przy dolnej krawędzi widoku.
+    let offset = operator_scroll_target(19, 0.0, height).unwrap();
+    assert_eq!(offset, 19.0 * step + OPERATOR_ROW_HEIGHT - height);
+    assert_eq!(offset + height, operator_list_height(20), "koniec treści");
+    assert_eq!(operator_scroll_target(19, offset, height), None);
+    assert_eq!(operator_scroll_target(15, offset, height), None);
+    // Powrót w górę i do pierwszego: górna krawędź wiersza.
+    assert_eq!(operator_scroll_target(14, offset, height), Some(14.0 * step));
+    assert_eq!(operator_scroll_target(0, offset, height), Some(0.0));
+    // Zawijanie: z ostatniego (przewinięta na koniec) na pierwszy i z powrotem.
+    let first = operator_scroll_target(0, offset, height).unwrap();
+    assert_eq!(first, 0.0);
+    assert_eq!(operator_scroll_target(19, first, height), Some(offset));
 }

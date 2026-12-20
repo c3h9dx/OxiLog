@@ -15,6 +15,23 @@ use crate::style;
 /// Pasma tabeli: zawsze od 160M do 6M, plus pasma z QSO kraju spoza tej listy.
 const BANDS: [&str; 11] = ["160M", "80M", "60M", "40M", "30M", "20M", "17M", "15M", "12M", "10M", "6M"];
 
+/// Reguła Country Files, która dała pokazany wynik (explain-dxcc-callsign-matches D2).
+pub(crate) fn match_line(m: &hlog_core::dxcc::CallMatch) -> String {
+    use hlog_core::dxcc::MatchKind;
+    let key = m.key.as_str();
+    let mut line = match (m.kind, m.part.as_deref()) {
+        (MatchKind::Exact, None) => tr!("dxcc-match-exact", key = key),
+        (MatchKind::Exact, Some(_)) => tr!("dxcc-match-exact-part", key = key),
+        (MatchKind::Prefix, None) => tr!("dxcc-match-prefix", key = key),
+        (MatchKind::Prefix, Some(part)) if part == key => tr!("dxcc-match-prefix-part-same", key = key),
+        (MatchKind::Prefix, Some(part)) => tr!("dxcc-match-prefix-part", key = key, part = part),
+    };
+    if let Some((prefix, info)) = &m.by_prefix {
+        line.push_str(&tr!("dxcc-match-by-prefix", prefix = prefix.as_str(), name = info.name.as_str()));
+    }
+    line
+}
+
 fn group_key(g: ModeGroup) -> &'static str {
     match g {
         ModeGroup::Cw => "dxcc-group-cw",
@@ -83,17 +100,26 @@ impl App {
             .style(style::check)
             .size(14)
             .text_size(SIZE);
+        // Etykieta listy i wynik z jednego odczytu: lista bieżącego trybu.
+        let active = self.dxcc_list();
+        let source_line = match self.dxcc_source_text() {
+            (t, true) => weak(t),
+            (t, false) => label(t),
+        };
         let body: El<'_> = (|| {
-            let Some(list) = &self.cty else { return weak(tr!("dxcc-unavailable")) };
+            let Some(list) = active else { return weak(tr!("dxcc-unavailable")) };
             let call = log.entry.call.trim();
             if call.is_empty() {
                 return weak(tr!("dxcc-enter-call"));
             }
-            let Some(info) = list.lookup(call) else { return label(tr!("dxcc-no-entity", call = call.to_uppercase())) };
+            // Podgląd z tej samej reguły co zapis QSO (`lookup` daje `explain(..).info`).
+            let Some(found) = list.explain(call) else { return label(tr!("dxcc-no-entity", call = call.to_uppercase())) };
+            let info = &found.info;
             let st = &log.dxcc;
             let mut col = column![
                 text(format!("{} ({})", info.name, info.dxcc)).size(17).font(crate::table::bold()),
                 label(tr!("dxcc-details", prefix = info.prefix.as_str(), cont = info.cont.as_str(), cqz = info.cqz, ituz = info.ituz)),
+                weak(match_line(&found)),
             ]
             .spacing(6);
             if !st.is_loaded() {
@@ -143,7 +169,7 @@ impl App {
             }
             col.push(refs).into()
         })();
-        column![scrollable(body).height(Fill), rule::horizontal(1), eqsl].spacing(6).padding(4).width(Fill).into()
+        column![source_line, scrollable(body).height(Fill), rule::horizontal(1), eqsl].spacing(6).padding(4).width(Fill).into()
     }
 }
 
@@ -151,6 +177,20 @@ impl App {
 mod tests {
     use super::*;
     use hlog_core::model::WorkedRow;
+
+    #[test]
+    fn regula_dopasowania() {
+        let l = hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
+        let line = |c: &str| match_line(&l.explain(c).unwrap());
+        assert_eq!(line("KL7"), tr!("dxcc-match-prefix", key = "KL"));
+        let alaska = l.entity(6).unwrap().name;
+        let by_kl = tr!("dxcc-match-by-prefix", prefix = "KL", name = alaska.as_str());
+        assert_eq!(line("KL7S"), format!("{}{by_kl}", tr!("dxcc-match-exact", key = "KL7S")));
+        assert_eq!(line("KL7AR"), format!("{}{by_kl}", tr!("dxcc-match-exact", key = "KL7AR")));
+        assert_eq!(line("DL/SP9ABC/P"), tr!("dxcc-match-prefix-part-same", key = "DL"));
+        assert_eq!(line("SP9ABC/P"), tr!("dxcc-match-prefix-part", key = "SP", part = "SP9ABC"));
+        assert!(line("KL7AR").contains("KL7AR") && line("KL7AR").contains(&alaska));
+    }
 
     #[test]
     fn nowosci_okna() {

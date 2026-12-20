@@ -134,7 +134,7 @@ W trybie jednookienkowym okno otwarte z menu SHALL pojawić się jako ramka w mi
 - **THEN** Log wypełnia cały obszar okna głównego
 
 ### Requirement: Pierwszy układ trybu Contest
-Gdy dla trybu Contest w bieżącym trybie okien nie ma zapisanego układu, program SHALL przyjąć kopię bieżącego układu Standard. Okna Ustawień, Edycji QSO i Dziennika MUST zachować stan otwarcia przy zmianie trybu pracy.
+Gdy dla trybu Contest w bieżącym trybie okien nie ma zapisanego układu, program SHALL przyjąć kopię bieżącego układu Standard. Okna Ustawień, Edycji QSO, Dziennika i Dyplomów MUST zachować stan otwarcia przy zmianie trybu pracy.
 
 #### Scenario: Pierwsze wejście w tryb Contest
 - **GIVEN** brak zapisanego układu Contest
@@ -145,3 +145,8 @@ Gdy dla trybu Contest w bieżącym trybie okien nie ma zapisanego układu, progr
 - **GIVEN** otwarte okno Dziennik
 - **WHEN** operator przechodzi w tryb Contest albo z niego wychodzi
 - **THEN** okno Dziennik pozostaje otwarte
+
+#### Scenario: Dyplomy niezależne od trybu pracy
+- **GIVEN** otwarte okno Dyplomy
+- **WHEN** operator przechodzi w tryb Contest albo z niego wychodzi
+- **THEN** okno Dyplomy pozostaje otwarte

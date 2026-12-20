@@ -24,6 +24,7 @@ sys-locale.workspace = true
 socket2.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 fluent-syntax.workspace = true

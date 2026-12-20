@@ -33,3 +33,5 @@ socket2 = "0.6"
 serde_json = "1"
 # Klient HTTPS danych z internetu, rustls zamiast OpenSSL (add-space-weather D2).
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# Już w drzewie zależności przez png; rozpakowanie cty.csv z archiwum Big CTY (use-big-cty-in-standard).
+flate2 = "1"

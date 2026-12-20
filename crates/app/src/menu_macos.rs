@@ -51,6 +51,8 @@ pub struct NativeMenu {
     separate: CheckMenuItem,
     /// Okno Dziennik, dostępne także bez logu (add-app-log).
     app_log: CheckMenuItem,
+    /// Okno Dyplomy w menu Dyplomy, dostępne przy otwartym logu (add-awards).
+    awards: MenuItem,
     /// Pozycje podmenu Wygląd (add-theme-switch).
     themes: Vec<(CheckMenuItem, ThemePref)>,
     last: Option<MenuState>,
@@ -83,6 +85,7 @@ impl NativeMenu {
         }
         self.separate.set_checked(state.mode == WindowMode::Multi);
         self.app_log.set_checked(state.app_log);
+        self.awards.set_enabled(state.has_log);
         for (item, theme) in &self.themes {
             item.set_checked(*theme == state.theme);
         }
@@ -143,6 +146,9 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let app_log = CheckMenuItem::new(tr!(WindowKind::AppLog.title_key()), true, false, None);
     commands.insert(app_log.id().clone(), Command::ToggleWindow(WindowKind::AppLog));
     labels.push((Item::Check(app_log.clone()), WindowKind::AppLog.title_key()));
+    let awards = MenuItem::new(tr!(WindowKind::Awards.title_key()), false, None);
+    commands.insert(awards.id().clone(), Command::ShowWindow(WindowKind::Awards));
+    labels.push((Item::Plain(awards.clone()), WindowKind::Awards.title_key()));
     let separate = CheckMenuItem::new(tr!("menu-separate-windows"), true, false, None);
     labels.push((Item::Check(separate.clone()), "menu-separate-windows"));
     let separate_id = separate.id().clone();
@@ -176,6 +182,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let log_refs: Vec<&dyn muda::IsMenuItem> = log_items.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
     let log = Submenu::with_items(tr!("menu-log"), true, &log_refs).ok()?;
     let operator = Submenu::with_items(tr!("menu-operator"), true, &[&change_operator]).ok()?;
+    let awards_menu = Submenu::with_items(tr!("menu-awards"), true, &[&awards]).ok()?;
     let mut window_refs: Vec<&dyn muda::IsMenuItem> =
         windows.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
     let sep = PredefinedMenuItem::separator();
@@ -189,10 +196,11 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let window = Submenu::with_items(tr!("menu-window"), true, &window_refs).ok()?;
     labels.push((Item::Sub(log.clone()), "menu-log"));
     labels.push((Item::Sub(operator.clone()), "menu-operator"));
+    labels.push((Item::Sub(awards_menu.clone()), "menu-awards"));
     labels.push((Item::Sub(window.clone()), "menu-window"));
 
     let menu = Menu::new();
-    menu.append_items(&[&app, &log, &operator, &window]).ok()?;
+    menu.append_items(&[&app, &log, &operator, &awards_menu, &window]).ok()?;
     menu.init_for_nsapp();
     window.set_as_windows_menu_for_nsapp();
 
@@ -208,5 +216,5 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let mut needs_log = log_items;
     needs_log.push((change_operator, Command::ChangeOperator));
     needs_log.push((entry_layout, Command::ToggleWorkMode));
-    Some(NativeMenu { _menu: menu, labels, needs_log, windows, separate, app_log, themes, last: None })
+    Some(NativeMenu { _menu: menu, labels, needs_log, windows, separate, app_log, awards, themes, last: None })
 }

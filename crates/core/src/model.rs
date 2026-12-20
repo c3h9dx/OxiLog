@@ -74,11 +74,19 @@ pub struct WorkedRow {
     pub band: Option<String>,
     pub mode: String,
     pub cqz: Option<u8>,
+    /// Kontynent z QSO (add-zone-continent-state-awards D1).
+    pub cont: Option<String>,
+    /// Stan z QSO wielkimi literami, bez spacji na brzegach; `None`, gdy pusty.
+    pub state: Option<String>,
     pub refs: ContactedRefs,
     /// Któreś QSO ma potwierdzenie LoTW albo kartą.
     pub confirmed: bool,
     /// Któreś QSO ma potwierdzenie eQSL.
     pub eqsl: bool,
+    /// Liczba QSO w tej kombinacji (add-awards D1).
+    pub qsos: u32,
+    /// Czas najwcześniejszego QSO w tej kombinacji (UTC, jak `qso_time`).
+    pub first: Option<String>,
 }
 
 /// Dane nowego QSO wpisane przez użytkownika.

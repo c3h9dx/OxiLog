@@ -7,12 +7,17 @@ Określa listę krajów DXCC używaną przez program: jej pobieranie i lokalną 
 ## Requirements
 
 ### Requirement: Lista krajów DXCC
-Program SHALL pobierać listę krajów DXCC z prefiksami i strefami w tle, według zasad pobierania danych z internetu, i odświeżać ją co 7 dni. Gdy nie ma ani pobranej listy, ani jej lokalnej kopii, funkcje zależne od DXCC MUST informować, że lista krajów jest niedostępna, a zapis QSO MUST działać bez danych DXCC.
+Program SHALL pobierać CTY i Big CTY z Country Files w tle zgodnie z ustawieniem pobierania danych z internetu, odświeżać każdą listę co 7 dni i przechowywać ich kopie niezależnie. Gdy brakuje poprawnej listy dla bieżącego trybu, funkcje zależne od DXCC MUST informować o niedostępności tej listy, a zapis QSO MUST działać bez automatycznych danych DXCC.
 
 #### Scenario: Pierwsze uruchomienie bez sieci
 - **GIVEN** brak lokalnej kopii listy krajów i brak dostępu do internetu
 - **WHEN** użytkownik zapisuje QSO z DL1ABC
 - **THEN** program zapisuje QSO bez kraju DXCC, a okno DXCC informuje, że lista krajów jest niedostępna
+
+#### Scenario: Uszkodzona aktualizacja Big CTY
+- **GIVEN** prawidłowe kopie obu list i włączone pobieranie danych
+- **WHEN** pobranie Big CTY się nie powiedzie lub nowe dane są uszkodzone
+- **THEN** program nadal może użyć ostatniej poprawnej kopii Big CTY i obsługuje aktualizacje CTY niezależnie
 
 ### Requirement: Kraj ze znaku
 Program SHALL ustalać ze znaku kraj DXCC (numer i nazwę), kontynent oraz strefy CQ i ITU: według znaków wyjątkowych z listy, a w przeciwnym razie według najdłuższego pasującego prefiksu. Strefy przypisane na liście do konkretnego prefiksu albo znaku MUST mieć pierwszeństwo przed strefami kraju.
@@ -27,7 +32,7 @@ Program SHALL ustalać ze znaku kraj DXCC (numer i nazwę), kontynent oraz stref
 - **THEN** wynikiem jest kraj ze znaku wyjątkowego
 
 ### Requirement: Znaki z prefiksem i przyrostkiem
-Dla znaku z ukośnikiem program SHALL ustalać kraj według części, która jest prefiksem kraju (na przykład `DL/SP9ABC` → Niemcy, `SP9ABC/DL` → Niemcy). Przyrostki `/P`, `/M`, `/A`, `/QRP` i pojedyncza cyfra MUST NOT zmieniać kraju. Dla przyrostka `/MM` (morski) i `/AM` (lotniczy) program MUST NOT przypisywać kraju.
+Dla znaku z ukośnikiem program SHALL ustalać kraj według części, która jest prefiksem kraju (na przykład `DL/SP9ABC` → Niemcy, `SP9ABC/DL` → Niemcy). Przyrostki `/P`, `/M`, `/A`, `/QRP` i pojedyncza cyfra MUST NOT zmieniać kraju. Dla przyrostka `/MM` (morski) i `/AM` (lotniczy) program MUST NOT przypisywać kraju DXCC, również gdy Country Files zawiera dokładny wpis dla pełnego znaku.
 
 #### Scenario: Praca z zagranicy
 - **WHEN** program ustala kraj dla znaku DL/SP9ABC
@@ -41,13 +46,24 @@ Dla znaku z ukośnikiem program SHALL ustalać kraj według części, która jes
 - **WHEN** program ustala kraj dla znaku SP9ABC/MM
 - **THEN** program nie przypisuje kraju DXCC
 
+#### Scenario: Dokładny wpis stacji morskiej
+- **GIVEN** Country Files zawiera dokładny wpis `=RA0LQ/MM` z podmiotem azjatyckiej Rosji
+- **WHEN** program ustala DXCC dla RA0LQ/MM
+- **THEN** program nie przypisuje kraju DXCC
+
 ### Requirement: DXCC zapisywane w QSO
-Przy zapisie QSO program SHALL zapisywać w nim kraj DXCC, kontynent i strefy CQ i ITU korespondenta, ustalone ze znaku według listy krajów obowiązującej w chwili zapisu. Późniejsze zmiany listy krajów MUST NOT zmieniać zapisanych QSO.
+Przy zapisie QSO program SHALL zapisywać w nim kraj DXCC, kontynent i strefy CQ i ITU korespondenta, ustalone ze znaku według listy krajów obowiązującej w chwili zapisu. Dla tego samego znaku i tej samej wersji listy zapisywane dane MUST odpowiadać podglądowi w oknie DXCC. Późniejsze zmiany listy krajów MUST NOT zmieniać zapisanych QSO.
 
 #### Scenario: Zapis QSO
 - **GIVEN** dostępna lista krajów
 - **WHEN** użytkownik zapisuje QSO z DL1ABC
 - **THEN** QSO ma kraj DXCC 230 (Niemcy), kontynent EU, strefę CQ 14 i strefę ITU 28
+
+#### Scenario: Dokładne wpisy KL7 z Country Files
+- **GIVEN** lista zawiera prefiks KL przypisany Alasce (DXCC 6) oraz pod USA (DXCC 291) wpisy `=KL7S(3)[6]` i `=KL7AR(4)[7]`
+- **WHEN** operator kolejno zapisuje QSO z KL7S i KL7AR z New QSO
+- **THEN** oba rekordy mają DXCC 291 i kontynent NA, a ich pary CQ/ITU to odpowiednio 3/6 i 4/7
+- **AND** zapisane wartości każdego QSO zgadzają się z podglądem pełnego znaku
 
 ### Requirement: Przeliczenie DXCC
 Program SHALL udostępniać polecenie, które uzupełnia kraj DXCC, kontynent i strefy w QSO, które ich nie mają. QSO z już zapisanym krajem MUST pozostać bez zmian. Po zakończeniu program MUST pokazać, ile QSO uzupełnił, a ilu nie udało się przypisać kraju.
@@ -64,3 +80,16 @@ W Edycji QSO użytkownik SHALL móc zmienić kraj DXCC, kontynent i strefy CQ i 
 - **GIVEN** QSO z W1ABC ze strefą CQ 5
 - **WHEN** użytkownik zmienia w Edycji QSO strefę CQ na 4 i zapisuje QSO
 - **THEN** QSO ma strefę CQ 4, a przeliczenie DXCC jej nie zmienia
+
+### Requirement: Źródło DXCC zależne od trybu pracy
+HLog SHALL korzystać z Big CTY w trybie Standard i CTY w trybie Contest. Podgląd, zapis automatycznych danych DXCC, uzupełnianie braków i inne bieżące rozpoznania znaku MUST używać źródła odpowiedniego dla aktywnego trybu. Jeden przebieg operacji w tle MUST użyć jednej wybranej listy. Zmiana trybu MUST NOT zmieniać wcześniej zapisanych danych DXCC.
+
+#### Scenario: Ten sam znak rozpoznany w obu trybach
+- **GIVEN** kopia CTY rozpoznaje OR4TN jako Belgię po prefiksie, a kopia Big CTY ma pełny znak w Antarktydzie
+- **WHEN** operator przegląda znak w Standard, a potem przełącza na Contest
+- **THEN** bieżący wynik zmienia się z Antarktydy na Belgię i wcześniej zapisane QSO zachowują swoje dane
+
+#### Scenario: Brak kopii wybranego źródła
+- **GIVEN** aplikacja jest offline i ma poprawną kopię CTY oraz brak kopii Big CTY
+- **WHEN** operator zapisuje QSO w trybie Standard
+- **THEN** zapis kończy się powodzeniem bez automatycznych danych DXCC, a CTY jest dostępna po przejściu do Contest

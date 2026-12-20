@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 pub struct Dataset<T> {
     /// Nazwa pliku kopii (`cache/<id>.json`).
     pub id: &'static str,
+    /// Nazwa zbioru dla operatora (wpisy Dziennika).
+    pub name: fn() -> String,
+    /// Opis nowych wartości do wpisu o aktualizacji.
+    pub describe: fn(&T) -> String,
     /// Adresy pobierane przy każdej próbie, w tej kolejności.
     pub urls: &'static [&'static str],
     /// Zwykły odstęp odświeżania.
@@ -106,7 +110,14 @@ pub fn save<T: Serialize>(dir: &Path, id: &str, c: &Cached<T>) -> io::Result<()>
     fs::rename(tmp, cache_file(dir, id))
 }
 
-/// Jedna próba pobrania: wynik pobrania (`Err` dla błędu sieci) → nowa kopia albo `None`.
+/// Udana próba: nowe wartości i ewentualny błąd zapisu kopii.
+#[derive(Debug)]
+pub struct Fetched<T> {
+    pub cached: Cached<T>,
+    pub save_error: Option<String>,
+}
+
+/// Jedna próba pobrania: wynik pobrania (`Err` dla błędu sieci) → nowe wartości albo błąd.
 /// Sukces zapisuje kopię i zeruje licznik błędów; błąd sieci albo odczytu zostawia
 /// poprzednią kopię i wydłuża odstęp ponowienia.
 pub fn attempt<T: Serialize>(
@@ -115,19 +126,17 @@ pub fn attempt<T: Serialize>(
     fetched: Result<Vec<Vec<u8>>, String>,
     now: i64,
     s: &mut Schedule,
-) -> Result<Cached<T>, String> {
+) -> Result<Fetched<T>, String> {
     s.last_try = Some(now);
     let data = fetched.and_then(|bodies| (ds.parse)(&bodies));
     match data {
         Ok(data) => {
             let c = Cached { fetched_at: now, data };
-            if let Some(dir) = dir {
-                // Brak zapisu kopii nie unieważnia świeżych danych; spróbujemy przy następnym pobraniu.
-                let _ = save(dir, ds.id, &c);
-            }
+            // Brak zapisu kopii nie unieważnia świeżych danych; spróbujemy przy następnym pobraniu.
+            let save_error = dir.and_then(|dir| save(dir, ds.id, &c).err()).map(|e| e.to_string());
             s.last_ok = Some(now);
             s.failures = 0;
-            Ok(c)
+            Ok(Fetched { cached: c, save_error })
         }
         Err(e) => {
             s.failures = s.failures.saturating_add(1);
@@ -158,11 +167,71 @@ where
         if wait > 0 {
             tokio::time::sleep(Duration::from_secs(wait as u64)).await;
         }
+        crate::i18n::follow_ui_lang();
+        crate::applog::info(SOURCE, tr!("online-fetching", name = (ds.name)()));
         let fetched = fetch(ds.urls).await;
-        if let Ok(c) = attempt(ds, dir.as_deref(), fetched, now(), &mut s)
+        if let Some(c) = logged_attempt(ds, dir.as_deref(), fetched, now(), &mut s, interval)
             && !emit(c)
         {
             return;
+        }
+    }
+}
+
+/// Próba z wpisami w Dzienniku: aktualizacja (INFO), błąd zapisu kopii (WARN) albo błąd
+/// pobrania z czasem następnej próby (WARN).
+pub fn logged_attempt<T: Serialize>(
+    ds: &Dataset<T>,
+    dir: Option<&Path>,
+    fetched: Result<Vec<Vec<u8>>, String>,
+    now: i64,
+    s: &mut Schedule,
+    interval: Duration,
+) -> Option<Cached<T>> {
+    crate::i18n::follow_ui_lang();
+    let name = (ds.name)();
+    match attempt(ds, dir, fetched, now, s) {
+        Ok(f) => {
+            let details = (ds.describe)(&f.cached.data);
+            match (f.save_error, dir.is_some()) {
+                (None, true) => crate::applog::info(SOURCE, tr!("online-updated-saved", name = name, details = details)),
+                (None, false) => crate::applog::info(SOURCE, tr!("online-updated", name = name, details = details)),
+                (Some(e), _) => {
+                    crate::applog::info(SOURCE, tr!("online-updated", name = name.clone(), details = details));
+                    crate::applog::warn(SOURCE, tr!("online-save-failed", name = name, error = e));
+                }
+            }
+            Some(f.cached)
+        }
+        Err(e) => {
+            let next = hlog_core::time::format_utc(next_fetch(now, s, interval));
+            crate::applog::warn(SOURCE, tr!("online-failed", name = name, error = e, next = next));
+            None
+        }
+    }
+}
+
+/// Źródło wpisów Dziennika o danych z internetu.
+pub const SOURCE: &str = "online";
+
+/// Kopia zbioru wczytana przy starcie, z jednym wpisem w Dzienniku: data kopii, brak kopii
+/// albo kopia nieczytelna. Kopia, której `check` nie przyjmuje, też jest nieczytelna.
+pub fn load_logged<T: DeserializeOwned>(ds: &Dataset<T>, dir: Option<&Path>, check: impl FnOnce(&Cached<T>) -> bool) -> Option<Cached<T>> {
+    let name = (ds.name)();
+    let file = dir.map(|d| cache_file(d, ds.id));
+    let exists = file.as_ref().is_some_and(|f| f.exists());
+    match dir.and_then(|d| load::<T>(d, ds.id)).filter(|c| check(c)) {
+        Some(c) => {
+            crate::applog::info(SOURCE, tr!("online-cache-loaded", name = name, date = hlog_core::time::format_utc(c.fetched_at)));
+            Some(c)
+        }
+        None if exists => {
+            crate::applog::warn(SOURCE, tr!("online-cache-unreadable", name = name));
+            None
+        }
+        None => {
+            crate::applog::info(SOURCE, tr!("online-cache-missing", name = name));
+            None
         }
     }
 }
@@ -192,15 +261,43 @@ pub async fn fetch_https(client: reqwest::Client, urls: &'static [&'static str])
     Ok(bodies)
 }
 
+/// Pobiera jeden adres z limitem rozmiaru odpowiedzi (use-big-cty-in-standard): większa
+/// odpowiedź to błąd próby, a nie zapełniona pamięć.
+pub async fn get_limited(client: &reqwest::Client, url: &str, max: usize) -> Result<Vec<u8>, String> {
+    let req = request(client, url).map_err(|e| e.to_string())?;
+    let mut resp = client.execute(req).await.and_then(reqwest::Response::error_for_status).map_err(|e| e.to_string())?;
+    if resp.content_length().is_some_and(|n| n > max as u64) {
+        return Err(format!("odpowiedź większa niż {max} B"));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if body.len() + chunk.len() > max {
+            return Err(format!("odpowiedź większa niż {max} B"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// Strumień nowych wartości zbioru dla subskrypcji iced: najpierw kopia lokalna, potem
 /// kolejne pobrania. Usunięcie subskrypcji (wyłączenie pobierania) kończy pętlę (D3).
 pub fn stream<T>(ds: &'static Dataset<T>) -> impl iced::futures::Stream<Item = Cached<T>> + use<T>
 where
     T: Serialize + DeserializeOwned + Clone + Send + 'static,
 {
+    stream_with(ds, fetch_https)
+}
+
+/// Jak [`stream`], z własnym pobieraniem (np. kilka kroków zależnych od odpowiedzi).
+pub fn stream_with<T, F, Fut>(ds: &'static Dataset<T>, fetch: F) -> impl iced::futures::Stream<Item = Cached<T>> + use<T, F, Fut>
+where
+    T: Serialize + DeserializeOwned + Clone + Send + 'static,
+    F: Fn(reqwest::Client, &'static [&'static str]) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<Vec<Vec<u8>>, String>> + Send + 'static,
+{
     iced::stream::channel(4, async move |mut out: iced::futures::channel::mpsc::Sender<Cached<T>>| {
         let client = reqwest::Client::new();
-        let fetch = move |urls| fetch_https(client.clone(), urls);
+        let fetch = move |urls| fetch(client.clone(), urls);
         // Pełny kanał (aplikacja zajęta) gubi tę wartość, ale nie kończy pętli; koniec tylko po
         // zamknięciu kanału, czyli usunięciu subskrypcji.
         run(ds, cache_dir(), fetch, move |c| out.try_send(c).map_or_else(|e| !e.is_disconnected(), |()| true)).await;
@@ -218,7 +315,22 @@ mod tests {
         std::str::from_utf8(&bodies[0]).ok().and_then(|t| t.trim().parse().ok()).ok_or_else(|| "zły format".to_owned())
     }
 
-    const DS: Dataset<u32> = Dataset { id: "test", urls: &["https://example.invalid/x"], interval: Duration::from_secs(3 * 3600), parse: parse_num };
+    fn test_name() -> String {
+        "zbiór testowy".into()
+    }
+
+    fn describe_num(n: &u32) -> String {
+        format!("wartość {n}")
+    }
+
+    const DS: Dataset<u32> = Dataset {
+        id: "test",
+        name: test_name,
+        describe: describe_num,
+        urls: &["https://example.invalid/x"],
+        interval: Duration::from_secs(3 * 3600),
+        parse: parse_num,
+    };
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hlog-online-{name}-{}", std::process::id()));
@@ -260,7 +372,7 @@ mod tests {
         assert!(gaps[0] <= 15);
         // Sukces zeruje licznik: następne pobranie po zwykłym odstępie.
         let body = b"4".to_vec();
-        assert_eq!(attempt(&DS, None, Ok(vec![body]), now, &mut s).unwrap().data, 4);
+        assert_eq!(attempt(&DS, None, Ok(vec![body]), now, &mut s).unwrap().cached.data, 4);
         assert_eq!(next_fetch(now, &s, DS.interval) - now, 3 * H);
     }
 
@@ -296,6 +408,87 @@ mod tests {
         .await;
         assert_eq!(got, [1, 2]);
         assert_eq!(load::<u32>(&d, DS.id).unwrap().data, 2);
+    }
+
+    use crate::applog::Level;
+
+    /// Wpisy źródła `online` zawierające wszystkie fragmenty (niezależnie od języka).
+    fn entries(level: Level, parts: &[&str]) -> usize {
+        crate::applog::with(|l| {
+            l.shown(Level::Debug).filter(|e| e.level == level && e.source == SOURCE && parts.iter().all(|p| e.text.contains(p))).count()
+        })
+    }
+
+    #[test]
+    fn wpisy_proby_sukcesu_i_bledu() {
+        let d = tmp("wpisy");
+        let mut s = Schedule::default();
+        // Sukces z zapisem kopii.
+        let c = logged_attempt(&DS, Some(&d), Ok(vec![b"7101".to_vec()]), 100 * H, &mut s, DS.interval).unwrap();
+        assert_eq!(c.data, 7101);
+        assert_eq!(entries(Level::Info, &["zbiór testowy", "wartość 7101"]), 1);
+        // Błąd sieci: WARN z przyczyną i czasem ponowienia po 5 min, kopia bez zmian.
+        let err = format!("brak sieci {}", std::process::id());
+        assert!(logged_attempt(&DS, Some(&d), Err(err.clone()), 200 * H, &mut s, DS.interval).is_none());
+        let next = hlog_core::time::format_utc(200 * H + 5 * M);
+        assert_eq!(entries(Level::Warn, &["zbiór testowy", &err, &next]), 1);
+        // Odrzucone dane przy ponowieniu: kolejny WARN z przyczyną i dłuższym odstępem.
+        assert!(logged_attempt(&DS, Some(&d), Ok(vec![b"<html>".to_vec()]), 201 * H, &mut s, DS.interval).is_none());
+        let next = hlog_core::time::format_utc(201 * H + 15 * M);
+        assert_eq!(entries(Level::Warn, &["zbiór testowy", "zły format", &next]), 1);
+        assert_eq!(load::<u32>(&d, DS.id).unwrap().data, 7101);
+        // Sukces po ponowieniu.
+        logged_attempt(&DS, Some(&d), Ok(vec![b"7102".to_vec()]), 202 * H, &mut s, DS.interval).unwrap();
+        assert_eq!(entries(Level::Info, &["wartość 7102"]), 1);
+        // Nieudany zapis kopii: dane są, a w Dzienniku WARN.
+        let file = tmp("plik-zamiast-katalogu");
+        fs::write(&file, "x").unwrap();
+        logged_attempt(&DS, Some(&file), Ok(vec![b"7103".to_vec()]), 203 * H, &mut s, DS.interval).unwrap();
+        assert_eq!(entries(Level::Info, &["wartość 7103"]), 1);
+        assert_eq!(entries(Level::Warn, &["zbiór testowy"]), 3);
+    }
+
+    fn fresh_name() -> String {
+        "zbiór świeży".into()
+    }
+
+    #[tokio::test]
+    async fn swieza_kopia_bez_proby_a_stara_z_proba() {
+        let ds = Dataset { name: fresh_name, ..DS };
+        let d = tmp("swieza-wpisy");
+        // Świeża kopia: przekazana od razu, bez próby pobrania.
+        save(&d, ds.id, &Cached { fetched_at: now() - H, data: 7201u32 }).unwrap();
+        run(&ds, Some(d.clone()), |_| async { Ok(vec![b"7202".to_vec()]) }, |_| false).await;
+        assert_eq!(entries(Level::Info, &["zbiór świeży"]), 0);
+        // Stara kopia: próba i aktualizacja.
+        save(&d, ds.id, &Cached { fetched_at: now() - 5 * H, data: 7201u32 }).unwrap();
+        let mut n = 0;
+        run(&ds, Some(d.clone()), |_| async { Ok(vec![b"7203".to_vec()]) }, |_| {
+            n += 1;
+            n < 2
+        })
+        .await;
+        assert_eq!(entries(Level::Info, &["zbiór świeży"]), 2, "próba i aktualizacja");
+        assert_eq!(entries(Level::Info, &["zbiór świeży", "wartość 7203"]), 1);
+    }
+
+    fn start_name() -> String {
+        "zbiór startowy".into()
+    }
+
+    #[test]
+    fn kopia_przy_starcie() {
+        let ds = Dataset { name: start_name, ..DS };
+        let d = tmp("start");
+        assert!(load_logged(&ds, Some(&d), |_| true).is_none());
+        assert_eq!(entries(Level::Info, &["zbiór startowy"]), 1, "brak kopii");
+        save(&d, ds.id, &Cached { fetched_at: 1_766_000_000, data: 1u32 }).unwrap();
+        assert_eq!(load_logged(&ds, Some(&d), |_| true).unwrap().data, 1);
+        assert_eq!(entries(Level::Info, &["zbiór startowy", &hlog_core::time::format_utc(1_766_000_000)]), 1);
+        fs::write(cache_file(&d, ds.id), "{uszkodzona").unwrap();
+        assert!(load_logged(&ds, Some(&d), |_| true).is_none());
+        assert_eq!(entries(Level::Warn, &["zbiór startowy"]), 1, "kopia nieczytelna");
+        assert_eq!(entries(Level::Info, &["zbiór startowy"]), 2);
     }
 
     #[test]

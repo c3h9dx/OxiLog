@@ -43,6 +43,11 @@ pub fn band_edges(band: &str) -> Option<(i64, i64)> {
     BANDS.iter().find(|(name, ..)| name.eq_ignore_ascii_case(band.trim())).map(|(_, lo, hi)| (*lo, *hi))
 }
 
+/// Pozycja pasma w kolejności od najdłuższej fali (add-awards D3); `None` dla pasm spoza tabeli.
+pub fn band_order(band: &str) -> Option<usize> {
+    BANDS.iter().position(|(name, ..)| name.eq_ignore_ascii_case(band.trim()))
+}
+
 /// Grupa emisji do zestawień DXCC i dopasowania potwierdzeń (add-dxcc D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModeGroup {
@@ -101,6 +106,13 @@ pub fn hamlib_mode_for_log(mode: &str, hz: i64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kolejnosc_pasm() {
+        let o = |b| band_order(b).unwrap();
+        assert!(o("160M") < o("6M") && o("6M") < o("2m"));
+        assert_eq!(band_order("23CM"), None);
+    }
 
     #[test]
     fn grupy_emisji() {

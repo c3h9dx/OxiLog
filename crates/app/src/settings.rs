@@ -49,6 +49,8 @@ pub enum WindowKind {
     Contest,
     /// Okno dziennika programu (add-app-log D6), zawsze osobne okno systemowe.
     AppLog,
+    /// Okno Dyplomy (add-awards D6), zawsze osobne okno systemowe.
+    Awards,
 }
 
 /// Układ okien jednego trybu (D3).

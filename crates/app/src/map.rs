@@ -49,7 +49,7 @@ fn positions_of(station: Option<&StationValues>, dx_grid: &str, entity: Option<L
 /// Pozycje własna i korespondenta, wspólne dla Mapy i New QSO (D3).
 pub fn positions(app: &App) -> (Option<LatLon>, Option<DxPos>) {
     let Some(log) = &app.core.log else { return (None, None) };
-    let entity = app.cty.as_ref().and_then(|c| c.lookup(log.entry.call.trim())).map(|i| i.pos);
+    let entity = app.dxcc_list().and_then(|c| c.lookup(log.entry.call.trim())).map(|i| i.pos);
     positions_of(log.active_profile().map(|p| &p.station), &log.entry.grid, entity)
 }
 

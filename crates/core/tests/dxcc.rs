@@ -110,6 +110,23 @@ async fn przeliczenie_nie_zmienia_recznej_poprawki() {
     assert_eq!(lb.qso(q.id).await.unwrap().dxcc, dxcc);
 }
 
+/// explain-dxcc-callsign-matches 2.2: uzupełnienie bierze regułę pełnego znaku, pomija
+/// RA0LQ/MM i nie przepisuje QSO z już przypisanym krajem.
+#[tokio::test]
+async fn przeliczenie_z_pelnym_znakiem_i_stacja_morska() {
+    let lb = z_profilem().await;
+    let empty = save(&lb, "KL7AR").await;
+    let maritime = save(&lb, "RA0LQ/MM").await;
+    let alaska = DxccFields::from_info(&cty().lookup("KL7").unwrap());
+    let kept = lb.save_qso(NewQso { dxcc: alaska.clone(), ..qso("KL7S") }).await.unwrap();
+    let r = lb.recalc_dxcc(&cty()).await.unwrap();
+    assert_eq!(r, hlog_core::DxccRecalc { filled: 1, unassigned: 1 });
+    let d = lb.qso(empty.id).await.unwrap().dxcc;
+    assert_eq!((d.dxcc, d.cont.as_deref(), d.cqz, d.ituz), (Some(291), Some("NA"), Some(4), Some(7)));
+    assert_eq!(lb.qso(maritime.id).await.unwrap().dxcc.dxcc, None);
+    assert_eq!(lb.qso(kept.id).await.unwrap().dxcc, alaska, "przypisany kraj bez zmian");
+}
+
 // ---- Import potwierdzeń (2.4) ----
 
 use hlog_core::qsl::QslSource;
@@ -169,4 +186,30 @@ async fn pomiar_importu_20k_na_logu_100k() {
     let r = lb.import_confirmations(QslSource::Lotw, adi.as_bytes()).await.unwrap();
     eprintln!("import 20 000 rekordów: {:?}, potwierdzone {}, bez QSO {}", t.elapsed(), r.confirmed, r.unmatched.len());
     assert_eq!(r.records, 20_000);
+}
+
+/// add-awards D1: zestawienie liczy QSO w grupie i podaje najwcześniejszy czas.
+#[tokio::test]
+async fn zestawienie_z_liczba_qso_i_pierwszym_czasem() {
+    let lb = z_profilem().await;
+    qso_o(&lb, "DL1ABC", "2026-03-02T10:00:00Z", "20M", "CW").await;
+    qso_o(&lb, "DL2ABC", "2025-06-14T08:30:00Z", "20M", "CW").await;
+    let rows = lb.worked_summary().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].qsos, 2);
+    assert_eq!(rows[0].first.as_deref(), Some("2025-06-14T08:30:00Z"));
+}
+
+#[tokio::test]
+async fn zestawienie_z_kontynentem_i_stanem() {
+    let lb = z_profilem().await;
+    let d = DxccFields::from_info(&cty().lookup("W1ABC").unwrap());
+    for (call, state) in [("W1ABC", " ny"), ("W2ABC", "NY"), ("W3ABC", " ")] {
+        let n = NewQso { band: Some("20M".into()), mode: "CW".into(), state: Some(state.into()), dxcc: d.clone(), ..qso(call) };
+        lb.save_qso(n).await.unwrap();
+    }
+    let mut rows = lb.worked_summary().await.unwrap();
+    rows.sort_by(|a, b| a.state.cmp(&b.state));
+    let got: Vec<_> = rows.iter().map(|r| (r.state.as_deref(), r.cont.as_deref(), r.qsos)).collect();
+    assert_eq!(got, [(None, Some("NA"), 1), (Some("NY"), Some("NA"), 2)]);
 }

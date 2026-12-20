@@ -5,6 +5,7 @@ mod i18n;
 mod adif_app;
 mod app;
 mod applog;
+mod awards;
 mod bandmap;
 mod cluster;
 mod dock;

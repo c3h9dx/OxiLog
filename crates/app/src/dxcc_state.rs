@@ -70,6 +70,23 @@ impl SpotMarks {
     }
 }
 
+/// Wiersz zestawienia dla jednego zapisanego QSO (przyrostowe dopisanie do stanów).
+pub fn worked_row(q: &Qso) -> WorkedRow {
+    WorkedRow {
+        dxcc: q.dxcc.dxcc,
+        band: q.band.clone().or_else(|| q.freq_hz.and_then(hlog_core::band::band_for_freq).map(str::to_owned)),
+        mode: q.mode.clone(),
+        cqz: q.dxcc.cqz,
+        cont: q.dxcc.cont.as_ref().map(|c| c.to_uppercase()),
+        state: q.state.as_ref().map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty()),
+        refs: q.refs.clone(),
+        confirmed: q.qsl.lotw.rcvd || q.qsl.card.rcvd,
+        eqsl: q.qsl.eqsl.rcvd,
+        qsos: 1,
+        first: Some(q.qso_time.clone()),
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct DxccState {
     rows: Vec<WorkedRow>,
@@ -148,15 +165,7 @@ impl DxccState {
 
     /// Zapisane QSO dopisane przyrostowo (nowe QSO nie ma potwierdzeń).
     pub fn add_qso(&mut self, q: &Qso) {
-        let row = WorkedRow {
-            dxcc: q.dxcc.dxcc,
-            band: q.band.clone().or_else(|| q.freq_hz.and_then(hlog_core::band::band_for_freq).map(str::to_owned)),
-            mode: q.mode.clone(),
-            cqz: q.dxcc.cqz,
-            refs: q.refs.clone(),
-            confirmed: q.qsl.lotw.rcvd || q.qsl.card.rcvd,
-            eqsl: q.qsl.eqsl.rcvd,
-        };
+        let row = worked_row(q);
         self.add(&row);
         self.rows.push(row);
     }
@@ -296,6 +305,8 @@ mod tests {
             mode: "CW".into(),
             cqz: Some(5),
             refs: q.refs.clone(),
+            qsos: 1,
+            first: Some(q.qso_time.clone()),
             ..Default::default()
         });
         let full = DxccState::from_rows(rows, false);
