@@ -514,6 +514,7 @@ error-log-changed = The log the QSO was meant for has been closed or changed in 
 log-unknown-arg = Unknown command-line argument { $arg } was ignored.
 log-start = OxiLog { $version } started; data directory: { $dir }; { $mode } mode
 log-exit = Closing OxiLog
+log-graphics = Graphics: { $backend }, adapter: { $adapter }
 log-icon-failed = Cannot load the program icon: { $error }
 log-cluster-connecting = Connecting to cluster { $server }
 log-cluster-connected = Connected to cluster { $server }

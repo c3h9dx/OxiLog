@@ -515,6 +515,7 @@ error-log-changed = Log, do którego miało trafić QSO, został w międzyczasie
 log-unknown-arg = Nieznany argument wywołania { $arg } został pominięty.
 log-start = OxiLog { $version } uruchomiony; katalog danych: { $dir }; tryb { $mode }
 log-exit = Zamykanie OxiLog
+log-graphics = Grafika: { $backend }, karta: { $adapter }
 log-icon-failed = Nie można wczytać ikony programu: { $error }
 log-cluster-connecting = Łączenie z clusterem { $server }
 log-cluster-connected = Połączono z clusterem { $server }

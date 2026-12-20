@@ -149,6 +149,8 @@ pub enum Message {
     SaveNow,
     /// Kliknięcie adresu w oknie O programie: otwarcie w przeglądarce systemu.
     OpenUrl(&'static str),
+    /// Interfejs grafiki i karta, którymi iced rysuje okna (log-graphics-adapter D2).
+    GraphicsInfo { backend: String, adapter: String },
     /// Koniec ustalania rozmiaru okna głównego po przełączeniu trybu (D4).
     Settled,
     /// Rzeczywiste położenie i rozmiar okna głównego po ustaleniu.
@@ -629,7 +631,11 @@ impl App {
         };
         app.open_at_start(start_path);
         let monitor = window::monitor_size(main_id).map(Message::Monitor);
-        (app, open.discard().chain(monitor))
+        // Po otwarciu okna, bo iced podaje kartę dopiero, gdy rysowanie już działa; wcześniej
+        // zapytanie przepada bez odpowiedzi (log-graphics-adapter D2). Tylko raz, przy starcie.
+        let graphics = iced::system::information()
+            .map(|i| Message::GraphicsInfo { backend: i.graphics_backend, adapter: i.graphics_adapter });
+        (app, open.discard().chain(monitor).chain(graphics))
     }
 
     fn open_at_start(&mut self, arg: Option<PathBuf>) {
@@ -785,6 +791,9 @@ impl App {
                 if let Err(e) = crate::ui::browser_command(url).spawn() {
                     self.core.error(tr!("about-open-failed", url = url, error = e.to_string()));
                 }
+            }
+            Message::GraphicsInfo { backend, adapter } => {
+                crate::applog::info("app", tr!("log-graphics", backend = backend, adapter = adapter));
             }
             Message::Settled => {
                 self.settling = false;
@@ -2973,6 +2982,21 @@ mod integration {
         let found = |level: Level, text: &str| crate::applog::with(|l| l.shown(Level::Debug).any(|e| e.level == level && e.source == "app" && e.text == text));
         assert!(found(Level::Error, &err), "błąd zostaje w dzienniku");
         assert!(found(Level::Info, &info));
+    }
+
+    #[tokio::test]
+    async fn karta_graficzna_w_dzienniku() {
+        use crate::applog::Level::Info;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        // Znacznik odróżnia wpisy tego testu od wpisów testów równoległych (Dziennik jest wspólny).
+        let tag = Uuid::now_v7().simple().to_string();
+        for (backend, adapter) in [("Dx12", "Microsoft Basic Render Driver"), ("tiny-skia", "CPU")] {
+            let adapter = format!("{adapter} {tag}");
+            let parts = [backend, adapter.as_str()];
+            assert_eq!(log_count(Info, "app", &parts), 0);
+            drop(app.handle(Message::GraphicsInfo { backend: backend.into(), adapter: adapter.clone() }));
+            assert_eq!(log_count(Info, "app", &parts), 1, "{backend}: jeden wpis INFO z interfejsem i kartą");
+        }
     }
 
     /// Liczba wpisów Dziennika o danym poziomie i źródle, których tekst zawiera wszystkie części.

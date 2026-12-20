@@ -536,8 +536,12 @@ mod tests {
         set_keepalive(&stream, TIMING.keepalive).unwrap();
         let sock = socket2::SockRef::from(&stream);
         assert!(sock.keepalive().unwrap(), "keepalive włączony");
-        assert_eq!(sock.tcp_keepalive_time().unwrap(), Duration::from_secs(20));
-        assert_eq!(sock.tcp_keepalive_interval().unwrap(), Duration::from_secs(5));
+        // socket2 na Windows nie odczytuje czasu i odstępu keepalive (tylko je ustawia).
+        #[cfg(not(windows))]
+        {
+            assert_eq!(sock.tcp_keepalive_time().unwrap(), Duration::from_secs(20));
+            assert_eq!(sock.tcp_keepalive_interval().unwrap(), Duration::from_secs(5));
+        }
         assert_eq!(sock.tcp_keepalive_retries().unwrap(), 4);
     }
 
