@@ -279,6 +279,43 @@ Konfiguracja paczki jest w `crates/app/Cargo.toml` (`[package.metadata.packager]
 
 Przy ręcznej podmianie pliku programu w gotowej paczce najpierw usuń stary plik (`rm`), potem skopiuj nowy. Nadpisanie pliku w miejscu kończy się przy starcie zabiciem procesu przez macOS (`Killed: 9`), bo system pamięta podpis starego pliku.
 
+## Pobieranie zbudowanego programu
+
+Po każdym wysłaniu kodu na gałąź `dev` przebieg GitHub Actions „Build” (`.github/workflows/build.yml`) buduje program dla trzech systemów. Gotowe pliki są w zakładce **Actions** repozytorium: wybierz przebieg „Build” dla danego commita, a na dole strony, w sekcji **Artifacts**, są archiwa do pobrania. Pobieranie wymaga zalogowania na GitHubie.
+
+| Artefakt | System | Zawartość |
+|---|---|---|
+| `oxilog-<wersja>-<commit>-macos-arm64` | macOS 11 lub nowszy, Apple Silicon | `.tar.gz` z plikiem `oxilog` |
+| `oxilog-<wersja>-<commit>-windows-x64` | Windows 10 lub nowszy, x64 | `.zip` z plikiem `oxilog.exe` |
+| `oxilog-<wersja>-<commit>-linux-x64` | Linux x64 z glibc 2.35 lub nowszą (np. Ubuntu 22.04, Debian 12) | `.tar.gz` z plikiem `oxilog` |
+
+GitHub pakuje każdy artefakt w zip, więc pobrany plik to zip z archiwum w środku. W archiwum jest sam plik programu, bez instalatora: ikony, grafiki i tłumaczenia są wbudowane, a dane z internetu program pobiera sam. Pliki nie są podpisane, dlatego system ostrzega przy pierwszym uruchomieniu.
+
+**macOS**
+
+```bash
+unzip oxilog-…-macos-arm64.zip
+tar xzf oxilog-…-macos-arm64.tar.gz
+xattr -c oxilog   # zdjęcie kwarantanny pliku z internetu
+./oxilog
+```
+
+Bez paczki `.app` menu aplikacji ma nazwę pliku (`oxilog`), a nie „OxiLog”. Paczkę `.app` buduje się lokalnie (sekcja [Pakowanie](#pakowanie-macos)).
+
+**Windows**
+
+Rozpakuj oba archiwa i uruchom `oxilog.exe`. SmartScreen pokaże ostrzeżenie o nieznanym wydawcy: wybierz „Więcej informacji”, potem „Uruchom mimo to”. Obok okna programu otwiera się okno konsoli z wpisami Dziennika.
+
+**Linux**
+
+```bash
+unzip oxilog-…-linux-x64.zip
+tar xzf oxilog-…-linux-x64.tar.gz
+./oxilog
+```
+
+Program potrzebuje sterownika grafiki z Vulkan albo OpenGL oraz sesji X11 albo Wayland.
+
 ## Ikona programu
 
 Źródłem ikony jest `assets/icon.icns` (rozmiary od 16 do 1024 px, z przezroczystością). Z niego powstają pliki pochodne, które też są w repozytorium:

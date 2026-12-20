@@ -2,7 +2,9 @@
 
 ## Context
 
-- **CI:** przebieg dla macOS jest napisany (`.github/workflows/ci.yml`), ale jeszcze nie działał, bo repozytorium nie jest na GitHubie.
+- **CI:** przebieg dla macOS jest napisany (`.github/workflows/ci.yml`) i uruchamia się przy każdym wysłaniu kodu. Repozytorium ma zdalne `origin` na GitHubie (`c3h9dx/OxiLog`); czy przebieg kończy się sukcesem, sprawdza zadanie 1.1.
+- **Plik programu:** wszystkie zasoby (ikony, grafiki okna O programie, mapa świata, tłumaczenia) są wbudowane w plik programu (`include_bytes!`, `include_str!`). Dane z internetu (listy krajów, Big CTY) program pobiera sam. Sam plik `oxilog` / `oxilog.exe` wystarcza więc do uruchomienia programu.
+- **Zależności systemowe:** HTTPS przez rustls (bez OpenSSL), SQLite wkompilowane przez sqlx, okna wyboru plików przez `rfd` (na Linuksie portal XDG, bez GTK). Na Linuksie do budowania potrzebne są tylko biblioteki iced z D4.
 - **Pakowanie:** `cargo-packager` buduje dziś `.app` (`crates/app/Cargo.toml`).
 - **Kod tylko dla macOS:** natywne menu (`menu_macos.rs`, `muda`). Na Windows i Linuksie program ma pasek menu rysowany przez iced w oknie głównym (`menubar.rs`, zmiana `switch-to-iced`, D8). Na macOS ten pasek włącza zmienna `OXILOG_MENU_BAR=1`.
 - **Interfejs:** iced 0.14 na winit i wgpu (zmiana `switch-to-iced`). Tryb jednookienkowy ma ramki dokowane obok siebie, Ustawienia i Edycja QSO są w nim oknami dialogowymi.
@@ -13,12 +15,16 @@
 **Goals:**
 
 - Zielone CI na trzech systemach przy każdym wysłaniu kodu.
+- Plik programu dla macOS (Apple Silicon), Windows i Linuksa do pobrania z artefaktów GitHub Actions po każdym wysłaniu kodu na `dev`.
 - Spełnione na Windows i Linuksie te same kryteria, które sprawdziliśmy na macOS.
 
 **Non-Goals:**
 
 - Podpisywanie paczek i notaryzacja (osobna decyzja przy pierwszym wydaniu).
 - Paczki inne niż `.msi` i AppImage (np. `.deb`, Flatpak).
+- Instalatory w artefaktach przebiegu `build.yml`: artefakty to same pliki programu (decyzja użytkownika). Instalatory `.msi` i AppImage zostają w zadaniu 3.1.
+- Wydania (GitHub Releases), budowanie z tagów i ręczne uruchamianie przebiegu.
+- macOS na procesorach Intel (x86_64) i paczka universal, Windows i Linux na ARM.
 
 ## Decisions
 
@@ -38,7 +44,60 @@ Sprawdzenie NVDA (Windows, UI Automation) i Orca (Linux, AT-SPI) czeka, aż iced
 
 iced korzysta z winit i wgpu. Na Linuksie CI i budowanie potrzebują bibliotek X11, Wayland i xkbcommon (pakiety typu `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`) oraz sterownika Vulkan albo OpenGL do uruchomienia. Dokładną listę pakietów ustalamy w zadaniu 1.2 na obrazie Ubuntu w CI i zapisujemy w `README.md`.
 
+### D5. Osobny przebieg budowania, tylko dla gałęzi `dev`
+
+Budowanie plików programu jest w nowym pliku `.github/workflows/build.yml`, a nie w `ci.yml`. CI (testy, Clippy) zostaje szybkie i działa na każdej gałęzi. Budowanie wersji release trwa dłużej i jest potrzebne tylko dla `dev`.
+
+- Wyzwalacz: `push` na gałąź `dev` (decyzja użytkownika). Bez tagów, `pull_request` i ręcznego uruchamiania.
+- `concurrency` z grupą zależną od gałęzi i `cancel-in-progress: true`: nowe wysłanie kodu przerywa poprzednie budowanie. Liczy się plik z najnowszego commita, a minuty runnerów nie idą na stare wersje.
+- Budowanie nie czeka na CI. Plik programu powstaje nawet wtedy, gdy test w `ci.yml` nie przechodzi; stan testów widać obok na stronie commita. Dzięki temu da się pobrać i sprawdzić wersję, w której test jest czerwony z powodu innego systemu.
+
+Alternatywa: zadanie w `ci.yml` z `needs: test`. Odrzucona: budowanie czekałoby na najwolniejszy system, a każda gałąź robiłaby wersję release.
+
+### D6. Systemy i cele
+
+Macierz trzech runnerów GitHub, po jednym celu na system:
+
+| System | Runner | Cel |
+|---|---|---|
+| macOS | `macos-latest` | `aarch64-apple-darwin` (Apple Silicon) |
+| Windows | `windows-latest` | `x86_64-pc-windows-msvc` |
+| Linux | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` |
+
+Linux budujemy na najstarszym dostępnym Ubuntu: plik wymaga glibc w wersji nie nowszej niż system, na którym powstał. Z Ubuntu 22.04 (glibc 2.35) działa na Ubuntu 22.04 i nowszych, Debianie 12 i porównywalnych dystrybucjach. Biblioteki systemowe Linuksa jak w D4.
+
+Budowanie: `cargo build --release --locked -p oxilog-app` z `Swatinem/rust-cache`. `--locked` pilnuje, żeby plik powstał z wersji zależności zapisanych w `Cargo.lock`.
+
+### D7. Archiwum i nazwa artefaktu
+
+Artefaktem jest archiwum z samym plikiem programu:
+
+- macOS i Linux: `.tar.gz` z plikiem `oxilog`. Archiwum tar zachowuje prawo uruchamiania; `actions/upload-artifact` pakuje pliki do zip bez uprawnień, więc goły plik po pobraniu trzeba by oznaczać `chmod +x`.
+- Windows: `.zip` z plikiem `oxilog.exe`.
+
+Nazwa archiwum i artefaktu: `oxilog-<wersja>-<7 znaków SHA commita>-<system>`, np. `oxilog-0.1.0-cd8cac3-macos-arm64`, `oxilog-0.1.0-cd8cac3-windows-x64`, `oxilog-0.1.0-cd8cac3-linux-x64`. Wersja z `Cargo.toml`, SHA odróżnia kolejne budowania tej samej wersji. GitHub przy pobieraniu i tak pakuje artefakt w zip, więc pobrany plik to zip z archiwum w środku. Czas przechowywania artefaktów: domyślny ustawiony w repozytorium (bez `retention-days`).
+
+### D8. Niepodpisany plik programu
+
+Pliki nie są podpisane (podpis i notaryzacja to Non-Goal). Konsekwencje opisujemy w `README.md`:
+
+- macOS: plik z przeglądarki ma atrybut kwarantanny i system go zablokuje. Trzeba go zdjąć: `xattr -c oxilog` (tar przenosi kwarantannę z archiwum na rozpakowany plik). Program uruchomiony bez paczki `.app` ma w menu nazwę pliku, a nie „OxiLog”, ale ikonę w Docku ustawia sam.
+- Windows: SmartScreen pokaże ostrzeżenie; uruchomienie przez „Więcej informacji → Uruchom mimo to”.
+- Linux: `tar xzf …`, potem `./oxilog`; potrzebny jest działający sterownik Vulkan albo OpenGL (D4).
+
+### D9. Bez zmian w programie i bez wpisów w Dzienniku
+
+Budowanie w GitHub Actions nie zmienia działania programu, więc ta część zmiany nie dodaje wpisów w Dzienniku ani specyfikacji. Poprawki kodu, jeśli budowanie na Windows albo Linuksie ich wymaga (błędy kompilacji, ostrzeżenia Clippy), realizują istniejące wymagania i muszą zachować istniejące wpisy w Dzienniku.
+
 ## Risks / Trade-offs
 
 - **[Założenia tylko dla macOS w UI]** Na przykład skróty z ⌘ albo menu „Okno” istniejące tylko w `muda`. → Przy sprawdzaniu Windows i Linuksa poprawki trafiają do tej zmiany; wspólna lista poleceń menu z `add-workspace` (D8) ogranicza rozjazd.
+- **[Pierwsze budowanie na Windows i Linuksie]** Kod nie był jeszcze kompilowany na tych systemach. → Błędy kompilacji poprawiamy w zadaniu 4.1; to te same poprawki, których wymaga CI z zadania 1.2.
+- **[Ubuntu 22.04 zniknie z runnerów GitHub]** → Wtedy przechodzimy na najstarszy dostępny obraz i poprawiamy w `README.md` minimalną wersję glibc.
+- **[Okno konsoli na Windows]** Plik programu nie ma `windows_subsystem = "windows"`, więc obok okna programu otwiera się konsola z wpisami Dziennika. → Na razie akceptowane (konsola pokazuje Dziennik); decyzja w pytaniu otwartym poniżej.
+- **[Limit miejsca na artefakty]** Każde wysłanie na `dev` dodaje trzy archiwa (kilkadziesiąt MB). → Domyślny czas przechowywania usuwa stare; w razie potrzeby można ustawić krótszy w ustawieniach repozytorium.
 - **[Brak dostępu do sprzętu]** Windows i Linux sprawdza użytkownik na własnym sprzęcie albo w maszynie wirtualnej. → Kryteria zapisane w zadaniach tak, żeby dało się je przejść bez znajomości kodu.
+
+## Open Questions
+
+- Czy wersja release na Windows ma ukrywać okno konsoli (`#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`)? Wpisy Dziennika są wtedy tylko w oknie Dziennik. Do rozstrzygnięcia przy zadaniu 2.1.
