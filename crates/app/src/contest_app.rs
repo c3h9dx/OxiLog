@@ -209,6 +209,7 @@ impl App {
     }
 
     fn leave_contest(&mut self) {
+        crate::applog::info("mode", tr!("log-mode-standard"));
         self.settings.work_mode = WorkMode::Standard;
         self.active_contest = None;
         self.marks_stale = true;
@@ -266,6 +267,7 @@ impl App {
                 );
                 self.contest_pending = Some((id, session));
             } else {
+                crate::applog::warn("mode", tr!("log-contest-restore-failed"));
                 self.settings.work_mode = WorkMode::Standard;
             }
         }
@@ -275,6 +277,9 @@ impl App {
                 picker.busy = false;
             }
             if self.active_contest.is_none() {
+                if self.settings.work_mode == WorkMode::Contest {
+                    crate::applog::warn("mode", tr!("log-contest-restore-failed"));
+                }
                 self.settings.work_mode = WorkMode::Standard;
             }
         }
@@ -320,6 +325,7 @@ impl App {
             }
             log.contest_sent.clear();
             log.contest_rcvd.clear();
+            let definition_name = definition.name.clone();
             self.active_contest = Some(ActiveContest {
                 name: definition.name.clone(),
                 definition,
@@ -329,6 +335,8 @@ impl App {
                 rows: Vec::new(),
             });
             let profile = session.profile;
+            let profile_name = log.profiles.iter().find(|p| p.id == profile).map_or_else(String::new, |p| p.name.clone());
+            crate::applog::info("mode", tr!("log-mode-contest", contest = definition_name.as_str(), profile = profile_name));
             self.settings.contest_sessions.insert(id, session);
             self.settings.work_mode = WorkMode::Contest;
             self.contest_picker = None;

@@ -154,6 +154,23 @@ pub fn with<R>(f: impl FnOnce(&AppLog) -> R) -> R {
     f(&global())
 }
 
+/// Nieoczekiwany błąd (panika wątku) jako wpis ERROR w Dzienniku, potem domyślna obsługa
+/// (ślad stosu na stderr). Tekst stały, bez tłumaczeń: hak działa w dowolnym wątku.
+pub fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        error("panic", panic_text(info));
+        default(info);
+    }));
+}
+
+fn panic_text(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let payload = info.payload();
+    let msg = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("(no message)");
+    let place = info.location().map_or_else(|| "unknown location".to_owned(), |l| format!("{}:{}", l.file(), l.line()));
+    format!("Unexpected error in thread {}: {msg} at {place}", std::thread::current().name().unwrap_or("?"))
+}
+
 /// Argumenty wywołania programu (D5).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -185,6 +202,20 @@ mod tests {
 
     fn entry(level: Level, text: &str) -> Entry {
         Entry { time: 1_766_147_696, level, source: "test", text: text.into() }
+    }
+
+    #[test]
+    fn panika_watku_w_dzienniku() {
+        install_panic_hook();
+        let msg = format!("test paniki {}", std::process::id());
+        let m = msg.clone();
+        let r = std::thread::Builder::new().name("tlo-testowe".into()).spawn(move || panic!("{m}")).unwrap().join();
+        assert!(r.is_err());
+        let found = with(|l| {
+            l.shown(Level::Error)
+                .any(|e| e.source == "panic" && e.text.contains(&msg) && e.text.contains("tlo-testowe") && e.text.contains("applog.rs:"))
+        });
+        assert!(found, "wpis ERROR z opisem, wątkiem i miejscem błędu");
     }
 
     #[test]

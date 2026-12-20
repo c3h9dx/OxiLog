@@ -143,11 +143,15 @@ pub struct ClusterConn {
     pub target: ClusterTarget,
     pub cmd: Option<mpsc::UnboundedSender<ClusterCommand>>,
     pub status: ClusterStatus,
+    /// Stan wpisów w Dzienniku: wpis o łączeniu, połączenie, wpis o nieudanym łączeniu.
+    pub announced: bool,
+    pub was_connected: bool,
+    pub fail_logged: bool,
 }
 
 impl ClusterConn {
     pub fn new(target: ClusterTarget) -> Self {
-        Self { target, cmd: None, status: ClusterStatus::Connecting }
+        Self { target, cmd: None, status: ClusterStatus::Connecting, announced: false, was_connected: false, fail_logged: false }
     }
 }
 

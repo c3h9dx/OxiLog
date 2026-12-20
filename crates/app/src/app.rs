@@ -411,6 +411,8 @@ pub struct App {
     dxcc_source_seen: crate::cty::Source,
     /// Liczba wpisów o zmianie źródła DXCC w tej sesji (sprawdzenie w testach).
     dxcc_source_changes: u32,
+    /// Wpis o nieudanym łączeniu z radiem już dodany (bez wpisu po każdej próbie).
+    rig_fail_logged: bool,
     pub console: crate::cluster::Consoles,
     pub cluster_input: String,
     pub cluster_error: Option<String>,
@@ -495,6 +497,12 @@ impl App {
         crate::applog::set_waker(wake);
         let svc = Service::start(wake).expect("nie udało się uruchomić rdzenia");
         crate::i18n::set_lang(settings.lang());
+        let mode = match settings.work_mode {
+            WorkMode::Standard => "Standard",
+            WorkMode::Contest => "Contest",
+        };
+        let dir = crate::store::dir().map_or_else(|| "-".to_owned(), |d| d.display().to_string());
+        crate::applog::info("app", tr!("log-start", version = env!("CARGO_PKG_VERSION"), dir = dir, mode = mode));
         let (menu_tx, menu_rx) = mpsc::channel();
         let mut ws = Workspace::from_settings(&settings);
         let main_rect = ws.take_main_restore().flatten();
@@ -579,6 +587,7 @@ impl App {
             big_cty: crate::cty::load_cached_big(),
             dxcc_source_seen,
             dxcc_source_changes: 0,
+            rig_fail_logged: false,
             space_weather: crate::space_weather::load_cached(),
             console: Default::default(),
             cluster_input: String::new(),
@@ -928,7 +937,14 @@ impl App {
             Message::SettingsTab(t) => self.settings_tab = t,
             Message::Lang(l) => self.set_language(l),
             Message::Mode(m) => self.set_mode(m),
-            Message::RigEnabled(on) => self.settings.rig.enabled = on,
+            Message::RigEnabled(on) => {
+                if on != self.settings.rig.enabled {
+                    self.settings.rig.enabled = on;
+                    self.rig_fail_logged = false;
+                    let text = if on { tr!("log-rig-enabled", address = self.rig_address()) } else { tr!("log-rig-disabled") };
+                    crate::applog::info("rig", text);
+                }
+            }
             Message::RigHost(h) => self.settings.rig.host = h.trim().to_owned(),
             Message::RigPort(p) => {
                 if let Some(port) = p.trim().parse::<u16>().ok().filter(|p| *p > 0) {
@@ -1776,6 +1792,7 @@ impl App {
             }
             Event::Window(window::Event::CloseRequested) => {
                 if id == self.main_id {
+                    crate::applog::info("app", tr!("log-exit"));
                     self.save_if_changed();
                     return iced::exit();
                 }
@@ -1889,6 +1906,10 @@ impl App {
                 self.rig_state = None;
             }
             RigEvent::State(s) => {
+                if self.rig_state.is_none() {
+                    self.rig_fail_logged = false;
+                    crate::applog::info("rig", tr!("log-rig-connected", address = self.rig_address()));
+                }
                 if let Some(log) = &mut self.core.log {
                     log.entry.follow_rig(self.rig_last.as_ref(), &s);
                 }
@@ -1897,12 +1918,22 @@ impl App {
                 if connected && self.settings.work_mode == WorkMode::Contest { self.set_cw_speed(); }
             }
             RigEvent::Disconnected => {
+                if self.rig_state.is_some() {
+                    // Ponowienia po utracie bez kolejnych wpisów, do następnego połączenia.
+                    self.rig_fail_logged = true;
+                    crate::applog::warn("rig", tr!("log-rig-lost", address = self.rig_address()));
+                } else if !self.rig_fail_logged {
+                    self.rig_fail_logged = true;
+                    crate::applog::warn("rig", tr!("log-rig-failed", address = self.rig_address()));
+                }
                 self.rig_state = None;
                 self.cw_until = None;
             }
             RigEvent::MorseRejected => {
                 self.cw_until = None;
-                self.cw_error = Some(tr!("cw-radio-unsupported"));
+                let text = tr!("cw-radio-unsupported");
+                crate::applog::warn("rig", text.clone());
+                self.cw_error = Some(text);
             }
         }
     }
@@ -1953,7 +1984,35 @@ impl App {
         let Some(conn) = self.clusters.get_mut(&id) else { return };
         match ev {
             ClusterEvent::Ready(tx) => conn.cmd = Some(tx),
-            ClusterEvent::Status(s) => conn.status = s,
+            ClusterEvent::Status(s) => {
+                use crate::cluster::ClusterStatus;
+                let name = self.settings.cluster.server(id).map(|s| s.name.trim().to_owned()).filter(|n| !n.is_empty());
+                let server = format!("{} ({}:{})", name.as_deref().unwrap_or(&conn.target.host), conn.target.host, conn.target.port);
+                match s {
+                    ClusterStatus::Connecting if !conn.announced => {
+                        conn.announced = true;
+                        crate::applog::info("cluster", tr!("log-cluster-connecting", server = server));
+                    }
+                    ClusterStatus::Connecting => {}
+                    ClusterStatus::Connected => {
+                        conn.was_connected = true;
+                        conn.fail_logged = false;
+                        crate::applog::info("cluster", tr!("log-cluster-connected", server = server));
+                    }
+                    ClusterStatus::Disconnected if conn.was_connected => {
+                        // Ponowienia po utracie bez kolejnych wpisów, do następnego połączenia.
+                        conn.was_connected = false;
+                        conn.fail_logged = true;
+                        crate::applog::warn("cluster", tr!("log-cluster-lost", server = server));
+                    }
+                    ClusterStatus::Disconnected if !conn.fail_logged => {
+                        conn.fail_logged = true;
+                        crate::applog::warn("cluster", tr!("log-cluster-failed", server = server));
+                    }
+                    ClusterStatus::Disconnected => {}
+                }
+                conn.status = s;
+            }
             ClusterEvent::Received { lines, spots } => {
                 for l in lines {
                     self.console.push(id, l);
@@ -1972,10 +2031,12 @@ impl App {
         use crate::wsjtx::WsjtxEvent;
         match ev {
             WsjtxEvent::Listening(tx) => {
+                crate::applog::info("wsjtx", tr!("log-wsjtx-listening", port = self.settings.wsjtx.port));
                 self.wsjtx.cmd = Some(tx);
                 self.wsjtx.error = None;
             }
             WsjtxEvent::Failed(e) => {
+                crate::applog::error("wsjtx", tr!("log-wsjtx-failed", port = self.settings.wsjtx.port, error = e.as_str()));
                 self.wsjtx.cmd = None;
                 self.wsjtx.error = Some(e);
             }
@@ -2021,16 +2082,21 @@ impl App {
             Err(_) => {
                 let name = server.name.clone();
                 self.cluster_disconnect(id);
-                self.cluster_error = Some(tr!("cluster-no-login", server = name));
+                let text = tr!("cluster-no-login", server = name);
+                crate::applog::warn("cluster", text.clone());
+                self.cluster_error = Some(text);
             }
         }
     }
 
     fn cluster_disconnect(&mut self, id: u32) {
-        if let Some(conn) = self.clusters.remove(&id)
-            && let Some(tx) = conn.cmd
-        {
-            let _ = tx.send(crate::cluster::ClusterCommand::Disconnect);
+        if let Some(conn) = self.clusters.remove(&id) {
+            let name = self.settings.cluster.server(id).map(|s| s.name.trim().to_owned()).filter(|n| !n.is_empty());
+            let server = format!("{} ({}:{})", name.as_deref().unwrap_or(&conn.target.host), conn.target.host, conn.target.port);
+            crate::applog::info("cluster", tr!("log-cluster-disconnected", server = server));
+            if let Some(tx) = conn.cmd {
+                let _ = tx.send(crate::cluster::ClusterCommand::Disconnect);
+            }
         }
         // Historia i wybór w konsoli zostają (improve-cluster-window, D3).
     }
@@ -2068,6 +2134,9 @@ impl App {
             Message::ClusterShowWsjtx(on) => self.settings.cluster.show_wsjtx = on,
             Message::Wsjtx(ev) => self.on_wsjtx(ev),
             Message::WsjtxEnabled(on) => {
+                if self.settings.wsjtx.enabled && !on {
+                    crate::applog::info("wsjtx", tr!("log-wsjtx-disabled"));
+                }
                 self.settings.wsjtx.enabled = on;
                 // Wyłączenie zamyka gniazdo; włączenie zaczyna nasłuch od nowa.
                 self.wsjtx = Default::default();
@@ -2268,6 +2337,11 @@ impl App {
         {
             self.core.send(Request::SetActiveProfile { id }, Kind::RestoreProfile);
         }
+    }
+
+    /// Adres rigctld do wpisów Dziennika.
+    fn rig_address(&self) -> String {
+        format!("{}:{}", self.settings.rig.host, self.settings.rig.port)
     }
 
     /// Źródło listy krajów dla bieżącego trybu: Big CTY w Standard, CTY w Contest.
@@ -2530,6 +2604,159 @@ mod integration {
         let found = |level: Level, text: &str| crate::applog::with(|l| l.shown(Level::Debug).any(|e| e.level == level && e.source == "app" && e.text == text));
         assert!(found(Level::Error, &err), "błąd zostaje w dzienniku");
         assert!(found(Level::Info, &info));
+    }
+
+    /// Liczba wpisów Dziennika o danym poziomie i źródle, których tekst zawiera wszystkie części.
+    fn log_count(level: crate::applog::Level, source: &str, parts: &[&str]) -> usize {
+        crate::applog::with(|l| l.shown(crate::applog::Level::Debug).filter(|e| e.level == level && e.source == source && parts.iter().all(|p| e.text.contains(p))).count())
+    }
+
+    #[tokio::test]
+    async fn wpisy_polaczen_clustera_radia_i_wsjtx() {
+        use crate::applog::Level::{Error, Info, Warn};
+        use crate::cluster::{ClusterEvent, ClusterServer, ClusterStatus};
+        use crate::rig::{RigEvent, RigState};
+        use crate::wsjtx::WsjtxEvent;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let tag = Uuid::now_v7().simple().to_string();
+        let port = 20000 + (std::process::id() % 20000) as u16;
+
+        // Cluster: łączenie, jeden wpis przy kolejnych nieudanych próbach, połączenie, utrata, rozłączenie.
+        let name = format!("Klaster {tag}");
+        app.settings.cluster.servers.push(ClusterServer { id: 77, name: name.clone(), host: "127.0.0.1".into(), port, login: "SP9ABC".into(), connect_on_start: false });
+        app.cluster_connect(77);
+        let server = format!("{name} (127.0.0.1:{port})");
+        let status = |app: &mut App, s: ClusterStatus| drop(app.handle(Message::Cluster(77, ClusterEvent::Status(s))));
+        for _ in 0..3 {
+            status(&mut app, ClusterStatus::Connecting);
+            status(&mut app, ClusterStatus::Disconnected);
+        }
+        assert_eq!(log_count(Info, "cluster", &[&format!("Łączenie z clusterem {server}")]), 1);
+        assert_eq!(log_count(Warn, "cluster", &[&format!("Nie można połączyć z clusterem {server}")]), 1, "bez wpisu po każdej próbie");
+        status(&mut app, ClusterStatus::Connecting);
+        status(&mut app, ClusterStatus::Connected);
+        status(&mut app, ClusterStatus::Disconnected);
+        for _ in 0..2 {
+            status(&mut app, ClusterStatus::Connecting);
+            status(&mut app, ClusterStatus::Disconnected);
+        }
+        assert_eq!(log_count(Warn, "cluster", &[&format!("Nie można połączyć z clusterem {server}")]), 1, "po utracie bez wpisu przy ponowieniach");
+        status(&mut app, ClusterStatus::Connecting);
+        status(&mut app, ClusterStatus::Connected);
+        assert_eq!(log_count(Info, "cluster", &[&format!("Połączono z clusterem {server}")]), 2);
+        assert_eq!(log_count(Warn, "cluster", &[&format!("Utracono połączenie z clusterem {server}")]), 1);
+        app.cluster_disconnect(77);
+        assert_eq!(log_count(Info, "cluster", &[&format!("Rozłączono z clusterem {server}")]), 1);
+        assert_eq!(log_count(Info, "cluster", &[&tag, "SP9ABC"]), 0, "login nie trafia do wpisów");
+        // Brak znaku do logowania.
+        let bez = format!("Bez znaku {tag}");
+        app.settings.cluster.servers.push(ClusterServer { id: 78, name: bez.clone(), host: "127.0.0.1".into(), port, login: String::new(), connect_on_start: false });
+        app.cluster_connect(78);
+        assert_eq!(log_count(Warn, "cluster", &[&bez, "brak znaku do logowania"]), 1);
+
+        // Radio: jeden WARN przy wielu nieudanych próbach, połączenie, utrata, odrzucone CW, wyłączenie.
+        app.settings.rig.host = format!("rig-{tag}");
+        app.settings.rig.port = port;
+        let address = format!("rig-{tag}:{port}");
+        let _ = app.handle(Message::RigEnabled(true));
+        assert_eq!(log_count(Info, "rig", &[&format!("Włączono sterowanie radiem (rigctld {address})")]), 1);
+        for _ in 0..4 {
+            let _ = app.handle(Message::Rig(RigEvent::Disconnected));
+        }
+        assert_eq!(log_count(Warn, "rig", &[&format!("Nie można połączyć z radiem (rigctld {address})")]), 1);
+        let state = RigState { freq_hz: 14_025_000, mode: "CW".into() };
+        let _ = app.handle(Message::Rig(RigEvent::State(state.clone())));
+        let _ = app.handle(Message::Rig(RigEvent::State(RigState { freq_hz: 14_026_000, ..state })));
+        assert_eq!(log_count(Info, "rig", &[&format!("Połączono z radiem (rigctld {address})")]), 1, "kolejne odczyty bez wpisu");
+        let _ = app.handle(Message::Rig(RigEvent::Disconnected));
+        let _ = app.handle(Message::Rig(RigEvent::Disconnected));
+        assert_eq!(log_count(Warn, "rig", &[&format!("Utracono połączenie z radiem (rigctld {address})")]), 1);
+        assert_eq!(log_count(Warn, "rig", &[&format!("Nie można połączyć z radiem (rigctld {address})")]), 1, "po utracie bez wpisu o nieudanym połączeniu");
+        let _ = app.handle(Message::Rig(RigEvent::MorseRejected));
+        assert!(log_count(Warn, "rig", &[&tr!("cw-radio-unsupported")]) >= 1);
+        let before = log_count(Info, "rig", &["Wyłączono sterowanie radiem"]);
+        let _ = app.handle(Message::RigEnabled(false));
+        assert!(log_count(Info, "rig", &["Wyłączono sterowanie radiem"]) > before);
+
+        // WSJT-X: nasłuch, zajęty port (ERROR z portem i przyczyną), wyłączenie.
+        let _ = app.handle(Message::WsjtxEnabled(true));
+        let _ = app.handle(Message::WsjtxPort(port.to_string()));
+        let cause = format!("Address already in use {tag}");
+        let _ = app.handle(Message::Wsjtx(WsjtxEvent::Failed(cause.clone())));
+        assert_eq!(log_count(Error, "wsjtx", &[&format!("Nie można otworzyć portu UDP {port} dla WSJT-X: {cause}")]), 1);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let _ = app.handle(Message::Wsjtx(WsjtxEvent::Listening(tx)));
+        assert!(log_count(Info, "wsjtx", &[&format!("Nasłuch WSJT-X na porcie UDP {port}")]) >= 1);
+        let before = log_count(Info, "wsjtx", &["Wyłączono integrację z WSJT-X"]);
+        let _ = app.handle(Message::WsjtxEnabled(false));
+        assert!(log_count(Info, "wsjtx", &["Wyłączono integrację z WSJT-X"]) > before);
+    }
+
+    #[tokio::test]
+    async fn wpisy_startu_profilu_operatora_i_zawodow() {
+        use crate::applog::Level::{Info, Warn};
+        let before = log_count(Info, "app", &["HLog ", "uruchomiony; katalog danych:", "tryb Standard"]);
+        let name = format!("Profil {}", Uuid::now_v7().simple());
+        let (path, _, profile) = log_with_profile(&name).await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        assert!(log_count(Info, "app", &[&format!("HLog {} uruchomiony", env!("CARGO_PKG_VERSION")), "tryb Standard"]) > before);
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        assert!(log_count(Info, "app", &["Otwarto log", &path.display().to_string()]) >= 1, "otwarcie logu w Dzienniku");
+
+        // Profil i operator sesji.
+        let _ = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        assert_eq!(log_count(Info, "session", &[&format!("Aktywny Profil QSO: \"{name}\"")]), 1);
+        let call = format!("SP{}", &Uuid::now_v7().simple().to_string()[..6]).to_uppercase();
+        let _ = app.run(Command::ChangeOperator);
+        until(&mut app, App::operator_dialog_open).await;
+        let _ = app.handle(Message::OpChoose(Some(call.clone())));
+        until(&mut app, |app| !app.operator_dialog_open()).await;
+        assert_eq!(log_count(Info, "session", &[&format!("Operator sesji: {call}")]), 1);
+
+        // Zawody: wejście z nazwą zawodów i profilu, powrót do Standard.
+        let catalog = hlog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
+        app.toggle_contest();
+        app.contest_catalog = catalog;
+        app.choose_contest("cq-ww-cw".into());
+        app.accept_contest();
+        until(&mut app, |app| app.active_contest.as_ref().is_some_and(|c| c.state.is_some())).await;
+        let contest = app.active_contest.as_ref().unwrap().name.clone();
+        assert_eq!(log_count(Info, "mode", &[&format!("Tryb Contest: zawody {contest}, profil \"")]).min(1), 1);
+        let before = log_count(Info, "mode", &["Tryb Standard"]);
+        app.toggle_contest();
+        let _ = app.after_update();
+        assert!(log_count(Info, "mode", &["Tryb Standard"]) > before);
+        assert_eq!(log_count(Warn, "mode", &[&name]), 0);
+
+        // Import ADIF.
+        let before = log_count(Info, "app", &["Import ADIF zakończony: zaimportowane QSO: 1."]);
+        let adif = std::sync::Arc::new(hlog_core::adif::parse(b"<EOH><CALL:5>DL1AB<QSO_DATE:8>20261201<TIME_ON:4>1200<BAND:3>20M<MODE:2>CW<EOR>").unwrap());
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        app.core.send(Request::ImportAdif { adif, profile, progress }, Kind::AdifImport);
+        until(&mut app, |_| log_count(Info, "app", &["Import ADIF zakończony: zaimportowane QSO: 1."]) > before).await;
+
+        // Zamknięcie logu.
+        let before = log_count(Info, "app", &["Zamknięto log."]);
+        app.core.send(Request::CloseLog, Kind::Close);
+        until(&mut app, |app| app.core.log.is_none()).await;
+        assert!(log_count(Info, "app", &["Zamknięto log."]) > before);
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn nieudane_przywrocenie_zawodow_w_dzienniku() {
+        use crate::applog::Level::Warn;
+        let before = log_count(Warn, "mode", &["Nie udało się przywrócić sesji zawodów"]);
+        let (path, _, _) = log_with_profile("Bez sesji").await;
+        let settings = Settings { work_mode: WorkMode::Contest, ..Settings::default().upgraded(Lang::Pl) };
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        assert_eq!(app.settings.work_mode, WorkMode::Standard);
+        assert!(log_count(Warn, "mode", &["Nie udało się przywrócić sesji zawodów; tryb Standard"]) > before);
+        drop(app);
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

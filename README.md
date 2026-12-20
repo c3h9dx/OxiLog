@@ -114,6 +114,25 @@ Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrze�
 - Każdy wpis jest wypisywany na konsolę (standardowe wyjście błędów), np. `2026-12-19T12:34:56Z WARN  wsjtx: …`.
 - **Okno → Dziennik** otwiera okno dziennika. Zawsze jest to osobne okno systemowe, także w trybie jednookienkowym, i działa bez otwartego logu. Lista **Pokaż od poziomu** ukrywa wpisy poniżej wybranego poziomu, np. WARN pokazuje WARN i ERROR.
 - Pobieranie danych z internetu (CTY, Big CTY, indeks K i SFI) ma wpisy ze źródłem `online`: INFO przy każdej próbie i po aktualizacji, WARN po błędzie (z przyczyną i czasem następnej próby) albo nieudanym zapisie kopii. Przy starcie każdy zbiór dostaje jeden wpis o wczytanej kopii, jej braku albo uszkodzeniu. Szczegóły w sekcji „Dane z internetu”.
+- Połączenia mają wpisy przy zmianie stanu, nie przy każdej próbie:
+  - DX Cluster (źródło `cluster`): łączenie, połączenie, rozłączenie przez operatora (INFO); utrata połączenia, nieudane łączenie i brak znaku do logowania (WARN);
+  - radio przez rigctld (`rig`): włączenie i wyłączenie sterowania, połączenie (INFO); utrata, nieudane łączenie i odrzucone nadawanie CW (WARN);
+  - WSJT-X (`wsjtx`): nasłuch na porcie i wyłączenie (INFO), nieudane otwarcie portu (ERROR z przyczyną).
+- Praca programu: start z wersją, katalogiem danych i trybem pracy, zamknięcie (`app`); przejście do trybu Contest z nazwą zawodów i profilu, powrót do Standard i nieudane przywrócenie sesji zawodów jako WARN (`mode`); zmiana aktywnego Profilu QSO i operatora sesji (`session`).
+- Nieoczekiwany błąd programu (panika wątku) daje wpis ERROR ze źródłem `panic` z opisem, nazwą wątku i miejscem błędu.
+- Wpisy nie zawierają haseł ani loginów do clustera.
+
+Przykład:
+
+```
+2026-12-20T09:00:00Z INFO  app: HLog 0.1.0 uruchomiony; katalog danych: /Users/op/Library/Application Support/hlog; tryb Standard
+2026-12-20T09:00:01Z INFO  cluster: Łączenie z clusterem DX Summit (dxc.example.org:7300)
+2026-12-20T09:00:02Z INFO  cluster: Połączono z clusterem DX Summit (dxc.example.org:7300)
+2026-12-20T09:00:02Z WARN  rig: Nie można połączyć z radiem (rigctld 127.0.0.1:4532); ponawiam
+2026-12-20T09:00:03Z ERROR wsjtx: Nie można otworzyć portu UDP 2237 dla WSJT-X: Address already in use
+2026-12-20T09:05:00Z INFO  mode: Tryb Contest: zawody CQ WW DX CW, profil "CQ WW"
+```
+
 - Dziennik trzyma do 5000 ostatnich wpisów tylko w pamięci. Nie jest zapisywany w żadnym pliku i znika po zamknięciu programu.
 
 ## Dane z internetu (indeks K i SFI)

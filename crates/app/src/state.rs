@@ -883,6 +883,17 @@ impl Core {
                 if let Some(log) = &mut self.log {
                     if log.session.active_profile() != s.active_profile() {
                         fx.profile_changes.insert(log.info.log_id, s.active_profile());
+                        let name = s.active_profile().and_then(|id| log.profiles.iter().find(|p| p.id == id)).map(|p| p.name.clone());
+                        crate::applog::info("session", match name {
+                            Some(name) => tr!("log-profile", profile = name),
+                            None => tr!("log-profile-none"),
+                        });
+                    }
+                    if matches!(kind, Some(Kind::OperatorChosen)) || (log.session.operator() != s.operator() && !s.operator_pending()) {
+                        crate::applog::info("session", match s.operator() {
+                            Some(op) => tr!("log-operator", operator = op),
+                            None => tr!("log-operator-none"),
+                        });
                     }
                     if s.operator_pending() && !log.session.operator_pending() {
                         log.focus_operator = true;

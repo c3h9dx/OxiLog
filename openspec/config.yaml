@@ -5,6 +5,13 @@ context: |
   (## ADDED Requirements, ### Requirement:, #### Scenario:), słowa kluczowe
   SHALL / MUST / MAY oraz znaczniki WHEN / GIVEN / THEN.
   Nowe kolumny bazy odpowiadające polom ADIF nazywaj jak te pola, małymi literami.
+  Każda zmiana, która dodaje albo zmienia ważne działanie programu (pobieranie danych
+  z internetu, połączenia z serwerami i urządzeniami, otwieranie i przełączanie logów,
+  zmiana trybu pracy, import i eksport, każde nieprawidłowe działanie), musi zapisywać je
+  w Dzienniku programu: zwykłe zdarzenia jako INFO, błędy, po których program działa dalej,
+  jako WARN, działania nieudane jako ERROR, szczegóły diagnostyczne jako DEBUG. Spec ma
+  opisać te wpisy, a tasks zawierać test wpisów. Wpisy nie mogą zawierać haseł ani innych
+  danych, których program nie może ujawniać.
 
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.
