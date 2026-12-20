@@ -293,6 +293,7 @@ mod tests {
             refs: ContactedRefs { sota_ref: Some("W1/HA-001".into()), pota_ref: Some("K-0001,K-0002".into()), ..Default::default() },
             dxcc: oxilog_core::model::DxccFields { dxcc: Some(291), cqz: Some(5), ..Default::default() },
             qsl: Default::default(),
+            upload: Default::default(),
             operator: None,
             station: Default::default(),
             overridden: Default::default(),

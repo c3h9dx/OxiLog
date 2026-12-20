@@ -8,7 +8,44 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::secret::{Secret, with_key_dir};
 use crate::settings::Settings;
+
+/// Hasła i klucze API w ustawieniach, z nazwą serwisu (do wpisu WARN o nieodszyfrowanej wartości).
+pub trait SecretFields {
+    fn secrets(&self) -> Vec<(&'static str, &Secret)>;
+}
+
+impl SecretFields for Settings {
+    fn secrets(&self) -> Vec<(&'static str, &Secret)> {
+        // Serwisy z hasłami dodają kolejne zmiany (add-online-services D3).
+        Vec::new()
+    }
+}
+
+/// Odczyt pliku ustawień z kluczem kopii programu; brak albo uszkodzony plik daje wartości
+/// domyślne. Wartość, której nie da się odszyfrować, daje wpis WARN z nazwą serwisu.
+fn read<T: DeserializeOwned + Default + SecretFields>(dir: &Path) -> T {
+    let s: T = with_key_dir(dir, || fs::read_to_string(dir.join(FILE)).ok().and_then(|text| ron::from_str(&text).ok())).unwrap_or_default();
+    for (service, secret) in s.secrets() {
+        if secret.is_unavailable() {
+            crate::applog::warn("app", tr!("secret-unavailable", service = service));
+        }
+    }
+    s
+}
+
+/// Zapis atomowy z kluczem kopii programu: plik tymczasowy i zmiana nazwy.
+fn write<T: Serialize>(dir: &Path, s: &T) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let text = with_key_dir(dir, || ron::ser::to_string_pretty(s, ron::ser::PrettyConfig::default())).map_err(io::Error::other)?;
+    let tmp = dir.join(format!("{FILE}.tmp"));
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, dir.join(FILE))
+}
 
 const FILE: &str = "settings.ron";
 /// Nazwa katalogu danych programu w katalogu danych systemu.
@@ -22,18 +59,14 @@ pub fn dir() -> Option<PathBuf> {
 /// Ustawienia z katalogu: zapisane albo domyślne. Uszkodzony plik daje ustawienia domyślne,
 /// a nie błąd (program ma wystartować).
 pub fn load_from(dir: &Path) -> Settings {
-    let mut s: Settings = fs::read_to_string(dir.join(FILE)).ok().and_then(|text| ron::from_str(&text).ok()).unwrap_or_default();
+    let mut s: Settings = read(dir);
     s.cluster.assign_ids();
     s
 }
 
 /// Zapis atomowy: plik tymczasowy i zmiana nazwy, więc przerwany zapis nie psuje ustawień.
 pub fn save_to(dir: &Path, s: &Settings) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let text = ron::ser::to_string_pretty(s, ron::ser::PrettyConfig::default()).map_err(io::Error::other)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    fs::write(&tmp, text)?;
-    fs::rename(tmp, dir.join(FILE))
+    write(dir, s)
 }
 
 pub fn load() -> Settings {
@@ -63,6 +96,86 @@ mod tests {
         let d = std::env::temp_dir().join(format!("oxilog-store-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    /// Ustawienia testowe z kontem serwisu (add-online-services 5.2, 5.3).
+    #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    struct WithAccount {
+        station_name: String,
+        login: String,
+        password: Secret,
+    }
+
+    impl SecretFields for WithAccount {
+        fn secrets(&self) -> Vec<(&'static str, &Secret)> {
+            vec![("Serwis testowy", &self.password)]
+        }
+    }
+
+    fn with_account(password: &str) -> WithAccount {
+        WithAccount { station_name: "RUN1".into(), login: "sp9abc".into(), password: Secret::new(password) }
+    }
+
+    /// Scenariusze „Podgląd pliku ustawień” i „Hasło w pliku ustawień”: login jawny, hasło
+    /// zaszyfrowane, ponowny odczyt daje to samo hasło.
+    #[test]
+    fn haslo_zaszyfrowane_w_pliku_ustawien() {
+        let d = tmp("haslo");
+        write(&d, &with_account("tajne123")).unwrap();
+        let text = fs::read_to_string(d.join(FILE)).unwrap();
+        assert!(!text.contains("tajne123"), "{text}");
+        assert!(text.contains("login: \"sp9abc\""), "{text}");
+        assert!(text.contains("password: \"enc:v1:"), "{text}");
+        assert!(d.join(crate::secret::KEY_FILE).is_file());
+        assert_eq!(read::<WithAccount>(&d), with_account("tajne123"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Scenariusze „Plik ustawień na innym komputerze” i „Nie da się odszyfrować hasła”:
+    /// hasło niewpisane, reszta ustawień działa, WARN z nazwą serwisu bez jawnej wartości,
+    /// a zapis zostawia zaszyfrowany tekst.
+    #[test]
+    fn plik_ustawien_bez_klucza() {
+        use crate::applog::Level;
+        let d = tmp("bez-klucza");
+        write(&d, &with_account("tajne123")).unwrap();
+        let encrypted = fs::read_to_string(d.join(FILE)).unwrap();
+        let other = tmp("inny-komputer");
+        fs::create_dir_all(&other).unwrap();
+        fs::copy(d.join(FILE), other.join(FILE)).unwrap();
+        let warn = || crate::applog::with(|l| l.shown(Level::Debug).filter(|e| e.level == Level::Warn && e.text.contains("Serwis testowy")).count());
+        let before = warn();
+        let s: WithAccount = read(&other);
+        assert!(s.password.is_unavailable() && s.password.expose().is_none());
+        assert_eq!((s.station_name.as_str(), s.login.as_str()), ("RUN1", "sp9abc"));
+        assert!(warn() > before);
+        write(&other, &s).unwrap();
+        assert_eq!(fs::read_to_string(other.join(FILE)).unwrap(), encrypted, "zaszyfrowany tekst bez zmian");
+        assert!(!other.join(crate::secret::KEY_FILE).exists());
+        // Klucz z innej instalacji: tak samo.
+        write(&other, &with_account("inne")).unwrap();
+        fs::copy(d.join(FILE), other.join(FILE)).unwrap();
+        assert!(read::<WithAccount>(&other).password.is_unavailable());
+        assert!(crate::applog::with(|l| l.shown(Level::Debug).all(|e| !e.text.contains("tajne123"))), "żaden wpis bez hasła");
+        for dir in [d, other] {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// 5.3: utworzenie klucza kopii programu daje wpis INFO.
+    #[test]
+    fn wpis_o_utworzeniu_klucza() {
+        use crate::applog::Level;
+        let d = tmp("nowy-klucz");
+        let path = d.join(crate::secret::KEY_FILE).display().to_string();
+        let created = || crate::applog::with(|l| l.shown(Level::Debug).filter(|e| e.level == Level::Info && e.text.contains(&path)).count());
+        write(&d, &with_account("")).unwrap();
+        assert_eq!(created(), 0, "pusty sekret nie tworzy klucza");
+        write(&d, &with_account("tajne123")).unwrap();
+        write(&d, &with_account("tajne456")).unwrap();
+        assert_eq!(created(), 1, "jeden wpis, klucz tworzony raz");
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
@@ -162,17 +275,28 @@ mod tests {
     }
 
     #[test]
-    fn stare_ustawienia_bez_pobierania_danych() {
+    fn stare_ustawienia_bez_laczenia_z_internetem() {
         let d = tmp("bez-online");
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join(FILE), r#"(version:3,station_name:"RUN1")"#).unwrap();
         let mut s = load_from(&d);
-        assert!(s.online_data, "brak pola w starym pliku: pobieranie włączone");
+        assert!(s.internet, "brak pola w pliku: łączenie z internetem włączone");
         assert_eq!(s.station_name, "RUN1");
-        s.online_data = false;
+        s.internet = false;
         save_to(&d, &s).unwrap();
-        assert!(fs::read_to_string(d.join(FILE)).unwrap().contains("online_data: false"));
-        assert!(!load_from(&d).online_data);
+        assert!(fs::read_to_string(d.join(FILE)).unwrap().contains("internet: false"));
+        assert!(!load_from(&d).internet);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// add-online-services D4: dawne pole `online_data` nie psuje odczytu i nie jest przenoszone.
+    #[test]
+    fn dawne_pole_online_data_pomijane() {
+        let d = tmp("dawne-online");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), r#"(version:3,station_name:"RUN1",online_data:false,multi_op:true)"#).unwrap();
+        let s = load_from(&d);
+        assert_eq!((s.station_name.as_str(), s.multi_op, s.internet), ("RUN1", true, true));
         fs::remove_dir_all(d).unwrap();
     }
 

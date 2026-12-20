@@ -36,7 +36,7 @@ fn polecenia_i_wyniki_w_kolejnosci_z_wybudzaniem_ui() {
     let Ok(Reply::Profile(p)) = res else { panic!("{res:?}") };
 
     let r3 = svc.send(Request::SetActiveProfile { id: p.id });
-    let r4 = svc.send(Request::SaveQso(qso("DL1ABC")));
+    let r4 = svc.send(Request::SaveQso(Box::new(qso("DL1ABC"))));
     let r5 = svc.send(Request::ListQsos);
     assert_eq!(next(&svc).0, r3);
     let (id, res) = next(&svc);

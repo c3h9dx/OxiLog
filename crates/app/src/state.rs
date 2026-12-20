@@ -51,6 +51,10 @@ pub enum Command {
     ToggleWorkMode,
     /// Wygląd interfejsu z menu Okno (add-theme-switch).
     SetTheme(crate::settings::ThemePref),
+    /// Log → Serwisy: wysyłka oczekujących QSO (add-online-services D8).
+    ServiceUpload(crate::services::ServiceId),
+    /// Log → Serwisy: pobranie potwierdzeń.
+    ServiceDownload(crate::services::ServiceId),
 }
 
 impl Command {
@@ -76,6 +80,8 @@ impl Command {
             | Command::ExportAdif
             | Command::CloseLog
             | Command::ChangeOperator
+            | Command::ServiceUpload(_)
+            | Command::ServiceDownload(_)
             | Command::ToggleWorkMode => true,
             Command::ToggleWindow(k) | Command::ShowWindow(k) => k.needs_log(),
             _ => false,
@@ -112,6 +118,8 @@ pub enum Kind {
     AdifExport,
     /// Zapis QSO z `LoggedADIF` WSJT-X (add-wsjt-x-udp D5).
     WsjtxSaved,
+    /// Krok działania serwisu (add-online-services D8): błąd kończy działanie.
+    Service(crate::services::ServiceId),
 }
 
 /// Rodzaj referencji korespondenta (qso-logging, „Referencje korespondenta”).
@@ -274,6 +282,26 @@ pub fn form_date_to_adif(d: &str) -> String {
     if b.len() == 10 && b[4] == b'-' && b[7] == b'-' { t.replace('-', "") } else { t.to_owned() }
 }
 
+/// Stan wysłania do jednego serwisu w Edycji QSO (add-online-services 3.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentField {
+    pub view: oxilog_core::model::SentView,
+    /// Data wysłania w formacie formularza (`RRRR-MM-DD`).
+    pub date: String,
+}
+
+impl Default for SentField {
+    fn default() -> Self {
+        Self { view: oxilog_core::model::SentView::Pending, date: String::new() }
+    }
+}
+
+impl SentField {
+    fn from_state(s: &oxilog_core::model::SentState, service: oxilog_core::model::UploadService) -> Self {
+        Self { view: s.view(service), date: s.date.as_deref().map(adif_date_to_form).unwrap_or_default() }
+    }
+}
+
 /// Okno Edycja QSO (log-view).
 pub struct EditQso {
     pub id: Uuid,
@@ -295,6 +323,8 @@ pub struct EditQso {
     pub dxcc: DxccForm,
     /// Potwierdzenia w kolejności [`QslKind::ALL`].
     pub qsl: [QslField; 3],
+    /// Stany wysłania w kolejności [`oxilog_core::model::UploadService::ALL`].
+    pub upload: [SentField; 3],
     pub overrides: BTreeMap<&'static str, String>,
     pub pending: Vec<Request>,
     pub confirming_delete: bool,
@@ -323,6 +353,7 @@ impl EditQso {
             refs: RefFields::default(),
             dxcc: DxccForm::default(),
             qsl: Default::default(),
+            upload: Default::default(),
             overrides: empty_fields(),
             pending: Vec::new(),
             confirming_delete: false,
@@ -351,6 +382,7 @@ impl EditQso {
             let c = k.get(&q.qsl);
             QslField { rcvd: c.rcvd, date: c.date.as_deref().map(adif_date_to_form).unwrap_or_default() }
         });
+        self.upload = oxilog_core::model::UploadService::ALL.map(|s| SentField::from_state(q.upload.get(s), s));
         for f in STATION_FIELDS {
             let text = if q.is_overridden(f.column) { format_value(q.station.get(f.column)) } else { String::new() };
             self.overrides.insert(f.column, text);
@@ -365,6 +397,22 @@ impl EditQso {
             date: Some(form_date_to_adif(&f.date)).filter(|d| !d.is_empty()),
         };
         oxilog_core::model::Confirmations { lotw: c(&self.qsl[0]), eqsl: c(&self.qsl[1]), card: c(&self.qsl[2]) }
+    }
+
+    /// Stany wysłania zmienione w formularzu; nieruszone zostają `None` (bez zmian, D5).
+    pub fn upload_changes(&self) -> oxilog_core::model::UploadEdit {
+        use oxilog_core::model::{SentChange, SentView, UploadEdit, UploadService};
+        let mut out = UploadEdit::default();
+        let Some(q) = &self.qso else { return out };
+        for (i, service) in UploadService::ALL.into_iter().enumerate() {
+            let field = &self.upload[i];
+            if *field == SentField::from_state(q.upload.get(service), service) {
+                continue;
+            }
+            let date = Some(form_date_to_adif(&field.date)).filter(|d| !d.is_empty() && field.view == SentView::Sent);
+            out.set(service, Some(SentChange { view: field.view, date }));
+        }
+        out
     }
 
     pub fn saved_override(&self, column: &str) -> String {
@@ -682,6 +730,27 @@ pub struct Effects {
     pub contest_error: bool,
     /// Zmienił się stan DXCC logu (zestawienie albo zapis QSO): oznaczenia spotów do przeliczenia.
     pub dxcc_changed: bool,
+    /// Wyniki kroków działań serwisów, obsługiwane w `App` (add-online-services D8).
+    pub service: Vec<crate::services::ServiceEvent>,
+}
+
+/// Wiersze raportu potwierdzeń: import z pliku i pobranie z serwisu (ten sam raport).
+fn qsl_report_lines(r: &oxilog_core::qsl::ImportReport) -> Vec<String> {
+    let mut lines = vec![
+        tr!("report-qsl-records", count = r.records),
+        tr!("report-qsl-confirmed", count = r.confirmed),
+        tr!("report-qsl-already", count = r.already),
+    ];
+    if r.not_confirmations > 0 {
+        lines.push(tr!("report-qsl-not-confirmations", count = r.not_confirmations));
+    }
+    lines.push(tr!("report-qsl-unmatched", count = r.unmatched.len()));
+    const SHOWN: usize = 200;
+    lines.extend(r.unmatched.iter().take(SHOWN).map(|u| format!("  {u}")));
+    if r.unmatched.len() > SHOWN {
+        lines.push(tr!("report-qsl-more", count = r.unmatched.len() - SHOWN));
+    }
+    lines
 }
 
 /// Dane logu i komunikacja z rdzeniem.
@@ -716,6 +785,12 @@ impl Core {
 
     pub fn operator_choice_pending(&self) -> bool {
         self.pending.values().any(|kind| matches!(kind, Kind::OperatorChosen))
+    }
+
+    /// Liczba poleceń rdzenia bez wyniku.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
     }
 
     pub fn profile_restore_pending(&self) -> bool {
@@ -831,21 +906,26 @@ impl Core {
                 self.info(tr!("msg-qsl-import-done", count = r.confirmed));
                 self.send(Request::WorkedSummary, Kind::Load);
                 if let Some(log) = &mut self.log {
-                    let mut lines = vec![
-                        tr!("report-qsl-records", count = r.records),
-                        tr!("report-qsl-confirmed", count = r.confirmed),
-                        tr!("report-qsl-already", count = r.already),
-                    ];
-                    if r.not_confirmations > 0 {
-                        lines.push(tr!("report-qsl-not-confirmations", count = r.not_confirmations));
+                    log.report = Some((tr!("report-qsl-title"), qsl_report_lines(&r)));
+                }
+            }
+            Reply::PendingUploads { key, pending } => {
+                if let Some(id) = crate::services::ServiceId::from_key(&key) {
+                    fx.service.push(crate::services::ServiceEvent::Pending(id, pending));
+                }
+            }
+            Reply::LastDownload { key, last } => {
+                if let Some(id) = crate::services::ServiceId::from_key(&key) {
+                    fx.service.push(crate::services::ServiceEvent::LastDownload(id, last));
+                }
+            }
+            Reply::Downloaded { key, report } => {
+                self.send(Request::WorkedSummary, Kind::Load);
+                if let Some(id) = crate::services::ServiceId::from_key(&key) {
+                    if let Some(log) = &mut self.log {
+                        log.report = Some((tr!("report-download-title", service = id.name()), qsl_report_lines(&report)));
                     }
-                    lines.push(tr!("report-qsl-unmatched", count = r.unmatched.len()));
-                    const SHOWN: usize = 200;
-                    lines.extend(r.unmatched.iter().take(SHOWN).map(|u| format!("  {u}")));
-                    if r.unmatched.len() > SHOWN {
-                        lines.push(tr!("report-qsl-more", count = r.unmatched.len() - SHOWN));
-                    }
-                    log.report = Some((tr!("report-qsl-title"), lines));
+                    fx.service.push(crate::services::ServiceEvent::Downloaded(id, report));
                 }
             }
             Reply::AdifImported(r) => {
@@ -925,6 +1005,14 @@ impl Core {
                 self.send(Request::ListProfiles, Kind::LoadProfiles);
             }
             Reply::Qso(q) => self.on_qso(kind, q, fx),
+            Reply::QsoEdited(r) => {
+                if r.clublog_modified {
+                    // add-online-services 3.2: QSO wysłane do Club Log zmienione po wysłaniu.
+                    let time = r.qso.qso_time.get(..16).unwrap_or(&r.qso.qso_time).replace('T', " ");
+                    crate::applog::info("app", tr!("msg-clublog-modified", call = r.qso.call.as_str(), time = time));
+                }
+                self.on_qso(kind, r.qso, fx)
+            }
             Reply::QsoDeleted(id) => {
                 if let Some(log) = &mut self.log {
                     log.rows.retain(|row| row.id != id);
@@ -1016,6 +1104,10 @@ impl Core {
         }
         if matches!(kind, Some(Kind::ContestProfileCreated | Kind::ContestProfileSelected)) {
             fx.contest_error = true;
+        }
+        if let Some(Kind::Service(id)) = kind {
+            fx.service.push(crate::services::ServiceEvent::Failed(id, crate::i18n::core_error(&err)));
+            return;
         }
 
         if let (Error::NeedsConfirmation { affected }, Some(Kind::Confirmable(req))) = (&err, &kind) {

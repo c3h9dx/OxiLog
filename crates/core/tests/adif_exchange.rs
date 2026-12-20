@@ -153,6 +153,7 @@ async fn blad_zapisu_w_polowie_paczki_zostawia_log_bez_zmian() {
         operator: None,
         qso: NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() },
         qsl: Default::default(),
+        upload: Default::default(),
         adif_extra: None,
     };
     let id = uuid::Uuid::now_v7();

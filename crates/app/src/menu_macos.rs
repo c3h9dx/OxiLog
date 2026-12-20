@@ -2,11 +2,12 @@
 //! zamiast kontekstu egui menu budzi pętlę iced funkcją `wake`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
+use crate::services::MenuCommand;
 use crate::state::Command;
 use crate::settings::{ThemePref, WindowKind, WindowMode};
 
@@ -38,6 +39,8 @@ pub struct MenuState {
     /// Okno Dziennik otwarte (add-app-log).
     app_log: bool,
     theme: ThemePref,
+    /// Polecenia podmenu Log → Serwisy (add-online-services D8).
+    services: Vec<MenuCommand>,
 }
 
 /// Menu programu. Musi żyć tak długo jak aplikacja.
@@ -55,6 +58,10 @@ pub struct NativeMenu {
     awards: MenuItem,
     /// Pozycje podmenu Wygląd (add-theme-switch).
     themes: Vec<(CheckMenuItem, ThemePref)>,
+    /// Podmenu Log → Serwisy, przebudowywane, gdy zmieni się lista poleceń.
+    services: Submenu,
+    service_items: Vec<MenuItem>,
+    service_commands: Arc<Mutex<HashMap<MenuId, Command>>>,
     last: Option<MenuState>,
 }
 
@@ -89,14 +96,37 @@ impl NativeMenu {
         for (item, theme) in &self.themes {
             item.set_checked(*theme == state.theme);
         }
+        if self.last.as_ref().is_none_or(|last| last.services != state.services) {
+            self.rebuild_services(&state.services);
+        }
         self.last = Some(state);
     }
 }
 
 impl NativeMenu {
     /// Stan programu do odzwierciedlenia w menu.
-    pub fn update(&mut self, has_log: bool, mode: WindowMode, open: Vec<bool>, app_log: bool, theme: ThemePref) {
-        self.sync(MenuState { has_log, mode, open, app_log, theme });
+    pub fn update(&mut self, has_log: bool, mode: WindowMode, open: Vec<bool>, app_log: bool, theme: ThemePref, services: Vec<MenuCommand>) {
+        self.sync(MenuState { has_log, mode, open, app_log, theme, services });
+    }
+
+    /// Pozycje podmenu Serwisy od nowa; bez włączonych serwisów jedna niedostępna pozycja.
+    fn rebuild_services(&mut self, commands: &[MenuCommand]) {
+        for item in self.service_items.drain(..) {
+            let _ = self.services.remove(&item);
+        }
+        let mut map = self.service_commands.lock().unwrap_or_else(|e| e.into_inner());
+        map.clear();
+        if commands.is_empty() {
+            let item = MenuItem::new(tr!("menu-services-none"), false, None);
+            let _ = self.services.append(&item);
+            self.service_items.push(item);
+        }
+        for c in commands {
+            let item = MenuItem::new(&c.label, c.enabled, None);
+            map.insert(item.id().clone(), c.command);
+            let _ = self.services.append(&item);
+            self.service_items.push(item);
+        }
     }
 }
 
@@ -179,7 +209,12 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         ],
     )
     .ok()?;
-    let log_refs: Vec<&dyn muda::IsMenuItem> = log_items.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
+    let services = Submenu::new(tr!("menu-services"), true);
+    labels.push((Item::Sub(services.clone()), "menu-services"));
+    let mut log_refs: Vec<&dyn muda::IsMenuItem> = log_items.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
+    // Log → Serwisy przed „Zamknij log” (add-online-services D8).
+    let close = log_refs.len() - 1;
+    log_refs.insert(close, &services);
     let log = Submenu::with_items(tr!("menu-log"), true, &log_refs).ok()?;
     let operator = Submenu::with_items(tr!("menu-operator"), true, &[&change_operator]).ok()?;
     let awards_menu = Submenu::with_items(tr!("menu-awards"), true, &[&awards]).ok()?;
@@ -204,8 +239,14 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     menu.init_for_nsapp();
     window.set_as_windows_menu_for_nsapp();
 
+    let service_commands: Arc<Mutex<HashMap<MenuId, Command>>> = Arc::default();
+    let shared = service_commands.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        let cmd = if event.id == separate_id { Some(Command::ToggleMode) } else { commands.get(&event.id).copied() };
+        let cmd = if event.id == separate_id {
+            Some(Command::ToggleMode)
+        } else {
+            commands.get(&event.id).copied().or_else(|| shared.lock().ok().and_then(|m| m.get(&event.id).copied()))
+        };
         if let Some(cmd) = cmd
             && tx.send(cmd).is_ok()
         {
@@ -216,5 +257,18 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let mut needs_log = log_items;
     needs_log.push((change_operator, Command::ChangeOperator));
     needs_log.push((entry_layout, Command::ToggleWorkMode));
-    Some(NativeMenu { _menu: menu, labels, needs_log, windows, separate, app_log, awards, themes, last: None })
+    Some(NativeMenu {
+        _menu: menu,
+        labels,
+        needs_log,
+        windows,
+        separate,
+        app_log,
+        awards,
+        themes,
+        services,
+        service_items: Vec::new(),
+        service_commands,
+        last: None,
+    })
 }

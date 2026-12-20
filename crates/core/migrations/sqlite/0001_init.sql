@@ -63,6 +63,14 @@ CREATE TABLE qso (
     rst_sent   TEXT,
     rst_rcvd   TEXT,
     operator   TEXT,
+    -- Stany wysłania do serwisów (add-online-services D5): surowa litera ADIF i data YYYYMMDD;
+    -- NULL = brak pola („do wysłania”). Bez migracji: przed wydaniem 1.0.0 schemat zmienia się w miejscu.
+    lotw_qsl_sent             TEXT,
+    lotw_qslsdate             TEXT,
+    eqsl_qsl_sent             TEXT,
+    eqsl_qslsdate             TEXT,
+    clublog_qso_upload_status TEXT,
+    clublog_qso_upload_date   TEXT,
     station_call TEXT,
     my_grid      TEXT,
     my_city      TEXT,
@@ -93,6 +101,13 @@ CREATE INDEX qso_call ON qso (call);
 -- Znani operatorzy logu (operator-session).
 CREATE TABLE operator (
     call TEXT PRIMARY KEY CHECK (call <> '')
+);
+
+-- Chwila ostatniego udanego pobrania potwierdzeń z serwisu (add-online-services D8):
+-- klucz serwisu i data `YYYYMMDD` (UTC). Brak wiersza = jeszcze nie pobierano.
+CREATE TABLE service_sync (
+    service       TEXT PRIMARY KEY CHECK (service <> ''),
+    last_download TEXT NOT NULL
 );
 
 -- Wartości efektywne QSO: zalecany sposób odczytu QSO przez inne projekty.

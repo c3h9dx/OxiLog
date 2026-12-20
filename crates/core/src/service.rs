@@ -49,8 +49,8 @@ pub enum Request {
     QsoRow { id: Uuid },
     /// Pełny rekord QSO (okno Edycja QSO).
     GetQso { id: Uuid },
-    SaveQso(NewQso),
-    EditQso { id: Uuid, edit: QsoEdit },
+    SaveQso(Box<NewQso>),
+    EditQso { id: Uuid, edit: Box<QsoEdit> },
     DeleteQso { id: Uuid },
     SetQsoOverride { id: Uuid, column: String, value: Value },
     ClearQsoOverride { id: Uuid, column: String },
@@ -64,6 +64,14 @@ pub enum Request {
     RecalcDxcc(std::sync::Arc<crate::dxcc::CtyList>),
     /// Import potwierdzeń z zawartości pliku ADIF (add-dxcc D5).
     ImportConfirmations { source: crate::qsl::QslSource, data: Vec<u8> },
+    /// QSO do wysłania do serwisu `key` ze znakiem stacji konta (add-online-services D8).
+    PendingUploads { key: String, service: crate::model::UploadService, station_call: String },
+    /// Stan „wysłane” z datą `YYYYMMDD` w podanych QSO.
+    MarkUploaded { service: crate::model::UploadService, ids: Vec<Uuid>, date: String },
+    /// Data ostatniego udanego pobrania potwierdzeń z serwisu `key`.
+    LastDownload { key: String },
+    /// Potwierdzenia pobrane z serwisu `key` z datą pobrania `at` (`YYYYMMDD`).
+    ApplyDownload { key: String, source: crate::qsl::QslSource, data: Vec<u8>, at: String },
     /// Zestawienie „zrobione/potwierdzone” (add-dxcc D4).
     WorkedSummary,
     /// Import odczytanego pliku ADIF do Profilu QSO (add-adif-exchange D4); `progress`
@@ -92,6 +100,8 @@ pub enum Reply {
     Duplicate(bool),
     ContestQsos { profile: Uuid, rows: Vec<crate::contest::ContestQso> },
     Qso(Qso),
+    /// QSO po edycji, ze znacznikiem zmiany stanu Club Log na „zmienione po wysłaniu”.
+    QsoEdited(crate::logbook::QsoEdited),
     QsoDeleted(Uuid),
     Rows(Vec<QsoRow>),
     Row(QsoRow),
@@ -109,6 +119,12 @@ pub enum Reply {
     AdifExported { path: PathBuf, count: u64 },
     /// QSO z WSJT-X zapisane albo `None`, gdy to samo QSO już było w logu.
     LoggedAdif(Option<Qso>),
+    /// QSO do wysłania do serwisu `key`.
+    PendingUploads { key: String, pending: crate::logbook::PendingUploads },
+    /// Data ostatniego pobrania potwierdzeń z serwisu `key`.
+    LastDownload { key: String, last: Option<String> },
+    /// Raport potwierdzeń pobranych z serwisu `key`.
+    Downloaded { key: String, report: crate::qsl::ImportReport },
 }
 
 /// Identyfikator polecenia, powtarzany w jego wyniku.
@@ -217,8 +233,8 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::ListQsoRows => Ok(Reply::Rows(b.qso_rows().await?)),
                 R::QsoRow { id } => Ok(Reply::Row(b.qso_row(id).await?)),
                 R::GetQso { id } => Ok(Reply::Qso(b.qso(id).await?)),
-                R::SaveQso(q) => Ok(Reply::Qso(b.save_qso(q).await?)),
-                R::EditQso { id, edit } => Ok(Reply::Qso(b.edit_qso(id, edit).await?)),
+                R::SaveQso(q) => Ok(Reply::Qso(b.save_qso(*q).await?)),
+                R::EditQso { id, edit } => Ok(Reply::QsoEdited(b.edit_qso_checked(id, *edit).await?)),
                 R::DeleteQso { id } => {
                     b.delete_qso(id).await?;
                     Ok(Reply::QsoDeleted(id))
@@ -241,6 +257,14 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::GetSession => Ok(Reply::Session(b.session().clone())),
                 R::WorkedSummary => Ok(Reply::Worked(b.worked_summary().await?)),
                 R::ImportConfirmations { source, data } => Ok(Reply::Imported(b.import_confirmations(source, &data).await?)),
+                R::PendingUploads { key, service, station_call } => {
+                    Ok(Reply::PendingUploads { pending: b.pending_uploads(service, &station_call).await?, key })
+                }
+                R::MarkUploaded { service, ids, date } => Ok(Reply::Count(b.mark_uploaded(service, &ids, &date).await?)),
+                R::LastDownload { key } => Ok(Reply::LastDownload { last: b.last_download(&key).await?, key }),
+                R::ApplyDownload { key, source, data, at } => {
+                    Ok(Reply::Downloaded { report: b.import_downloaded_confirmations(source, &key, &data, &at).await?, key })
+                }
                 R::ImportAdif { adif, profile, progress } => Ok(Reply::AdifImported(b.import_adif(&adif, profile, Some(&progress)).await?)),
                 R::ExportAdif { ids, path, progress } => {
                     let count = b.export_adif_file(ids.as_deref(), &path, Some(&progress)).await?;

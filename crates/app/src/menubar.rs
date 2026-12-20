@@ -35,7 +35,21 @@ fn entry(label: String, command: Command, enabled: bool) -> Entry {
 pub fn entries(app: &App, i: usize) -> Vec<Entry> {
     let has_log = app.core.log.is_some();
     match i {
-        0 => Command::LOG_MENU.iter().map(|(cmd, key)| entry(tr!(key), *cmd, has_log || !cmd.needs_log())).collect(),
+        0 => {
+            let mut out: Vec<Entry> =
+                Command::LOG_MENU.iter().map(|(cmd, key)| entry(tr!(key), *cmd, has_log || !cmd.needs_log())).collect();
+            // Log → Serwisy (add-online-services D8): pasek nie ma podmenu, więc pozycje mają
+            // nazwę grupy; przed „Zamknij log”.
+            let group = tr!("menu-services");
+            let mut services: Vec<Entry> =
+                app.service_menu().into_iter().map(|c| entry(format!("{group}: {}", c.label), c.command, c.enabled)).collect();
+            if services.is_empty() {
+                services.push(entry(format!("{group}: {}", tr!("menu-services-none")), Command::Settings, false));
+            }
+            let close = out.len() - 1;
+            out.splice(close..close, services);
+            out
+        }
         1 => vec![Entry { shortcut: Some("Ctrl+O".into()), ..entry(tr!("menu-change-operator"), Command::ChangeOperator, has_log) }],
         // Dyplomy (add-awards): otwarcie okna, bez znacznika; aktywne przy otwartym logu.
         2 => vec![entry(tr!(WindowKind::Awards.title_key()), Command::ShowWindow(WindowKind::Awards), has_log)],

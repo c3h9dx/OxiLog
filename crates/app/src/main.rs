@@ -19,6 +19,8 @@ mod menu_macos;
 mod menubar;
 mod online;
 mod rig;
+mod secret;
+mod services;
 mod settings;
 mod space_weather;
 mod cty;

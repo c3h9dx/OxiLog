@@ -105,6 +105,17 @@ fn pick<T>(label: impl Into<String>, value: T) -> Pick<T> {
     Pick { label: label.into(), value }
 }
 
+/// Nazwa stanu wysłania do serwisu.
+pub fn sent_label(v: oxilog_core::model::SentView) -> String {
+    use oxilog_core::model::SentView;
+    tr!(match v {
+        SentView::Pending => "sent-pending",
+        SentView::Sent => "sent-sent",
+        SentView::Excluded => "sent-excluded",
+        SentView::Modified => "sent-modified",
+    })
+}
+
 fn label(s: impl Into<String>) -> El<'static> {
     text(s.into()).size(SIZE).into()
 }
@@ -130,6 +141,35 @@ fn error(s: impl Into<String>) -> El<'static> {
 
 fn input<'a>(placeholder: &str, value: &str, width: f32, on_input: impl Fn(String) -> Message + 'a) -> text_input::TextInput<'a, Message> {
     text_input(placeholder, value).on_input(on_input).width(width).size(SIZE).padding(4).style(style::field)
+}
+
+/// Teksty pola hasła albo klucza API: wartość dla zamaskowanego pola i opisy pod nim
+/// (add-online-services 5.4). Opisy nigdy nie zawierają wartości.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct SecretFieldText {
+    pub value: String,
+    pub notes: Vec<(String, bool)>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn secret_field_text(secret: &crate::secret::Secret) -> SecretFieldText {
+    let mut notes = vec![(tr!("secret-protection-note"), false)];
+    if secret.is_unavailable() {
+        notes.push((tr!("secret-reenter"), true));
+    }
+    SecretFieldText { value: secret.expose().unwrap_or_default().to_owned(), notes }
+}
+
+/// Pole hasła albo klucza API w sekcji serwisu: zamaskowane, z informacją o zakresie ochrony
+/// i ze wskazaniem, gdy zapisanej wartości nie da się odszyfrować. Używają go sekcje serwisów.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn secret_field<'a>(name: String, secret: &crate::secret::Secret, on_input: impl Fn(String) -> Message + 'a) -> El<'a> {
+    let t = secret_field_text(secret);
+    let mut col = column![labelled(name, input("", &t.value, 200.0, on_input).secure(true))].spacing(2);
+    for (note, warning) in t.notes {
+        col = col.push(if warning { error(note) } else { weak(note) });
+    }
+    col.into()
 }
 
 fn labelled<'a>(name: String, field: impl Into<El<'a>>) -> El<'a> {
@@ -694,8 +734,8 @@ impl App {
             .push(radio(tr!("settings-mode-multi"), WindowMode::Multi, mode, Message::Mode).size(14).text_size(SIZE))
             .push(checkbox(self.settings.multi_op).label(tr!("settings-multi-op")).on_toggle(Message::MultiOp).style(style::check).size(14).text_size(SIZE))
             .push(strong(tr!("settings-internet")))
-            .push(checkbox(self.settings.online_data).label(tr!("settings-online-data")).on_toggle(Message::OnlineData).style(style::check).size(14).text_size(SIZE))
-            .push(weak(tr!("settings-online-data-note")))
+            .push(checkbox(self.settings.internet).label(tr!("settings-internet-connect")).on_toggle(Message::Internet).style(style::check).size(14).text_size(SIZE))
+            .push(weak(tr!("settings-internet-note")))
             .into()
     }
 
@@ -1108,6 +1148,27 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
+        // Stany wysłania do serwisów (add-online-services 3.1): „zmienione po wysłaniu” tylko w Club Log.
+        form = form.push(rule::horizontal(1)).push(weak(tr!("edit-upload-hint")));
+        for service in oxilog_core::model::UploadService::ALL {
+            use oxilog_core::model::{SentView, UploadService};
+            let field = &edit.upload[service as usize];
+            let mut views = vec![SentView::Pending, SentView::Sent, SentView::Excluded];
+            if service == UploadService::ClubLog {
+                views.push(SentView::Modified);
+            }
+            let options: Vec<Pick<SentView>> = views.into_iter().map(|v| pick(sent_label(v), v)).collect();
+            let selected = options.iter().find(|p| p.value == field.view).cloned();
+            form = form.push(
+                row![
+                    container(label(field_label(service.columns().1))).width(150),
+                    pick_list(options, selected, move |p: Pick<SentView>| Message::EditSent(service, p.value)).style(style::pick).text_size(SIZE).width(200),
+                    input(&tr!("edit-qsl-date-hint"), &field.date, 110.0, move |s| Message::Edit(EditField::SentDate(service), s)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
         form = form.push(
             row![container(label(tr!("col-operator"))).width(150), label(qso.operator.clone().unwrap_or_else(|| tr!("value-none")))]
                 .spacing(6),
@@ -1243,4 +1304,21 @@ fn operator_list_scrolls_only_to_reveal_highlight() {
     let first = operator_scroll_target(0, offset, height).unwrap();
     assert_eq!(first, 0.0);
     assert_eq!(operator_scroll_target(19, first, height), Some(offset));
+}
+
+/// add-online-services 5.4: opisy pola hasła nie zawierają wartości; nieodszyfrowane hasło
+/// daje wskazanie „wpisz hasło ponownie” i puste pole.
+#[cfg(test)]
+#[test]
+fn pole_sekretu_bez_jawnej_wartosci() {
+    use crate::secret::Secret;
+    let t = secret_field_text(&Secret::new("tajne123"));
+    assert_eq!(t.value, "tajne123", "wartość tylko w zamaskowanym polu");
+    assert!(t.notes.iter().all(|(n, _)| !n.contains("tajne123")));
+    assert_eq!(t.notes.len(), 1, "informacja o zakresie ochrony");
+    let t = secret_field_text(&Secret::Unavailable { stored: "enc:v1:AAAA".into() });
+    assert!(t.value.is_empty());
+    assert!(t.notes.iter().all(|(n, _)| !n.contains("enc:v1")));
+    assert_eq!(t.notes.iter().filter(|(_, warning)| *warning).count(), 1, "wpisz hasło ponownie");
+    let _ = secret_field(String::from("Hasło"), &Secret::new("tajne123"), |_| Message::Wake);
 }

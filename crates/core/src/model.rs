@@ -65,6 +65,149 @@ pub struct Confirmations {
     pub card: Confirmation,
 }
 
+/// Serwis, do którego QSO jest wysyłane (add-online-services D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum UploadService {
+    Lotw,
+    Eqsl,
+    ClubLog,
+}
+
+impl UploadService {
+    pub const ALL: [UploadService; 3] = [UploadService::Lotw, UploadService::Eqsl, UploadService::ClubLog];
+
+    /// Kolumny stanu i daty wysłania (te same nazwy co pola ADIF, małymi literami).
+    pub fn columns(self) -> (&'static str, &'static str) {
+        match self {
+            UploadService::Lotw => ("lotw_qsl_sent", "lotw_qslsdate"),
+            UploadService::Eqsl => ("eqsl_qsl_sent", "eqsl_qslsdate"),
+            UploadService::ClubLog => ("clublog_qso_upload_status", "clublog_qso_upload_date"),
+        }
+    }
+
+    /// Pola ADIF stanu i daty wysłania.
+    pub fn adif_fields(self) -> (&'static str, &'static str) {
+        match self {
+            UploadService::Lotw => ("LOTW_QSL_SENT", "LOTW_QSLSDATE"),
+            UploadService::Eqsl => ("EQSL_QSL_SENT", "EQSL_QSLSDATE"),
+            UploadService::ClubLog => ("CLUBLOG_QSO_UPLOAD_STATUS", "CLUBLOG_QSO_UPLOAD_DATE"),
+        }
+    }
+
+    /// Litery ADIF dozwolone w polu stanu tego serwisu.
+    pub fn codes(self) -> &'static [char] {
+        match self {
+            UploadService::Lotw | UploadService::Eqsl => &['Y', 'N', 'R', 'Q', 'I'],
+            UploadService::ClubLog => &['Y', 'N', 'M'],
+        }
+    }
+
+    /// Kanoniczna litera stanu z interfejsu; `None` dla „do wysłania” (brak pola).
+    pub fn code_for(self, view: SentView) -> Option<char> {
+        match (view, self) {
+            (SentView::Pending, _) => None,
+            (SentView::Sent, _) => Some('Y'),
+            (SentView::Excluded, UploadService::ClubLog) => Some('N'),
+            (SentView::Excluded, _) => Some('I'),
+            (SentView::Modified, UploadService::ClubLog) => Some('M'),
+            // LoTW i eQSL nie mają stanu „zmienione”; traktujemy jak „do wysłania”.
+            (SentView::Modified, _) => None,
+        }
+    }
+}
+
+/// Stan wysłania pokazywany w interfejsie (spec `adif-exchange`: „Stany wysłania w ADIF”).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SentView {
+    /// „do wysłania”
+    Pending,
+    /// „wysłane”
+    Sent,
+    /// „nie wysyłać”
+    Excluded,
+    /// „zmienione po wysłaniu” (tylko Club Log)
+    Modified,
+}
+
+/// Stan wysłania QSO do jednego serwisu: surowa litera ADIF i data `YYYYMMDD` (D5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SentState {
+    pub code: Option<char>,
+    pub date: Option<String>,
+}
+
+impl SentState {
+    /// Stan dla interfejsu według mapowania liter ADIF danego serwisu.
+    pub fn view(&self, service: UploadService) -> SentView {
+        match (self.code, service) {
+            (Some('Y'), _) => SentView::Sent,
+            (Some('I'), UploadService::Lotw | UploadService::Eqsl) => SentView::Excluded,
+            (Some('N'), UploadService::ClubLog) => SentView::Excluded,
+            (Some('M'), UploadService::ClubLog) => SentView::Modified,
+            _ => SentView::Pending,
+        }
+    }
+}
+
+/// Stany wysłania QSO do LoTW, eQSL i Club Log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UploadStatus {
+    pub lotw: SentState,
+    pub eqsl: SentState,
+    pub clublog: SentState,
+}
+
+impl UploadStatus {
+    pub fn get(&self, service: UploadService) -> &SentState {
+        match service {
+            UploadService::Lotw => &self.lotw,
+            UploadService::Eqsl => &self.eqsl,
+            UploadService::ClubLog => &self.clublog,
+        }
+    }
+
+    pub fn get_mut(&mut self, service: UploadService) -> &mut SentState {
+        match service {
+            UploadService::Lotw => &mut self.lotw,
+            UploadService::Eqsl => &mut self.eqsl,
+            UploadService::ClubLog => &mut self.clublog,
+        }
+    }
+}
+
+/// Zmiana stanu wysłania z Edycji QSO: stan z interfejsu i data `YYYYMMDD` (dla „wysłane”).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentChange {
+    pub view: SentView,
+    pub date: Option<String>,
+}
+
+/// Zmiany stanów wysłania w edycji QSO; `None` = bez zmian (D5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UploadEdit {
+    pub lotw: Option<SentChange>,
+    pub eqsl: Option<SentChange>,
+    pub clublog: Option<SentChange>,
+}
+
+impl UploadEdit {
+    pub fn get(&self, service: UploadService) -> Option<&SentChange> {
+        match service {
+            UploadService::Lotw => self.lotw.as_ref(),
+            UploadService::Eqsl => self.eqsl.as_ref(),
+            UploadService::ClubLog => self.clublog.as_ref(),
+        }
+    }
+
+    pub fn set(&mut self, service: UploadService, change: Option<SentChange>) {
+        match service {
+            UploadService::Lotw => self.lotw = change,
+            UploadService::Eqsl => self.eqsl = change,
+            UploadService::ClubLog => self.clublog = change,
+        }
+    }
+}
+
 /// Wiersz zestawienia „zrobione/potwierdzone” (add-dxcc D4): jedna kombinacja kraju,
 /// pasma, emisji, strefy i referencji z logu, z informacją o potwierdzeniach.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -134,6 +277,8 @@ pub struct QsoEdit {
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
     pub qsl: Confirmations,
+    /// Zmiany stanów wysłania; domyślnie bez zmian.
+    pub upload: UploadEdit,
 }
 
 /// Lekki wiersz listy QSO (okna Log i Last QSO; design.md D6 zmiany `add-workspace`).
@@ -192,6 +337,8 @@ pub struct QsoRecord {
     pub qso: NewQso,
     /// Potwierdzenia (przy imporcie ADIF; nowe QSO z New QSO ich nie ma).
     pub qsl: Confirmations,
+    /// Stany wysłania (przy imporcie ADIF; nowe QSO mają wszystkie „do wysłania”).
+    pub upload: UploadStatus,
     /// Pola dodatkowe ADIF w zapisie kolumny `adif_extra` (add-adif-exchange D3).
     pub adif_extra: Option<String>,
 }
@@ -217,6 +364,7 @@ pub struct Qso {
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
     pub qsl: Confirmations,
+    pub upload: UploadStatus,
     pub operator: Option<String>,
     /// Wartości efektywne: nadpisanie z QSO, a gdy go brak, wartość z profilu.
     pub station: StationValues,
@@ -248,6 +396,56 @@ impl Qso {
             refs: self.refs.clone(),
             dxcc: self.dxcc.clone(),
             qsl: self.qsl.clone(),
+            upload: UploadEdit::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(code: Option<char>, service: UploadService) -> SentView {
+        SentState { code, date: None }.view(service)
+    }
+
+    /// Mapowanie liter ADIF na stany interfejsu (spec `adif-exchange`: „Stany wysłania w ADIF”).
+    #[test]
+    fn litery_adif_na_stany_wyslania() {
+        use SentView::*;
+        for s in [UploadService::Lotw, UploadService::Eqsl] {
+            assert_eq!(view(Some('Y'), s), Sent);
+            assert_eq!(view(Some('I'), s), Excluded);
+            for c in [None, Some('N'), Some('R'), Some('Q'), Some('M'), Some('X')] {
+                assert_eq!(view(c, s), Pending, "{s:?} {c:?}");
+            }
+        }
+        let c = UploadService::ClubLog;
+        assert_eq!(view(Some('Y'), c), Sent);
+        assert_eq!(view(Some('N'), c), Excluded);
+        assert_eq!(view(Some('M'), c), Modified);
+        for code in [None, Some('I'), Some('R'), Some('Q')] {
+            assert_eq!(view(code, c), Pending, "{code:?}");
+        }
+    }
+
+    /// Litery kanoniczne zapisywane z Edycji QSO (design D5) dają z powrotem ten sam stan.
+    #[test]
+    fn litery_kanoniczne_z_interfejsu() {
+        use SentView::*;
+        assert_eq!(UploadService::Lotw.code_for(Excluded), Some('I'));
+        assert_eq!(UploadService::ClubLog.code_for(Excluded), Some('N'));
+        assert_eq!(UploadService::ClubLog.code_for(Modified), Some('M'));
+        for s in UploadService::ALL {
+            assert_eq!(s.code_for(Pending), None);
+            assert_eq!(s.code_for(Sent), Some('Y'));
+            for v in [Pending, Sent, Excluded] {
+                assert_eq!(view(s.code_for(v), s), v, "{s:?} {v:?}");
+                if let Some(c) = s.code_for(v) {
+                    assert!(s.codes().contains(&c));
+                }
+            }
+        }
+        assert_eq!(view(UploadService::ClubLog.code_for(Modified), UploadService::ClubLog), Modified);
     }
 }

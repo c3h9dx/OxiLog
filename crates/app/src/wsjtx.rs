@@ -483,6 +483,7 @@ mod tests {
             refs: Default::default(),
             dxcc: Default::default(),
             qsl: Default::default(),
+            upload: Default::default(),
             operator: None,
             station: Default::default(),
             overridden: Default::default(),

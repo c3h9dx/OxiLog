@@ -46,6 +46,7 @@ const QSO_BASE: &[&str] = &[
     "id", "profile_id", "call", "qso_time", "freq_hz", "band", "mode", "rst_sent", "rst_rcvd", "operator", "grid",
     "sota_ref", "pota_ref", "wwff_ref", "iota", "dxcc", "country", "cont", "cqz", "ituz", "lotw_qsl_rcvd",
     "lotw_qslrdate", "eqsl_qsl_rcvd", "eqsl_qslrdate", "qsl_rcvd", "qslrdate", "stx_string", "srx_string", "stx", "srx", "state", "adif_extra",
+    "lotw_qsl_sent", "lotw_qslsdate", "eqsl_qsl_sent", "eqsl_qslsdate", "clublog_qso_upload_status", "clublog_qso_upload_date",
 ];
 
 #[tokio::test]
@@ -118,4 +119,44 @@ async fn backend_logu_jest_tylko_do_odczytu() {
         .unwrap();
     let err = sqlx::query("UPDATE log_meta SET backend = 'postgres'").execute(&pool).await.unwrap_err();
     assert!(err.to_string().contains("backend logu"), "{err}");
+}
+
+/// add-online-services 1.1: stany wysłania są kolumnami TEXT w `qso` i są widoczne w widoku.
+#[tokio::test]
+async fn stany_wyslania_w_tabeli_i_widoku() {
+    const SENT: [&str; 6] =
+        ["lotw_qsl_sent", "lotw_qslsdate", "eqsl_qsl_sent", "eqsl_qslsdate", "clublog_qso_upload_status", "clublog_qso_upload_date"];
+    let pool = connect_sqlite_memory().await.unwrap();
+    migrate(&pool).await.unwrap();
+    assert_eq!(crate::migrate::known_version(), 8, "bez nowej migracji");
+    let (table, view) = (columns(&pool, "qso").await, columns(&pool, "qso_effective").await);
+    for c in SENT {
+        assert_eq!(table.get(c).map(String::as_str), Some("TEXT"), "qso.{c}");
+        assert!(view.contains_key(c), "qso_effective.{c}");
+    }
+    sqlx::raw_sql(
+        "INSERT INTO qso (id, call, qso_time, band, mode, lotw_qsl_sent, lotw_qslsdate, clublog_qso_upload_status)
+             VALUES ('q', 'DL1ABC', '2026-12-17T10:00:00Z', '20M', 'CW', 'Y', '20261201', 'M');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let r = sqlx::query("SELECT lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, clublog_qso_upload_status FROM qso_effective")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(r.get::<String, _>(0), "Y");
+    assert_eq!(r.get::<String, _>(1), "20261201");
+    assert_eq!(r.get::<Option<String>, _>(2), None);
+    assert_eq!(r.get::<String, _>(3), "M");
+}
+
+/// add-online-services 7.2: tabela `service_sync` w schemacie początkowym, bez migracji.
+#[tokio::test]
+async fn tabela_pobran_z_serwisow() {
+    let pool = connect_sqlite_memory().await.unwrap();
+    migrate(&pool).await.unwrap();
+    let cols = columns(&pool, "service_sync").await;
+    assert_eq!(cols.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(), [("last_download", "TEXT"), ("service", "TEXT")]);
+    assert!(sqlx::query("INSERT INTO service_sync (service, last_download) VALUES ('', '20261220')").execute(&pool).await.is_err());
 }

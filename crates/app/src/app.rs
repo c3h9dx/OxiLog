@@ -104,6 +104,8 @@ pub enum EditField {
     Cqz,
     Ituz,
     QslDate(crate::state::QslKind),
+    /// Data wysłania do serwisu (add-online-services 3.1).
+    SentDate(oxilog_core::model::UploadService),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,7 +205,11 @@ pub enum Message {
     Mode(WindowMode),
     MultiOp(bool),
     /// Pobieranie danych z internetu (add-space-weather D5); wyłączenie usuwa subskrypcje zbiorów.
-    OnlineData(bool),
+    Internet(bool),
+    /// Odpowiedź protokołu serwisu na wysyłkę (add-online-services D8).
+    ServiceUploaded(crate::services::ServiceId, Result<crate::services::UploadOutcome, crate::services::ServiceError>),
+    /// Odpowiedź protokołu serwisu na pobranie potwierdzeń (ADIF).
+    ServiceDownloaded(crate::services::ServiceId, Result<Vec<u8>, crate::services::ServiceError>),
     /// Karta Radio (add-rig-control D5).
     RigEnabled(bool),
     RigHost(String),
@@ -262,6 +268,8 @@ pub enum Message {
     EditOverride(&'static str, String),
     /// Potwierdzenie otrzymane albo nie w Edycji QSO.
     EditQsl(crate::state::QslKind, bool),
+    /// Stan wysłania do serwisu w Edycji QSO.
+    EditSent(oxilog_core::model::UploadService, oxilog_core::model::SentView),
     EditSave,
     EditDelete,
     EditDeleteConfirm(bool),
@@ -329,6 +337,8 @@ impl Default for Scroll {
 
 pub struct App {
     pub core: Core,
+    /// Stan serwisów internetowych i działania w toku (add-online-services D1, D8).
+    pub(crate) services: crate::services::Runtime,
     pub settings: Settings,
     pub(crate) contest_catalog: oxilog_core::contest::Catalog,
     pub(crate) contest_picker: Option<contest_app::ContestPicker>,
@@ -517,6 +527,9 @@ impl App {
         };
         let dir = crate::store::dir().map_or_else(|| "-".to_owned(), |d| d.display().to_string());
         crate::applog::info("app", tr!("log-start", version = env!("CARGO_PKG_VERSION"), dir = dir, mode = mode));
+        if !settings.internet {
+            crate::applog::info("online", tr!("online-internet-off-start"));
+        }
         let (menu_tx, menu_rx) = mpsc::channel();
         let mut ws = Workspace::from_settings(&settings);
         let main_rect = ws.take_main_restore().flatten();
@@ -612,6 +625,7 @@ impl App {
             spot_selected: None,
             spot_armed: false,
             cluster_autostart_done: false,
+            services: crate::services::Runtime::default(),
         };
         app.open_at_start(start_path);
         let monitor = window::monitor_size(main_id).map(Message::Monitor);
@@ -672,7 +686,7 @@ impl App {
     /// Zbiory pobierane w tle, każdy z własną pętlą i kopią; żadne przy wyłączonym pobieraniu
     /// (wtedy tylko kopie lokalne wczytane przy starcie).
     pub(crate) fn online_feeds(&self) -> &'static [&'static str] {
-        if self.settings.online_data { &["space-weather", "cty", "big-cty"] } else { &[] }
+        if self.settings.internet { &["space-weather", "cty", "big-cty"] } else { &[] }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -986,7 +1000,26 @@ impl App {
                 }
                 self.rig_poll_edit = p;
             }
-            Message::OnlineData(on) => self.settings.online_data = on,
+            Message::ServiceUploaded(id, result) => self.service_uploaded(id, result),
+            Message::ServiceDownloaded(id, result) => match result {
+                Ok(data) => {
+                    let source = id.account(&self.settings).confirmations.map(|c| c.source());
+                    match (source, self.core.log.is_some()) {
+                        (Some(source), true) => {
+                            let at = oxilog_core::time::today_adif();
+                            self.core.send(Request::ApplyDownload { key: id.key().to_owned(), source, data, at }, Kind::Service(id));
+                        }
+                        _ => self.service_done(id, Err(crate::services::ServiceError::Protocol(tr!("service-log-closed")))),
+                    }
+                }
+                Err(e) => self.service_done(id, Err(e)),
+            },
+            Message::Internet(on) => {
+                if self.settings.internet != on {
+                    self.settings.internet = on;
+                    crate::applog::info("online", tr!(if on { "online-internet-on" } else { "online-internet-off" }));
+                }
+            }
             Message::MultiOp(on) => {
                 self.settings.multi_op = on;
                 if self.core.log.is_some() {
@@ -1104,6 +1137,7 @@ impl App {
                         EditField::Cqz => &mut e.dxcc.cqz,
                         EditField::Ituz => &mut e.dxcc.ituz,
                         EditField::QslDate(k) => &mut e.qsl[k as usize].date,
+                        EditField::SentDate(s) => &mut e.upload[s as usize].date,
                         EditField::Ref(k) => {
                             e.refs.set(k, v);
                             return Task::none();
@@ -1115,6 +1149,11 @@ impl App {
             Message::EditQsl(k, on) => {
                 if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) {
                     e.qsl[k as usize].rcvd = on;
+                }
+            }
+            Message::EditSent(service, view) => {
+                if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) {
+                    e.upload[service as usize].view = view;
                 }
             }
             Message::EditOverride(col, v) => {
@@ -1418,6 +1457,8 @@ impl App {
                     log.import_dialog = true;
                 }
             }
+            Command::ServiceUpload(id) => self.service_upload(id),
+            Command::ServiceDownload(id) => self.service_download(id),
             Command::ImportAdif => {
                 if self.core.log.as_ref().is_some_and(|l| l.adif_import.as_ref().is_some_and(|i| i.busy())) {
                     return Task::none();
@@ -1644,7 +1685,7 @@ impl App {
         })();
         match result {
             Ok(q) => {
-                self.core.send(Request::SaveQso(q), Kind::QsoSaved);
+                self.core.send(Request::SaveQso(Box::new(q)), Kind::QsoSaved);
                 true
             }
             Err(msg) => {
@@ -1713,6 +1754,7 @@ impl App {
                     crate::i18n::core_error(&oxilog_core::Error::Validation { field, kind: oxilog_core::Invalid::OutOfRange })
                 })?,
                 qsl: edit.confirmations(),
+                upload: edit.upload_changes(),
             };
             Ok::<_, String>((changes, ops))
         })();
@@ -1721,7 +1763,7 @@ impl App {
                 edit.error = None;
                 edit.pending = ops;
                 let id = edit.id;
-                self.core.send(Request::EditQso { id, edit: changes }, Kind::EditSaved);
+                self.core.send(Request::EditQso { id, edit: Box::new(changes) }, Kind::EditSaved);
             }
             Err(msg) => edit.error = Some(msg),
         }
@@ -2413,6 +2455,123 @@ impl App {
         }
     }
 
+    /// Sprawdzenie przed działaniem serwisu (D1): odmowa trafia na pasek stanu i do Dziennika
+    /// bez zmiany stanu serwisu; zgoda ustawia stan „w toku”.
+    fn service_start(&mut self, id: crate::services::ServiceId) -> Option<crate::services::Account> {
+        use crate::services::{ServiceState, guard};
+        let account = id.account(&self.settings);
+        let state = self.services.state(id, &account.config);
+        if let Err(e) = guard(self.settings.internet, &account.config, state) {
+            let text = tr!("service-failed", service = id.name(), reason = e.reason());
+            crate::applog::error("services", text.clone());
+            self.core.status = Some((text, true));
+            return None;
+        }
+        self.services.set(id, ServiceState::Busy);
+        Some(account)
+    }
+
+    /// Log → Serwisy → Wyślij oczekujące: najpierw wybór QSO w rdzeniu (spec „Wysyłka
+    /// oczekujących QSO”); bez protokołu wysyłki polecenie nic nie robi.
+    fn service_upload(&mut self, id: crate::services::ServiceId) {
+        if id.account(&self.settings).upload.is_none() {
+            return;
+        }
+        let Some(account) = self.service_start(id) else { return };
+        let Some((service, _)) = account.upload else { return };
+        self.core.send(
+            Request::PendingUploads { key: id.key().to_owned(), service, station_call: account.station_call },
+            Kind::Service(id),
+        );
+    }
+
+    /// Log → Serwisy → Pobierz potwierdzenia: najpierw data ostatniego pobrania z logu.
+    fn service_download(&mut self, id: crate::services::ServiceId) {
+        if id.account(&self.settings).confirmations.is_none() || self.service_start(id).is_none() {
+            return;
+        }
+        self.core.send(Request::LastDownload { key: id.key().to_owned() }, Kind::Service(id));
+    }
+
+    /// Koniec działania serwisu: stan po wyniku, wpisy Dziennika i pasek stanu (`on_result`).
+    fn service_done(&mut self, id: crate::services::ServiceId, result: Result<crate::services::Outcome, crate::services::ServiceError>) {
+        self.services.uploading.remove(&id);
+        let done = crate::services::on_result(id, &result, oxilog_core::time::parse_utc(&oxilog_core::time::now_utc()).unwrap_or_default());
+        crate::services::log(&done.entries);
+        self.services.set(id, done.state);
+        self.core.status = Some(done.status);
+    }
+
+    /// Krok działania serwisu po odpowiedzi rdzenia.
+    fn service_event(&mut self, event: crate::services::ServiceEvent) -> Task<Message> {
+        use crate::services::{Action, ServiceEvent, ServiceState, start_entry};
+        match event {
+            ServiceEvent::Pending(id, pending) => {
+                let uploader = id.account(&self.settings).upload.map(|(_, u)| u);
+                let Some(uploader) = uploader else {
+                    self.services.set(id, ServiceState::Ready);
+                    return Task::none();
+                };
+                if pending.qsos.is_empty() {
+                    // Spec „Nic do wysłania”: tylko pasek stanu, bez łączenia z serwisem.
+                    self.services.set(id, ServiceState::Ready);
+                    self.core.info(tr!("service-nothing-to-upload", service = id.name(), skipped = pending.other_station));
+                    return Task::none();
+                }
+                crate::services::log(&[start_entry(id, &Action::Upload { qsos: pending.qsos.len() })]);
+                let qsos = pending.qsos.clone();
+                self.services.uploading.insert(id, pending);
+                Task::perform(uploader.upload(qsos), move |r| Message::ServiceUploaded(id, r))
+            }
+            ServiceEvent::LastDownload(id, since) => {
+                let Some(source) = id.account(&self.settings).confirmations else {
+                    self.services.set(id, ServiceState::Ready);
+                    return Task::none();
+                };
+                crate::services::log(&[start_entry(id, &Action::Download)]);
+                Task::perform(source.download(since), move |r| Message::ServiceDownloaded(id, r))
+            }
+            ServiceEvent::Downloaded(id, report) => {
+                self.service_done(id, Ok(crate::services::download_outcome(&report)));
+                Task::none()
+            }
+            ServiceEvent::Failed(id, reason) => {
+                self.service_done(id, Err(crate::services::ServiceError::Protocol(reason)));
+                Task::none()
+            }
+        }
+    }
+
+    /// Odpowiedź serwisu na wysyłkę: przyjęte i już obecne QSO dostają „wysłane” z dzisiejszą
+    /// datą UTC, odrzucone zachowują stan; raport w oknie, WARN dla każdego odrzuconego.
+    fn service_uploaded(
+        &mut self,
+        id: crate::services::ServiceId,
+        result: Result<crate::services::UploadOutcome, crate::services::ServiceError>,
+    ) {
+        let pending = self.services.uploading.remove(&id).unwrap_or_default();
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(e) => return self.service_done(id, Err(e)),
+        };
+        let (report, uploaded) = crate::services::upload_report(&pending, &outcome);
+        if let Some((service, _)) = id.account(&self.settings).upload
+            && !uploaded.is_empty()
+        {
+            self.core.send(Request::MarkUploaded { service, ids: uploaded, date: oxilog_core::time::today_adif() }, Kind::Load);
+        }
+        crate::services::log(&report.warnings(id));
+        if let Some(log) = &mut self.core.log {
+            log.report = Some((tr!("report-upload-title", service = id.name()), report.lines()));
+        }
+        self.service_done(id, Ok(report.outcome()));
+    }
+
+    /// Polecenia podmenu Log → Serwisy dla bieżącego stanu (menu w oknie i menu macOS).
+    pub(crate) fn service_menu(&self) -> Vec<crate::services::MenuCommand> {
+        crate::services::menu_commands(&crate::services::accounts(&self.settings), &self.services, self.core.log.is_some())
+    }
+
     fn after_update(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
         let mut fx = Effects::default();
@@ -2425,6 +2584,9 @@ impl App {
             }
         }
         self.update_contest(&mut fx);
+        for event in std::mem::take(&mut fx.service) {
+            tasks.push(self.service_event(event));
+        }
         self.check_dxcc_source();
         self.restore_profile();
         if fx.dxcc_changed || fx.opened { self.duplicate_key = None; }
@@ -2534,10 +2696,12 @@ impl App {
         }
 
         #[cfg(target_os = "macos")]
+        let services = self.service_menu();
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             let open = WindowKind::MENU.iter().map(|k| self.ws.is_open(*k)).collect();
             let app_log = self.ws.is_open(WindowKind::AppLog);
-            menu.update(self.core.log.is_some(), self.ws.mode(), open, app_log, self.settings.theme);
+            menu.update(self.core.log.is_some(), self.ws.mode(), open, app_log, self.settings.theme, services);
         }
 
         // Zapis ustawień z opóźnieniem (D5).
@@ -2611,6 +2775,179 @@ mod integration {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("Nie osiągnięto oczekiwanego stanu aplikacji: {:?}", app.core.status);
+    }
+
+    /// Log z QSO do testów serwisów: `(znak, minuta, stan eQSL, nadpisany znak stacji)`.
+    async fn log_for_services(qsos: &[(&str, u32, Option<char>, Option<&str>)], last_download: Option<&str>) -> (PathBuf, Vec<Uuid>) {
+        use oxilog_core::model::{QsoRecord, SentState, UploadStatus};
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let mut ids = Vec::new();
+        for (call, minute, eqsl, station) in qsos {
+            let id = Uuid::now_v7();
+            book.import_qsos(
+                vec![QsoRecord {
+                    id,
+                    profile_id: Some(profile),
+                    qso_time: format!("2026-12-01T12:{minute:02}:00Z"),
+                    operator: None,
+                    qso: oxilog_core::NewQso { call: (*call).into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() },
+                    qsl: Default::default(),
+                    upload: UploadStatus { eqsl: SentState { code: *eqsl, date: None }, ..Default::default() },
+                    adif_extra: None,
+                }],
+                None,
+            )
+            .await
+            .unwrap();
+            if let Some(station) = station {
+                book.set_qso_override(id, "station_call", *station).await.unwrap();
+            }
+            ids.push(id);
+        }
+        if let Some(at) = last_download {
+            book.import_downloaded_confirmations(oxilog_core::qsl::QslSource::Eqsl, "test", b"<EOH>", at).await.unwrap();
+        }
+        book.close().await;
+        (path, ids)
+    }
+
+    async fn open_book(path: &std::path::Path) -> oxilog_core::Logbook {
+        oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(path).await.unwrap(), false)
+    }
+
+    async fn boot_services(path: &std::path::Path, count: usize) -> App {
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.to_owned()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == count)).await;
+        app
+    }
+
+    /// Scenariusze „Część QSO odrzucona”, „QSO z innym znakiem stacji”, „Odrzucone QSO
+    /// w Dzienniku” i „Udane działanie” na atrapie serwisu (7.2, 7.4).
+    #[tokio::test]
+    async fn wysylka_czesc_qso_odrzucona() {
+        use crate::applog::Level::{Info, Warn};
+        use crate::services::{QsoResult, ServiceId, ServiceState, UploadOutcome, test_service};
+        let fake = test_service::install("SP9ABC");
+        let (path, ids) = log_for_services(
+            &[("DL1REJ", 1, None, None), ("DL2REJ", 2, Some('R'), None), ("DL3REJ", 34, None, None), ("DL4REJ", 4, None, Some("SP9ABC/P")), ("DL5REJ", 5, Some('I'), None)],
+            None,
+        )
+        .await;
+        let mut app = boot_services(&path, 5).await;
+        let start = log_count(Info, "services", &["Serwis testowy", "3 QSO"]);
+        let _ = app.run(Command::ServiceUpload(ServiceId::Test));
+        assert_eq!(app.services.state(ServiceId::Test, &fake_config()), ServiceState::Busy);
+        assert!(app.service_menu().iter().all(|c| !c.enabled), "działanie w toku blokuje polecenia");
+        until(&mut app, |app| app.services.uploading.contains_key(&ServiceId::Test)).await;
+        assert_eq!(*fake.uploaded.lock().unwrap(), [vec![ids[0], ids[1], ids[2]]], "bez innego znaku stacji i bez „nie wysyłać”");
+        assert!(log_count(Info, "services", &["Serwis testowy", "3 QSO"]) > start);
+
+        let rejected = log_count(Warn, "services", &["DL3REJ", "2026-12-01 12:34 UTC", "Bad mode"]);
+        let outcome = UploadOutcome {
+            results: vec![(ids[0], QsoResult::Accepted), (ids[1], QsoResult::Present), (ids[2], QsoResult::Rejected("Bad mode".into()))],
+        };
+        let _ = app.handle(Message::ServiceUploaded(ServiceId::Test, Ok(outcome)));
+        assert!(log_count(Warn, "services", &["DL3REJ", "2026-12-01 12:34 UTC", "Bad mode"]) > rejected);
+        assert!(log_count(Info, "services", &["Serwis testowy", "wysłano 1", "już obecne 1", "odrzucone 1", "pominięte (inny znak stacji) 1"]) > 0);
+        assert_eq!(app.services.state(ServiceId::Test, &fake_config()), ServiceState::Ready);
+        let (title, lines) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        assert!(title.contains("Serwis testowy"), "{title}");
+        assert!(lines.iter().any(|l| l.contains("DL3REJ") && l.contains("Bad mode")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("inny znak stacji") && l.ends_with('1')), "{lines:?}");
+
+        until(&mut app, |app| app.core.pending_count() == 0).await;
+        let book = open_book(&path).await;
+        let today = oxilog_core::time::today_adif();
+        for id in &ids[..2] {
+            let q = book.qso(*id).await.unwrap();
+            assert_eq!((q.upload.eqsl.code, q.upload.eqsl.date.as_deref()), (Some('Y'), Some(today.as_str())));
+        }
+        assert_eq!(book.qso(ids[2]).await.unwrap().upload.eqsl.code, None, "odrzucone: nadal „do wysłania”");
+        assert_eq!(book.qso(ids[3]).await.unwrap().upload.eqsl.code, None);
+        assert_eq!(book.qso(ids[4]).await.unwrap().upload.eqsl.code, Some('I'));
+        book.close().await;
+    }
+
+    fn fake_config() -> crate::services::ServiceConfig {
+        crate::services::ServiceConfig { enabled: true, has_credentials: true }
+    }
+
+    /// Scenariusz „Nic do wysłania”: pasek stanu, bez łączenia z serwisem.
+    #[tokio::test]
+    async fn wysylka_nic_do_wyslania() {
+        use crate::services::{ServiceId, ServiceState, test_service};
+        let fake = test_service::install("SP9ABC");
+        let (path, _) = log_for_services(&[("DL1NIC", 1, Some('Y'), None), ("DL2NIC", 2, Some('I'), None)], None).await;
+        let mut app = boot_services(&path, 2).await;
+        let _ = app.run(Command::ServiceUpload(ServiceId::Test));
+        until(&mut app, |app| app.services.state(ServiceId::Test, &fake_config()) == ServiceState::Ready).await;
+        assert!(fake.uploaded.lock().unwrap().is_empty(), "bez połączenia z serwisem");
+        let (text, error) = app.core.status.clone().unwrap();
+        assert!(text.contains("brak QSO do wysłania") && !error, "{text}");
+    }
+
+    /// Scenariusze „Drugie pobranie” i „Nieudane pobranie” na atrapie serwisu.
+    #[tokio::test]
+    async fn pobieranie_potwierdzen_z_serwisu() {
+        use crate::applog::Level::{Error, Info};
+        use crate::services::{ServiceError, ServiceId, ServiceState, test_service};
+        let fake = test_service::install("SP9ABC");
+        let (path, ids) = log_for_services(&[("DL1POB", 34, None, None)], Some("20261210")).await;
+        let mut app = boot_services(&path, 1).await;
+        let ready = |app: &App| app.services.state(ServiceId::Test, &fake_config()) == ServiceState::Ready;
+
+        // Nieudane pobranie: log i data bez zmian, ERROR z przyczyną.
+        let errors = log_count(Error, "services", &["Serwis testowy", "503"]);
+        let _ = app.run(Command::ServiceDownload(ServiceId::Test));
+        until(&mut app, |_| fake.since.lock().unwrap().len() == 1).await;
+        let _ = app.handle(Message::ServiceDownloaded(ServiceId::Test, Err(ServiceError::Server(503))));
+        assert!(ready(&app) && log_count(Error, "services", &["Serwis testowy", "503"]) > errors);
+        let book = open_book(&path).await;
+        assert_eq!(book.last_download("test").await.unwrap().as_deref(), Some("20261210"));
+        assert!(!book.qso(ids[0]).await.unwrap().qsl.eqsl.rcvd);
+        book.close().await;
+
+        // Drugie pobranie: zapytanie od daty ostatniego pobrania, raport importu, nowa data.
+        let _ = app.run(Command::ServiceDownload(ServiceId::Test));
+        until(&mut app, |_| fake.since.lock().unwrap().len() == 2).await;
+        assert_eq!(*fake.since.lock().unwrap(), [Some("20261210".to_owned()), Some("20261210".to_owned())]);
+        let adif = b"<CALL:6>DL1POB<QSO_DATE:8>20261201<TIME_ON:4>1234<BAND:3>20m<MODE:2>CW<EOR>".to_vec();
+        let done = log_count(Info, "services", &["Serwis testowy", "pobrano 1", "potwierdzone QSO: 1"]);
+        let _ = app.handle(Message::ServiceDownloaded(ServiceId::Test, Ok(adif)));
+        until(&mut app, ready).await;
+        assert!(log_count(Info, "services", &["Serwis testowy", "pobrano 1", "potwierdzone QSO: 1"]) > done);
+        let (title, _) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        assert!(title.contains("Serwis testowy"), "{title}");
+        let book = open_book(&path).await;
+        assert_eq!(book.last_download("test").await.unwrap(), Some(oxilog_core::time::today_adif()));
+        assert!(book.qso(ids[0]).await.unwrap().qsl.eqsl.rcvd);
+        book.close().await;
+    }
+
+    /// Spec „Polecenia serwisów w menu Log” (7.3): bez logu polecenia niedostępne, bez
+    /// włączonych serwisów jedna niedostępna pozycja, z logiem dostępne.
+    #[tokio::test]
+    async fn polecenia_serwisow_w_menu() {
+        use crate::services::{ServiceId, test_service};
+        let (app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let log_menu = |app: &App| crate::menubar::entries(app, 0);
+        let none = log_menu(&app);
+        assert!(none.iter().any(|e| e.label.contains("Brak włączonych serwisów") && !e.enabled));
+        assert!(app.service_menu().is_empty());
+        test_service::install("SP9ABC");
+        let commands = app.service_menu();
+        assert_eq!(commands.iter().map(|c| c.command).collect::<Vec<_>>(), [Command::ServiceUpload(ServiceId::Test), Command::ServiceDownload(ServiceId::Test)]);
+        assert!(commands.iter().all(|c| !c.enabled), "scenariusz „Brak otwartego logu”");
+        assert!(commands[0].label.contains("Wyślij oczekujące do Serwis testowy"), "{}", commands[0].label);
+        let entries = log_menu(&app);
+        let services: Vec<_> = entries.iter().filter(|e| e.label.starts_with("Serwisy: ")).collect();
+        assert_eq!(services.len(), 2);
+        assert!(matches!(entries.last().unwrap().command, Command::CloseLog), "Serwisy przed „Zamknij log”");
+
+        let (path, _) = log_for_services(&[], None).await;
+        let app = boot_services(&path, 0).await;
+        assert!(app.service_menu().iter().all(|c| c.enabled));
     }
 
     async fn log_with_profile(name: &str) -> (PathBuf, Uuid, Uuid) {
@@ -2935,6 +3272,82 @@ mod integration {
         assert_eq!(app.core.log.as_ref().unwrap().session.operator(), Some("SP9GHI"));
         drop(app);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// add-online-services 3.1, 3.2: stany wysłania w Edycji QSO (zapis i ponowny odczyt każdego
+    /// stanu) oraz wpis INFO po zmianie QSO wysłanego do Club Log.
+    #[tokio::test]
+    async fn stany_wyslania_w_edycji_qso() {
+        use crate::applog::Level::Info;
+        use oxilog_core::model::{QsoRecord, SentState, SentView, UploadService, UploadStatus};
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let id = Uuid::now_v7();
+        let yes = |date: &str| SentState { code: Some('Y'), date: Some(date.into()) };
+        book.import_qsos(
+            vec![QsoRecord {
+                id,
+                profile_id: Some(profile),
+                qso_time: "2026-12-01T12:34:00Z".into(),
+                operator: None,
+                qso: oxilog_core::NewQso { call: "DL1ABC".into(), band: Some("20M".into()), mode: "CW".into(), rst_rcvd: Some("579".into()), ..Default::default() },
+                qsl: Default::default(),
+                upload: UploadStatus { lotw: yes("20261201"), eqsl: SentState::default(), clublog: yes("20261202") },
+                adif_extra: None,
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+        book.close().await;
+
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 1)).await;
+        let edit_loaded = |app: &App| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some());
+        let saved = |app: &App| app.core.log.as_ref().unwrap().edit.is_none();
+
+        // Poprawka raportu w QSO wysłanym do Club Log: stan M i wpis INFO (scenariusz „Wpis po poprawce”).
+        let before = log_count(Info, "app", &["DL1ABC", "12:34 UTC", "Club Log"]);
+        let _task = app.open_edit(id);
+        until(&mut app, edit_loaded).await;
+        assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().upload[2].view, SentView::Sent);
+        let _task = app.handle(Message::Edit(EditField::RstRcvd, "559".into()));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, saved).await;
+        until(&mut app, |_| log_count(Info, "app", &["DL1ABC", "12:34 UTC", "Club Log"]) > before).await;
+
+        // Każdy stan każdego serwisu: zapis z formularza i ponowny odczyt w oknie.
+        let mut cases = Vec::new();
+        for service in UploadService::ALL {
+            for view in [SentView::Excluded, SentView::Sent, SentView::Pending] {
+                cases.push((service, view));
+            }
+        }
+        cases.push((UploadService::ClubLog, SentView::Modified));
+        for (service, view) in cases {
+            let _task = app.open_edit(id);
+            until(&mut app, edit_loaded).await;
+            let _task = app.handle(Message::EditSent(service, view));
+            let date = if view == SentView::Sent { "2026-12-05" } else { "" };
+            let _task = app.handle(Message::Edit(EditField::SentDate(service), date.into()));
+            let _task = app.handle(Message::EditSave);
+            until(&mut app, saved).await;
+            let _task = app.open_edit(id);
+            until(&mut app, edit_loaded).await;
+            let edit = app.core.log.as_ref().unwrap().edit.as_ref().unwrap();
+            assert_eq!(edit.upload[service as usize].view, view, "{service:?}");
+            assert_eq!(edit.upload[service as usize].date, date, "{service:?} {view:?}");
+            let _task = app.handle(Message::Close(WindowKind::EditQso));
+            app.core.log.as_mut().unwrap().edit = None;
+        }
+        drop(app);
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let q = book.qso(id).await.unwrap();
+        assert_eq!(q.rst_rcvd.as_deref(), Some("559"));
+        assert_eq!(q.upload.lotw, SentState::default());
+        assert_eq!(q.upload.clublog.code, Some('M'));
+        book.close().await;
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Synchroniczne okna plików w obsłudze zdarzeń przerywały program na macOS (panika winit
@@ -3539,13 +3952,35 @@ mod integration {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// add-online-services 4.2: wpis INFO przy starcie z wyłączonym łączeniem z internetem
+    /// i przy każdym przełączeniu.
+    #[test]
+    fn wpisy_wylacznika_internetu() {
+        use crate::applog::Level::Info;
+        let start = || log_count(Info, "online", &["Łączenie z internetem jest wyłączone"]);
+        let off = || log_count(Info, "online", &["Łączenie z internetem wyłączone"]);
+        let on = || log_count(Info, "online", &["Łączenie z internetem włączone"]);
+        let before = start();
+        let settings = Settings { internet: false, ..Settings::default().upgraded(Lang::Pl) };
+        let (mut app, _task) = App::boot_with(settings, None);
+        assert!(start() > before, "scenariusz „Start bez łączenia z internetem”");
+        let (off0, on0) = (off(), on());
+        let _ = app.handle(Message::Internet(true));
+        assert!(app.settings.internet && on() > on0);
+        let _ = app.handle(Message::Internet(true));
+        assert_eq!(on(), on0 + 1, "bez zmiany stanu bez wpisu");
+        let _ = app.handle(Message::Internet(false));
+        assert!(!app.settings.internet && off() > off0);
+        assert!(app.online_feeds().is_empty());
+    }
+
     /// Bez pobierania danych z internetu nie ma żadnej pętli pobierania; obie listy mają
     /// własne pętle, gdy pobieranie jest włączone.
     #[test]
     fn pobieranie_list_wylaczone() {
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
         assert_eq!(app.online_feeds(), ["space-weather", crate::cty::DATASET.id, crate::cty::BIG_DATASET.id]);
-        app.settings.online_data = false;
+        app.settings.internet = false;
         assert!(app.online_feeds().is_empty());
     }
 

@@ -14,7 +14,7 @@ use crate::dxcc::CtyList;
 use crate::qsl::{ImportReport, QslSource};
 use crate::error::{Error, Invalid, Result, field};
 use crate::log::{Log, LogInfo};
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, new_id};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentChange, SentState, SentView, UploadEdit, UploadService, UploadStatus, new_id};
 use crate::session::Session;
 use crate::station_fields::by_column;
 use crate::store::{OperatorRepository, ProfileRepository, QsoRepository};
@@ -115,6 +115,32 @@ fn validate_refs(r: &ContactedRefs) -> Result<ContactedRefs> {
 /// Duplikat przy imporcie ADIF: ten sam znak, pasmo i emisja w odległości najwyżej 5 minut.
 pub const DUPLICATE_WINDOW_SECS: i64 = 300;
 
+/// QSO do wysłania do serwisu i liczba pominiętych z innym znakiem stacji (add-online-services D8).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PendingUploads {
+    pub qsos: Vec<Qso>,
+    pub other_station: usize,
+}
+
+/// Wynik edycji QSO (add-online-services D6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct QsoEdited {
+    pub qso: Qso,
+    /// Edycja zmieniła pole łączności QSO wysłanego do Club Log i program ustawił stan
+    /// „zmienione po wysłaniu” (`M`).
+    pub clublog_modified: bool,
+}
+
+/// Czy edycja zmienia pola łączności (znak, czas, częstotliwość, pasmo, emisja, raporty,
+/// lokator, referencje, wymiana); potwierdzenia, stany wysłania i DXCC się nie liczą.
+fn contact_changed(before: &QsoEdit, after: &QsoEdit) -> bool {
+    (&before.call, &before.qso_time, before.freq_hz, &before.band, &before.mode, &before.rst_sent, &before.rst_rcvd)
+        != (&after.call, &after.qso_time, after.freq_hz, &after.band, &after.mode, &after.rst_sent, &after.rst_rcvd)
+        || (&before.grid, &before.refs) != (&after.grid, &after.refs)
+        || (&before.stx_string, &before.srx_string, before.stx, before.srx, &before.state)
+            != (&after.stx_string, &after.srx_string, after.stx, after.srx, &after.state)
+}
+
 /// Wynik przeliczenia DXCC.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DxccRecalc {
@@ -155,6 +181,28 @@ fn validate_qsl(q: &Confirmations) -> Result<Confirmations> {
         eqsl: one(&q.eqsl, field::EQSL_QSLRDATE)?,
         card: one(&q.card, field::QSLRDATE)?,
     })
+}
+
+/// Zmiany stanów wysłania z Edycji QSO: „wysłane” bez daty dostaje dzisiejszą datę UTC,
+/// pozostałe stany nie mają daty (add-online-services D5).
+fn validate_upload(u: &UploadEdit) -> Result<UploadEdit> {
+    let mut out = UploadEdit::default();
+    for service in UploadService::ALL {
+        let Some(change) = u.get(service) else { continue };
+        let field = match service {
+            UploadService::Lotw => field::LOTW_QSLSDATE,
+            UploadService::Eqsl => field::EQSL_QSLSDATE,
+            UploadService::ClubLog => field::CLUBLOG_QSO_UPLOAD_DATE,
+        };
+        let date = match (change.view, optional(change.date.as_deref(), false)) {
+            (SentView::Sent, None) => Some(crate::time::today_adif()),
+            (SentView::Sent, Some(d)) if crate::time::is_adif_date(&d) => Some(d),
+            (SentView::Sent, Some(_)) => return Err(Error::Validation { field, kind: Invalid::NotADate }),
+            _ => None,
+        };
+        out.set(service, Some(SentChange { view: change.view, date }));
+    }
+    Ok(out)
 }
 
 fn validate_qso(q: NewQso) -> Result<NewQso> {
@@ -217,6 +265,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         overrides: StationValues::new(),
     })?;
     let qsl = validate_qsl(&e.qsl)?;
+    let upload = validate_upload(&e.upload)?;
     Ok(QsoEdit {
         call: q.call,
         qso_time,
@@ -234,6 +283,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         refs: q.refs,
         dxcc: q.dxcc,
         qsl,
+        upload,
     })
 }
 
@@ -367,6 +417,7 @@ impl Logbook {
             operator: self.session.operator().map(str::to_owned),
             qso: validate_qso(qso)?,
             qsl: Confirmations::default(),
+            upload: UploadStatus::default(),
             adif_extra: None,
         };
         self.log.store().insert_qso(&record).await?;
@@ -410,6 +461,8 @@ impl Logbook {
             operator: q.operator.or_else(|| self.session.operator().map(str::to_owned)),
             qso,
             qsl: q.qsl,
+            // Nowe QSO z WSJT-X ma wszystkie stany „do wysłania” (qsl-confirmations).
+            upload: UploadStatus::default(),
             adif_extra: crate::adif::encode_fields(&q.extra),
         };
         if !self.log.store().insert_qso_if_new(&record).await? {
@@ -441,8 +494,53 @@ impl Logbook {
         let adif = crate::adif::parse(data).map_err(|_| Error::NotAdif)?;
         let rows = self.log.store().qso_match_rows(source).await?;
         let (items, report) = crate::qsl::plan(source, &adif, &rows, &crate::time::today_adif());
-        self.log.store().set_confirmations(source, &items).await?;
+        self.log.store().set_confirmations(source, &items, None).await?;
         Ok(report)
+    }
+
+    /// Potwierdzenia pobrane z serwisu `service` (add-online-services D8): te same zasady
+    /// i raport co import z pliku, a w tej samej transakcji data pobrania `at` (`YYYYMMDD`).
+    /// Odpowiedź, która nie jest ADIF, nie zmienia logu ani daty pobrania; sam nagłówek
+    /// (`<EOH>` bez rekordów) to poprawna odpowiedź „brak nowych potwierdzeń”.
+    pub async fn import_downloaded_confirmations(&self, source: QslSource, service: &str, data: &[u8], at: &str) -> Result<ImportReport> {
+        let header_only = String::from_utf8_lossy(data).to_ascii_uppercase().contains("<EOH>");
+        let adif = match crate::adif::parse(data) {
+            Ok(adif) => adif,
+            Err(_) if header_only => Adif::default(),
+            Err(_) => return Err(Error::NotAdif),
+        };
+        let rows = self.log.store().qso_match_rows(source).await?;
+        let (items, report) = crate::qsl::plan(source, &adif, &rows, at);
+        self.log.store().set_confirmations(source, &items, Some((service, at))).await?;
+        Ok(report)
+    }
+
+    /// Data ostatniego udanego pobrania potwierdzeń z serwisu (`YYYYMMDD`).
+    pub async fn last_download(&self, service: &str) -> Result<Option<String>> {
+        self.log.store().last_download(service).await
+    }
+
+    /// QSO do wysłania do serwisu (add-online-services D8): stan „do wysłania” (dla Club Log
+    /// także `M`) i efektywny znak stacji równy znakowi konta bez rozróżniania wielkości liter.
+    /// Pozostałe QSO do wysłania liczy jako pominięte z powodu innego znaku stacji.
+    pub async fn pending_uploads(&self, service: UploadService, station_call: &str) -> Result<PendingUploads> {
+        let account = station_call.trim().to_uppercase();
+        let (qsos, other): (Vec<Qso>, Vec<Qso>) = self
+            .log
+            .store()
+            .pending_uploads(service)
+            .await?
+            .into_iter()
+            .partition(|q| q.station.text("station_call").is_some_and(|c| c.trim().to_uppercase() == account));
+        Ok(PendingUploads { qsos, other_station: other.len() })
+    }
+
+    /// Stan „wysłane” z datą `YYYYMMDD` w podanych QSO, w jednej transakcji (D8).
+    pub async fn mark_uploaded(&self, service: UploadService, ids: &[Uuid], date: &str) -> Result<u64> {
+        if !crate::time::is_adif_date(date) {
+            return Err(Error::Validation { field: service.columns().1, kind: Invalid::NotADate });
+        }
+        self.log.store().mark_uploaded(service, ids, date).await
     }
 
     /// Wstawia gotowe QSO w jednej transakcji: wszystkie albo żadne (add-adif-exchange D4).
@@ -513,6 +611,7 @@ impl Logbook {
                 operator: q.operator,
                 qso,
                 qsl: q.qsl,
+                upload: q.upload,
                 adif_extra: crate::adif::encode_fields(&q.extra),
             });
         }
@@ -577,11 +676,46 @@ impl Logbook {
     /// Zmienia pola łączności zapisanego QSO, z walidacją jak przy zapisie.
     /// Operator, Profil QSO i pola stacji zostają bez zmian.
     pub async fn edit_qso(&self, id: Uuid, edit: QsoEdit) -> Result<Qso> {
+        Ok(self.edit_qso_checked(id, edit).await?.qso)
+    }
+
+    /// Edycja QSO ze stanami wysłania (add-online-services D5–D7): zmienia tylko stany
+    /// przekazane w edycji, a pole łączności zmienione w QSO wysłanym do Club Log (`Y`)
+    /// daje stan `M`, gdy użytkownik nie ustawił stanu Club Log sam. Ustawiony stan usuwa
+    /// z pól dodatkowych niepoprawną wartość tego samego pola ADIF.
+    pub async fn edit_qso_checked(&self, id: Uuid, edit: QsoEdit) -> Result<QsoEdited> {
         let edit = validate_edit(edit)?;
-        if !self.log.store().update_qso(id, &edit).await? {
+        let before = self.log.store().get_qso(id).await?.ok_or(Error::QsoNotFound)?;
+        let mut upload = before.upload.clone();
+        let mut drop_fields = Vec::new();
+        for service in UploadService::ALL {
+            let Some(change) = edit.upload.get(service) else { continue };
+            *upload.get_mut(service) = SentState { code: service.code_for(change.view), date: change.date.clone() };
+            let (status, date) = service.adif_fields();
+            drop_fields.push(status);
+            if change.date.is_some() {
+                drop_fields.push(date);
+            }
+        }
+        let clublog_modified = edit.upload.clublog.is_none()
+            && before.upload.clublog.code == Some('Y')
+            && contact_changed(&before.to_edit(), &edit);
+        if clublog_modified {
+            upload.clublog.code = Some('M');
+        }
+        let extra = if drop_fields.is_empty() {
+            None
+        } else {
+            let old = self.log.store().adif_extra(id).await?;
+            let fields = old.as_deref().map(crate::adif::decode_fields).unwrap_or_default();
+            let kept: Vec<Field> = fields.into_iter().filter(|f| !drop_fields.contains(&f.name.as_str())).collect();
+            let new = crate::adif::encode_fields(&kept);
+            (new != old).then_some(new)
+        };
+        if !self.log.store().update_qso(id, &edit, &upload, extra).await? {
             return Err(Error::QsoNotFound);
         }
-        self.qso(id).await
+        Ok(QsoEdited { qso: self.qso(id).await?, clublog_modified })
     }
 
     pub async fn delete_qso(&self, id: Uuid) -> Result<()> {

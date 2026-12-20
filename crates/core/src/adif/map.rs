@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use super::{Field, parse, write_field};
 use crate::band::{band_edges, band_for_freq, hamlib_mode_for_log};
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso, SentState, UploadService, UploadStatus};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
 
@@ -21,6 +21,8 @@ pub struct ImportedQso {
     /// Pola łączności; `overrides` to pola stacji z rekordu.
     pub qso: NewQso,
     pub qsl: Confirmations,
+    /// Stany wysłania do LoTW, eQSL i Club Log.
+    pub upload: UploadStatus,
     /// Pola dodatkowe w kolejności z pliku.
     pub extra: Vec<Field>,
 }
@@ -172,6 +174,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     let (mut call, mut date, mut time, mut band, mut mode, mut submode, mut operator) = (None, None, None, None, None, None, None);
     let mut freq: Option<(i64, &Field)> = None;
     let mut qsl = Confirmations::default();
+    let mut upload = UploadStatus::default();
     // Daty potwierdzeń czekają do końca rekordu: bez `*_QSL_RCVD` = Y są polami dodatkowymi.
     let mut qsl_dates: [Option<&Field>; 3] = [None, None, None];
     for f in record {
@@ -262,6 +265,18 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
                 c.rcvd = ok;
                 keep(ok);
             }
+            // Stany wysłania (add-online-services D7): litera spoza pola zostaje polem dodatkowym.
+            "LOTW_QSL_SENT" | "EQSL_QSL_SENT" | "CLUBLOG_QSO_UPLOAD_STATUS" => {
+                let service = sent_service(&f.name);
+                let code = single_char(v).filter(|c| service.codes().contains(c));
+                upload.get_mut(service).code = code;
+                keep(code.is_some());
+            }
+            "LOTW_QSLSDATE" | "EQSL_QSLSDATE" | "CLUBLOG_QSO_UPLOAD_DATE" => {
+                let ok = crate::time::is_adif_date(v);
+                upload.get_mut(sent_service(&f.name)).date = ok.then(|| v.to_owned());
+                keep(ok);
+            }
             "LOTW_QSLRDATE" => qsl_dates[0] = Some(f),
             "EQSL_QSLRDATE" => qsl_dates[1] = Some(f),
             "QSLRDATE" => qsl_dates[2] = Some(f),
@@ -316,7 +331,25 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     let m = submode.or(mode).ok_or(Reject::NoMode)?;
     q.mode = if m == "USB" || m == "LSB" { "SSB".into() } else { m };
     q.overrides = overrides;
-    Ok(ImportedQso { qso_time, operator, qso: q, qsl, extra })
+    Ok(ImportedQso { qso_time, operator, qso: q, qsl, upload, extra })
+}
+
+/// Serwis pola stanu albo daty wysłania.
+fn sent_service(name: &str) -> UploadService {
+    UploadService::ALL.into_iter().find(|s| [s.adif_fields().0, s.adif_fields().1].contains(&name)).expect("pole stanu wysłania")
+}
+
+/// Jedna litera wielka (wartość pola wyliczeniowego ADIF).
+fn single_char(v: &str) -> Option<char> {
+    let mut chars = v.chars();
+    let c = chars.next()?.to_ascii_uppercase();
+    chars.next().is_none().then_some(c)
+}
+
+fn push_sent(out: &mut Vec<Field>, service: UploadService, s: &SentState) {
+    let (status, date) = service.adif_fields();
+    push(out, status, s.code.map(String::from));
+    push(out, date, s.date.clone());
 }
 
 fn push(out: &mut Vec<Field>, name: &str, value: Option<String>) {
@@ -373,6 +406,9 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push_qsl(&mut out, "LOTW_QSL_RCVD", "LOTW_QSLRDATE", &q.qsl.lotw);
     push_qsl(&mut out, "EQSL_QSL_RCVD", "EQSL_QSLRDATE", &q.qsl.eqsl);
     push_qsl(&mut out, "QSL_RCVD", "QSLRDATE", &q.qsl.card);
+    for service in UploadService::ALL {
+        push_sent(&mut out, service, q.upload.get(service));
+    }
     push(&mut out, "OPERATOR", q.operator.clone());
     for s in STATION_FIELDS {
         let value = q.station.get(s.column).map(|v| match (v, s.column) {
@@ -433,6 +469,7 @@ mod tests {
             refs: i.qso.refs.clone(),
             dxcc: i.qso.dxcc.clone(),
             qsl: i.qsl.clone(),
+            upload: i.upload.clone(),
             operator: i.operator.clone(),
             station: i.qso.overrides.clone(),
             overridden: BTreeSet::new(),

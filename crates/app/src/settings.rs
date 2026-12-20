@@ -185,8 +185,9 @@ pub struct Settings {
     pub cluster: crate::cluster::ClusterSettings,
     /// Band Map (add-band-map D1).
     pub band_map: crate::bandmap::BandMapSettings,
-    /// Pobieranie danych z internetu (add-space-weather D5); brak pola w starym pliku daje `true`.
-    pub online_data: bool,
+    /// Łączenie z internetem: pobieranie zbiorów danych i serwisy (add-online-services D4);
+    /// brak pola daje `true`. Dawne pole `online_data` jest pomijane bez przenoszenia wartości.
+    pub internet: bool,
     /// Okno DXCC (add-dxcc D4, D6).
     pub dxcc: DxccSettings,
     /// Wygląd interfejsu; brak pola w starym pliku daje System.
@@ -224,7 +225,7 @@ impl Default for Settings {
             rig: crate::rig::RigSettings::default(),
             cluster: crate::cluster::ClusterSettings::default(),
             band_map: crate::bandmap::BandMapSettings::default(),
-            online_data: true,
+            internet: true,
             dxcc: DxccSettings::default(),
             theme: ThemePref::System,
             wsjtx: crate::wsjtx::WsjtxSettings::default(),

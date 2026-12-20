@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::qsl::{MatchRow, QslSource};
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, Qso, WorkedRow, QsoEdit, QsoProfile, QsoRecord, QsoRow};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, UploadService, UploadStatus, WorkedRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
 
@@ -63,8 +63,15 @@ pub trait QsoRepository {
     fn get_qso(&self, id: Uuid) -> impl Future<Output = Result<Option<Qso>>> + Send;
     /// Wszystkie QSO, od najstarszego.
     fn list_qsos(&self) -> impl Future<Output = Result<Vec<Qso>>> + Send;
-    /// Zapisuje pola łączności QSO (bez operatora, profilu i pól stacji). `false`, gdy QSO nie istnieje.
-    fn update_qso(&self, id: Uuid, e: &QsoEdit) -> impl Future<Output = Result<bool>> + Send;
+    /// Zapisuje pola łączności QSO (bez operatora, profilu i pól stacji), stany wysłania
+    /// i, gdy podano `Some`, nową wartość pól dodatkowych. `false`, gdy QSO nie istnieje.
+    fn update_qso(
+        &self,
+        id: Uuid,
+        e: &QsoEdit,
+        upload: &UploadStatus,
+        adif_extra: Option<Option<String>>,
+    ) -> impl Future<Output = Result<bool>> + Send;
     fn delete_qso(&self, id: Uuid) -> impl Future<Output = Result<bool>> + Send;
     /// Lekkie wiersze wszystkich QSO, od najstarszego.
     fn list_qso_rows(&self) -> impl Future<Output = Result<Vec<QsoRow>>> + Send;
@@ -87,7 +94,21 @@ pub trait QsoRepository {
     fn qso_match_rows(&self, source: QslSource) -> impl Future<Output = Result<Vec<MatchRow>>> + Send;
     /// Oznacza potwierdzenie danego rodzaju (`Y` i data `YYYYMMDD`) w podanych QSO, w jednej
     /// transakcji; inne pola zostają bez zmian. Zwraca liczbę zmienionych QSO.
-    fn set_confirmations(&self, source: QslSource, items: &[(Uuid, String)]) -> impl Future<Output = Result<u64>> + Send;
+    /// Z `sync` = `(serwis, data)` w tej samej transakcji zapisuje chwilę pobrania
+    /// potwierdzeń z serwisu (add-online-services D8).
+    fn set_confirmations(
+        &self,
+        source: QslSource,
+        items: &[(Uuid, String)],
+        sync: Option<(&str, &str)>,
+    ) -> impl Future<Output = Result<u64>> + Send;
+    /// QSO ze stanem „do wysłania” w serwisie (dla Club Log także `M`), od najstarszego.
+    fn pending_uploads(&self, service: UploadService) -> impl Future<Output = Result<Vec<Qso>>> + Send;
+    /// Stan „wysłane” z datą `YYYYMMDD` w podanych QSO, w jednej transakcji; usuwa z pól
+    /// dodatkowych niepoprawne wartości pól stanu i daty tego serwisu. Zwraca liczbę zmienionych QSO.
+    fn mark_uploaded(&self, service: UploadService, ids: &[Uuid], date: &str) -> impl Future<Output = Result<u64>> + Send;
+    /// Data ostatniego udanego pobrania potwierdzeń z serwisu.
+    fn last_download(&self, service: &str) -> impl Future<Output = Result<Option<String>>> + Send;
 }
 
 /// Znani operatorzy logu.
@@ -170,6 +191,25 @@ fn rcvd_flag(c: &Confirmation) -> Option<&'static str> {
     c.rcvd.then_some("Y")
 }
 
+/// Stan wysłania z kolumn litery i daty (add-online-services D5).
+fn read_sent(row: &SqliteRow, service: UploadService) -> Result<SentState> {
+    let (code, date) = service.columns();
+    let code = row.try_get::<Option<String>, _>(code)?.and_then(|c| c.trim().chars().next()).map(|c| c.to_ascii_uppercase());
+    Ok(SentState { code, date: row.try_get(date)? })
+}
+
+fn read_upload(row: &SqliteRow) -> Result<UploadStatus> {
+    Ok(UploadStatus {
+        lotw: read_sent(row, UploadService::Lotw)?,
+        eqsl: read_sent(row, UploadService::Eqsl)?,
+        clublog: read_sent(row, UploadService::ClubLog)?,
+    })
+}
+
+fn sent_code(s: &SentState) -> Option<String> {
+    s.code.map(String::from)
+}
+
 fn read_qso(row: &SqliteRow) -> Result<Qso> {
     let mut overridden = std::collections::BTreeSet::new();
     for f in STATION_FIELDS {
@@ -211,6 +251,7 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
             eqsl: read_qsl(row, "eqsl_qsl_rcvd", "eqsl_qslrdate")?,
             card: read_qsl(row, "qsl_rcvd", "qslrdate")?,
         },
+        upload: read_upload(row)?,
         operator: row.try_get("operator")?,
         station: read_station(row)?,
         overridden,
@@ -283,8 +324,10 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
     let sql = format!(
         "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid,
              sota_ref, pota_ref, wwff_ref, iota, dxcc, country, cont, cqz, ituz, stx_string, srx_string, stx, srx, state, operator,
-             lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate, adif_extra, {})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+             lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate,
+             lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date,
+             adif_extra, {})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
         cols(""),
         ", ?".repeat(STATION_FIELDS.len())
     );
@@ -320,6 +363,12 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.qsl.eqsl.date.clone())
         .bind(rcvd_flag(&r.qsl.card))
         .bind(r.qsl.card.date.clone())
+        .bind(sent_code(&r.upload.lotw))
+        .bind(r.upload.lotw.date.clone())
+        .bind(sent_code(&r.upload.eqsl))
+        .bind(r.upload.eqsl.date.clone())
+        .bind(sent_code(&r.upload.clublog))
+        .bind(r.upload.clublog.date.clone())
         .bind(r.adif_extra.clone());
     bind_station(q, &r.qso.overrides)
 }
@@ -588,7 +637,7 @@ impl QsoRepository for SqliteStore {
         Ok(out)
     }
 
-    async fn set_confirmations(&self, source: QslSource, items: &[(Uuid, String)]) -> Result<u64> {
+    async fn set_confirmations(&self, source: QslSource, items: &[(Uuid, String)], sync: Option<(&str, &str)>) -> Result<u64> {
         let sql = match source {
             QslSource::Lotw => "UPDATE qso SET lotw_qsl_rcvd = 'Y', lotw_qslrdate = ? WHERE id = ?",
             QslSource::Eqsl => "UPDATE qso SET eqsl_qsl_rcvd = 'Y', eqsl_qslrdate = ? WHERE id = ?",
@@ -598,8 +647,59 @@ impl QsoRepository for SqliteStore {
         for (id, date) in items {
             n += sqlx::query(sql).bind(date).bind(id.to_string()).execute(&mut *tx).await?.rows_affected();
         }
+        if let Some((service, at)) = sync {
+            sqlx::query("INSERT INTO service_sync (service, last_download) VALUES (?, ?) ON CONFLICT (service) DO UPDATE SET last_download = excluded.last_download")
+                .bind(service)
+                .bind(at)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(n)
+    }
+
+    async fn pending_uploads(&self, service: UploadService) -> Result<Vec<Qso>> {
+        let (code, _) = service.columns();
+        // Litery bez stanu „wysłane” i „nie wysyłać” (SentState::view).
+        let done = match service {
+            UploadService::Lotw | UploadService::Eqsl => "'Y', 'I'",
+            UploadService::ClubLog => "'Y', 'N'",
+        };
+        let sql = qso_select(&format!("WHERE e.{code} IS NULL OR UPPER(SUBSTR(TRIM(e.{code}), 1, 1)) NOT IN ({done}) ORDER BY e.qso_time, e.id"));
+        let rows = sqlx::query(AssertSqlSafe(sql)).fetch_all(&self.pool).await?;
+        rows.iter().map(read_qso).collect()
+    }
+
+    async fn mark_uploaded(&self, service: UploadService, ids: &[Uuid], date: &str) -> Result<u64> {
+        let (code, date_col) = service.columns();
+        let (status_field, date_field) = service.adif_fields();
+        let sql = format!("UPDATE qso SET {code} = 'Y', {date_col} = ?, adif_extra = ? WHERE id = ?");
+        let mut tx = self.pool.begin().await?;
+        let mut n = 0;
+        for id in ids {
+            let old: Option<String> =
+                sqlx::query_scalar("SELECT adif_extra FROM qso WHERE id = ?").bind(id.to_string()).fetch_optional(&mut *tx).await?.flatten();
+            let kept: Vec<crate::adif::Field> = old
+                .as_deref()
+                .map(crate::adif::decode_fields)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|f| f.name != status_field && f.name != date_field)
+                .collect();
+            n += sqlx::query(AssertSqlSafe(sql.clone()))
+                .bind(date)
+                .bind(crate::adif::encode_fields(&kept))
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        }
+        tx.commit().await?;
+        Ok(n)
+    }
+
+    async fn last_download(&self, service: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar("SELECT last_download FROM service_sync WHERE service = ?").bind(service).fetch_optional(&self.pool).await?)
     }
 
     async fn fill_dxcc(&self, batch: &[(Uuid, DxccFields)]) -> Result<u64> {
@@ -689,12 +789,15 @@ impl QsoRepository for SqliteStore {
         rows.iter().map(read_qso).collect()
     }
 
-    async fn update_qso(&self, id: Uuid, e: &QsoEdit) -> Result<bool> {
+    async fn update_qso(&self, id: Uuid, e: &QsoEdit, upload: &UploadStatus, adif_extra: Option<Option<String>>) -> Result<bool> {
         let r = sqlx::query(
             "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?,
                  sota_ref = ?, pota_ref = ?, wwff_ref = ?, iota = ?,
                  dxcc = ?, country = ?, cont = ?, cqz = ?, ituz = ?, stx_string = ?, srx_string = ?, stx = ?, srx = ?, state = ?,
-                 lotw_qsl_rcvd = ?, lotw_qslrdate = ?, eqsl_qsl_rcvd = ?, eqsl_qslrdate = ?, qsl_rcvd = ?, qslrdate = ?
+                 lotw_qsl_rcvd = ?, lotw_qslrdate = ?, eqsl_qsl_rcvd = ?, eqsl_qslrdate = ?, qsl_rcvd = ?, qslrdate = ?,
+                 lotw_qsl_sent = ?, lotw_qslsdate = ?, eqsl_qsl_sent = ?, eqsl_qslsdate = ?,
+                 clublog_qso_upload_status = ?, clublog_qso_upload_date = ?,
+                 adif_extra = CASE WHEN ? THEN ? ELSE adif_extra END
              WHERE id = ?",
         )
         .bind(e.call.clone())
@@ -725,6 +828,14 @@ impl QsoRepository for SqliteStore {
         .bind(e.qsl.eqsl.date.clone())
         .bind(rcvd_flag(&e.qsl.card))
         .bind(e.qsl.card.date.clone())
+        .bind(sent_code(&upload.lotw))
+        .bind(upload.lotw.date.clone())
+        .bind(sent_code(&upload.eqsl))
+        .bind(upload.eqsl.date.clone())
+        .bind(sent_code(&upload.clublog))
+        .bind(upload.clublog.date.clone())
+        .bind(adif_extra.is_some())
+        .bind(adif_extra.flatten())
         .bind(id.to_string())
         .execute(&self.pool)
         .await?;

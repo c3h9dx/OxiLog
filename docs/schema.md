@@ -91,6 +91,9 @@ Zasady migracji:
 | `lotw_qsl_rcvd`, `lotw_qslrdate` | `TEXT` | potwierdzenie LoTW (ADIF `LOTW_QSL_RCVD`, `LOTW_QSLRDATE`): `Y` i data `YYYYMMDD`; NULL = nieotrzymane. Od wersji 4 |
 | `eqsl_qsl_rcvd`, `eqsl_qslrdate` | `TEXT` | potwierdzenie eQSL (ADIF `EQSL_QSL_RCVD`, `EQSL_QSLRDATE`), jak wyżej. Od wersji 4 |
 | `qsl_rcvd`, `qslrdate` | `TEXT` | karta QSL (ADIF `QSL_RCVD`, `QSLRDATE`), jak wyżej. Od wersji 4 |
+| `lotw_qsl_sent`, `lotw_qslsdate` | `TEXT` | stan wysłania do LoTW (ADIF `LOTW_QSL_SENT`, `LOTW_QSLSDATE`): litera ADIF `Y`, `N`, `R`, `Q` albo `I` i data `YYYYMMDD`; NULL = brak pola („do wysłania”). W wersji 8 (schemat przed 1.0.0 zmienia się w miejscu) |
+| `eqsl_qsl_sent`, `eqsl_qslsdate` | `TEXT` | stan wysłania do eQSL (ADIF `EQSL_QSL_SENT`, `EQSL_QSLSDATE`), jak wyżej |
+| `clublog_qso_upload_status`, `clublog_qso_upload_date` | `TEXT` | stan wysłania do Club Log (ADIF `CLUBLOG_QSO_UPLOAD_STATUS`, `CLUBLOG_QSO_UPLOAD_DATE`): `Y`, `N` albo `M` (zmienione po wysłaniu) i data `YYYYMMDD`; NULL = brak pola („do wysłania”) |
 | `adif_extra` | `TEXT` | dodatkowe pola ADIF z importu, których program nie obsługuje albo których wartości nie przyjął (np. lokator `JO9`): fragment ADIF bez typów, z długościami w bajtach UTF-8, pola rozdzielone spacją, w kolejności z pliku, np. `<NAME:4>Hans <QTH:6>Berlin`. Program ich nie edytuje i dopisuje je przy eksporcie ADIF po polach z kolumn, z pominięciem pól, które zapisał już z kolumn. NULL = brak. Od wersji 8 |
 | pola stacji | (niżej) | **nadpisania**: NULL oznacza „dziedzicz z profilu” |
 
@@ -101,6 +104,15 @@ Indeksy: `qso_profile_id` (`profile_id`), `qso_time` (`qso_time`), `qso_call` (`
 | Kolumna | Typ (SQLite) | Opis |
 |---|---|---|
 | `call` | `TEXT` | znak operatora (klucz główny) |
+
+## Pobieranie potwierdzeń z serwisów: `service_sync`
+
+Chwila ostatniego udanego pobrania potwierdzeń z serwisu (add-online-services). Jest w logu, a nie w ustawieniach programu, bo opisuje stan danych logu. Zapis następuje w tej samej transakcji co zapis pobranych potwierdzeń.
+
+| Kolumna | Typ (SQLite) | Opis |
+|---|---|---|
+| `service` | `TEXT` | klucz serwisu, np. `eqsl` (klucz główny) |
+| `last_download` | `TEXT` | data ostatniego udanego pobrania `YYYYMMDD` (UTC) |
 
 ## Pola stacji
 
