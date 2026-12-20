@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use hlog_core::{Log, Logbook, NewQso, Qso, QsoProfile, StationValues};
+use oxilog_core::{Log, Logbook, NewQso, Qso, QsoProfile, StationValues};
 
 /// Nowy log w pamięci z sesją bez multi-op.
 pub async fn logbook() -> Logbook {
@@ -42,7 +42,7 @@ pub struct TempLog(pub PathBuf);
 
 impl TempLog {
     pub fn new() -> Self {
-        Self(std::env::temp_dir().join(format!("hlog-test-{}.sqlite", uuid_like())))
+        Self(std::env::temp_dir().join(format!("oxilog-test-{}.sqlite", uuid_like())))
     }
 }
 

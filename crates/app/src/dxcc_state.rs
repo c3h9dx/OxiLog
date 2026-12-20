@@ -7,10 +7,10 @@
 
 use std::collections::HashMap;
 
-use hlog_core::band::{ModeGroup, mode_group};
-use hlog_core::dxcc::CtyList;
-use hlog_core::spot::Spot;
-use hlog_core::model::{ContactedRefs, Qso, WorkedRow};
+use oxilog_core::band::{ModeGroup, mode_group};
+use oxilog_core::dxcc::CtyList;
+use oxilog_core::spot::Spot;
+use oxilog_core::model::{ContactedRefs, Qso, WorkedRow};
 
 use crate::state::RefKind;
 
@@ -74,7 +74,7 @@ impl SpotMarks {
 pub fn worked_row(q: &Qso) -> WorkedRow {
     WorkedRow {
         dxcc: q.dxcc.dxcc,
-        band: q.band.clone().or_else(|| q.freq_hz.and_then(hlog_core::band::band_for_freq).map(str::to_owned)),
+        band: q.band.clone().or_else(|| q.freq_hz.and_then(oxilog_core::band::band_for_freq).map(str::to_owned)),
         mode: q.mode.clone(),
         cqz: q.dxcc.cqz,
         cont: q.dxcc.cont.as_ref().map(|c| c.to_uppercase()),
@@ -291,7 +291,7 @@ mod tests {
             state: None,
             grid: None,
             refs: ContactedRefs { sota_ref: Some("W1/HA-001".into()), pota_ref: Some("K-0001,K-0002".into()), ..Default::default() },
-            dxcc: hlog_core::model::DxccFields { dxcc: Some(291), cqz: Some(5), ..Default::default() },
+            dxcc: oxilog_core::model::DxccFields { dxcc: Some(291), cqz: Some(5), ..Default::default() },
             qsl: Default::default(),
             operator: None,
             station: Default::default(),
@@ -323,8 +323,8 @@ mod tests {
             time: 0,
             dx_call: call.into(),
             freq_hz,
-            band: hlog_core::band::band_for_freq(freq_hz),
-            mode: hlog_core::spot::spot_mode(comment, freq_hz),
+            band: oxilog_core::band::band_for_freq(freq_hz),
+            mode: oxilog_core::spot::spot_mode(comment, freq_hz),
             spotter: "SP1AAA".into(),
             comment: comment.into(),
             sota_ref: sota.map(str::to_owned),
@@ -400,16 +400,16 @@ mod tests {
 }
 
 /// Pomiar z zadania 3.1 (wersja release) na kopii logu 100 000 QSO:
-/// `HLOG_BENCH_LOG=<kopia> cargo test -p hlog-app --release pomiar_stanu -- --ignored --nocapture`.
+/// `OXILOG_BENCH_LOG=<kopia> cargo test -p oxilog-app --release pomiar_stanu -- --ignored --nocapture`.
 /// Log jest migrowany i przeliczany, więc trzeba podać kopię.
 #[cfg(test)]
 #[tokio::test]
 #[ignore]
 async fn pomiar_stanu_100k() {
-    let Some(path) = std::env::var_os("HLOG_BENCH_LOG") else { return };
-    let log = hlog_core::Log::open_sqlite(std::path::Path::new(&path)).await.unwrap();
-    let lb = hlog_core::Logbook::new(log, false);
-    let cty = hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
+    let Some(path) = std::env::var_os("OXILOG_BENCH_LOG") else { return };
+    let log = oxilog_core::Log::open_sqlite(std::path::Path::new(&path)).await.unwrap();
+    let lb = oxilog_core::Logbook::new(log, false);
+    let cty = oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
     let t = std::time::Instant::now();
     let r = lb.recalc_dxcc(&cty).await.unwrap();
     eprintln!("przeliczenie DXCC: {:?} ({} uzupełnionych, {} bez kraju)", t.elapsed(), r.filled, r.unassigned);

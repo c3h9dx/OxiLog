@@ -10,12 +10,13 @@ pub struct Menu {
 }
 
 /// Menu paska, w kolejności.
-pub const MENUS: [Menu; 5] = [
+pub const MENUS: [Menu; 6] = [
     Menu { title: "menu-log" },
     Menu { title: "menu-operator" },
     Menu { title: "menu-awards" },
     Menu { title: "menu-window" },
     Menu { title: "menu-settings" },
+    Menu { title: "menu-help" },
 ];
 
 /// Pozycja rozwiniętego menu.
@@ -66,6 +67,7 @@ pub fn entries(app: &App, i: usize) -> Vec<Entry> {
             }
             out
         }
+        5 => vec![entry(tr!("menu-about"), Command::ToggleWindow(WindowKind::About), true)],
         _ => vec![Entry { shortcut: Some("Ctrl+,".into()), ..entry(tr!("menu-settings"), Command::Settings, true) }],
     }
 }

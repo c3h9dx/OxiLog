@@ -1,7 +1,7 @@
 //! Zamiana wartości pól stacji na tekst w polach edycji i z powrotem.
 
-use hlog_core::station_fields::{FieldType, StationField};
-use hlog_core::{StationValues, Value};
+use oxilog_core::station_fields::{FieldType, StationField};
+use oxilog_core::{StationValues, Value};
 
 /// Tekst wartości do pokazania w polu edycji.
 pub fn format_value(v: Option<&Value>) -> String {
@@ -91,7 +91,7 @@ pub fn display_khz(hz: i64, lang: crate::i18n::Lang) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hlog_core::station_fields::by_column;
+    use oxilog_core::station_fields::by_column;
 
     #[test]
     fn parsowanie_wartosci() {

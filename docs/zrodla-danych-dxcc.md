@@ -1,6 +1,6 @@
 # Źródła danych DXCC: CTY i Big CTY
 
-HLog ustala kraj DXCC, kontynent i strefy CQ/ITU ze znaku według listy Country Files (Jim Reisert, AD1C, https://www.country-files.com/). Program korzysta z dwóch wariantów tej listy:
+OxiLog ustala kraj DXCC, kontynent i strefy CQ/ITU ze znaku według listy Country Files (Jim Reisert, AD1C, https://www.country-files.com/). Program korzysta z dwóch wariantów tej listy:
 
 | Tryb pracy | Lista | Skąd pobierana | Kopia lokalna |
 |---|---|---|---|
@@ -57,7 +57,7 @@ Test `porownanie_cty_big_cty` w `crates/core/src/dxcc.rs` porównuje obie listy 
 Uruchomienie:
 
 ```
-cargo test -p hlog-core --release porownanie_cty_big_cty -- --ignored --nocapture
+cargo test -p oxilog-core --release porownanie_cty_big_cty -- --ignored --nocapture
 ```
 
 Test wczytuje obie listy przed pomiarem, robi rozgrzewkę, a potem 7 naprzemiennych serii po 100 000 wyszukiwań na listę. Zestaw 16 znaków zawiera trafienia po prefiksie, pełne znaki (np. `OR4TN`), znaki łamane, `/MM` i znaki spoza listy. Wynik podaje dla każdej listy medianę czasu serii, czas na znak i liczbę trafień, a także znaki, którym listy przypisują różne kraje. Każda mediana musi być poniżej 0,1 s (kryterium okna DXCC). Przykładowy wynik (wersja release; czasy zależą od komputera):

@@ -438,7 +438,7 @@ zly wiersz
         assert_eq!(syn.lookup_cq_ww("W1XX/AM").map(|i| i.dxcc), Some(291));
     }
 
-    /// Pomiar z zadania 1.2 (wersja release): `cargo test -p hlog-core --release -- --ignored`.
+    /// Pomiar z zadania 1.2 (wersja release): `cargo test -p oxilog-core --release -- --ignored`.
     #[test]
     #[ignore]
     fn pomiar_100k_wyszukiwan() {
@@ -455,7 +455,7 @@ zly wiersz
     }
 
     /// Pomiar porównawczy CTY i Big CTY (use-big-cty-in-standard 3.1), wersja release:
-    /// `cargo test -p hlog-core --release porownanie_cty_big_cty -- --ignored --nocapture`.
+    /// `cargo test -p oxilog-core --release porownanie_cty_big_cty -- --ignored --nocapture`.
     /// Obie listy z przypiętych plików w `testdata` (wydania i licencje w `*.LICENSE.txt`),
     /// ten sam zestaw znaków i ta sama liczba wyszukiwań; wczytanie poza pomiarem.
     #[test]

@@ -1,4 +1,4 @@
-# HLog: English interface texts (fallback language).
+# OxiLog: English interface texts (fallback language).
 # Keys are in English; pl.ftl must have the same set of keys.
 
 ## Native and in-window menu
@@ -67,11 +67,14 @@ menu-operator = Operator
 menu-awards = Awards
 menu-change-operator = Change operator…
 menu-settings = Settings
-menu-about = About HLog
-menu-hide = Hide HLog
+menu-help = Help
+about-version = Version { $version }
+about-open-failed = Cannot open { $url } in the browser: { $error }
+menu-about = About OxiLog
+menu-hide = Hide OxiLog
 menu-hide-others = Hide Others
 menu-show-all = Show All
-menu-quit = Quit HLog
+menu-quit = Quit OxiLog
 menu-window = Window
 menu-separate-windows = Separate windows
 menu-settings-mac = Settings…
@@ -158,7 +161,7 @@ start-last-missing = The last used log was not found: { $path }. Choose or creat
 start-no-log-yet = This copy of the program has not used any log yet. Create a new one or open an existing one.
 start-open-failed = Could not open the log: { $error }
 start-open-last = Open last: { $path }
-file-filter = HLog log (SQLite)
+file-filter = OxiLog log (SQLite)
 
 ## Log information
 
@@ -486,7 +489,7 @@ menu-theme-light = Light
 menu-theme-dark = Dark
 
 # WSJT-X (add-wsjt-x-udp)
-settings-wsjtx-note = HLog receives UDP messages from WSJT-X running on this computer: decodes go to the Cluster and logged QSOs go to the open log.
+settings-wsjtx-note = OxiLog receives UDP messages from WSJT-X running on this computer: decodes go to the Cluster and logged QSOs go to the open log.
 settings-wsjtx-enabled = Receive WSJT-X messages
 settings-wsjtx-port = UDP port
 settings-wsjtx-listening = Listening on 127.0.0.1:{ $port }.
@@ -500,8 +503,9 @@ error-log-changed = The log the QSO was meant for has been closed or changed in 
 
 # Log console (add-app-log)
 log-unknown-arg = Unknown command-line argument { $arg } was ignored.
-log-start = HLog { $version } started; data directory: { $dir }; { $mode } mode
-log-exit = Closing HLog
+log-start = OxiLog { $version } started; data directory: { $dir }; { $mode } mode
+log-exit = Closing OxiLog
+log-icon-failed = Cannot load the program icon: { $error }
 log-cluster-connecting = Connecting to cluster { $server }
 log-cluster-connected = Connected to cluster { $server }
 log-cluster-lost = Lost connection to cluster { $server }; retrying

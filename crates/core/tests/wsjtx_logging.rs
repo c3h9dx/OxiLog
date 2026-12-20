@@ -4,7 +4,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use hlog_core::{Error, Log, Logbook, Reply, Request, Service};
+use oxilog_core::{Error, Log, Logbook, Reply, Request, Service};
 
 /// Rekord ADIF tak, jak wysyła go WSJT-X 2.7 (nagłówek, jeden rekord, `<EOR>`).
 fn wsjtx_adif(call: &str, time_on: &str, extra: &str) -> String {
@@ -41,7 +41,7 @@ async fn aktywny_profil_czas_z_adif_i_ponowienie() {
 #[tokio::test]
 async fn kraj_dxcc_z_listy_krajow() {
     let lb = logbook().await;
-    let cty = hlog_core::dxcc::CtyList::parse(include_str!("../testdata/cty.csv")).unwrap();
+    let cty = oxilog_core::dxcc::CtyList::parse(include_str!("../testdata/cty.csv")).unwrap();
     let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "123445", ""), None, Some(&cty)).await.unwrap().unwrap();
     assert_eq!((q.dxcc.dxcc, q.dxcc.cont.as_deref()), (Some(339), Some("AS")));
     // Kraj z rekordu ma pierwszeństwo.

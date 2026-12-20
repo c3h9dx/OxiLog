@@ -264,7 +264,7 @@ W trybie Standard oznaczenia nowości SHALL wyróżniać tekst bez zmiany tła. 
 - **THEN** wiersz traci tło mnożnika po ponownej ocenie spotu
 
 ### Requirement: Spoty z WSJT-X
-HLog SHALL wyświetlać w Clusterze nowe dekody odebrane na żywo z rozpoznawalnym znakiem nadającej stacji i znaną częstotliwością. Spot MUST pokazywać czas UTC, znak, częstotliwość sygnału, znaną emisję i treść dekodu. Kolumna Serwer MUST zawierać „WSJT-X”. Spoty SHALL podlegać obowiązującym filtrom pasma i limitom listy.
+OxiLog SHALL wyświetlać w Clusterze nowe dekody odebrane na żywo z rozpoznawalnym znakiem nadającej stacji i znaną częstotliwością. Spot MUST pokazywać czas UTC, znak, częstotliwość sygnału, znaną emisję i treść dekodu. Kolumna Serwer MUST zawierać „WSJT-X”. Spoty SHALL podlegać obowiązującym filtrom pasma i limitom listy.
 
 #### Scenario: Dekod CQ
 - **GIVEN** WSJT-X odbiera FT8 przy częstotliwości radia 14 074 kHz
@@ -276,7 +276,7 @@ HLog SHALL wyświetlać w Clusterze nowe dekody odebrane na żywo z rozpoznawaln
 - **THEN** spot dotyczy nadającej stacji JA1ABC
 
 #### Scenario: Odtworzenie dekodu
-- **WHEN** HLog odbiera dekod historyczny albo dekod z odtwarzanego pliku audio
+- **WHEN** OxiLog odbiera dekod historyczny albo dekod z odtwarzanego pliku audio
 - **THEN** Cluster nie dodaje go jako bieżącego spotu
 
 ### Requirement: Widoczność spotów WSJT-X

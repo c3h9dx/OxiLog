@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use hlog_core::dxcc::CtyList;
-use hlog_core::spot::Spot;
-use hlog_core::wsjtx::{self as proto, Body, Status};
+use oxilog_core::dxcc::CtyList;
+use oxilog_core::spot::Spot;
+use oxilog_core::wsjtx::{self as proto, Body, Status};
 use iced::futures::{SinkExt, Stream};
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
@@ -120,7 +120,7 @@ pub fn events(port: &u16) -> impl Stream<Item = WsjtxEvent> + use<> {
 
 /// Obsługa gniazda do zamknięcia kanału poleceń albo zdarzeń.
 pub async fn serve(socket: UdpSocket, mut cmds: mpsc::UnboundedReceiver<WsjtxCommand>, events: mpsc::UnboundedSender<WsjtxEvent>) {
-    let version = format!("HLog {}", env!("CARGO_PKG_VERSION"));
+    let version = format!("OxiLog {}", env!("CARGO_PKG_VERSION"));
     let mut sessions: HashMap<Instance, Session> = HashMap::new();
     // Największy datagram UDP; komunikat jest czytany tylko w granicach odebranych bajtów.
     let mut buf = vec![0u8; 65_536];
@@ -238,12 +238,12 @@ impl Highlights {
 
 /// Treść ostrzeżenia o polach stacji z WSJT-X różnych od profilu QSO
 /// (wsjtx-inherit-profile-fields D5); `None` bez profilu albo bez nadpisań.
-pub fn override_warning(qso: &hlog_core::Qso, profile: Option<&hlog_core::QsoProfile>) -> Option<String> {
+pub fn override_warning(qso: &oxilog_core::Qso, profile: Option<&oxilog_core::QsoProfile>) -> Option<String> {
     let profile = profile.filter(|p| Some(p.id) == qso.profile_id)?;
     if qso.overridden.is_empty() {
         return None;
     }
-    let fields: Vec<String> = hlog_core::station_fields::STATION_FIELDS
+    let fields: Vec<String> = oxilog_core::station_fields::STATION_FIELDS
         .iter()
         .filter(|f| qso.overridden.contains(f.column))
         .map(|f| {
@@ -271,7 +271,7 @@ pub fn override_warning(qso: &hlog_core::Qso, profile: Option<&hlog_core::QsoPro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hlog_core::wsjtx::{Decode, sender};
+    use oxilog_core::wsjtx::{Decode, sender};
 
     struct Peer {
         socket: UdpSocket,
@@ -352,7 +352,7 @@ mod tests {
     async fn zajety_port_i_ponowne_otwarcie() {
         let first = bind(0).unwrap();
         let port = first.local_addr().unwrap().port();
-        assert!(bind(port).is_err(), "druga kopia HLog nie przejmuje portu");
+        assert!(bind(port).is_err(), "druga kopia OxiLog nie przejmuje portu");
         drop(first);
         assert!(bind(port).is_ok(), "po zwolnieniu portu nasłuch rusza ponownie");
     }
@@ -365,6 +365,8 @@ mod tests {
         let hb = wsjtx.recv().await;
         assert_eq!((hb.schema, hb.id.as_str()), (3, "WSJT-X"));
         assert!(matches!(hb.body, Body::Heartbeat { max_schema: 3, .. }));
+        let Body::Heartbeat { version, .. } = &hb.body else { panic!() };
+        assert_eq!(version, &format!("OxiLog {}", env!("CARGO_PKG_VERSION")), "wersja w odpowiedzi heartbeat");
 
         // Dekod przed pierwszym Status: bez spotu, ale z danymi do wyróżnienia.
         wsjtx.send(&sender::decode(3, "WSJT-X", &cq("JA1ABC", 1250))).await;
@@ -455,14 +457,14 @@ mod tests {
 
         // Po zapisie QSO z Japonią kolejne dekody nie są wyróżniane.
         let mut worked = loaded.clone();
-        let q = hlog_core::Qso { call: "JA1XYZ".into(), dxcc: hlog_core::model::DxccFields { dxcc: Some(339), ..Default::default() }, ..test_qso() };
+        let q = oxilog_core::Qso { call: "JA1XYZ".into(), dxcc: oxilog_core::model::DxccFields { dxcc: Some(339), ..Default::default() }, ..test_qso() };
         worked.add_qso(&q);
         assert!(!st.offer_highlight(&from, "JA1ABC", 4, Some(&worked), Some(&cty)));
         assert!(st.offer_highlight(&from, "SP9ABC", 4, Some(&loaded), Some(&cty)));
     }
 
-    pub(super) fn test_qso() -> hlog_core::Qso {
-        hlog_core::Qso {
+    pub(super) fn test_qso() -> oxilog_core::Qso {
+        oxilog_core::Qso {
             id: uuid::Uuid::nil(),
             profile_id: None,
             call: String::new(),
@@ -491,7 +493,7 @@ mod tests {
 #[cfg(test)]
 mod warning_tests {
     use super::override_warning;
-    use hlog_core::{QsoProfile, StationValues};
+    use oxilog_core::{QsoProfile, StationValues};
     use uuid::Uuid;
 
     fn profile() -> QsoProfile {
@@ -499,7 +501,7 @@ mod warning_tests {
         QsoProfile { id: Uuid::max(), name: "Dom".into(), locked: false, station }
     }
 
-    fn qso(overrides: &[(&'static str, &str)]) -> hlog_core::Qso {
+    fn qso(overrides: &[(&'static str, &str)]) -> oxilog_core::Qso {
         let mut q = super::tests::test_qso();
         q.call = "JA1ABC".into();
         q.qso_time = "2026-12-18T12:34:45Z".into();

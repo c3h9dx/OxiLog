@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use hlog_core::{Error, Log, Logbook};
+use oxilog_core::{Error, Log, Logbook};
 
 async fn z_profilem(multi_op: bool) -> Logbook {
     let mut lb = Logbook::new(Log::create_in_memory().await.unwrap(), multi_op);

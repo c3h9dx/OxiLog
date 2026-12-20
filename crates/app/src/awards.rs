@@ -9,9 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use hlog_core::band::{ModeGroup, band_order, mode_group};
-use hlog_core::dxcc::DxccInfo;
-use hlog_core::model::{ContactedRefs, Qso, WorkedRow};
+use oxilog_core::band::{ModeGroup, band_order, mode_group};
+use oxilog_core::dxcc::DxccInfo;
+use oxilog_core::model::{ContactedRefs, Qso, WorkedRow};
 
 use crate::dxcc_state::Status;
 
@@ -591,7 +591,7 @@ pub fn ref_rows<'a>(state: &'a AwardsState, a: RefAward, search: &str) -> Vec<(&
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hlog_core::model::ContactedRefs;
+    use oxilog_core::model::ContactedRefs;
 
     fn w(dxcc: u16, band: &str, mode: &str, confirmed: bool, eqsl: bool) -> WorkedRow {
         WorkedRow { dxcc: Some(dxcc), band: Some(band.into()), mode: mode.into(), confirmed, eqsl, qsos: 1, ..Default::default() }
@@ -609,7 +609,7 @@ mod tests {
     }
 
     fn cty() -> Vec<DxccInfo> {
-        let l = hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
+        let l = oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
         sorted_entities(l.entities())
     }
 

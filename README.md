@@ -1,4 +1,4 @@
-# HLog
+# OxiLog
 
 Program do logowania łączności krótkofalarskich na desktop. Na razie powstaje wersja na macOS. Windows i Linux dojdą później.
 
@@ -23,25 +23,25 @@ Do nadawania CW potrzebne jest połączenie z `rigctld` i radio obsługujące na
 
 Skopiuj repozytoryjne pliki `contests/*.ron` do katalogu pokazanego w oknie **Zawody**. Typowe ścieżki:
 
-- macOS — `~/Library/Application Support/hlog/cache/contests`
-- Windows — `%APPDATA%\hlog\cache\contests`
-- Linux — `${XDG_DATA_HOME:-$HOME/.local/share}/hlog/cache/contests`
+- macOS — `~/Library/Application Support/oxilog/cache/contests`
+- Windows — `%APPDATA%\oxilog\cache\contests`
+- Linux — `${XDG_DATA_HOME:-$HOME/.local/share}/oxilog/cache/contests`
 
 Na macOS i Linuksie skopiuj pliki z katalogu repozytorium poleceniami:
 
 ```sh
 # macOS
-hlog_contest_dir="$HOME/Library/Application Support/hlog/cache/contests"
+oxilog_contest_dir="$HOME/Library/Application Support/oxilog/cache/contests"
 # Linux — zamiast powyższej ścieżki
-# hlog_contest_dir="${XDG_DATA_HOME:-$HOME/.local/share}/hlog/cache/contests"
-mkdir -p "$hlog_contest_dir"
-cp contests/*.ron "$hlog_contest_dir/"
+# oxilog_contest_dir="${XDG_DATA_HOME:-$HOME/.local/share}/oxilog/cache/contests"
+mkdir -p "$oxilog_contest_dir"
+cp contests/*.ron "$oxilog_contest_dir/"
 ```
 
 W PowerShellu na Windows:
 
 ```powershell
-$ContestDir = Join-Path $env:APPDATA 'hlog\cache\contests'
+$ContestDir = Join-Path $env:APPDATA 'oxilog\cache\contests'
 New-Item -ItemType Directory -Force $ContestDir | Out-Null
 Get-ChildItem contests -Filter *.ron | ForEach-Object {
     $Target = Join-Path $ContestDir $_.Name
@@ -56,25 +56,25 @@ Wybierz zawody i profil w oknie **Zawody**. Lista profili pokazuje tylko profile
 
 Tryb Standard i tryb Contest mają osobne układy okien, w każdym z trybów okien: które okna są otwarte, ułożenie ramek oraz położenie i rozmiar okien. Przy przejściu w zawody i powrocie program odtwarza układ zapisany dla danego trybu, a zmiany w jednym trybie nie zmieniają drugiego. Przy pierwszym wejściu w tryb Contest jego układ jest kopią bieżącego układu Standard. Ustawienia, Edycja QSO i okno Dziennik zachowują przy przełączeniu swój stan. Układy Contest są w `settings.ron` w polach `contest_single_layout` i `contest_multi_layout`.
 
-W Edycji QSO akcja **Usuń QSO** wymaga potwierdzenia. Po usunięciu łączności z aktywnych zawodów HLog przelicza numerację i oznaczenia mnożników.
+W Edycji QSO akcja **Usuń QSO** wymaga potwierdzenia. Po usunięciu łączności z aktywnych zawodów OxiLog przelicza numerację i oznaczenia mnożników.
 
 ### Okno Contest
 
-Okno **Contest** otwierasz z menu **Okno**. Pokazuje liczbę zaliczonych QSO i duplikatów, punkty, mnożniki i szacowany wynik aktywnych zawodów, a także zestawienie pasm i rozwijaną listę zdobytych mnożników. Wynik obejmuje QSO aktywnego profilu, których identyfikator zawodów pasuje do definicji. HLog przelicza go po każdym zapisie, edycji i usunięciu QSO. Reguły punktacji pochodzą z sekcji `scoring` definicji (opis w `contests/README.md`). Definicja bez tej sekcji pokazuje QSO i mnożniki bez punktów. Wynik to szacunek z lokalnego logu: nie uwzględnia sprawdzania logów przez organizatora.
+Okno **Contest** otwierasz z menu **Okno**. Pokazuje liczbę zaliczonych QSO i duplikatów, punkty, mnożniki i szacowany wynik aktywnych zawodów, a także zestawienie pasm i rozwijaną listę zdobytych mnożników. Wynik obejmuje QSO aktywnego profilu, których identyfikator zawodów pasuje do definicji. OxiLog przelicza go po każdym zapisie, edycji i usunięciu QSO. Reguły punktacji pochodzą z sekcji `scoring` definicji (opis w `contests/README.md`). Definicja bez tej sekcji pokazuje QSO i mnożniki bez punktów. Wynik to szacunek z lokalnego logu: nie uwzględnia sprawdzania logów przez organizatora.
 
 ## Struktura
 
 | Katalog | Pakiet | Zawartość |
 |---|---|---|
-| `crates/core` | `hlog-core` | rdzeń: domena, dostęp do danych (sqlx), migracje, reguły; bez zależności od UI |
-| `crates/app` | `hlog-app` (program `hlog`) | aplikacja desktopowa (iced) |
+| `crates/core` | `oxilog-core` | rdzeń: domena, dostęp do danych (sqlx), migracje, reguły; bez zależności od UI |
+| `crates/app` | `oxilog-app` (program `oxilog`) | aplikacja desktopowa (iced) |
 
 ## Budowanie i uruchamianie
 
 ```bash
 cargo build --workspace            # budowanie
-cargo run -p hlog-app            # uruchomienie aplikacji (wersja debug)
-cargo run -p hlog-app --release  # uruchomienie wersji zoptymalizowanej
+cargo run -p oxilog-app            # uruchomienie aplikacji (wersja debug)
+cargo run -p oxilog-app --release  # uruchomienie wersji zoptymalizowanej
 ```
 
 Do oceny wydajności i zużycia procesora używaj wersji `--release`. Wersja debug interfejsu jest wielokrotnie wolniejsza.
@@ -82,22 +82,22 @@ Do oceny wydajności i zużycia procesora używaj wersji `--release`. Wersja deb
 Program przyjmuje argumenty wywołania:
 
 ```bash
-hlog moj.hlog            # otwiera wskazany log
-hlog moj.hlog --debug    # to samo, z wpisami DEBUG w dzienniku programu
-cargo run -p hlog-app -- --debug
+oxilog moj.oxilog            # otwiera wskazany log
+oxilog moj.oxilog --debug    # to samo, z wpisami DEBUG w dzienniku programu
+cargo run -p oxilog-app -- --debug
 ```
 
 Pierwszy argument niezaczynający się od `--` to ścieżka logu. `--debug` może stać w dowolnym miejscu. Nieznane argumenty z `--` są pomijane z ostrzeżeniem w dzienniku.
 
-Na macOS pasek menu jest w menu systemowym. Na Windows i Linuksie program ma pasek menu w oknie głównym. Na macOS można go włączyć do testów zmienną `HLOG_MENU_BAR=1`.
+Na macOS pasek menu jest w menu systemowym. Na Windows i Linuksie program ma pasek menu w oknie głównym. Na macOS można go włączyć do testów zmienną `OXILOG_MENU_BAR=1`.
 
 ## Ustawienia
 
 Ustawienia programu, w tym język, tryb i układ okien, ostatni log oraz ostatnio aktywny Profil QSO dla każdego logu, są w pliku `settings.ron` w katalogu danych programu.
 
-- macOS: `~/Library/Application Support/hlog/settings.ron`
-- Linux: `$XDG_DATA_HOME/hlog/settings.ron` lub domyślnie `~/.local/share/hlog/settings.ron`
-- Windows: `%APPDATA%\hlog\settings.ron`
+- macOS: `~/Library/Application Support/oxilog/settings.ron`
+- Linux: `$XDG_DATA_HOME/oxilog/settings.ron` lub domyślnie `~/.local/share/oxilog/settings.ron`
+- Windows: `%APPDATA%\oxilog\settings.ron`
 
 Przy pierwszym uruchomieniu, gdy tego pliku nie ma, program przejmuje ustawienia z wcześniejszej wersji (`app.ron` w tym samym katalogu, na Windows w `data\app.ron`). Nie przejmuje układu podokien trybu jednookienkowego, bo ten tryb ma teraz ramki. Pliku `app.ron` nie zmienia.
 
@@ -125,7 +125,7 @@ Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrze�
 Przykład:
 
 ```
-2026-12-20T09:00:00Z INFO  app: HLog 0.1.0 uruchomiony; katalog danych: /Users/op/Library/Application Support/hlog; tryb Standard
+2026-12-20T09:00:00Z INFO  app: OxiLog 0.1.0 uruchomiony; katalog danych: /Users/op/Library/Application Support/oxilog; tryb Standard
 2026-12-20T09:00:01Z INFO  cluster: Łączenie z clusterem DX Summit (dxc.example.org:7300)
 2026-12-20T09:00:02Z INFO  cluster: Połączono z clusterem DX Summit (dxc.example.org:7300)
 2026-12-20T09:00:02Z WARN  rig: Nie można połączyć z radiem (rigctld 127.0.0.1:4532); ponawiam
@@ -142,9 +142,9 @@ Okno Mapa pokazuje w prawym dolnym rogu planetarny indeks K (Kp) i strumień sł
 - Kp: `https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json`
 - SFI: `https://services.swpc.noaa.gov/json/f107_cm_flux.json`
 
-Program pobiera je w tle co 3 godziny. Po nieudanej próbie ponawia ją po 5, 15, 30 i 60 minutach, potem rzadziej, nie rzadziej niż co 3 godziny, bez okien z błędami. Ostatnie dane zapisuje w katalogu `cache` obok `settings.ron` (np. `~/Library/Application Support/hlog/cache/space-weather.json`). Bez sieci pokazuje ostatnią kopię. Dopisek „nieaktualne” oznacza, że Kp ma ponad 12 godzin albo SFI ponad 48 godzin (SFI mierzy się raz dziennie).
+Program pobiera je w tle co 3 godziny. Po nieudanej próbie ponawia ją po 5, 15, 30 i 60 minutach, potem rzadziej, nie rzadziej niż co 3 godziny, bez okien z błędami. Ostatnie dane zapisuje w katalogu `cache` obok `settings.ron` (np. `~/Library/Application Support/oxilog/cache/space-weather.json`). Bez sieci pokazuje ostatnią kopię. Dopisek „nieaktualne” oznacza, że Kp ma ponad 12 godzin albo SFI ponad 48 godzin (SFI mierzy się raz dziennie).
 
-Zapytania zawierają tylko adres i nagłówek `User-Agent: HLog/<wersja>`. Nie ma w nich znaku, lokatora, nazwy stanowiska ani innych danych z logu i Ustawień.
+Zapytania zawierają tylko adres i nagłówek `User-Agent: OxiLog/<wersja>`. Nie ma w nich znaku, lokatora, nazwy stanowiska ani innych danych z logu i Ustawień.
 
 Pobieranie wyłącza się w Ustawieniach, na karcie Ogólne, polem „Pobieraj dane z internetu”. Po wyłączeniu program nie łączy się z żadnym serwerem i korzysta tylko z lokalnej kopii. Przy pierwszym połączeniu zapora systemu (np. Little Snitch, zapora Windows) może zapytać o zgodę.
 
@@ -158,7 +158,7 @@ Każdą próbę pobrania i jej wynik widać w Dzienniku programu (źródło `onl
 
 Przy starcie Dziennik ma wpis o kopii każdego zbioru, np. `Wczytano kopię CTY z 2026-12-18T10:00:00Z`, `Brak lokalnej kopii Big CTY` albo WARN `Lokalna kopia CTY jest nieczytelna`. Po wyłączeniu pobierania wpisów o próbach nie ma. Pośrednie kroki pobierania Big CTY (strona wydania, archiwum) są widoczne tylko z `--debug`.
 
-W wersji debug zmienna `HLOG_ONLINE_INTERVAL_S` (sekundy, co najmniej 10) skraca odstęp odświeżania, do ręcznego sprawdzania.
+W wersji debug zmienna `OXILOG_ONLINE_INTERVAL_S` (sekundy, co najmniej 10) skraca odstęp odświeżania, do ręcznego sprawdzania.
 
 ## Lista krajów DXCC
 
@@ -209,16 +209,16 @@ W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i dat
 - Rekord bez znaku, daty i czasu, emisji albo bez pasma i częstotliwości jest pomijany.
 - Duplikat jest pomijany: ten sam znak, pasmo i emisja z czasem różnym najwyżej o 5 minut, w logu albo wcześniej w tym samym pliku.
 - Raport podaje liczbę zaimportowanych QSO, duplikatów, rekordy odrzucone z numerem i powodem oraz pola zachowane jako dodatkowe.
-- Import jest wykonywany w całości albo wcale. Cofnąć go nie można, więc **przed dużym importem zrób kopię pliku logu** (zamknij log i skopiuj plik `.hlog`).
+- Import jest wykonywany w całości albo wcale. Cofnąć go nie można, więc **przed dużym importem zrób kopię pliku logu** (zamknij log i skopiuj plik `.oxilog`).
 - Kraj DXCC uzupełnia się w zaimportowanych QSO bez pola `DXCC` poleceniem **Log → Przelicz DXCC**.
 
-**Pola dodatkowe.** Pola ADIF, których HLog nie obsługuje (np. `NAME`, `QTH`, `COMMENT`, `QSL_SENT`), są zapisywane w QSO bez zmian. Tak samo wartość znanego pola, której nie da się przyjąć (np. lokator `JO9`). Pól dodatkowych nie edytuje się w programie, a Edycja QSO ich nie zmienia. Wracają przy eksporcie; pole poprawione później w Edycji QSO (np. lokator) zastępuje wartość z pliku.
+**Pola dodatkowe.** Pola ADIF, których OxiLog nie obsługuje (np. `NAME`, `QTH`, `COMMENT`, `QSL_SENT`), są zapisywane w QSO bez zmian. Tak samo wartość znanego pola, której nie da się przyjąć (np. lokator `JO9`). Pól dodatkowych nie edytuje się w programie, a Edycja QSO ich nie zmienia. Wracają przy eksporcie; pole poprawione później w Edycji QSO (np. lokator) zastępuje wartość z pliku.
 
 **Log → Eksportuj ADIF…** zapisuje plik `.adi` (ADIF 3.1.5) z całego logu albo z QSO widocznych w oknie Log po bieżących filtrach. Domyślna nazwa to `<nazwa logu>-RRRR-MM-DD.adi`. Rekord zawiera pola QSO, operatora, wartości efektywne pól stacji i pola dodatkowe; emisje zapisywane w ADIF jako `SUBMODE` mają `MODE` ogólny (FT4 → `MFSK` + `FT4`, SSB → `SSB` + `USB`/`LSB`).
 
 ## Sterowanie radiem (Hamlib rigctld)
 
-HLog odczytuje częstotliwość i emisję radia przez `rigctld` z pakietu Hamlib. Program sam nie uruchamia `rigctld` i nie łączy się bezpośrednio z portem szeregowym radia.
+OxiLog odczytuje częstotliwość i emisję radia przez `rigctld` z pakietu Hamlib. Program sam nie uruchamia `rigctld` i nie łączy się bezpośrednio z portem szeregowym radia.
 
 1. Zainstaluj Hamlib:
    - macOS: `brew install hamlib`
@@ -230,7 +230,7 @@ HLog odczytuje częstotliwość i emisję radia przez `rigctld` z pakietu Hamlib
    rigctld -m 3073 -r /dev/cu.usbserial-1420 -s 115200
    ```
    Bez radia można sprawdzić działanie na radiu udawanym: `rigctld -m 1`.
-4. W HLog: Ustawienia → Radio → „Sterowanie radiem”. Domyślny adres to `localhost`, port 4532 (domyślny port `rigctld`).
+4. W OxiLog: Ustawienia → Radio → „Sterowanie radiem”. Domyślny adres to `localhost`, port 4532 (domyślny port `rigctld`).
 
 Pasek stanu pokazuje częstotliwość radia albo brak połączenia. Po zatrzymaniu `rigctld` program sam łączy się ponownie co kilka sekund.
 
@@ -241,7 +241,7 @@ Pasek stanu pokazuje częstotliwość radia albo brak połączenia. Po zatrzyman
 Okno Cluster (menu Okno → Cluster) pokazuje spoty z serwerów DX Cluster. Program łączy się przez telnet, także z kilkoma serwerami naraz, a spoty ze wszystkich trafiają do jednej tabeli bez powtórzeń.
 
 1. Ustawienia → Cluster: lista serwerów. Na początku są na niej serwer SOTA (`cluster.sota.org.uk:7300`) i węzeł DXSpider GB7DJK (`gb7djk.dxcluster.net:7300`). Serwery można dodawać, zmieniać i usuwać. Opcja „Łącz z tym serwerem przy starcie” jest osobna dla każdego serwera.
-2. **Znak logowania:** serwer wymaga znaku przy logowaniu. HLog wysyła znak logowania podany przy serwerze, a gdy pole jest puste, znak stacji aktywnego Profilu QSO. Bez żadnego z nich program się nie łączy. Znak to jedyna informacja, którą program wysyła serwerowi sam; serwer wybiera użytkownik.
+2. **Znak logowania:** serwer wymaga znaku przy logowaniu. OxiLog wysyła znak logowania podany przy serwerze, a gdy pole jest puste, znak stacji aktywnego Profilu QSO. Bez żadnego z nich program się nie łączy. Znak to jedyna informacja, którą program wysyła serwerowi sam; serwer wybiera użytkownik.
 3. W oknie Cluster zaznacz serwer, żeby się połączyć, albo odznacz, żeby się rozłączyć. Po zerwaniu połączenia program sam łączy się ponownie (co 5 s, potem rzadziej, najwyżej co 60 s).
 
 Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
@@ -250,19 +250,19 @@ Konsola (przycisk „Konsola”) ma osobną historię dla każdego serwera. Wyb�
 
 ## WSJT-X
 
-HLog może odbierać komunikaty UDP z WSJT-X uruchomionego na tym samym komputerze. Dekody trafiają do okna Cluster, zalogowane w WSJT-X QSO trafiają do otwartego logu, a stacje z krajów DXCC bez QSO w logu są wyróżniane w oknie Band Activity WSJT-X.
+OxiLog może odbierać komunikaty UDP z WSJT-X uruchomionego na tym samym komputerze. Dekody trafiają do okna Cluster, zalogowane w WSJT-X QSO trafiają do otwartego logu, a stacje z krajów DXCC bez QSO w logu są wyróżniane w oknie Band Activity WSJT-X.
 
-1. HLog: Ustawienia → Cluster → WSJT-X. Zaznacz „Odbieraj komunikaty WSJT-X”. Domyślny port to 2237; HLog nasłuchuje tylko na `127.0.0.1`. Gdy port zajmuje inny program, ustawienia pokazują błąd: zmień port albo zamknij tamten program.
-2. WSJT-X: File → Settings → Reporting, sekcja „UDP Server”: adres `127.0.0.1` i ten sam port co w HLog. Zaznacz „Accept UDP requests” (bez tego WSJT-X nie wyróżni znaków). Po zalogowaniu QSO WSJT-X sam wysyła na ten adres komunikat `LoggedADIF`; opcja „Secondary UDP Server” nie jest potrzebna.
-3. Gdy na porcie 2237 słucha już inny program (np. JTAlert albo GridTracker), ustaw w HLog i w WSJT-X inny wspólny port albo skorzystaj z przekazywania UDP w tamtym programie.
+1. OxiLog: Ustawienia → Cluster → WSJT-X. Zaznacz „Odbieraj komunikaty WSJT-X”. Domyślny port to 2237; OxiLog nasłuchuje tylko na `127.0.0.1`. Gdy port zajmuje inny program, ustawienia pokazują błąd: zmień port albo zamknij tamten program.
+2. WSJT-X: File → Settings → Reporting, sekcja „UDP Server”: adres `127.0.0.1` i ten sam port co w OxiLog. Zaznacz „Accept UDP requests” (bez tego WSJT-X nie wyróżni znaków). Po zalogowaniu QSO WSJT-X sam wysyła na ten adres komunikat `LoggedADIF`; opcja „Secondary UDP Server” nie jest potrzebna.
+3. Gdy na porcie 2237 słucha już inny program (np. JTAlert albo GridTracker), ustaw w OxiLog i w WSJT-X inny wspólny port albo skorzystaj z przekazywania UDP w tamtym programie.
 
-**Spoty.** Każdy nowy dekod z rozpoznawalnym znakiem nadawcy (`CQ JA1ABC PM95`, `CQ DX JA1ABC PM95`, `SP9ABC JA1ABC -12`) staje się spotem: czas UTC, znak, częstotliwość sygnału (częstotliwość radia plus przesunięcie), emisja i treść dekodu z SNR, a w kolumnie Serwer „WSJT-X”. Dekod o niskiej pewności ma na końcu znak „?”. HLog pomija wolny tekst, nierozwiązane skróty znaków (`<...>`), dekody odtworzone z historii i dekody z odtwarzanego pliku audio. Spot wymaga wcześniejszego komunikatu `Status` z tej samej instancji WSJT-X, bo dopiero on podaje częstotliwość radia. Pole „WSJT-X” obok serwerów w oknie Cluster ukrywa albo pokazuje spoty pochodzące tylko z WSJT-X; nie wpływa na zapis QSO ani na wyróżnianie.
+**Spoty.** Każdy nowy dekod z rozpoznawalnym znakiem nadawcy (`CQ JA1ABC PM95`, `CQ DX JA1ABC PM95`, `SP9ABC JA1ABC -12`) staje się spotem: czas UTC, znak, częstotliwość sygnału (częstotliwość radia plus przesunięcie), emisja i treść dekodu z SNR, a w kolumnie Serwer „WSJT-X”. Dekod o niskiej pewności ma na końcu znak „?”. OxiLog pomija wolny tekst, nierozwiązane skróty znaków (`<...>`), dekody odtworzone z historii i dekody z odtwarzanego pliku audio. Spot wymaga wcześniejszego komunikatu `Status` z tej samej instancji WSJT-X, bo dopiero on podaje częstotliwość radia. Pole „WSJT-X” obok serwerów w oknie Cluster ukrywa albo pokazuje spoty pochodzące tylko z WSJT-X; nie wpływa na zapis QSO ani na wyróżnianie.
 
-**Wyróżnianie.** Gdy wiarygodny dekod na żywo pochodzi od stacji z kraju DXCC bez żadnego QSO w otwartym logu, HLog odsyła do tej instancji `HighlightCallsign` (czerwone tło, raz na okres). Wymaga to listy krajów i wczytanego zestawienia DXCC logu. Po zapisaniu QSO z tym krajem kolejne dekody nie są już wyróżniane.
+**Wyróżnianie.** Gdy wiarygodny dekod na żywo pochodzi od stacji z kraju DXCC bez żadnego QSO w otwartym logu, OxiLog odsyła do tej instancji `HighlightCallsign` (czerwone tło, raz na okres). Wymaga to listy krajów i wczytanego zestawienia DXCC logu. Po zapisaniu QSO z tym krajem kolejne dekody nie są już wyróżniane.
 
-**Zapis QSO.** HLog zapisuje rekord z `LoggedADIF` w logu otwartym w chwili odbioru, z Profilem QSO aktywnym w tej chwili (albo bez profilu, gdy żaden nie jest wybrany), z czasem z ADIF. Dane stacji z rekordu (`STATION_CALLSIGN`, `MY_GRIDSQUARE`…) równe danym profilu nie są zapisywane w QSO, tylko dziedziczone z profilu. Wartością QSO staje się tylko pole różne od profilu albo nieobecne w profilu, a bez profilu wszystkie pola z rekordu. Gdy QSO z profilem nadpisuje jego dane, w [dzienniku programu](#dziennik-programu) (konsola i okno Dziennik) pojawia się ostrzeżenie WARN ze znakiem, czasem QSO, nazwą profilu i każdym nadpisanym polem, np. `QSO z JA1ABC 2026-12-18T12:34:45Z, profil "Dom": MY_GRIDSQUARE=JO90AB (profil: JO90)`. Kraj DXCC uzupełnia lista krajów. Ponownie wysłany ten sam rekord (ten sam znak, czas, pasmo i emisja) nie tworzy drugiego QSO; komunikat `QSOLogged` jest pomijany. Gdy żaden log nie jest otwarty, HLog pokazuje komunikat, a QSO nie jest zapisywane później.
+**Zapis QSO.** OxiLog zapisuje rekord z `LoggedADIF` w logu otwartym w chwili odbioru, z Profilem QSO aktywnym w tej chwili (albo bez profilu, gdy żaden nie jest wybrany), z czasem z ADIF. Dane stacji z rekordu (`STATION_CALLSIGN`, `MY_GRIDSQUARE`…) równe danym profilu nie są zapisywane w QSO, tylko dziedziczone z profilu. Wartością QSO staje się tylko pole różne od profilu albo nieobecne w profilu, a bez profilu wszystkie pola z rekordu. Gdy QSO z profilem nadpisuje jego dane, w [dzienniku programu](#dziennik-programu) (konsola i okno Dziennik) pojawia się ostrzeżenie WARN ze znakiem, czasem QSO, nazwą profilu i każdym nadpisanym polem, np. `QSO z JA1ABC 2026-12-18T12:34:45Z, profil "Dom": MY_GRIDSQUARE=JO90AB (profil: JO90)`. Kraj DXCC uzupełnia lista krajów. Ponownie wysłany ten sam rekord (ten sam znak, czas, pasmo i emisja) nie tworzy drugiego QSO; komunikat `QSOLogged` jest pomijany. Gdy żaden log nie jest otwarty, OxiLog pokazuje komunikat, a QSO nie jest zapisywane później.
 
-HLog obsługuje schematy 1–3 protokołu WSJT-X (WSJT-X 2.x i 3.x; sprawdzone z WSJT-X 3.0.2). Kilka instancji WSJT-X (np. z opcją `--rig-name`) może wysyłać na ten sam port; każda ma osobny stan.
+OxiLog obsługuje schematy 1–3 protokołu WSJT-X (WSJT-X 2.x i 3.x; sprawdzone z WSJT-X 3.0.2). Kilka instancji WSJT-X (np. z opcją `--rig-name`) może wysyłać na ten sam port; każda ma osobny stan.
 
 ## Dostępność
 
@@ -272,12 +272,29 @@ Wersja na iced nie obsługuje jeszcze czytników ekranu (VoiceOver, NVDA, Orca).
 
 ```bash
 cargo install cargo-packager --locked   # jednorazowo
-cargo packager --release -p hlog-app  # tworzy target/release/HLog.app
+cargo packager --release -p oxilog-app  # tworzy target/release/OxiLog.app
 ```
 
-Konfiguracja paczki jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`). Tylko w paczce `.app` menu aplikacji ma nazwę programu (HLog).
+Konfiguracja paczki jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`). Tylko w paczce `.app` menu aplikacji ma nazwę programu (OxiLog).
 
 Przy ręcznej podmianie pliku programu w gotowej paczce najpierw usuń stary plik (`rm`), potem skopiuj nowy. Nadpisanie pliku w miejscu kończy się przy starcie zabiciem procesu przez macOS (`Killed: 9`), bo system pamięta podpis starego pliku.
+
+## Ikona programu
+
+Źródłem ikony jest `assets/icon.icns` (rozmiary od 16 do 1024 px, z przezroczystością). Z niego powstają pliki pochodne, które też są w repozytorium:
+
+- `assets/icon-256.png`: ikona okien, wbudowana w program. Widać ją na pasku zadań i w tytułach okien na Windows i Linuksie;
+- `assets/icon.ico` (16, 32, 48 i 256 px): ikona pliku `oxilog.exe`, wbudowywana przy budowaniu na Windows.
+
+Na macOS ikona `.icns` trafia do paczki `OxiLog.app`. Program uruchomiony bez paczki (np. `cargo run`) sam ustawia ikonę w Docku.
+
+Po zmianie `icon.icns` odtwórz pliki pochodne na macOS:
+
+```bash
+assets/make-icons.sh
+```
+
+Jeśli ikony nie da się wczytać, program działa z ikoną domyślną systemu, a Dziennik ma wpis WARN z przyczyną.
 
 ## Testy i kontrola jakości
 

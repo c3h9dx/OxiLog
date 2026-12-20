@@ -87,7 +87,7 @@ pub enum RigEvent {
 pub fn tune_command(enabled: bool, connected: bool, freq_hz: i64, mode: Option<&str>) -> Option<RigCommand> {
     (enabled && connected).then(|| RigCommand::Tune {
         freq_hz,
-        mode: mode.map(|m| hlog_core::band::hamlib_mode_for_log(m, freq_hz).to_owned()),
+        mode: mode.map(|m| oxilog_core::band::hamlib_mode_for_log(m, freq_hz).to_owned()),
     })
 }
 
@@ -431,12 +431,12 @@ mod tests {
         task.abort();
     }
 
-    /// Prawdziwy `rigctld` (tylko odczyt, bez przestrajania): `HLOG_RIGCTLD=host:port cargo test
-    /// -p hlog-app prawdziwy_rigctld -- --ignored --nocapture`.
+    /// Prawdziwy `rigctld` (tylko odczyt, bez przestrajania): `OXILOG_RIGCTLD=host:port cargo test
+    /// -p oxilog-app prawdziwy_rigctld -- --ignored --nocapture`.
     #[tokio::test]
-    #[ignore = "wymaga działającego rigctld (HLOG_RIGCTLD=host:port)"]
+    #[ignore = "wymaga działającego rigctld (OXILOG_RIGCTLD=host:port)"]
     async fn prawdziwy_rigctld() {
-        let addr = std::env::var("HLOG_RIGCTLD").expect("HLOG_RIGCTLD=host:port");
+        let addr = std::env::var("OXILOG_RIGCTLD").expect("OXILOG_RIGCTLD=host:port");
         let (host, port) = addr.rsplit_once(':').expect("host:port");
         let s = RigSettings { enabled: true, host: host.into(), port: port.parse().unwrap(), poll_ms: 250 };
         let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();

@@ -14,7 +14,7 @@
 
 - [ ] 3.1 Pola na karcie Stanowisko (włączenie, nazwa zespołu, port, adresy), działanie od razu, podpowiedź o zgodzie „Sieć lokalna”, gdy własne pakiety nie wracają; tłumaczenia pl i en. Weryfikacja: test odczytu starego `settings.ron` bez pól; ręcznie scenariusz „Włączenie obecności” z dwiema kopiami na jednym komputerze (osobne `HOME`).
 - [ ] 3.2 Stanowiska zespołu po lewej stronie Band Mapy (`layout_labels`), bez własnego stanowiska i stanowisk z innych pasm. Weryfikacja: ręcznie z dwiema kopiami i `rigctld -m 1` dla każdej: scenariusze „Drugie stanowisko na tym samym paśmie” i „Stanowisko na innym paśmie”; zrzut ekranu w opisie przeglądu.
-- [ ] 3.3 `NSLocalNetworkUsageDescription` w paczce macOS (D5). Weryfikacja: `plutil -p HLog.app/Contents/Info.plist` pokazuje opis; ręcznie scenariusz „Pierwsze włączenie na macOS” na paczce.
+- [ ] 3.3 `NSLocalNetworkUsageDescription` w paczce macOS (D5). Weryfikacja: `plutil -p OxiLog.app/Contents/Info.plist` pokazuje opis; ręcznie scenariusz „Pierwsze włączenie na macOS” na paczce.
 - [ ] 3.4 Sprawdzenie całości: dwa komputery w jednej sieci (jeśli użytkownik ma drugi; w przeciwnym razie dwie kopie na jednym), stanowisko przez listę adresów, bezczynność procesora przy wyłączonej obecności (0 ms w 10 s) i przy włączonej (tylko heartbeat). README: obecność stanowisk, port, zapory, zgoda „Sieć lokalna”. Weryfikacja: wyniki w opisie przeglądu; `cargo test --workspace` i `cargo clippy --workspace --all-targets -- -D warnings` bez błędów.
 
 ## Workflow follow-up

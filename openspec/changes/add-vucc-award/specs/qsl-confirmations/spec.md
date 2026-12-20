@@ -16,6 +16,6 @@ Po imporcie program SHALL pokazać liczbę rekordów w pliku, liczbę potwierdzo
 Import potwierdzeń LoTW SHALL zachować poprawne `GRIDSQUARE` lub `VUCC_GRIDS` z raportu dla dopasowanego QSO, także gdy QSO jest już oznaczone jako potwierdzone. Późniejszy import z poprawnymi danymi SHALL zastąpić wcześniejsze lokatory LoTW. Rekord bez lokatora lub z nieprawidłowym lokatorem MUST zachować wcześniej zapisane poprawne dane.
 
 #### Scenario: Uzupełnienie wcześniejszego potwierdzenia
-- **GIVEN** potwierdzone QSO w HLog z własnym zapisem lokatora korespondenta JO90 i bez lokatora z LoTW
+- **GIVEN** potwierdzone QSO w OxiLog z własnym zapisem lokatora korespondenta JO90 i bez lokatora z LoTW
 - **WHEN** operator importuje raport LoTW z poprawnym `VUCC_GRIDS` JO90,JO91
 - **THEN** oba pola są dostępne jako dane potwierdzenia LoTW i lokator wpisany w QSO nadal jest JO90

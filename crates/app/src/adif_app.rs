@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hlog_core::adif::{Adif, ImportSummary, Reject};
+use oxilog_core::adif::{Adif, ImportSummary, Reject};
 use uuid::Uuid;
 
 use crate::i18n::field_label;
@@ -116,7 +116,7 @@ pub fn default_file_name(log_path: Option<&Path>, today_utc: &str) -> String {
 /// Odczyt i rozbiór pliku (w tle).
 pub fn read(path: PathBuf) -> Result<Arc<Adif>, String> {
     let data = std::fs::read(&path).map_err(|e| tr!("error-read-file", path = path.display().to_string(), detail = e.to_string()))?;
-    hlog_core::adif::parse(&data).map(Arc::new).map_err(|_| tr!("adif-not-adif"))
+    oxilog_core::adif::parse(&data).map(Arc::new).map_err(|_| tr!("adif-not-adif"))
 }
 
 #[cfg(test)]
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn domyslna_nazwa_pliku() {
-        assert_eq!(default_file_name(Some(Path::new("/x/Moj log.hlog")), "2026-12-19T10:00:00Z"), "Moj log-2026-12-19.adi");
+        assert_eq!(default_file_name(Some(Path::new("/x/Moj log.oxilog")), "2026-12-19T10:00:00Z"), "Moj log-2026-12-19.adi");
         assert_eq!(default_file_name(None, "2026-12-19T10:00:00Z"), "log-2026-12-19.adi");
     }
 

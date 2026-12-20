@@ -1,17 +1,19 @@
 [package]
-name = "hlog-app"
+name = "oxilog-app"
 description = "Aplikacja desktopowa logu (iced)"
 edition.workspace = true
 version.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "hlog"
+name = "oxilog"
 path = "src/main.rs"
 
 [dependencies]
-hlog-core.workspace = true
-iced.workspace = true
+oxilog-core.workspace = true
+iced = { workspace = true, features = ["image-without-codecs"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 tokio.workspace = true
 dirs.workspace = true
 ron.workspace = true
@@ -25,23 +27,33 @@ socket2.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
 flate2.workspace = true
+png.workspace = true
 
 [dev-dependencies]
 fluent-syntax.workspace = true
 
+# Ikona w oxilog.exe (add-app-icon D4); build.rs nic nie robi na innych systemach.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true
+# Już w drzewie zależności przez winit; ikona Docka bez pakietu .app (add-app-icon D3).
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 
-# Pakowanie: `cargo packager --release -p hlog-app` (design.md, D9).
+# Pakowanie: `cargo packager --release -p oxilog-app` (design.md, D9).
 [package.metadata.packager]
-product-name = "HLog"
-identifier = "pl.hlog.desktop"
+product-name = "OxiLog"
+identifier = "pl.oxilog.desktop"
 description = "Log łączności krótkofalarskich"
 category = "Utility"
-before-packaging-command = "cargo build --release -p hlog-app"
+before-packaging-command = "cargo build --release -p oxilog-app"
 out-dir = "../../target/release"
-binaries = [{ path = "hlog", main = true }]
+binaries = [{ path = "oxilog", main = true }]
 formats = ["app"]
+icons = ["../../assets/icon.icns", "../../assets/icon-256.png"]
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"

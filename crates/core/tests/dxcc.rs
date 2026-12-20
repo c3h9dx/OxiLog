@@ -2,15 +2,15 @@
 
 mod common;
 use common::*;
-use hlog_core::dxcc::CtyList;
-use hlog_core::model::{Confirmation, Confirmations, DxccFields};
-use hlog_core::{Error, Invalid, NewQso, QsoEdit};
+use oxilog_core::dxcc::CtyList;
+use oxilog_core::model::{Confirmation, Confirmations, DxccFields};
+use oxilog_core::{Error, Invalid, NewQso, QsoEdit};
 
 fn cty() -> CtyList {
     CtyList::parse(include_str!("../testdata/cty.csv")).unwrap()
 }
 
-async fn z_profilem() -> hlog_core::Logbook {
+async fn z_profilem() -> oxilog_core::Logbook {
     let mut lb = logbook().await;
     let p = profile(&lb, "Dom", &[("station_call", "SP9XYZ")]).await;
     lb.set_active_profile(p.id).await.unwrap();
@@ -46,7 +46,7 @@ async fn nowe_qso_bez_potwierdzen() {
 async fn otrzymana_karta_qsl_z_dzisiejsza_data() {
     let lb = z_profilem().await;
     let q = save(&lb, "DL1ABC").await;
-    let today = hlog_core::time::today_adif();
+    let today = oxilog_core::time::today_adif();
     let qsl = Confirmations { card: Confirmation { rcvd: true, date: None }, ..Default::default() };
     let e = lb.edit_qso(q.id, QsoEdit { qsl, ..q.to_edit() }).await.unwrap();
     assert_eq!(e.qsl.card, Confirmation { rcvd: true, date: Some(today) });
@@ -91,12 +91,12 @@ async fn przeliczenie_starego_logu() {
         save(&lb, "SP9ABC/MM").await;
     }
     let r = lb.recalc_dxcc(&cty()).await.unwrap();
-    assert_eq!(r, hlog_core::DxccRecalc { filled: 997, unassigned: 3 });
+    assert_eq!(r, oxilog_core::DxccRecalc { filled: 997, unassigned: 3 });
     let qs = lb.qsos().await.unwrap();
     assert!(qs.iter().filter(|q| q.call.starts_with("DL")).all(|q| q.dxcc.dxcc == Some(230) && q.dxcc.cqz == Some(14)));
     assert!(qs.iter().filter(|q| q.call.ends_with("/MM")).all(|q| q.dxcc.dxcc.is_none()));
     // Ponowne przeliczenie: nic do uzupełnienia poza /MM.
-    assert_eq!(lb.recalc_dxcc(&cty()).await.unwrap(), hlog_core::DxccRecalc { filled: 0, unassigned: 3 });
+    assert_eq!(lb.recalc_dxcc(&cty()).await.unwrap(), oxilog_core::DxccRecalc { filled: 0, unassigned: 3 });
 }
 
 #[tokio::test]
@@ -120,7 +120,7 @@ async fn przeliczenie_z_pelnym_znakiem_i_stacja_morska() {
     let alaska = DxccFields::from_info(&cty().lookup("KL7").unwrap());
     let kept = lb.save_qso(NewQso { dxcc: alaska.clone(), ..qso("KL7S") }).await.unwrap();
     let r = lb.recalc_dxcc(&cty()).await.unwrap();
-    assert_eq!(r, hlog_core::DxccRecalc { filled: 1, unassigned: 1 });
+    assert_eq!(r, oxilog_core::DxccRecalc { filled: 1, unassigned: 1 });
     let d = lb.qso(empty.id).await.unwrap().dxcc;
     assert_eq!((d.dxcc, d.cont.as_deref(), d.cqz, d.ituz), (Some(291), Some("NA"), Some(4), Some(7)));
     assert_eq!(lb.qso(maritime.id).await.unwrap().dxcc.dxcc, None);
@@ -129,10 +129,10 @@ async fn przeliczenie_z_pelnym_znakiem_i_stacja_morska() {
 
 // ---- Import potwierdzeń (2.4) ----
 
-use hlog_core::qsl::QslSource;
+use oxilog_core::qsl::QslSource;
 
 /// QSO z czasem ustawionym ręcznie (zapis bierze bieżący czas).
-async fn qso_o(lb: &hlog_core::Logbook, call: &str, time: &str, band: &str, mode: &str) -> hlog_core::Qso {
+async fn qso_o(lb: &oxilog_core::Logbook, call: &str, time: &str, band: &str, mode: &str) -> oxilog_core::Qso {
     let q = lb.save_qso(NewQso { band: Some(band.into()), mode: mode.into(), ..qso(call) }).await.unwrap();
     lb.edit_qso(q.id, QsoEdit { qso_time: time.into(), freq_hz: None, ..q.to_edit() }).await.unwrap()
 }
@@ -167,7 +167,7 @@ async fn import_bez_pasujacego_qso_i_plik_innego_rodzaju() {
     assert_eq!(lb.qso(q.id).await.unwrap().qsl, Confirmations::default());
 }
 
-/// Pomiar z zadania 2.4: `cargo test -p hlog-core --release --test dxcc -- --ignored --nocapture`.
+/// Pomiar z zadania 2.4: `cargo test -p oxilog-core --release --test dxcc -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore]
 async fn pomiar_importu_20k_na_logu_100k() {
@@ -178,7 +178,7 @@ async fn pomiar_importu_20k_na_logu_100k() {
     for (i, c) in calls.iter().enumerate() {
         lb.save_qso(NewQso { band: Some("20M".into()), ..qso(c) }).await.unwrap();
         if i % 5 == 0 {
-            adi.push_str(&format!("<CALL:{}>{c}<BAND:3>20M<MODE:2>CW<QSO_DATE:8>{}<TIME_ON:4>{}<QSL_RCVD:1>Y<EOR>\n", c.len(), hlog_core::time::today_adif(), hlog_core::time::now_utc()[11..16].replace(':', "")));
+            adi.push_str(&format!("<CALL:{}>{c}<BAND:3>20M<MODE:2>CW<QSO_DATE:8>{}<TIME_ON:4>{}<QSL_RCVD:1>Y<EOR>\n", c.len(), oxilog_core::time::today_adif(), oxilog_core::time::now_utc()[11..16].replace(':', "")));
         }
     }
     eprintln!("100 000 QSO zapisane w {:?}", t.elapsed());

@@ -53,7 +53,7 @@
 
 ### D5. Paczka macOS
 
-`NSLocalNetworkUsageDescription` w `Info.plist` przez ustawienia `cargo-packager` (pole `info-plist-path` z plikiem częściowym w repozytorium). Opis: „HLog wysyła i odbiera w sieci lokalnej informacje o stanowiskach zespołu (operator, częstotliwość)”.
+`NSLocalNetworkUsageDescription` w `Info.plist` przez ustawienia `cargo-packager` (pole `info-plist-path` z plikiem częściowym w repozytorium). Opis: „OxiLog wysyła i odbiera w sieci lokalnej informacje o stanowiskach zespołu (operator, częstotliwość)”.
 
 ## Risks / Trade-offs
 

@@ -1,5 +1,5 @@
 //! Kontury państw wbudowane w program (add-map, design.md D1): odczyt pliku
-//! `assets/world-110m.bin` przygotowanego narzędziem `hlog-mapdata`.
+//! `assets/world-110m.bin` przygotowanego narzędziem `oxilog-mapdata`.
 //! Format opisuje `crates/mapdata/src/lib.rs`.
 
 use std::ops::Range;

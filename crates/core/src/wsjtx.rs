@@ -72,7 +72,7 @@ pub enum Body {
     Heartbeat { max_schema: u32, version: String },
     Status(Status),
     Decode(Decode),
-    /// `QSOLogged`: HLog zapisuje QSO z `LoggedADIF` (D6), więc treść jest pomijana.
+    /// `QSOLogged`: OxiLog zapisuje QSO z `LoggedADIF` (D6), więc treść jest pomijana.
     QsoLogged,
     Close,
     LoggedAdif(String),
@@ -266,7 +266,7 @@ impl Writer {
     }
 }
 
-/// Odpowiedź na `Heartbeat`: HLog podaje najwyższy obsługiwany schemat.
+/// Odpowiedź na `Heartbeat`: OxiLog podaje najwyższy obsługiwany schemat.
 pub fn heartbeat(schema: u32, id: &str, version: &str) -> Vec<u8> {
     let mut w = Writer::new(schema, kind::HEARTBEAT, id);
     w.u32(MAX_SCHEMA);
@@ -348,7 +348,7 @@ pub mod sender {
         w.0
     }
 
-    /// `QSOLogged` z polami do lokatora korespondenta; reszta pól nie jest czytana przez HLog.
+    /// `QSOLogged` z polami do lokatora korespondenta; reszta pól nie jest czytana przez OxiLog.
     pub fn qso_logged(schema: u32, id: &str, call: &str) -> Vec<u8> {
         let mut w = Writer::new(schema, kind::QSO_LOGGED, id);
         // Czas zakończenia QDateTime: dzień juliański, ms od północy, UTC.
@@ -504,8 +504,8 @@ mod tests {
             assert_eq!(decode(&sender::close(schema, "x")).unwrap().body, Body::Close);
             assert_eq!(decode(&sender::qso_logged(schema, "x", "JA1ABC")).unwrap().body, Body::QsoLogged);
             assert_eq!(decode(&sender::logged_adif(schema, "x", "<call:3>K1A<eor>")).unwrap().body, Body::LoggedAdif("<call:3>K1A<eor>".into()));
-            // Odpowiedź HLog: Heartbeat z najwyższym schematem.
-            assert_eq!(decode(&heartbeat(schema, "WSJT-X", "HLog")).unwrap().body, Body::Heartbeat { max_schema: MAX_SCHEMA, version: "HLog".into() });
+            // Odpowiedź OxiLog: Heartbeat z najwyższym schematem.
+            assert_eq!(decode(&heartbeat(schema, "WSJT-X", "OxiLog")).unwrap().body, Body::Heartbeat { max_schema: MAX_SCHEMA, version: "OxiLog".into() });
         }
     }
 
@@ -590,7 +590,7 @@ mod tests {
         assert_eq!(decode_time(45_000_000, day + 46_000), day + 45_000);
         // Tuż po północy przychodzi dekod z 23:59:45 poprzedniej doby.
         assert_eq!(decode_time(86_385_000, day + 10), day - 15);
-        // Zegar WSJT-X nieco przed zegarem HLog: ta sama doba.
+        // Zegar WSJT-X nieco przed zegarem OxiLog: ta sama doba.
         assert_eq!(decode_time(15_000, day + 10), day + 15);
     }
 

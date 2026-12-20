@@ -9,8 +9,8 @@ use iced::advanced::text::{self as atext, Paragraph as _};
 use iced::widget::canvas::{self, Cache, Frame, Geometry, LineJoin, Path, Stroke, fill};
 use iced::{Color, Element, Fill, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse};
 
-use hlog_core::StationValues;
-use hlog_core::geo::{self, LatLon};
+use oxilog_core::StationValues;
+use oxilog_core::geo::{self, LatLon};
 
 use crate::app::{App, Message, unix_now};
 use crate::worldmap;
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(approx_label(dx, tr!("entry-azimuth", azimuth = 33u16)), "≈ Az 33°");
         assert_eq!(approx_label(Some(DxPos { pos: japan, approx: false }), "Az 33°".into()), "Az 33°");
         // Japonia z listy krajów: JA1ABC bez lokatora.
-        let cty = hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
+        let cty = oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
         let ja = cty.lookup("JA1ABC").map(|i| i.pos);
         assert_eq!(positions_of(Some(&home), "", ja).1.map(|d| d.approx), Some(true));
     }

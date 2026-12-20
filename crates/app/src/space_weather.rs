@@ -27,7 +27,7 @@ fn name() -> String {
 /// Opis do Dziennika: K i SFI z czasami pomiarów UTC.
 fn describe(sw: &SpaceWeather) -> String {
     let pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
-    let time = |t: i64| hlog_core::time::format_utc(t);
+    let time = |t: i64| oxilog_core::time::format_utc(t);
     tr!(
         "online-space-weather-details",
         kp = kp_text(sw.kp, pl),
@@ -72,7 +72,7 @@ fn noaa_time(v: &Value) -> Option<i64> {
     let s = v.as_str()?;
     let s = s.strip_suffix('Z').unwrap_or(s);
     let s = s.get(..19)?.replacen(' ', "T", 1);
-    hlog_core::time::parse_utc(&format!("{s}Z"))
+    oxilog_core::time::parse_utc(&format!("{s}Z"))
 }
 
 /// Wiersze pliku: tablica obiektów (obecny format) albo tablica tablic z nagłówkiem w
@@ -147,7 +147,7 @@ pub fn label(sw: &SpaceWeather, now: i64, lang_pl: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hlog_core::time::parse_utc;
+    use oxilog_core::time::parse_utc;
 
     const KP: &[u8] = include_bytes!("../tests/data/noaa-planetary-k-index.json");
     const SFI: &[u8] = include_bytes!("../tests/data/f107_cm_flux.json");

@@ -1,6 +1,6 @@
-# Definicje zawodów HLog
+# Definicje zawodów OxiLog
 
-Pliki skopiuj do katalogu danych HLog pod ścieżką `cache/contests/`. Edytuj kopie lokalne, aby dostosować definicję.
+Pliki skopiuj do katalogu danych OxiLog pod ścieżką `cache/contests/`. Edytuj kopie lokalne, aby dostosować definicję.
 
 - SP DX: [regulamin 2026](https://spdxcontest.pzk.org.pl/2026/rules.php), w tym kody 16 województw.
 - CQ WW: [regulamin 2026](https://cqww.com/rules/rules_cs_2026.pdf), w tym kraje WAE oraz IG9/IH9.
@@ -9,7 +9,7 @@ Pliki skopiuj do katalogu danych HLog pod ścieżką `cache/contests/`. Edytuj k
 
 ## Punktacja
 
-Opcjonalna lista `scoring` określa punkty za zaliczone QSO. HLog sprawdza reguły po kolei, a punkty przyznaje pierwsza reguła, której wszystkie warunki z listy `when` są spełnione. Reguła bez warunków pasuje zawsze. Gdy żadna reguła nie pasuje, QSO ma 0 punktów. Plik bez `scoring` nadal działa: okno „Contest” pokazuje wtedy QSO i mnożniki, a punkty i wynik oznacza jako niedostępne.
+Opcjonalna lista `scoring` określa punkty za zaliczone QSO. OxiLog sprawdza reguły po kolei, a punkty przyznaje pierwsza reguła, której wszystkie warunki z listy `when` są spełnione. Reguła bez warunków pasuje zawsze. Gdy żadna reguła nie pasuje, QSO ma 0 punktów. Plik bez `scoring` nadal działa: okno „Contest” pokazuje wtedy QSO i mnożniki, a punkty i wynik oznacza jako niedostępne.
 
 Wynik to suma punktów QSO pomnożona przez liczbę zdobytych mnożników. Mnożniki z `per: Band` liczą się osobno na każdym paśmie, a z `per: Once` raz w zawodach.
 
@@ -26,7 +26,7 @@ Warunki opisują stację własną (`Station…`) i korespondenta (`Other…`):
 | `Exchange("hq")` | odebrana wymiana jest wariantem `hq` pola `Choice` |
 | `Not(…)` | warunek w nawiasie nie jest spełniony |
 
-Kraj, kontynent i strefy korespondenta pochodzą z QSO i odebranej wymiany. Dane stacji własnej pochodzą z QSO albo z profilu (`MY_DXCC`, `MY_CQ_ZONE`, `MY_ITU_ZONE`, `STATION_CALLSIGN`). Kontynent HLog ustala z listy krajów. Jeśli do rozstrzygnięcia reguły brakuje danych, a żadna wcześniejsza reguła nie pasowała, QSO zostaje bez punktów. Okno oznacza wtedy wynik jako niepełny i podaje liczbę takich QSO.
+Kraj, kontynent i strefy korespondenta pochodzą z QSO i odebranej wymiany. Dane stacji własnej pochodzą z QSO albo z profilu (`MY_DXCC`, `MY_CQ_ZONE`, `MY_ITU_ZONE`, `STATION_CALLSIGN`). Kontynent OxiLog ustala z listy krajów. Jeśli do rozstrzygnięcia reguły brakuje danych, a żadna wcześniejsza reguła nie pasowała, QSO zostaje bez punktów. Okno oznacza wtedy wynik jako niepełny i podaje liczbę takich QSO.
 
 Przykład z CQ WW:
 

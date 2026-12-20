@@ -3,9 +3,9 @@
 
 mod common;
 use common::*;
-use hlog_core::adif::{Field, Reject, get, parse};
-use hlog_core::model::{NewQso, QsoRecord};
-use hlog_core::{Error, Logbook, QsoProfile};
+use oxilog_core::adif::{Field, Reject, get, parse};
+use oxilog_core::model::{NewQso, QsoRecord};
+use oxilog_core::{Error, Logbook, QsoProfile};
 
 async fn z_profilem(pairs: &[(&str, &str)]) -> (Logbook, QsoProfile) {
     let mut lb = logbook().await;
@@ -14,11 +14,11 @@ async fn z_profilem(pairs: &[(&str, &str)]) -> (Logbook, QsoProfile) {
     (lb, p)
 }
 
-async fn import(lb: &Logbook, p: &QsoProfile, text: &str) -> hlog_core::adif::ImportSummary {
+async fn import(lb: &Logbook, p: &QsoProfile, text: &str) -> oxilog_core::adif::ImportSummary {
     lb.import_adif(&parse(text.as_bytes()).unwrap(), p.id, None).await.unwrap()
 }
 
-async fn export(lb: &Logbook, ids: Option<&[uuid::Uuid]>) -> hlog_core::adif::Adif {
+async fn export(lb: &Logbook, ids: Option<&[uuid::Uuid]>) -> oxilog_core::adif::Adif {
     let mut out = Vec::new();
     lb.export_adif(ids, &mut out, None).await.unwrap();
     parse(&out).unwrap()
@@ -197,7 +197,7 @@ async fn eksport_po_filtrze() {
     assert_eq!(calls, ["SP9AB", "SP9AC"]);
     assert!(a.records.iter().all(|r| get(r, "BAND") == Some("40m")));
     assert_eq!(export(&lb, None).await.records.len(), 3);
-    assert_eq!(get(&a.header, "PROGRAMID"), Some("HLog"));
+    assert_eq!(get(&a.header, "PROGRAMID"), Some("OxiLog"));
     assert_eq!(get(&a.header, "ADIF_VER"), Some("3.1.5"));
 }
 
@@ -215,14 +215,14 @@ async fn import_i_eksport() {
 async fn eksport_do_pliku() {
     let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
     import(&lb, &p, REKORD).await;
-    let path = std::env::temp_dir().join(format!("hlog-test-{}.adi", uuid::Uuid::now_v7()));
+    let path = std::env::temp_dir().join(format!("oxilog-test-{}.adi", uuid::Uuid::now_v7()));
     let progress = std::sync::atomic::AtomicU64::new(0);
     assert_eq!(lb.export_adif_file(None, &path, Some(&progress)).await.unwrap(), 1);
     assert_eq!(progress.into_inner(), 1);
     let a = parse(&std::fs::read(&path).unwrap()).unwrap();
     let _ = std::fs::remove_file(&path);
     assert_eq!(get(&a.records[0], "CALL"), Some("DL1ABC"));
-    let bad = std::env::temp_dir().join("brak-katalogu-hlog").join("x.adi");
+    let bad = std::env::temp_dir().join("brak-katalogu-oxilog").join("x.adi");
     assert!(matches!(lb.export_adif_file(None, &bad, None).await, Err(Error::Io(_))));
 }
 
@@ -267,7 +267,7 @@ async fn eksport_pol_zawodow_z_qso_i_profilu() {
         stx_string: Some("A".into()),
         srx_string: Some("B".into()),
         state: Some("K".into()),
-        dxcc: hlog_core::model::DxccFields { cqz: Some(15), ..Default::default() },
+        dxcc: oxilog_core::model::DxccFields { cqz: Some(15), ..Default::default() },
         ..qso("DL1ABC")
     }).await.unwrap();
 
@@ -280,14 +280,14 @@ async fn eksport_pol_zawodow_z_qso_i_profilu() {
     }
 }
 
-/// Pomiar z zadania 2.3: `cargo test -p hlog-core --release --test adif_exchange -- --ignored --nocapture`.
+/// Pomiar z zadania 2.3: `cargo test -p oxilog-core --release --test adif_exchange -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore]
 async fn pomiar_importu_i_eksportu_100000_qso() {
     use std::fmt::Write;
     use std::time::Instant;
     let tmp = TempLog::new();
-    let log = hlog_core::Log::create_sqlite(&tmp.0).await.unwrap();
+    let log = oxilog_core::Log::create_sqlite(&tmp.0).await.unwrap();
     let mut lb = Logbook::new(log, false);
     let p = profile(&lb, "Dom", &[("station_call", "SP9XYZ")]).await;
     lb.set_active_profile(p.id).await.unwrap();
@@ -310,7 +310,7 @@ async fn pomiar_importu_i_eksportu_100000_qso() {
     let t = Instant::now();
     let r = lb.import_adif(&adif, p.id, None).await.unwrap();
     let imported = t.elapsed();
-    let path = std::env::temp_dir().join(format!("hlog-test-{}.adi", uuid::Uuid::now_v7()));
+    let path = std::env::temp_dir().join(format!("oxilog-test-{}.adi", uuid::Uuid::now_v7()));
     let t = Instant::now();
     let n = lb.export_adif_file(None, &path, None).await.unwrap();
     let exported = t.elapsed();

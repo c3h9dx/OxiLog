@@ -1,4 +1,4 @@
-# HLog: polskie teksty interfejsu.
+# OxiLog: polskie teksty interfejsu.
 # Klucze po angielsku; ten sam zestaw kluczy co w en.ftl.
 
 ## Menu natywne i menu w oknie
@@ -67,11 +67,14 @@ menu-operator = Operator
 menu-awards = Dyplomy
 menu-change-operator = Zmień operatora…
 menu-settings = Ustawienia
-menu-about = O programie HLog
-menu-hide = Ukryj HLog
+menu-help = Pomoc
+about-version = Wersja { $version }
+about-open-failed = Nie można otworzyć { $url } w przeglądarce: { $error }
+menu-about = O programie OxiLog
+menu-hide = Ukryj OxiLog
 menu-hide-others = Ukryj pozostałe
 menu-show-all = Pokaż wszystkie
-menu-quit = Zakończ HLog
+menu-quit = Zakończ OxiLog
 menu-window = Okno
 menu-separate-windows = Osobne okna
 menu-settings-mac = Ustawienia…
@@ -158,7 +161,7 @@ start-last-missing = Nie znaleziono ostatnio używanego logu: { $path }. Wybierz
 start-no-log-yet = Ta kopia programu nie pracowała jeszcze z żadnym logiem. Utwórz nowy albo otwórz istniejący.
 start-open-failed = Nie udało się otworzyć logu: { $error }
 start-open-last = Otwórz ostatni: { $path }
-file-filter = Log HLog (SQLite)
+file-filter = Log OxiLog (SQLite)
 
 ## Informacje o logu
 
@@ -487,7 +490,7 @@ menu-theme-light = Jasny
 menu-theme-dark = Ciemny
 
 # WSJT-X (add-wsjt-x-udp)
-settings-wsjtx-note = HLog odbiera komunikaty UDP z WSJT-X uruchomionego na tym komputerze: dekody trafiają do Clustera, a zalogowane QSO do otwartego logu.
+settings-wsjtx-note = OxiLog odbiera komunikaty UDP z WSJT-X uruchomionego na tym komputerze: dekody trafiają do Clustera, a zalogowane QSO do otwartego logu.
 settings-wsjtx-enabled = Odbieraj komunikaty WSJT-X
 settings-wsjtx-port = Port UDP
 settings-wsjtx-listening = Nasłuch na 127.0.0.1:{ $port }.
@@ -501,8 +504,9 @@ error-log-changed = Log, do którego miało trafić QSO, został w międzyczasie
 
 # Dziennik (add-app-log)
 log-unknown-arg = Nieznany argument wywołania { $arg } został pominięty.
-log-start = HLog { $version } uruchomiony; katalog danych: { $dir }; tryb { $mode }
-log-exit = Zamykanie HLog
+log-start = OxiLog { $version } uruchomiony; katalog danych: { $dir }; tryb { $mode }
+log-exit = Zamykanie OxiLog
+log-icon-failed = Nie można wczytać ikony programu: { $error }
 log-cluster-connecting = Łączenie z clusterem { $server }
 log-cluster-connected = Połączono z clusterem { $server }
 log-cluster-lost = Utracono połączenie z clusterem { $server }; ponawiam

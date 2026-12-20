@@ -82,7 +82,7 @@ W Edycji QSO użytkownik SHALL móc zmienić kraj DXCC, kontynent i strefy CQ i 
 - **THEN** QSO ma strefę CQ 4, a przeliczenie DXCC jej nie zmienia
 
 ### Requirement: Źródło DXCC zależne od trybu pracy
-HLog SHALL korzystać z Big CTY w trybie Standard i CTY w trybie Contest. Podgląd, zapis automatycznych danych DXCC, uzupełnianie braków i inne bieżące rozpoznania znaku MUST używać źródła odpowiedniego dla aktywnego trybu. Jeden przebieg operacji w tle MUST użyć jednej wybranej listy. Zmiana trybu MUST NOT zmieniać wcześniej zapisanych danych DXCC.
+OxiLog SHALL korzystać z Big CTY w trybie Standard i CTY w trybie Contest. Podgląd, zapis automatycznych danych DXCC, uzupełnianie braków i inne bieżące rozpoznania znaku MUST używać źródła odpowiedniego dla aktywnego trybu. Jeden przebieg operacji w tle MUST użyć jednej wybranej listy. Zmiana trybu MUST NOT zmieniać wcześniej zapisanych danych DXCC.
 
 #### Scenario: Ten sam znak rozpoznany w obu trybach
 - **GIVEN** kopia CTY rozpoznaje OR4TN jako Belgię po prefiksie, a kopia Big CTY ma pełny znak w Antarktydzie

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 pub use fluent_bundle::FluentValue;
-use hlog_core::{Backend, Error, Invalid};
+use oxilog_core::{Backend, Error, Invalid};
 use serde::{Deserialize, Serialize};
 use unic_langid::LanguageIdentifier;
 
@@ -175,7 +175,7 @@ pub fn tr_args(key: &str, args: &[(&str, FluentValue<'_>)]) -> String {
     CURRENT.with(|c| c.borrow().format(key, Some(&fluent_args)))
 }
 
-/// Nazwa pola w interfejsie: kolumna pola stacji albo identyfikator z `hlog_core::field`.
+/// Nazwa pola w interfejsie: kolumna pola stacji albo identyfikator z `oxilog_core::field`.
 pub fn field_label(column: &str) -> String {
     tr(&format!("field-{column}"))
 }
@@ -282,28 +282,28 @@ mod tests {
     fn kazde_pole_ma_nazwe() {
         let en = keys(EN_FTL);
         let core = [
-            hlog_core::field::PROFILE_NAME,
-            hlog_core::field::CALL,
-            hlog_core::field::FREQ,
-            hlog_core::field::BAND_OR_FREQ,
-            hlog_core::field::MODE,
-            hlog_core::field::DXCC,
+            oxilog_core::field::PROFILE_NAME,
+            oxilog_core::field::CALL,
+            oxilog_core::field::FREQ,
+            oxilog_core::field::BAND_OR_FREQ,
+            oxilog_core::field::MODE,
+            oxilog_core::field::DXCC,
             "country",
-            hlog_core::field::CONT,
-            hlog_core::field::CQZ,
-            hlog_core::field::ITUZ,
-            hlog_core::field::LOTW_QSLRDATE,
-            hlog_core::field::EQSL_QSLRDATE,
-            hlog_core::field::QSLRDATE,
+            oxilog_core::field::CONT,
+            oxilog_core::field::CQZ,
+            oxilog_core::field::ITUZ,
+            oxilog_core::field::LOTW_QSLRDATE,
+            oxilog_core::field::EQSL_QSLRDATE,
+            oxilog_core::field::QSLRDATE,
         ];
-        for column in hlog_core::station_fields::STATION_FIELDS.iter().map(|f| f.column).chain(core) {
+        for column in oxilog_core::station_fields::STATION_FIELDS.iter().map(|f| f.column).chain(core) {
             assert!(en.contains(&format!("field-{column}")), "brak nazwy pola {column}");
         }
     }
 
     #[test]
     fn komunikat_bledu_walidacji() {
-        let err = Error::Validation { field: hlog_core::field::CALL, kind: Invalid::Required };
+        let err = Error::Validation { field: oxilog_core::field::CALL, kind: Invalid::Required };
         set_lang(Lang::En);
         assert_eq!(core_error(&err), "Field “Call”: the field is required.");
         set_lang(Lang::Pl);
@@ -336,6 +336,15 @@ mod tests {
         assert_eq!(count(&pl, 22), "22 łączności");
         let en = Localizer::new(Lang::En);
         assert_eq!(count(&en, 5), "5 QSOs");
+    }
+
+    #[test]
+    fn about_version_in_both_languages() {
+        let version = env!("CARGO_PKG_VERSION");
+        for (lang, label) in [(Lang::Pl, "Wersja"), (Lang::En, "Version")] {
+            set_lang(lang);
+            assert_eq!(tr!("about-version", version = version), format!("{label} {version}"));
+        }
     }
 
     #[test]

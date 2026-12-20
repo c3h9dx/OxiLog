@@ -3,6 +3,7 @@
 #[macro_use]
 mod i18n;
 mod adif_app;
+mod icon;
 mod app;
 mod applog;
 mod awards;

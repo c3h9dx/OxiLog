@@ -1,12 +1,12 @@
 //! Mierzy wczytanie lekkich wierszy listy QSO (zadanie 5.4 zmiany `add-workspace`).
 //!
-//! Użycie: `cargo run --release -p hlog-core --example load_rows -- <plik.hlog>`
+//! Użycie: `cargo run --release -p oxilog-core --example load_rows -- <plik.oxilog>`
 //! Wypisuje liczbę wierszy, czas zapytania i pamięć procesu (RSS) przed i po wczytaniu.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use hlog_core::{Log, Logbook};
+use oxilog_core::{Log, Logbook};
 
 /// Pamięć rezydentna procesu w MB, odczytana przez `ps` (macOS i Linux).
 fn rss_mb() -> f64 {
@@ -18,7 +18,7 @@ fn rss_mb() -> f64 {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> hlog_core::Result<()> {
+async fn main() -> oxilog_core::Result<()> {
     let path = PathBuf::from(std::env::args().nth(1).expect("podaj ścieżkę logu"));
     let book = Logbook::new(Log::open_sqlite(&path).await?, false);
     let before = rss_mb();

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use hlog_core::{QsoProfile, Request};
-use hlog_core::contest::{Catalog, ContestQso, ContestState, Definition, Field, SpotMark, Summary};
+use oxilog_core::{QsoProfile, Request};
+use oxilog_core::contest::{Catalog, ContestQso, ContestState, Definition, Field, SpotMark, Summary};
 use uuid::Uuid;
 
 use super::App;
@@ -29,7 +29,7 @@ pub(crate) struct ActiveContest {
 }
 
 impl ActiveContest {
-    fn rebuild(&mut self, country: Option<u16>, cty: Option<&hlog_core::dxcc::CtyList>) {
+    fn rebuild(&mut self, country: Option<u16>, cty: Option<&oxilog_core::dxcc::CtyList>) {
         let state = ContestState::from_qsos(&self.definition, country, cty, &self.rows);
         self.summary = Some(state.summary.clone());
         self.state = Some(state);
@@ -132,7 +132,7 @@ impl App {
                         .any(|p| p.id == *profile && profile_fits(p, definition))
                 })
             });
-        picker.new_name = format!("{} {}", definition.name, &hlog_core::time::now_utc()[..4]);
+        picker.new_name = format!("{} {}", definition.name, &oxilog_core::time::now_utc()[..4]);
         picker.selected = Some(id);
     }
 
@@ -390,7 +390,7 @@ impl App {
             .text("my_dxcc")
             .and_then(|value| value.parse().ok())
             .or_else(|| match station.get("my_dxcc") {
-                Some(hlog_core::Value::Integer(value)) => u16::try_from(*value).ok(),
+                Some(oxilog_core::Value::Integer(value)) => u16::try_from(*value).ok(),
                 _ => self
                     .cty
                     .as_deref()?
@@ -481,7 +481,7 @@ impl App {
         };
         if !sent && let Some(candidate) = self.candidate() {
             for field in self.contest_fields(false) {
-                use hlog_core::contest::Adif;
+                use oxilog_core::contest::Adif;
                 let hint = match field {
                     Field::Text {
                         adif: Some(Adif::Cqz),
@@ -522,7 +522,7 @@ impl App {
             return Vec::new();
         }
         let values = self.exchange_values(false);
-        if let Ok(exchange) = hlog_core::contest::to_record(self.contest_fields(false), &values) {
+        if let Ok(exchange) = oxilog_core::contest::to_record(self.contest_fields(false), &values) {
             candidate.cqz = exchange.cqz.or(candidate.cqz);
         }
         state.new_multipliers(
@@ -534,7 +534,7 @@ impl App {
         )
     }
 
-    pub(crate) fn contest_spot(&self, spot: &hlog_core::spot::Spot) -> Option<SpotMark> {
+    pub(crate) fn contest_spot(&self, spot: &oxilog_core::spot::Spot) -> Option<SpotMark> {
         let active = self.active_contest.as_ref()?;
         Some(
             active
@@ -555,7 +555,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hlog_core::StationValues;
+    use oxilog_core::StationValues;
 
     fn catalog() -> Catalog {
         Catalog::read(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"))

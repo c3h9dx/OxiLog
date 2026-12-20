@@ -12,7 +12,7 @@ use iced::widget::{container, text};
 use iced::{Color, Element, Fill, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse};
 use serde::{Deserialize, Serialize};
 
-use hlog_core::spot::Spot;
+use oxilog_core::spot::Spot;
 
 use crate::app::{App, Message, unix_now};
 
@@ -136,7 +136,7 @@ pub fn my_freq(app: &App) -> Option<i64> {
 
 /// Rozpiętość i zakres pasma dla częstotliwości.
 pub fn band_of(app: &App, freq: i64) -> Option<(&'static str, (i64, i64), i64)> {
-    let (band, lo, hi) = hlog_core::band::band_range_for_freq(freq)?;
+    let (band, lo, hi) = oxilog_core::band::band_range_for_freq(freq)?;
     Some((band, (lo, hi), app.settings.band_map.span(band, hi - lo)))
 }
 
@@ -166,7 +166,7 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
     let Some((_, band, span)) = band_of(app, freq) else { return info(tr!("bandmap-no-band")) };
     let range = scale_range(freq, span, band);
     let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
-    let band_name = hlog_core::band::band_for_freq(freq).unwrap_or_default();
+    let band_name = oxilog_core::band::band_for_freq(freq).unwrap_or_default();
     let current = visible_spots(app.spots.spots(), band_name, range);
     let marks = current.iter().map(|s| {
         if let Some(mark) = app.contest_spot(s) {
@@ -397,7 +397,7 @@ mod tests {
             time,
             dx_call: call.into(),
             freq_hz,
-            band: hlog_core::band::band_for_freq(freq_hz),
+            band: oxilog_core::band::band_for_freq(freq_hz),
             mode,
             spotter: "SP9AAA".into(),
             comment: String::new(),

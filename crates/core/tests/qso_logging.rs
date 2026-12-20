@@ -2,10 +2,10 @@
 
 mod common;
 use common::*;
-use hlog_core::model::ContactedRefs;
-use hlog_core::{Confirm, Error, Invalid, NewQso, QsoEdit, Value};
+use oxilog_core::model::ContactedRefs;
+use oxilog_core::{Confirm, Error, Invalid, NewQso, QsoEdit, Value};
 
-async fn z_profilem(pairs: &[(&str, &str)]) -> (hlog_core::Logbook, hlog_core::QsoProfile) {
+async fn z_profilem(pairs: &[(&str, &str)]) -> (oxilog_core::Logbook, oxilog_core::QsoProfile) {
     let mut lb = logbook().await;
     let p = profile(&lb, "Dom", pairs).await;
     lb.set_active_profile(p.id).await.unwrap();
@@ -17,7 +17,7 @@ async fn z_profilem(pairs: &[(&str, &str)]) -> (hlog_core::Logbook, hlog_core::Q
 #[tokio::test]
 async fn zapis_kompletnego_qso() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
-    let before = hlog_core::time::now_utc();
+    let before = oxilog_core::time::now_utc();
     let q = lb
         .save_qso(NewQso {
             call: "dl1abc".into(),
@@ -29,7 +29,7 @@ async fn zapis_kompletnego_qso() {
         })
         .await
         .unwrap();
-    let after = hlog_core::time::now_utc();
+    let after = oxilog_core::time::now_utc();
     assert_eq!(q.call, "DL1ABC");
     assert_eq!(q.freq_hz, Some(14_025_000));
     assert_eq!(q.mode, "CW");
@@ -138,7 +138,7 @@ async fn powrot_do_wartosci_z_profilu() {
 async fn cofniecie_nadpisania_bez_profilu_jest_odrzucane() {
     let (mut lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
     let q = save(&lb, "DL1ABC").await;
-    lb.delete_profile(p.id, hlog_core::DeleteMode::KeepQsos, Confirm::No).await.unwrap();
+    lb.delete_profile(p.id, oxilog_core::DeleteMode::KeepQsos, Confirm::No).await.unwrap();
     assert!(matches!(lb.clear_qso_override(q.id, "my_grid").await, Err(Error::Validation { field: "my_grid", kind: Invalid::NoProfileToInherit })));
     assert_eq!(lb.qso(q.id).await.unwrap().station.text("my_grid"), Some("KN09AB"));
 }
@@ -158,7 +158,7 @@ async fn niepoprawny_lokator() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
     let err = lb.save_qso(NewQso { grid: Some("JO9".into()), ..qso("DL1ABC") }).await.unwrap_err();
     assert!(
-        matches!(err, Error::Validation { field: hlog_core::field::GRID, kind: Invalid::NotAGrid }),
+        matches!(err, Error::Validation { field: oxilog_core::field::GRID, kind: Invalid::NotAGrid }),
         "{err:?}"
     );
     assert!(lb.qsos().await.unwrap().is_empty(), "QSO nie może zostać zapisane");
@@ -224,7 +224,7 @@ async fn usuniecie_wymaganego_pola() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
     let saved = save(&lb, "DL1ABC").await;
     let err = lb.edit_qso(saved.id, QsoEdit { mode: " ".into(), ..saved.to_edit() }).await.unwrap_err();
-    assert!(matches!(err, Error::Validation { field: hlog_core::field::MODE, kind: Invalid::Required }), "{err:?}");
+    assert!(matches!(err, Error::Validation { field: oxilog_core::field::MODE, kind: Invalid::Required }), "{err:?}");
     assert_eq!(lb.qso(saved.id).await.unwrap(), saved, "QSO pozostaje bez zmian");
 }
 
@@ -239,7 +239,7 @@ async fn edycja_odrzuca_bledny_czas_i_lokator() {
     let err = lb.edit_qso(saved.id, QsoEdit { freq_hz: None, band: None, ..saved.to_edit() }).await;
     assert!(matches!(err, Err(Error::Validation { kind: Invalid::Required, .. })), "{err:?}");
     assert_eq!(lb.qso(saved.id).await.unwrap(), saved);
-    let missing = lb.edit_qso(hlog_core::model::new_id(), saved.to_edit()).await;
+    let missing = lb.edit_qso(oxilog_core::model::new_id(), saved.to_edit()).await;
     assert!(matches!(missing, Err(Error::QsoNotFound)), "{missing:?}");
 }
 
@@ -385,7 +385,7 @@ async fn zapis_i_edycja_pol_zawodow() {
     assert_eq!(edited.srx, Some(132));
     assert_eq!(edited.state.as_deref(), Some("K"));
     let error = lb.edit_qso(saved.id, QsoEdit { srx: Some(0), ..edited.to_edit() }).await.unwrap_err();
-    assert!(matches!(error, Error::Validation { field: hlog_core::field::SRX, kind: Invalid::NotPositive }));
+    assert!(matches!(error, Error::Validation { field: oxilog_core::field::SRX, kind: Invalid::NotPositive }));
     assert_eq!(lb.qso(saved.id).await.unwrap().srx, Some(132));
 }
 
@@ -412,7 +412,7 @@ async fn identyfikator_zawodow_korzysta_z_regul_profilu() {
     assert_eq!(restored.station.text("contest_id"), Some("CQ-WW-CW"));
     assert!(!restored.is_overridden("contest_id"));
 
-    lb.delete_profile(profile.id, hlog_core::DeleteMode::KeepQsos, Confirm::Yes { affected: 2 }).await.unwrap();
+    lb.delete_profile(profile.id, oxilog_core::DeleteMode::KeepQsos, Confirm::Yes { affected: 2 }).await.unwrap();
     let detached = lb.qso(overridden.id).await.unwrap();
     assert!(detached.profile_id.is_none());
     assert_eq!(detached.station.text("contest_id"), Some("CQ-WW-CW"));

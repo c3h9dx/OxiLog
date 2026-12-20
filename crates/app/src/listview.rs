@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use hlog_core::QsoRow;
+use oxilog_core::QsoRow;
 use uuid::Uuid;
 
 /// Kolumna okna Log (kolejność jak w tabeli).
@@ -280,7 +280,7 @@ mod tests {
     }
 
     /// Wymaganie „Wydajność listy”: sortowanie i filtr na 100 000 wierszy poniżej 0,5 s (release).
-    /// Uruchomienie: `cargo test --release -p hlog-app wydajnosc`.
+    /// Uruchomienie: `cargo test --release -p oxilog-app wydajnosc`.
     #[test]
     fn wydajnosc_100_tysiecy_wierszy() {
         let bands = ["20M", "40M", "80M", "15M"];

@@ -68,6 +68,6 @@ Karta Stanowisko SHALL mieć ustawienia: obecność włączona albo wyłączona 
 Paczka programu na macOS SHALL zawierać opis użycia sieci lokalnej, tak żeby system zapytał użytkownika o zgodę przy pierwszym wysłaniu obecności.
 
 #### Scenario: Pierwsze włączenie na macOS
-- **GIVEN** paczka HLog.app na macOS 15 lub nowszym, obecność nigdy wcześniej nie włączona
+- **GIVEN** paczka OxiLog.app na macOS 15 lub nowszym, obecność nigdy wcześniej nie włączona
 - **WHEN** użytkownik włącza obecność
 - **THEN** system pyta o zgodę na dostęp do sieci lokalnej z opisem z paczki programu

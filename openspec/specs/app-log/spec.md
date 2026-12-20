@@ -7,7 +7,7 @@ Zbiera komunikaty programu z bieżącej sesji w dzienniku dostępnym na konsoli 
 ## Requirements
 
 ### Requirement: Dziennik programu
-HLog SHALL prowadzić dziennik bieżącej sesji programu. Wpis MUST mieć czas UTC, poziom (DEBUG, INFO, WARN albo ERROR), źródło i treść. Dziennik MUST być przechowywany wyłącznie w pamięci, z limitem liczby wpisów, po którego przekroczeniu najstarsze wpisy są usuwane. Program MUST NOT zapisywać dziennika w żadnym pliku. Do dziennika trafiają tylko wpisy HLog, bez komunikatów używanych bibliotek.
+OxiLog SHALL prowadzić dziennik bieżącej sesji programu. Wpis MUST mieć czas UTC, poziom (DEBUG, INFO, WARN albo ERROR), źródło i treść. Dziennik MUST być przechowywany wyłącznie w pamięci, z limitem liczby wpisów, po którego przekroczeniu najstarsze wpisy są usuwane. Program MUST NOT zapisywać dziennika w żadnym pliku. Do dziennika trafiają tylko wpisy OxiLog, bez komunikatów używanych bibliotek.
 
 #### Scenario: Nowa sesja
 - **GIVEN** program działał i dziennik miał wpisy
@@ -41,8 +41,8 @@ Każdy komunikat pokazany na pasku stanu SHALL zostać dodany do dziennika: bł�
 Wpisy DEBUG SHALL powstawać tylko wtedy, gdy program uruchomiono z argumentem `--debug`. Argument MUST działać w dowolnym miejscu wywołania. Pierwszy argument niezaczynający się od `--` MUST pozostać ścieżką logu do otwarcia.
 
 #### Scenario: Uruchomienie z --debug
-- **WHEN** operator uruchamia `hlog log.hlog --debug` przy włączonym sterowaniu radiem
-- **THEN** program otwiera `log.hlog`, a odczyty stanu radia trafiają do dziennika i na konsolę jako wpisy DEBUG
+- **WHEN** operator uruchamia `oxilog log.oxilog --debug` przy włączonym sterowaniu radiem
+- **THEN** program otwiera `log.oxilog`, a odczyty stanu radia trafiają do dziennika i na konsolę jako wpisy DEBUG
 
 #### Scenario: Uruchomienie bez --debug
 - **WHEN** operator uruchamia program bez `--debug`
@@ -62,11 +62,11 @@ Program SHALL udostępniać okno „Dziennik” w menu Okno. Okno MUST być zaws
 - **THEN** okno pokazuje tylko wpisy WARN i ERROR
 
 ### Requirement: Zmiana źródła DXCC w Dzienniku
-Po przełączeniu aktywnego źródła DXCC HLog SHALL dodać jeden wpis INFO do Dziennika, widoczny również na konsoli. Wpis MUST podać poprzednie i bieżące źródło, tryb pracy oraz niedostępność wybranej listy, jeśli jej brakuje. Odświeżenie kopii tej samej listy MUST NOT zostać odnotowane jako zmiana źródła.
+Po przełączeniu aktywnego źródła DXCC OxiLog SHALL dodać jeden wpis INFO do Dziennika, widoczny również na konsoli. Wpis MUST podać poprzednie i bieżące źródło, tryb pracy oraz niedostępność wybranej listy, jeśli jej brakuje. Odświeżenie kopii tej samej listy MUST NOT zostać odnotowane jako zmiana źródła.
 
 #### Scenario: Przejście ze Standard do Contest
 - **GIVEN** aktywne źródło Big CTY
-- **WHEN** HLog przechodzi do trybu Contest
+- **WHEN** OxiLog przechodzi do trybu Contest
 - **THEN** Dziennik i konsola pokazują jeden wpis INFO o przełączeniu z Big CTY na CTY
 
 #### Scenario: Odświeżenie kopii bez zmiany trybu
@@ -75,7 +75,7 @@ Po przełączeniu aktywnego źródła DXCC HLog SHALL dodać jeden wpis INFO do 
 - **THEN** aktualizacja nie tworzy wpisu o zmianie źródła
 
 ### Requirement: Próby pobrania danych w Dzienniku
-HLog SHALL dodawać wpis INFO z nazwą zbioru przed każdą próbą pobrania CTY, Big CTY i pogody kosmicznej, także przed ponowieniem po błędzie. Nieudana próba MUST dodać wpis WARN z przyczyną i czasem następnej próby. Przy wyłączonym pobieraniu danych z internetu wpisy o próbach MUST NOT powstawać. Wpisy MUST NOT zawierać danych użytkownika.
+OxiLog SHALL dodawać wpis INFO z nazwą zbioru przed każdą próbą pobrania CTY, Big CTY i pogody kosmicznej, także przed ponowieniem po błędzie. Nieudana próba MUST dodać wpis WARN z przyczyną i czasem następnej próby. Przy wyłączonym pobieraniu danych z internetu wpisy o próbach MUST NOT powstawać. Wpisy MUST NOT zawierać danych użytkownika.
 
 #### Scenario: Brak sieci
 - **GIVEN** brak połączenia z internetem
@@ -100,7 +100,7 @@ Udane pobranie SHALL dodać wpis INFO o aktualizacji. Dla CTY i Big CTY wpis MUS
 - **THEN** Dziennik ma wpis INFO o próbie i wpis INFO z nowymi wartościami K i SFI
 
 ### Requirement: Kopie lokalne przy starcie w Dzienniku
-Przy starcie HLog SHALL dodać dla każdego zbioru jeden wpis: INFO z datą pobrania wczytanej kopii, INFO o braku kopii albo WARN o kopii nieczytelnej.
+Przy starcie OxiLog SHALL dodać dla każdego zbioru jeden wpis: INFO z datą pobrania wczytanej kopii, INFO o braku kopii albo WARN o kopii nieczytelnej.
 
 #### Scenario: Start z kopią lokalną
 - **GIVEN** kopia CTY pobrana 2 dni wcześniej
@@ -108,17 +108,17 @@ Przy starcie HLog SHALL dodać dla każdego zbioru jeden wpis: INFO z datą pobr
 - **THEN** Dziennik ma jeden wpis INFO o wczytaniu kopii CTY z datą jej pobrania, bez wpisu o próbie pobrania CTY
 
 ### Requirement: Start i zamknięcie programu w Dzienniku
-Przy starcie HLog SHALL dodać wpis INFO z wersją programu, katalogiem danych i trybem pracy. Przy zamknięciu programu HLog SHALL dodać wpis INFO.
+Przy starcie OxiLog SHALL dodać wpis INFO z wersją programu, katalogiem danych i trybem pracy. Przy zamknięciu programu OxiLog SHALL dodać wpis INFO.
 
 #### Scenario: Start programu
-- **WHEN** operator uruchamia HLog
+- **WHEN** operator uruchamia OxiLog
 - **THEN** pierwszy wpis programu w Dzienniku podaje wersję, katalog danych i tryb pracy
 
 ### Requirement: Połączenia z serwerami i urządzeniami w Dzienniku
-HLog SHALL dodawać wpisy o zmianach stanu połączeń z DX Clusterem, radiem przez rigctld i nasłuchu WSJT-X. Łączenie, połączenie i rozłączenie przez operatora MUST być wpisem INFO z nazwą lub adresem i portem. Utrata połączenia, nieudane połączenie i odrzucone polecenie radia MUST być wpisem WARN, a nieudany nasłuch WSJT-X wpisem ERROR z przyczyną. Ponowienia bez zmiany stanu MUST NOT dodawać wpisów.
+OxiLog SHALL dodawać wpisy o zmianach stanu połączeń z DX Clusterem, radiem przez rigctld i nasłuchu WSJT-X. Łączenie, połączenie i rozłączenie przez operatora MUST być wpisem INFO z nazwą lub adresem i portem. Utrata połączenia, nieudane połączenie i odrzucone polecenie radia MUST być wpisem WARN, a nieudany nasłuch WSJT-X wpisem ERROR z przyczyną. Ponowienia bez zmiany stanu MUST NOT dodawać wpisów.
 
 #### Scenario: Utrata połączenia z clusterem
-- **GIVEN** HLog jest połączony z serwerem clustera
+- **GIVEN** OxiLog jest połączony z serwerem clustera
 - **WHEN** serwer zamyka połączenie
 - **THEN** Dziennik ma wpis WARN o utracie połączenia z nazwą serwera, a po ponownym połączeniu wpis INFO
 
@@ -133,7 +133,7 @@ HLog SHALL dodawać wpisy o zmianach stanu połączeń z DX Clusterem, radiem pr
 - **THEN** Dziennik ma wpis ERROR z numerem portu i przyczyną
 
 ### Requirement: Tryb pracy, profil i operator w Dzienniku
-HLog SHALL dodawać wpis INFO przy zmianie trybu pracy (z nazwą zawodów przy wejściu w Contest), aktywnego Profilu QSO (z nazwą profilu) i operatora sesji (ze znakiem albo informacją o braku operatora). Nieudane przywrócenie sesji zawodów, po którym program wraca do trybu Standard, MUST być wpisem WARN.
+OxiLog SHALL dodawać wpis INFO przy zmianie trybu pracy (z nazwą zawodów przy wejściu w Contest), aktywnego Profilu QSO (z nazwą profilu) i operatora sesji (ze znakiem albo informacją o braku operatora). Nieudane przywrócenie sesji zawodów, po którym program wraca do trybu Standard, MUST być wpisem WARN.
 
 #### Scenario: Wejście w zawody
 - **WHEN** operator wchodzi w zawody CQ WW CW z profilem „CQ WW”

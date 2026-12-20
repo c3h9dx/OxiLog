@@ -10,7 +10,7 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hlog_core::dxcc::CtyList;
+use oxilog_core::dxcc::CtyList;
 use serde::{Deserialize, Serialize};
 
 use crate::online::{Cached, Dataset};
@@ -378,7 +378,7 @@ mod tests {
     }
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("hlog-cty-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("oxilog-cty-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

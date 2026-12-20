@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn katalog_pomija_bledy_i_nie_tworzy_plikow() {
-        let path = std::env::temp_dir().join(format!("hlog-contests-{}", uuid::Uuid::now_v7()));
+        let path = std::env::temp_dir().join(format!("oxilog-contests-{}", uuid::Uuid::now_v7()));
         assert!(Catalog::read(&path).definitions.is_empty());
         assert!(!path.exists());
         fs::create_dir(&path).unwrap();

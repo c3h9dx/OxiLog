@@ -2,10 +2,10 @@
 
 mod common;
 use common::*;
-use hlog_core::NewQso;
-use hlog_core::contest::{Catalog, ContestState, Definition, Summary};
-use hlog_core::dxcc::CtyList;
-use hlog_core::model::{DxccFields, QsoEdit};
+use oxilog_core::NewQso;
+use oxilog_core::contest::{Catalog, ContestState, Definition, Summary};
+use oxilog_core::dxcc::CtyList;
+use oxilog_core::model::{DxccFields, QsoEdit};
 
 fn sp_dx() -> Definition {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
@@ -26,7 +26,7 @@ fn contact(cty: &CtyList, call: &str, exchange: Option<&str>) -> NewQso {
     }
 }
 
-async fn summary(lb: &hlog_core::Logbook, profile: uuid::Uuid, def: &Definition, cty: &CtyList) -> Summary {
+async fn summary(lb: &oxilog_core::Logbook, profile: uuid::Uuid, def: &Definition, cty: &CtyList) -> Summary {
     let rows = lb.contest_qsos(profile).await.unwrap();
     ContestState::from_qsos(def, None, Some(cty), &rows).summary
 }

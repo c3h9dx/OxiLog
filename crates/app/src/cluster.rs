@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use hlog_core::spot::{Spot, SpotSource, parse_line};
+use oxilog_core::spot::{Spot, SpotSource, parse_line};
 use iced::futures::{SinkExt, Stream};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

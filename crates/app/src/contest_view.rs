@@ -2,8 +2,8 @@
 //! zawodów, tabela pasm i rozwijana lista zdobytych mnożników.
 //! Podmoduł `ui`: korzysta z jego pomocniczych widżetów.
 
-use hlog_core::contest::{MultKind, Summary};
-use hlog_core::dxcc::CtyList;
+use oxilog_core::contest::{MultKind, Summary};
+use oxilog_core::dxcc::CtyList;
 use iced::widget::{Space, button, column, container, row, rule, scrollable, text};
 use iced::{Alignment, Fill};
 
@@ -171,7 +171,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hlog_core::contest::MultEntry;
+    use oxilog_core::contest::MultEntry;
 
     #[test]
     fn lista_mnoznikow_wspolne_i_pasma() {
@@ -180,8 +180,8 @@ mod tests {
         let entry = |kind, band: Option<&str>, value: &str| MultEntry { kind, band: band.map(str::to_owned), value: value.into() };
         let summary = Summary {
             bands: vec![
-                hlog_core::contest::BandSummary { band: "40M".into(), ..Default::default() },
-                hlog_core::contest::BandSummary { band: "20M".into(), ..Default::default() },
+                oxilog_core::contest::BandSummary { band: "40M".into(), ..Default::default() },
+                oxilog_core::contest::BandSummary { band: "20M".into(), ..Default::default() },
             ],
             multipliers: vec![
                 entry(MultKind::Dxcc, Some("20M"), "339"),

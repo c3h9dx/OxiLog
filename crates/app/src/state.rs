@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use hlog_core::station_fields::STATION_FIELDS;
-use hlog_core::{
+use oxilog_core::station_fields::STATION_FIELDS;
+use oxilog_core::{
     Backend, Confirm, DeleteMode, Error, LogInfo, Qso, QsoProfile, QsoRow, Reply, Request, RequestId, Session,
 };
 use uuid::Uuid;
@@ -129,10 +129,10 @@ impl RefKind {
     /// Kolumna w bazie i identyfikator pola w komunikatach błędów.
     pub fn column(self) -> &'static str {
         match self {
-            RefKind::Sota => hlog_core::field::SOTA_REF,
-            RefKind::Pota => hlog_core::field::POTA_REF,
-            RefKind::Wwff => hlog_core::field::WWFF_REF,
-            RefKind::Iota => hlog_core::field::IOTA,
+            RefKind::Sota => oxilog_core::field::SOTA_REF,
+            RefKind::Pota => oxilog_core::field::POTA_REF,
+            RefKind::Wwff => oxilog_core::field::WWFF_REF,
+            RefKind::Iota => oxilog_core::field::IOTA,
         }
     }
 
@@ -177,12 +177,12 @@ impl RefFields {
     }
 
     /// Wartości do zapisu; puste pola to brak referencji, format sprawdza rdzeń.
-    pub fn to_refs(&self) -> hlog_core::model::ContactedRefs {
+    pub fn to_refs(&self) -> oxilog_core::model::ContactedRefs {
         let o = |s: &str| Some(s.to_owned());
-        hlog_core::model::ContactedRefs { sota_ref: o(&self.sota), pota_ref: o(&self.pota), wwff_ref: o(&self.wwff), iota: o(&self.iota) }
+        oxilog_core::model::ContactedRefs { sota_ref: o(&self.sota), pota_ref: o(&self.pota), wwff_ref: o(&self.wwff), iota: o(&self.iota) }
     }
 
-    pub fn from_refs(r: &hlog_core::model::ContactedRefs) -> Self {
+    pub fn from_refs(r: &oxilog_core::model::ContactedRefs) -> Self {
         let s = |v: &Option<String>| v.clone().unwrap_or_default();
         Self { sota: s(&r.sota_ref), pota: s(&r.pota_ref), wwff: s(&r.wwff_ref), iota: s(&r.iota) }
     }
@@ -202,13 +202,13 @@ impl QslKind {
     /// Identyfikator pola daty w błędach rdzenia i kluczach tłumaczeń.
     pub fn date_field(self) -> &'static str {
         match self {
-            QslKind::Lotw => hlog_core::field::LOTW_QSLRDATE,
-            QslKind::Eqsl => hlog_core::field::EQSL_QSLRDATE,
-            QslKind::Card => hlog_core::field::QSLRDATE,
+            QslKind::Lotw => oxilog_core::field::LOTW_QSLRDATE,
+            QslKind::Eqsl => oxilog_core::field::EQSL_QSLRDATE,
+            QslKind::Card => oxilog_core::field::QSLRDATE,
         }
     }
 
-    fn get(self, q: &hlog_core::model::Confirmations) -> &hlog_core::model::Confirmation {
+    fn get(self, q: &oxilog_core::model::Confirmations) -> &oxilog_core::model::Confirmation {
         match self {
             QslKind::Lotw => &q.lotw,
             QslKind::Eqsl => &q.eqsl,
@@ -235,7 +235,7 @@ pub struct DxccForm {
 }
 
 impl DxccForm {
-    pub fn from_fields(d: &hlog_core::model::DxccFields) -> Self {
+    pub fn from_fields(d: &oxilog_core::model::DxccFields) -> Self {
         let n = |v: Option<u16>| v.map(|v| v.to_string()).unwrap_or_default();
         Self {
             dxcc: n(d.dxcc),
@@ -247,13 +247,13 @@ impl DxccForm {
     }
 
     /// Pola do zapisu; niepoprawna liczba wskazuje swoje pole.
-    pub fn to_fields(&self) -> Result<hlog_core::model::DxccFields, &'static str> {
+    pub fn to_fields(&self) -> Result<oxilog_core::model::DxccFields, &'static str> {
         fn num<T: std::str::FromStr>(s: &str, field: &'static str) -> Result<Option<T>, &'static str> {
             let s = s.trim();
             if s.is_empty() { Ok(None) } else { s.parse().map(Some).map_err(|_| field) }
         }
-        use hlog_core::field;
-        Ok(hlog_core::model::DxccFields {
+        use oxilog_core::field;
+        Ok(oxilog_core::model::DxccFields {
             dxcc: num(&self.dxcc, field::DXCC)?,
             country: Some(self.country.clone()),
             cont: Some(self.cont.clone()),
@@ -359,12 +359,12 @@ impl EditQso {
     }
 
     /// Potwierdzenia do zapisu (data w formacie ADIF).
-    pub fn confirmations(&self) -> hlog_core::model::Confirmations {
-        let c = |f: &QslField| hlog_core::model::Confirmation {
+    pub fn confirmations(&self) -> oxilog_core::model::Confirmations {
+        let c = |f: &QslField| oxilog_core::model::Confirmation {
             rcvd: f.rcvd,
             date: Some(form_date_to_adif(&f.date)).filter(|d| !d.is_empty()),
         };
-        hlog_core::model::Confirmations { lotw: c(&self.qsl[0]), eqsl: c(&self.qsl[1]), card: c(&self.qsl[2]) }
+        oxilog_core::model::Confirmations { lotw: c(&self.qsl[0]), eqsl: c(&self.qsl[1]), card: c(&self.qsl[2]) }
     }
 
     pub fn saved_override(&self, column: &str) -> String {
@@ -430,7 +430,7 @@ impl Entry {
     /// Wpis częstotliwości; gdy leży w paśmie, ustawia też pole pasma (qso-entry,
     /// „Pasmo z częstotliwości”). Częstotliwość poza pasmami zostawia pasmo bez zmian.
     pub fn set_freq(&mut self, khz: String) {
-        if let Some(band) = crate::fields::parse_khz(&khz).ok().flatten().and_then(hlog_core::band::band_for_freq) {
+        if let Some(band) = crate::fields::parse_khz(&khz).ok().flatten().and_then(oxilog_core::band::band_for_freq) {
             self.band = band.to_owned();
         }
         self.freq_khz = khz;
@@ -444,7 +444,7 @@ impl Entry {
             self.set_freq(crate::fields::format_khz(Some(new.freq_hz)));
         }
         if last.is_none_or(|l| l.mode != new.mode)
-            && let Some(mode) = hlog_core::band::log_mode_for_hamlib(&new.mode)
+            && let Some(mode) = oxilog_core::band::log_mode_for_hamlib(&new.mode)
         {
             self.mode = mode.to_owned();
         }
@@ -453,7 +453,7 @@ impl Entry {
     /// Czyści pola łączności tak jak po zapisie QSO: częstotliwość, pasmo i emisja zostają.
     /// Spot z okna Cluster (D5): pola łączności od nowa, potem znak, częstotliwość, pasmo,
     /// emisja (gdy znana) i referencja SOTA (gdy jest); kursor w polu znaku.
-    pub fn apply_spot(&mut self, s: &hlog_core::spot::Spot) {
+    pub fn apply_spot(&mut self, s: &oxilog_core::spot::Spot) {
         self.clear_contact();
         self.call = s.dx_call.chars().take(15).collect();
         self.band = s.band.unwrap_or_default().to_owned();
@@ -466,7 +466,7 @@ impl Entry {
     }
 
     pub fn default_reports(&mut self) {
-        use hlog_core::band::{ModeGroup, mode_group};
+        use oxilog_core::band::{ModeGroup, mode_group};
         let report = if mode_group(&self.mode) == Some(ModeGroup::Phone) { "59" } else { "599" };
         if self.rst_sent.is_empty() {
             self.rst_sent = report.into();
@@ -676,7 +676,7 @@ pub struct Effects {
     pub close_edit: bool,
     pub opened: bool,
     pub profile_changes: BTreeMap<Uuid, Option<Uuid>>,
-    pub contest_rows: Option<(Uuid, Vec<hlog_core::contest::ContestQso>)>,
+    pub contest_rows: Option<(Uuid, Vec<oxilog_core::contest::ContestQso>)>,
     pub contest_profile_created: Option<Uuid>,
     pub contest_profile_selected: bool,
     pub contest_error: bool,
@@ -686,7 +686,7 @@ pub struct Effects {
 
 /// Dane logu i komunikacja z rdzeniem.
 pub struct Core {
-    pub svc: hlog_core::Service,
+    pub svc: oxilog_core::Service,
     pending: HashMap<RequestId, Kind>,
     pub log: Option<OpenLog>,
     pub start: Start,
@@ -697,7 +697,7 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(svc: hlog_core::Service) -> Self {
+    pub fn new(svc: oxilog_core::Service) -> Self {
         Self { svc, pending: HashMap::new(), log: None, start: Start::default(), status: None, last_log: None, count_eqsl: false }
     }
 
@@ -1238,7 +1238,7 @@ mod tests {
         let r = f.to_refs();
         assert_eq!(r.sota_ref.as_deref(), Some("ok/kr-001"), "normalizację robi rdzeń");
         assert_eq!(r.pota_ref.as_deref(), Some(""));
-        let saved = hlog_core::model::ContactedRefs { sota_ref: Some("OK/KR-001".into()), ..Default::default() };
+        let saved = oxilog_core::model::ContactedRefs { sota_ref: Some("OK/KR-001".into()), ..Default::default() };
         assert_eq!(RefFields::from_refs(&saved).get(RefKind::Sota), "OK/KR-001");
         assert_eq!(RefFields::from_refs(&saved).get(RefKind::Iota), "");
     }
@@ -1256,7 +1256,7 @@ mod tests {
 
     #[test]
     fn spot_do_new_qso() {
-        let spot = hlog_core::spot::parse_line("DX de SOTAWATCH:  14062.0  OK1ABC/P     SOTA OK/KR-001 CW   1244Z", 1_797_000_000).unwrap();
+        let spot = oxilog_core::spot::parse_line("DX de SOTAWATCH:  14062.0  OK1ABC/P     SOTA OK/KR-001 CW   1244Z", 1_797_000_000).unwrap();
         let mut e = Entry { call: "DL1ABC".into(), rst_sent: "599".into(), grid: "JO62".into(), mode: "SSB".into(), ..Default::default() };
         e.set_freq("7150".into());
         e.refs.set(RefKind::Pota, "SP-0001".into());
@@ -1268,7 +1268,7 @@ mod tests {
         assert_eq!((e.rst_sent.as_str(), e.grid.as_str(), e.refs.pota.as_str()), ("", "", ""), "pozostałe pola łączności wyczyszczone");
         assert!(e.focus_call);
         // Spot bez znanej emisji zostawia emisję z New QSO.
-        let spot = hlog_core::spot::parse_line("DX de SP9XYZ:  14074.0  JA1XYZ  -12dB  1244Z", 1_797_000_000).unwrap();
+        let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14074.0  JA1XYZ  -12dB  1244Z", 1_797_000_000).unwrap();
         e.apply_spot(&spot);
         assert_eq!((e.mode.as_str(), e.refs.sota.as_str()), ("CW", ""));
     }

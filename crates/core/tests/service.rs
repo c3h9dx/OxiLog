@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::*;
-use hlog_core::{Error, Reply, Request, Service};
+use oxilog_core::{Error, Reply, Request, Service};
 
 #[test]
 fn polecenia_i_wyniki_w_kolejnosci_z_wybudzaniem_ui() {

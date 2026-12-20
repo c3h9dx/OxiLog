@@ -2,7 +2,7 @@
 //! ze stanem „brak / zrobione / potwierdzone”, wyróżnienie nowości i referencji.
 //! Podmoduł `ui`: korzysta z jego pomocniczych widżetów.
 
-use hlog_core::band::{ModeGroup, mode_group};
+use oxilog_core::band::{ModeGroup, mode_group};
 use iced::widget::{Space, checkbox, column, container, row, rule, scrollable, text};
 use iced::{Alignment, Fill, Theme};
 
@@ -16,8 +16,8 @@ use crate::style;
 const BANDS: [&str; 11] = ["160M", "80M", "60M", "40M", "30M", "20M", "17M", "15M", "12M", "10M", "6M"];
 
 /// Reguła Country Files, która dała pokazany wynik (explain-dxcc-callsign-matches D2).
-pub(crate) fn match_line(m: &hlog_core::dxcc::CallMatch) -> String {
-    use hlog_core::dxcc::MatchKind;
+pub(crate) fn match_line(m: &oxilog_core::dxcc::CallMatch) -> String {
+    use oxilog_core::dxcc::MatchKind;
     let key = m.key.as_str();
     let mut line = match (m.kind, m.part.as_deref()) {
         (MatchKind::Exact, None) => tr!("dxcc-match-exact", key = key),
@@ -176,11 +176,11 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hlog_core::model::WorkedRow;
+    use oxilog_core::model::WorkedRow;
 
     #[test]
     fn regula_dopasowania() {
-        let l = hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
+        let l = oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
         let line = |c: &str| match_line(&l.explain(c).unwrap());
         assert_eq!(line("KL7"), tr!("dxcc-match-prefix", key = "KL"));
         let alaska = l.entity(6).unwrap().name;

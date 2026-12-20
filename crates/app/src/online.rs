@@ -3,7 +3,7 @@
 //! Zbiór danych ([`Dataset`]) ma adresy, odstęp odświeżania i parser. Harmonogram
 //! ([`next_fetch`]) i obsługa jednej próby ([`attempt`]) są czystymi funkcjami z czasem
 //! podanym z zewnątrz, więc testy nie potrzebują sieci ani czekania. Kopia lokalna to plik
-//! `<katalog danych>/hlog/cache/<id>.json` zapisywany atomowo.
+//! `<katalog danych>/oxilog/cache/<id>.json` zapisywany atomowo.
 
 use std::fs;
 use std::io;
@@ -71,11 +71,11 @@ pub fn next_fetch(now: i64, s: &Schedule, interval: Duration) -> i64 {
     s.last_ok.map_or(now, |t| t + interval.as_secs() as i64)
 }
 
-/// Odstęp zbioru; w wersji debug można go skrócić zmienną `HLOG_ONLINE_INTERVAL_S`
+/// Odstęp zbioru; w wersji debug można go skrócić zmienną `OXILOG_ONLINE_INTERVAL_S`
 /// (sekundy) do ręcznego sprawdzania odświeżania.
 fn effective_interval(interval: Duration) -> Duration {
     if cfg!(debug_assertions)
-        && let Some(secs) = std::env::var("HLOG_ONLINE_INTERVAL_S").ok().and_then(|v| v.parse::<u64>().ok())
+        && let Some(secs) = std::env::var("OXILOG_ONLINE_INTERVAL_S").ok().and_then(|v| v.parse::<u64>().ok())
     {
         return Duration::from_secs(secs.max(10));
     }
@@ -86,7 +86,7 @@ pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Katalog kopii: `<katalog danych>/hlog/cache`.
+/// Katalog kopii: `<katalog danych>/oxilog/cache`.
 pub fn cache_dir() -> Option<PathBuf> {
     crate::store::dir().map(|d| d.join("cache"))
 }
@@ -204,7 +204,7 @@ pub fn logged_attempt<T: Serialize>(
             Some(f.cached)
         }
         Err(e) => {
-            let next = hlog_core::time::format_utc(next_fetch(now, s, interval));
+            let next = oxilog_core::time::format_utc(next_fetch(now, s, interval));
             crate::applog::warn(SOURCE, tr!("online-failed", name = name, error = e, next = next));
             None
         }
@@ -222,7 +222,7 @@ pub fn load_logged<T: DeserializeOwned>(ds: &Dataset<T>, dir: Option<&Path>, che
     let exists = file.as_ref().is_some_and(|f| f.exists());
     match dir.and_then(|d| load::<T>(d, ds.id)).filter(|c| check(c)) {
         Some(c) => {
-            crate::applog::info(SOURCE, tr!("online-cache-loaded", name = name, date = hlog_core::time::format_utc(c.fetched_at)));
+            crate::applog::info(SOURCE, tr!("online-cache-loaded", name = name, date = oxilog_core::time::format_utc(c.fetched_at)));
             Some(c)
         }
         None if exists => {
@@ -242,7 +242,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// Nagłówek `User-Agent`: nazwa i wersja programu, nic więcej (wymaganie „Zapytania bez
 /// danych użytkownika”).
 fn user_agent() -> String {
-    format!("HLog/{}", env!("CARGO_PKG_VERSION"))
+    format!("OxiLog/{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// Zapytanie o jeden adres: tylko adres i `User-Agent`.
@@ -333,7 +333,7 @@ mod tests {
     };
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("hlog-online-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("oxilog-online-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
     }
@@ -430,11 +430,11 @@ mod tests {
         // Błąd sieci: WARN z przyczyną i czasem ponowienia po 5 min, kopia bez zmian.
         let err = format!("brak sieci {}", std::process::id());
         assert!(logged_attempt(&DS, Some(&d), Err(err.clone()), 200 * H, &mut s, DS.interval).is_none());
-        let next = hlog_core::time::format_utc(200 * H + 5 * M);
+        let next = oxilog_core::time::format_utc(200 * H + 5 * M);
         assert_eq!(entries(Level::Warn, &["zbiór testowy", &err, &next]), 1);
         // Odrzucone dane przy ponowieniu: kolejny WARN z przyczyną i dłuższym odstępem.
         assert!(logged_attempt(&DS, Some(&d), Ok(vec![b"<html>".to_vec()]), 201 * H, &mut s, DS.interval).is_none());
-        let next = hlog_core::time::format_utc(201 * H + 15 * M);
+        let next = oxilog_core::time::format_utc(201 * H + 15 * M);
         assert_eq!(entries(Level::Warn, &["zbiór testowy", "zły format", &next]), 1);
         assert_eq!(load::<u32>(&d, DS.id).unwrap().data, 7101);
         // Sukces po ponowieniu.
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(entries(Level::Info, &["zbiór startowy"]), 1, "brak kopii");
         save(&d, ds.id, &Cached { fetched_at: 1_766_000_000, data: 1u32 }).unwrap();
         assert_eq!(load_logged(&ds, Some(&d), |_| true).unwrap().data, 1);
-        assert_eq!(entries(Level::Info, &["zbiór startowy", &hlog_core::time::format_utc(1_766_000_000)]), 1);
+        assert_eq!(entries(Level::Info, &["zbiór startowy", &oxilog_core::time::format_utc(1_766_000_000)]), 1);
         fs::write(cache_file(&d, ds.id), "{uszkodzona").unwrap();
         assert!(load_logged(&ds, Some(&d), |_| true).is_none());
         assert_eq!(entries(Level::Warn, &["zbiór startowy"]), 1, "kopia nieczytelna");
@@ -499,7 +499,7 @@ mod tests {
         assert_eq!(req.url().query(), None);
         let names: Vec<_> = req.headers().keys().map(|k| k.as_str().to_owned()).collect();
         assert_eq!(names, ["user-agent"]);
-        assert_eq!(req.headers()["user-agent"], format!("HLog/{}", env!("CARGO_PKG_VERSION")).as_str());
+        assert_eq!(req.headers()["user-agent"], format!("OxiLog/{}", env!("CARGO_PKG_VERSION")).as_str());
         assert_eq!(req.timeout(), Some(&TIMEOUT));
     }
 }

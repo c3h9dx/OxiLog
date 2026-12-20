@@ -7,7 +7,7 @@
 - zbiorczy odczyt QSO do VUCC z profilem i efektywnym lokatorem własnym;
 - stan VUCC w oknie Dyplomy z wynikiem zawsze wstępnym.
 
-Wiersze `CARD` i `needs_review` są tam tylko czytane. Pola kwalifikacji (`PROP_MODE`, `BAND_RX`, `VUCC_GRIDS`, `APP_HLOG_AIRBORNE`, `APP_HLOG_LASER`) przychodzą wyłącznie z importu ADIF i siedzą w `adif_extra`, którego dziś program nie edytuje.
+Wiersze `CARD` i `needs_review` są tam tylko czytane. Pola kwalifikacji (`PROP_MODE`, `BAND_RX`, `VUCC_GRIDS`, `APP_OXILOG_AIRBORNE`, `APP_OXILOG_LASER`) mają własne kolumny w `qso` (`prop_mode`, `band_rx`, `vucc_grids`, `app_oxilog_airborne`, `app_oxilog_laser`), ale wypełnia je tylko import ADIF.
 
 ## Goals / Non-Goals
 
@@ -21,10 +21,12 @@ Wiersze `CARD` i `needs_review` są tam tylko czytane. Pola kwalifikacji (`PROP_
 
 ## Decisions
 
-### Edycja pól kwalifikacji w `adif_extra`
-`QsoEdit` dostaje pola kwalifikacji VUCC. Zapis edycji przepisuje w `adif_extra` tylko te pięć pól: ustawia je albo usuwa, gdy są puste, i zachowuje pozostałe pola w ich kolejności. Walidacja listy granicznej używa parsera z `add-vucc-award`.
+### Edycja pól kwalifikacji w kolumnach `qso`
+`QsoEdit` dostaje pola kwalifikacji VUCC i zapisuje je w kolumnach z `add-vucc-award`. Puste pole zapisuje NULL. Walidacja listy granicznej, `PROP_MODE` i pasma odbioru używa tych samych reguł co import z `add-vucc-award`.
 
-Alternatywa: osobne kolumny w `qso`. Odrzucona, bo wymagałaby migracji i przenoszenia danych z `adif_extra`, a import i eksport już obsługują te pola jako dodatkowe.
+Gdy QSO ma w `adif_extra` niepoprawną wartość jednego z tych pól (np. z importu), poprawny zapis z Edycji QSO usuwa ją z `adif_extra`, żeby eksport nie zawierał tego pola dwa razy. Poza tym `adif_extra` zostaje nietknięte.
+
+Alternatywa: przepisywanie tych pól w `adif_extra`. Odrzucona, bo program nie trzyma w `adif_extra` pól, które obsługuje, a pola dodatkowe z założenia nie są edytowalne (`qso-logging`).
 
 ### Lokator z karty w transakcji edycji
 Zapis Edycji QSO w jednej transakcji:
@@ -43,6 +45,6 @@ Poświadczenie trzyma stan widoku, a nie ustawienia. Znika po zmianie zbioru wyb
 
 ## Risks / Trade-offs
 
-- [Edycja nadpisuje pola dodane w `adif_extra` przez inny program] → Edycja zmienia tylko pięć pól kwalifikacji, a pozostałe zostają bez zmian. Test sprawdza zachowanie innych tagów.
+- [Niepoprawna wartość z importu w `adif_extra` i poprawna w kolumnie dałyby dwa takie same pola w eksporcie] → Zapis edycji usuwa z `adif_extra` tylko to jedno pole, a pozostałe tagi zostają bez zmian. Test sprawdza oba przypadki.
 - [Poświadczenie operatora może być błędne] → Program nie sprawdza odległości. Poświadczenie jest jawnym oświadczeniem operatora, a `docs/awards.md` to opisuje.
 - [Zmiana profilu zmienia lokator wielu QSO naraz] → Przeliczenie stanu po zmianie profilu i unieważnienie poświadczenia, gdy zmieniła się wartość wybranej pozycji.

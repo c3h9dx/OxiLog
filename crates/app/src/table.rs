@@ -55,10 +55,10 @@ pub fn bold() -> Font {
 fn columns() -> [(String, SortColumn); 12] {
     [
         (tr!("col-time-utc"), SortColumn::Time),
-        (field_label(hlog_core::field::CALL), SortColumn::Call),
+        (field_label(oxilog_core::field::CALL), SortColumn::Call),
         (tr!("col-khz"), SortColumn::Freq),
         (field_label("band"), SortColumn::Band),
-        (field_label(hlog_core::field::MODE), SortColumn::Mode),
+        (field_label(oxilog_core::field::MODE), SortColumn::Mode),
         (tr!("col-rst-sent"), SortColumn::RstSent),
         (tr!("col-rst-rcvd"), SortColumn::RstRcvd),
         (tr!("col-grid"), SortColumn::Grid),

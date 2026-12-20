@@ -1,4 +1,4 @@
-# hlog-mapdata
+# oxilog-mapdata
 
 Narzędzie przygotowujące dane okna Mapa (zmiana `add-map`, design.md D1 i D2).
 Zwykła kompilacja programu go nie potrzebuje: wynik, `crates/app/assets/world-110m.bin`,
@@ -17,7 +17,7 @@ jest w repozytorium i trafia do programu przez `include_bytes!`.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson
-cargo run --release -p hlog-mapdata -- ne_110m_admin_0_countries.geojson crates/app/assets/world-110m.bin
+cargo run --release -p oxilog-mapdata -- ne_110m_admin_0_countries.geojson crates/app/assets/world-110m.bin
 ```
 
 Narzędzie przerywa z błędem, gdy obrys ma odcinek przechodzący przez południk 180°

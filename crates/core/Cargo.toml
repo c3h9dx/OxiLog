@@ -1,8 +1,9 @@
 [package]
-name = "hlog-core"
+name = "oxilog-core"
 description = "Rdzeń logu: domena, repozytoria, migracje i reguły (bez zależności od UI)"
 edition.workspace = true
 version.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

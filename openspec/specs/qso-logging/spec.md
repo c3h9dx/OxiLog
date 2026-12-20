@@ -163,7 +163,7 @@ Edycja QSO SHALL pozwalać usunąć otwartą łączność po potwierdzeniu. Prog
 - **THEN** QSO pozostaje w logu, a okno edycji pozostaje otwarte
 
 ### Requirement: Zapis QSO z LoggedADIF
-HLog SHALL zapisać poprawny rekord z `LoggedADIF` w logu otwartym przy przyjęciu komunikatu, z czasem z ADIF i z profilem aktywnym w tej chwili albo `NULL`. Pole stacji z ADIF równe wartości profilu MUST pozostać w QSO puste i dziedziczone. Pole różne od profilu, nieobecne w profilu albo zapisane bez profilu MUST być wartością QSO.
+OxiLog SHALL zapisać poprawny rekord z `LoggedADIF` w logu otwartym przy przyjęciu komunikatu, z czasem z ADIF i z profilem aktywnym w tej chwili albo `NULL`. Pole stacji z ADIF równe wartości profilu MUST pozostać w QSO puste i dziedziczone. Pole różne od profilu, nieobecne w profilu albo zapisane bez profilu MUST być wartością QSO.
 
 #### Scenario: Zapis z aktywnym profilem
 - **GIVEN** otwarty log i aktywny Profil QSO „Dom”
@@ -194,7 +194,7 @@ Program MUST zapisać co najwyżej jedno QSO po retransmisji tego samego rekordu
 - **THEN** liczba QSO w logu się nie zwiększa
 
 #### Scenario: Brak otwartego logu
-- **WHEN** HLog odbiera `LoggedADIF` przy zamkniętym logu
+- **WHEN** OxiLog odbiera `LoggedADIF` przy zamkniętym logu
 - **THEN** pokazuje informację o braku logu, a późniejsze otwarcie logu nie zapisuje tego QSO
 
 ### Requirement: Ostrzeżenie o nadpisaniu profilu przez WSJT-X

@@ -22,7 +22,7 @@ Widok VUCC SHALL pokazywać własne pozycje pogrupowane według profilu i efekty
 - **THEN** poświadczenie znika, a wynik jest znów oznaczony jako wstępny
 
 ### Requirement: Dane kwalifikacji VUCC w Edycji QSO
-Edycja QSO SHALL pozwalać ustawić propagację, pasmo odbioru, lokatory graniczne korespondenta oraz oznaczenia stacji w powietrzu i łączności laserowej. Wartości MUST być zapisane jako pola ADIF QSO (`PROP_MODE`, `BAND_RX`, `VUCC_GRIDS`, `APP_HLOG_AIRBORNE`, `APP_HLOG_LASER`) i zachowane w eksporcie ADIF. Niepoprawna lista graniczna MUST zablokować zapis z komunikatem błędu.
+Edycja QSO SHALL pozwalać ustawić propagację, pasmo odbioru, lokatory graniczne korespondenta oraz oznaczenia stacji w powietrzu i łączności laserowej. Wartości MUST być zapisane jako pola ADIF QSO (`PROP_MODE`, `BAND_RX`, `VUCC_GRIDS`, `APP_OXILOG_AIRBORNE`, `APP_OXILOG_LASER`) i zachowane w eksporcie ADIF. Niepoprawna lista graniczna MUST zablokować zapis z komunikatem błędu.
 
 #### Scenario: Oznaczenie łączności satelitarnej
 - **GIVEN** QSO na 2 m zapisane bez propagacji

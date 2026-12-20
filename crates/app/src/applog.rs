@@ -48,7 +48,7 @@ pub struct Entry {
 impl Entry {
     /// Linia na konsolę: `2026-12-19T12:34:56Z WARN  wsjtx: treść`.
     pub fn line(&self) -> String {
-        format!("{} {:<5} {}: {}", hlog_core::time::format_utc(self.time), self.level.name(), self.source, self.text)
+        format!("{} {:<5} {}: {}", oxilog_core::time::format_utc(self.time), self.level.name(), self.source, self.text)
     }
 }
 
@@ -255,11 +255,11 @@ mod tests {
         let args = |v: &[&str]| parse_args(v.iter().map(std::ffi::OsString::from));
         assert_eq!(args(&[]), Args::default());
         assert_eq!(args(&["--debug"]), Args { debug: true, ..Default::default() }, "--debug bez ścieżki nie jest plikiem");
-        let a = args(&["log.hlog", "--debug"]);
-        assert_eq!((a.path.as_deref(), a.debug), (Some(std::path::Path::new("log.hlog")), true));
-        let a = args(&["--debug", "log.hlog", "inny.hlog"]);
-        assert_eq!(a.path.as_deref(), Some(std::path::Path::new("log.hlog")));
-        let a = args(&["--verbose", "log.hlog"]);
+        let a = args(&["log.oxilog", "--debug"]);
+        assert_eq!((a.path.as_deref(), a.debug), (Some(std::path::Path::new("log.oxilog")), true));
+        let a = args(&["--debug", "log.oxilog", "inny.oxilog"]);
+        assert_eq!(a.path.as_deref(), Some(std::path::Path::new("log.oxilog")));
+        let a = args(&["--verbose", "log.oxilog"]);
         assert_eq!((a.unknown, a.debug, a.path.is_some()), (vec!["--verbose".to_owned()], false, true));
     }
 }

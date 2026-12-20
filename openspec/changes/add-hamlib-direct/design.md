@@ -4,7 +4,7 @@
 
 - `add-rig-control` dał klienta `rigctld` w `crates/app/src/rig.rs`: subskrypcja iced (`Subscription::run_with` z `RigSettings`), zdarzenia `RigEvent` (`Ready`, `State`, `Disconnected`), polecenia `RigCommand::Tune`, odczyt w stałym rytmie `poll_ms`, zdarzenie tylko przy zmianie, ponowne łączenie co 2, 4, 8, 10 s. Aplikacja (`App::on_rig`, `Entry::follow_rig`, `App::tune`, pasek stanu) nie zależy od tego, skąd pochodzi stan radia.
 - D1 tamtej zmiany odrzucił linkowanie `libhamlib` (zależność natywna, LGPL przy linkowaniu statycznym).
-- Pomiar u użytkownika: `rigctld -m 2047 -r 192.168.33.100:9200`, `\get_cache` = 1000 ms; odczyt `f`+`m` 0,3–1,3 ms (cache), po `\set_cache 0` 2–9 ms (radio). Opóźnienie pola częstotliwości 1–1,5 s wynika z cache, nie z HLog.
+- Pomiar u użytkownika: `rigctld -m 2047 -r 192.168.33.100:9200`, `\get_cache` = 1000 ms; odczyt `f`+`m` 0,3–1,3 ms (cache), po `\set_cache 0` 2–9 ms (radio). Opóźnienie pola częstotliwości 1–1,5 s wynika z cache, nie z OxiLog.
 - Paczka macOS powstaje przez `cargo packager` (`crates/app/Cargo.toml`, format `app`); Hamlib nie jest dziś zainstalowany na maszynie deweloperskiej (Homebrew: `brew install hamlib`).
 - Specyfikacja: `specs/rig-control` (delta do specyfikacji z `add-rig-control`).
 
@@ -24,7 +24,7 @@
 
 ### D1. Ładowanie `libhamlib` w czasie działania (`libloading`)
 
-- Biblioteka jest ładowana dynamicznie przy pierwszym użyciu połączenia bezpośredniego albo listy modeli. Kolejność szukania: zmienna `HLOG_HAMLIB` (pełna ścieżka), katalog `Contents/Frameworks` paczki `HLog.app`, potem nazwy systemowe (`libhamlib.4.dylib` z `/opt/homebrew/lib` i `/usr/local/lib`, `libhamlib.so.4`, `libhamlib-4.dll`).
+- Biblioteka jest ładowana dynamicznie przy pierwszym użyciu połączenia bezpośredniego albo listy modeli. Kolejność szukania: zmienna `OXILOG_HAMLIB` (pełna ścieżka), katalog `Contents/Frameworks` paczki `OxiLog.app`, potem nazwy systemowe (`libhamlib.4.dylib` z `/opt/homebrew/lib` i `/usr/local/lib`, `libhamlib.so.4`, `libhamlib-4.dll`).
 - Wymagana Hamlib 4.5 lub nowsza; brak którejkolwiek funkcji z D2 albo starsza wersja (`hamlib_version`) oznacza „niedostępne” z opisem (np. „brak biblioteki Hamlib”, „Hamlib 4.3 jest za stara, potrzebna 4.5”).
 - Alternatywa: linkowanie przy budowaniu (`hamlib-sys`, `pkg-config`). Odrzucona: wymaga Hamlib u każdego budującego i w CI, a program bez biblioteki by się nie uruchomił. Ładowanie dynamiczne spełnia też LGPL: użytkownik może podmienić bibliotekę.
 
@@ -47,7 +47,7 @@ Sygnatury ze sprawdzeniem na Hamlib z Homebrew w zadaniu 1.1 (spike); kody błę
 ### D4. Cache
 
 - Połączenie bezpośrednie: zawsze `rig_set_cache_timeout_ms(..., 0)` po `rig_open`.
-- `rigctld`: gdy włączona opcja `rigctld_no_cache`, po połączeniu polecenie `\set_cache 0` (odpowiedź `RPRT 0`; błąd ignorowany, np. starsza wersja bez polecenia). HLog nie przywraca poprzedniej wartości po rozłączeniu: README opisuje, że ustawienie trwa do restartu `rigctld`.
+- `rigctld`: gdy włączona opcja `rigctld_no_cache`, po połączeniu polecenie `\set_cache 0` (odpowiedź `RPRT 0`; błąd ignorowany, np. starsza wersja bez polecenia). OxiLog nie przywraca poprzedniej wartości po rozłączeniu: README opisuje, że ustawienie trwa do restartu `rigctld`.
 
 ### D5. Ustawienia i karta Radio
 
@@ -64,7 +64,7 @@ Skrypt `scripts/bundle-hamlib.sh` (wywoływany przed `cargo packager`) kopiuje `
 ## Risks / Trade-offs
 
 - [Zmiany ABI Hamlib między wersjami] → Tylko wywołania funkcji i pierwsze pole `rig_caps`; minimalna wersja 4.5 sprawdzana przy ładowaniu; test integracyjny na modelu Dummy (1) z biblioteką z Homebrew.
-- [Radio zajęte przez HLog nie jest dostępne dla WSJT-X] → Przy pracy cyfrowej zostaje `rigctld`; karta Radio i README to opisują.
+- [Radio zajęte przez OxiLog nie jest dostępne dla WSJT-X] → Przy pracy cyfrowej zostaje `rigctld`; karta Radio i README to opisują.
 - [Blokujące wywołanie przy zrywanym połączeniu wstrzymuje wątek radia na limit czasu Hamlib] → Wątek osobny od interfejsu; nowe ustawienia nie czekają na jego koniec.
 - [Wyłączenie cache w `rigctld` zwiększa liczbę zapytań do radia także od innych programów] → Opcja domyślnie wyłączona, z opisem na karcie.
 - [Niektóre modele wymagają dodatkowej konfiguracji (adres CI-V, protokół)] → Poza zakresem; dla nich zostaje `rigctld` z pełną konfiguracją.

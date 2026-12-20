@@ -8,7 +8,7 @@ Import raportu LoTW dopasowuje rekord do QSO w `qsl::plan`, a `set_confirmations
 
 Tabela pasm w `band.rs` kończy się na 70CM. Połączenie SQLite ma włączone klucze obce (`db.rs`).
 
-Zmiana jest pierwszą częścią VUCC. Druga (`add-vucc-card-qth-scope`) dodaje lokatory z karty, edycję danych kwalifikacji w Edycji QSO oraz wybór i poświadczenie zakresu QTH. Tabela z tej zmiany ma już miejsce na dane karty i znacznik ponownej weryfikacji, więc druga zmiana nie potrzebuje migracji.
+Zmiana jest pierwszą częścią VUCC. Druga (`add-vucc-card-qth-scope`) dodaje lokatory z karty, edycję danych kwalifikacji w Edycji QSO oraz wybór i poświadczenie zakresu QTH. Tabela z tej zmiany ma już miejsce na dane karty i znacznik ponownej weryfikacji, więc druga zmiana nie musi zmieniać schematu.
 
 ## Goals / Non-Goals
 
@@ -37,21 +37,36 @@ Dodać osobny odczyt lekkich rekordów VUCC po stronie rdzenia. Ma zwracać:
 - lokator korespondenta, efektywny lokator własny i profil;
 - flagi potwierdzeń LoTW i karty;
 - lokatory z tabeli potwierdzeń;
-- `adif_extra`.
+- kolumny VUCC opisane niżej.
 
 Dane pobierać jednym zapytaniem z `LEFT JOIN` na tabelę potwierdzeń, bez zapytania dla każdego QSO. Odczyt obejmuje także wiersze z brakującymi polami, potrzebne do licznika QSO wymagających uzupełnienia.
 
-Pola `VUCC_GRIDS`, `MY_VUCC_GRIDS`, `PROP_MODE`, `BAND_RX` i `FREQ_RX` czytać parserem ADIF z `adif_extra`. Import i eksport logu działają bez zmian.
+### Kolumny VUCC w `qso`
+
+Pola potrzebne do liczenia nie siedzą w `adif_extra`, tylko w kolumnach `qso` nazwanych jak pola ADIF:
+- `vucc_grids` i `my_vucc_grids` (TEXT): lista dwóch albo czterech lokatorów, zapisana wielkimi literami, rozdzielona przecinkami;
+- `prop_mode` (TEXT): wartość z enumu ADIF `PROP_MODE`;
+- `band_rx` (TEXT): pasmo z tabeli pasm;
+- `freq_rx` (INTEGER): częstotliwość odbioru w Hz, w tej samej jednostce co `freq_hz`;
+- `app_oxilog_airborne` i `app_oxilog_laser` (INTEGER 0/1, NULL = brak pola).
+
+Bez nowej migracji: kolumny trafiają do tabeli `qso` w `0001_init.sql` i do widoku `qso_effective` w `0008_adif_extra.sql`. `my_vucc_grids` jest polem QSO bez odpowiednika w Profilu QSO; dziedziczenie z profilu może dodać późniejsza zmiana.
+
+Import ADIF zapisuje poprawne wartości w kolumnach. Wartość niepoprawna (lista niesąsiadujących pól, nieznany `PROP_MODE`, pasmo spoza tabeli, `APP_OXILOG_*` inne niż Y albo N) zostaje w `adif_extra` jako pole dodatkowe, tak jak niepoprawne wartości innych pól. Eksport zapisuje pola z kolumn. `adif_extra` zostaje tylko na pola, których program nie obsługuje.
+
+Alternatywa: czytać te pola parserem ADIF z `adif_extra`. Odrzucona, bo pola, z których program liczy i które edytuje (`add-vucc-card-qth-scope`), mają być zwykłymi polami QSO, a pola dodatkowe z założenia nie są edytowalne.
 
 ADIF nie ma pola dla łączności ze stacją w powietrzu ani jednoznacznego oznaczenia łączności laserowej. Używać własnych pól aplikacji:
-- `APP_HLOG_AIRBORNE` z wartością `Y`: stacja korespondenta w powietrzu, QSO pominięte;
-- `APP_HLOG_LASER` z wartością `Y`: QSO na SUBMM liczy się w kategorii Laser.
+- `APP_OXILOG_AIRBORNE` z wartością `Y`: stacja korespondenta w powietrzu, QSO pominięte;
+- `APP_OXILOG_LASER` z wartością `Y`: QSO na SUBMM liczy się w kategorii Laser.
 
-QSO na SUBMM bez `APP_HLOG_LASER` nie dostaje kredytu i liczy się w QSO wymagających sprawdzenia. Pracę przez aktywny przemiennik oznacza standardowe `PROP_MODE=RPT`. W tej zmianie te pola przychodzą z importu ADIF, a ich edycję doda `add-vucc-card-qth-scope`.
+QSO na SUBMM bez `APP_OXILOG_LASER` nie dostaje kredytu i liczy się w QSO wymagających sprawdzenia. Pracę przez aktywny przemiennik oznacza standardowe `PROP_MODE=RPT`. W tej zmianie te kolumny wypełnia import ADIF, a ich edycję doda `add-vucc-card-qth-scope`.
 
 Rozszerzenie `WorkedRow` o wszystkie te pola rozbiłoby agregaty używane przy pozostałych dyplomach.
 
-### Migracja 9: lokatory potwierdzeń
+### Tabela lokatorów potwierdzeń w schemacie
+
+Bez nowej migracji: tabela trafia wprost do istniejącego schematu w `0001_init.sql`, a wersja schematu zostaje 8. Do wydania pierwszej wersji programu schemat zmienia się w miejscu, a migracje pojawią się dopiero po wydaniu.
 
 ```sql
 CREATE TABLE qso_grid_confirmation (
@@ -66,7 +81,7 @@ CREATE TABLE qso_grid_confirmation (
 
 - Jeden wiersz na źródło potwierdzenia. `gridsquare` przechowuje pojedynczy lokator, a `vucc_grids` listę graniczną. Nazwy kolumn pochodzą od pól ADIF.
 - Usunięcie QSO usuwa jego wiersze przez klucz obcy.
-- Tabela zaczyna pusta, więc migracja nie dopisuje kredytów.
+- Tabela w nowym logu zaczyna pusta, więc nie ma żadnych kredytów, dopóki import LoTW jej nie wypełni.
 - Wiersze `CARD` i `needs_review` zapisuje dopiero `add-vucc-card-qth-scope`. W tej zmianie odczyt je uwzględnia, ale nic ich nie tworzy.
 - Lokatory z logu pozostają osobnym wejściem.
 
@@ -120,10 +135,8 @@ Deduplikować po kategorii i czteroznakowym lokatorze. Liczbę QSO wymagających
 - [Starsze logi nie zawierają szczegółów LoTW i propagacji] → Zachować dane historyczne i udostępnić wstępne wyniki z informacją, które QSO wymagają sprawdzenia.
 - [Wynik obejmuje QSO z różnych QTH] → Oznaczenie wyniku jako wstępnego. Rozdzielenie według QTH przyjdzie w `add-vucc-card-qth-scope`.
 - [Dwa źródła pokazują sprzeczne lokatory] → Pokazać konflikt zamiast zaliczać sumę obu wersji.
-- [Własne pola `APP_HLOG_*` nie są rozumiane przez inne programy] → Zostają w eksporcie ADIF jako pola aplikacji, które inne programy pomijają.
+- [Własne pola `APP_OXILOG_*` nie są rozumiane przez inne programy] → Zostają w eksporcie ADIF jako pola aplikacji, które inne programy pomijają.
 
 ## Migration Plan
 
-Dodać migrację 9 zgodnie z mechanizmem `crates/core/src/migrate.rs`. Nowa tabela zaczyna pusta. Odczyty wykorzystują obecne pola ADIF i flagi potwierdzeń, które zachowują swój dotychczasowy stan. Lokatory LoTW dla QSO potwierdzonych wcześniej uzupełnia ponowny import raportu LoTW.
-
-Starsza wersja aplikacji rozpozna nowszy schemat jako nieobsługiwany. Powrót do niej wymaga użycia kopii logu sprzed migracji.
+Nie dotyczy: przed wydaniem pierwszej wersji nie ma zgodności wstecz ani migracji. Istniejące logi deweloperskie w wersji 8 nie dostaną nowej tabeli i trzeba je utworzyć od nowa, na przykład przez nowy log i ponowny import pliku ADIF. Lokatory LoTW uzupełnia potem import raportu LoTW.

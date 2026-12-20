@@ -11,9 +11,9 @@ use iced::keyboard::{self, key::Named};
 use iced::widget::{operation, pane_grid};
 use iced::{Event, Point, Size, Subscription, Task, event, window};
 
-use hlog_core::entry_messages::OperatingMode;
-use hlog_core::station_fields::STATION_FIELDS;
-use hlog_core::{Backend, Confirm, DeleteMode, NewQso, QsoEdit, Request, Service};
+use oxilog_core::entry_messages::OperatingMode;
+use oxilog_core::station_fields::STATION_FIELDS;
+use oxilog_core::{Backend, Confirm, DeleteMode, NewQso, QsoEdit, Request, Service};
 use uuid::Uuid;
 
 use crate::fields::{parse_khz, parse_station, parse_value};
@@ -145,6 +145,8 @@ pub enum Message {
     BigCty(crate::online::Cached<crate::cty::BigCty>),
     /// Zapis ustawień po opóźnieniu (D5).
     SaveNow,
+    /// Kliknięcie adresu w oknie O programie: otwarcie w przeglądarce systemu.
+    OpenUrl(&'static str),
     /// Koniec ustalania rozmiaru okna głównego po przełączeniu trybu (D4).
     Settled,
     /// Rzeczywiste położenie i rozmiar okna głównego po ustaleniu.
@@ -276,13 +278,13 @@ pub enum Message {
     /// Zdarzenia okna Dyplomy (add-awards).
     Awards(crate::ui::awards_view::AwardsMsg),
     /// Wybór rodzaju importu potwierdzeń: plik, potem import (`None`: rezygnacja).
-    ImportQsl(Option<hlog_core::qsl::QslSource>),
+    ImportQsl(Option<oxilog_core::qsl::QslSource>),
     /// Plik wybrany do importu potwierdzeń (`None`: rezygnacja w oknie wyboru).
-    QslFile(hlog_core::qsl::QslSource, Option<std::path::PathBuf>),
+    QslFile(oxilog_core::qsl::QslSource, Option<std::path::PathBuf>),
     /// Plik wybrany do importu ADIF (`None`: rezygnacja w oknie wyboru).
     AdifImportFile(Option<std::path::PathBuf>),
     /// Plik ADIF odczytany w tle albo błąd odczytu.
-    AdifParsed(Result<std::sync::Arc<hlog_core::adif::Adif>, String>),
+    AdifParsed(Result<std::sync::Arc<oxilog_core::adif::Adif>, String>),
     AdifProfile(Uuid),
     AdifImportStart,
     AdifImportClose,
@@ -324,7 +326,7 @@ impl Default for Scroll {
 pub struct App {
     pub core: Core,
     pub settings: Settings,
-    pub(crate) contest_catalog: hlog_core::contest::Catalog,
+    pub(crate) contest_catalog: oxilog_core::contest::Catalog,
     pub(crate) contest_picker: Option<contest_app::ContestPicker>,
     contest_pending: Option<(Uuid, crate::settings::ContestSession)>,
     pub(crate) active_contest: Option<contest_app::ActiveContest>,
@@ -346,7 +348,7 @@ pub struct App {
     menu_tx: Option<mpsc::Sender<Command>>,
     #[cfg(target_os = "macos")]
     menu: Option<crate::menu_macos::NativeMenu>,
-    /// Pasek menu w oknie: na Windows i Linuksie, na macOS tylko z `HLOG_MENU_BAR=1` (test).
+    /// Pasek menu w oknie: na Windows i Linuksie, na macOS tylko z `OXILOG_MENU_BAR=1` (test).
     pub menu_bar: bool,
     pub menu_bar_open: Option<usize>,
     pub main_id: window::Id,
@@ -386,7 +388,7 @@ pub struct App {
     pub clusters: BTreeMap<u32, crate::cluster::ClusterConn>,
     /// Serwer edytowany na karcie Cluster i serwer, do którego idą polecenia z konsoli.
     pub cluster_edit: Option<u32>,
-    pub spots: hlog_core::spot::SpotList,
+    pub spots: oxilog_core::spot::SpotList,
     /// Integracja UDP z WSJT-X: kanał poleceń zadania, błąd nasłuchu i wysłane wyróżnienia.
     pub wsjtx: crate::wsjtx::WsjtxState,
     /// Tekst pola portu WSJT-X w Ustawieniach.
@@ -404,9 +406,9 @@ pub struct App {
     pub space_weather: Option<crate::space_weather::SpaceWeather>,
     /// Lista CTY (tryb Contest i funkcje zawodów); `None`: lista niedostępna (brak kopii i
     /// brak pobrania). Bieżące rozpoznania używają [`App::dxcc_list`].
-    pub cty: Option<std::sync::Arc<hlog_core::dxcc::CtyList>>,
+    pub cty: Option<std::sync::Arc<oxilog_core::dxcc::CtyList>>,
     /// Lista Big CTY (tryb Standard); `None`: lista niedostępna.
-    pub big_cty: Option<std::sync::Arc<hlog_core::dxcc::CtyList>>,
+    pub big_cty: Option<std::sync::Arc<oxilog_core::dxcc::CtyList>>,
     /// Źródło DXCC z ostatniego sprawdzenia: punkt odniesienia wpisu o zmianie źródła.
     dxcc_source_seen: crate::cty::Source,
     /// Liczba wpisów o zmianie źródła DXCC w tej sesji (sprawdzenie w testach).
@@ -465,7 +467,7 @@ fn wake_stream() -> impl Stream<Item = Message> {
 }
 
 pub fn file_filter(d: rfd::FileDialog) -> rfd::FileDialog {
-    d.add_filter(tr!("file-filter"), &["hlog", "sqlite"])
+    d.add_filter(tr!("file-filter"), &["oxilog", "sqlite"])
 }
 
 fn to_size(v: Vec2) -> Size {
@@ -512,6 +514,7 @@ impl App {
             position: main_rect.map_or(window::Position::Default, |r| window::Position::Specific(Point::new(r.min.x, r.min.y))),
             min_size: Some(MAIN_MIN),
             exit_on_close_request: false,
+            icon: crate::icon::window_icon(),
             ..window::Settings::default()
         });
         let mut core = Core::new(svc);
@@ -522,7 +525,7 @@ impl App {
         let cluster_edit = settings.cluster.servers.first().map(|s| s.id);
         let wsjtx_port_edit = settings.wsjtx.port.to_string();
         let cluster_port_edit = settings.cluster.servers.first().map(|s| s.port.to_string()).unwrap_or_default();
-        let menu_bar = cfg!(not(target_os = "macos")) || std::env::var_os("HLOG_MENU_BAR").is_some_and(|v| v == "1");
+        let menu_bar = cfg!(not(target_os = "macos")) || std::env::var_os("OXILOG_MENU_BAR").is_some_and(|v| v == "1");
         // Punkt odniesienia wpisu o zmianie źródła DXCC: tryb z chwili startu.
         let dxcc_source_seen = crate::cty::Source::for_mode(settings.work_mode);
         let mut app = Self {
@@ -530,7 +533,7 @@ impl App {
             saved: crate::store::exists().then(|| settings.clone()),
             save_pending: false,
             settings,
-            contest_catalog: hlog_core::contest::Catalog::read(&contest_app::path()),
+            contest_catalog: oxilog_core::contest::Catalog::read(&contest_app::path()),
             contest_picker: None,
             contest_pending: None,
             active_contest: None,
@@ -637,13 +640,15 @@ impl App {
     pub fn title(&self, id: window::Id) -> String {
         if id == self.main_id {
             return match self.ws.mode() {
-                WindowMode::Multi if self.core.log.is_some() => format!("{} – HLog", tr!("window-new-qso")),
-                _ => "HLog".to_owned(),
+                WindowMode::Multi if self.core.log.is_some() => format!("{} – OxiLog", tr!("window-new-qso")),
+                _ => "OxiLog".to_owned(),
             };
         }
         match self.os_kind(id) {
-            Some(k) => format!("{} – HLog", tr!(k.title_key())),
-            None => "HLog".to_owned(),
+            // Okno O programie ma w pasku tytułu samą nazwę programu.
+            Some(WindowKind::About) => "OxiLog".to_owned(),
+            Some(k) => format!("{} – OxiLog", tr!(k.title_key())),
+            None => "OxiLog".to_owned(),
         }
     }
 
@@ -750,6 +755,11 @@ impl App {
                 self.save_pending = false;
                 self.save_if_changed();
             }
+            Message::OpenUrl(url) => {
+                if let Err(e) = crate::ui::browser_command(url).spawn() {
+                    self.core.error(tr!("about-open-failed", url = url, error = e.to_string()));
+                }
+            }
             Message::Settled => {
                 self.settling = false;
                 // Ruchy okna w czasie ustalania nie były zapisywane: odczyt tego, gdzie okno jest naprawdę.
@@ -771,7 +781,7 @@ impl App {
             Message::StartBackend(b) => self.core.start.backend = Some(b),
             Message::StartCreate => {
                 if self.core.start.backend.is_some()
-                    && let Some(path) = file_filter(rfd::FileDialog::new()).set_file_name("log.hlog").save_file()
+                    && let Some(path) = file_filter(rfd::FileDialog::new()).set_file_name("log.oxilog").save_file()
                 {
                     self.create_log(path);
                 }
@@ -1218,7 +1228,7 @@ impl App {
             }
             Message::AdifExportChoose => {
                 let Some(log) = &self.core.log else { return Task::none() };
-                let name = crate::adif_app::default_file_name(log.info.path.as_deref(), &hlog_core::time::now_utc());
+                let name = crate::adif_app::default_file_name(log.info.path.as_deref(), &oxilog_core::time::now_utc());
                 let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi"]).set_file_name(name).save_file();
                 return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::AdifExportFile);
             }
@@ -1310,7 +1320,7 @@ impl App {
             Message::Rig(ev) => self.on_rig(ev),
             Message::BandMapZoom(zoom_in) => {
                 if let Some(freq) = crate::bandmap::my_freq(self)
-                    && let Some((band, lo, hi)) = hlog_core::band::band_range_for_freq(freq)
+                    && let Some((band, lo, hi)) = oxilog_core::band::band_range_for_freq(freq)
                 {
                     self.settings.band_map.zoom(band, hi - lo, zoom_in);
                 }
@@ -1493,7 +1503,7 @@ impl App {
     }
 
     fn contest_enter(&mut self) -> Task<Message> {
-        use hlog_core::entry_messages::{AfterMessage, esm};
+        use oxilog_core::entry_messages::{AfterMessage, esm};
         let Some(log) = self.core.log.as_ref() else { return Task::none() };
         let received = self.exchange_values(false);
         let fields = self.contest_fields(false);
@@ -1520,7 +1530,7 @@ impl App {
 
     fn send_cw(&mut self, keys: &[u8]) {
         use crate::rig::{MorseText, RigCommand};
-        use hlog_core::entry_messages::{MacroValues, expand_with_serial};
+        use oxilog_core::entry_messages::{MacroValues, expand_with_serial};
         if keys.is_empty() {
             return;
         }
@@ -1535,8 +1545,8 @@ impl App {
         let sent = self.exchange_values(true);
         let serial = sent.get("serial").and_then(|value| value.parse::<i64>().ok()).map(|value| format!("{value:03}"));
         let exchange = self.contest_fields(true).iter().filter_map(|field| match field {
-            hlog_core::contest::Field::Rst => None,
-            hlog_core::contest::Field::Serial => serial.as_deref(),
+            oxilog_core::contest::Field::Rst => None,
+            oxilog_core::contest::Field::Serial => serial.as_deref(),
             _ => sent.get(field.name()).map(String::as_str),
         }).collect::<Vec<_>>().join(" ");
         let values = MacroValues { my_call, call: &entry.call, rst: &entry.rst_sent, exchange: &exchange };
@@ -1592,7 +1602,7 @@ impl App {
                 dxcc: self
                     .dxcc_list()
                     .and_then(|l| l.lookup(&e.call))
-                    .map(|i| hlog_core::model::DxccFields::from_info(&i))
+                    .map(|i| oxilog_core::model::DxccFields::from_info(&i))
                     .unwrap_or_default(),
                 overrides,
             };
@@ -1603,7 +1613,7 @@ impl App {
                 if !active.definition.allows(self.contest_station_country(), qso.dxcc.dxcc, qso.band.as_deref(), &qso.mode) {
                     return Err(tr!("contest-ineligible"));
                 }
-                let record = |sent| hlog_core::contest::to_record(self.contest_fields(sent), &self.exchange_values(sent))
+                let record = |sent| oxilog_core::contest::to_record(self.contest_fields(sent), &self.exchange_values(sent))
                     .map_err(|field| tr!("contest-invalid-field", field = field.as_str()));
                 let sent = record(true)?;
                 let received = record(false)?;
@@ -1687,7 +1697,7 @@ impl App {
                 grid: Some(edit.grid.clone()),
                 refs: edit.refs.to_refs(),
                 dxcc: edit.dxcc.to_fields().map_err(|field| {
-                    crate::i18n::core_error(&hlog_core::Error::Validation { field, kind: hlog_core::Invalid::OutOfRange })
+                    crate::i18n::core_error(&oxilog_core::Error::Validation { field, kind: oxilog_core::Invalid::OutOfRange })
                 })?,
                 qsl: edit.confirmations(),
             };
@@ -1766,6 +1776,8 @@ impl App {
                         // Menu instalujemy, gdy NSApp już działa (po otwarciu pierwszego okna).
                         self.menu = crate::menu_macos::install(tx, wake);
                     }
+                    #[cfg(target_os = "macos")]
+                    crate::icon::set_dock_icon();
                 } else if let Some(k) = self.os_kind(id) {
                     self.os_geom.insert(k, (position, size));
                 }
@@ -2019,7 +2031,7 @@ impl App {
                 }
                 let now = unix_now();
                 for mut s in spots {
-                    s.sources = vec![hlog_core::spot::SpotSource::Server(id)];
+                    s.sources = vec![oxilog_core::spot::SpotSource::Server(id)];
                     self.spots_changed |= self.spots.add(s, now);
                 }
             }
@@ -2350,7 +2362,7 @@ impl App {
     }
 
     /// Lista krajów bieżącego trybu; `None`, gdy tej listy brakuje (bez zastępowania drugą).
-    pub(crate) fn dxcc_list(&self) -> Option<&std::sync::Arc<hlog_core::dxcc::CtyList>> {
+    pub(crate) fn dxcc_list(&self) -> Option<&std::sync::Arc<oxilog_core::dxcc::CtyList>> {
         match self.dxcc_source() {
             crate::cty::Source::Cty => self.cty.as_ref(),
             crate::cty::Source::BigCty => self.big_cty.as_ref(),
@@ -2484,13 +2496,20 @@ impl App {
             if self.os_windows.contains_key(&k) {
                 continue;
             }
-            let saved = self.ws.restore_rect(k).map(|r| self.clamp_to_monitor(r));
-            let size = saved.map_or_else(|| k.default_size(), |r| r.size());
+            let fixed_size = (k == WindowKind::About).then(|| k.default_size());
+            let saved = self.ws.restore_rect(k).map(|r| {
+                let rect = fixed_size.map_or(r, |size| Rect::from_min_size(r.min, size));
+                self.clamp_to_monitor(rect)
+            });
+            let size = to_size(fixed_size.unwrap_or_else(|| saved.map_or_else(|| k.default_size(), |r| r.size())));
             let (id, open) = window::open(window::Settings {
-                size: to_size(size),
+                size,
                 position: saved.map_or(window::Position::Default, |r| window::Position::Specific(Point::new(r.min.x, r.min.y))),
-                min_size: Some(os_window_min(k)),
+                min_size: Some(fixed_size.map_or_else(|| os_window_min(k), to_size)),
+                max_size: fixed_size.map(to_size),
+                resizable: fixed_size.is_none(),
                 exit_on_close_request: false,
+                icon: crate::icon::window_icon(),
                 ..window::Settings::default()
             });
             self.os_windows.insert(k, id);
@@ -2566,7 +2585,7 @@ mod integration {
         assert!(!inserted_space("JO62", "JO62 KN09"));
     }
 
-    fn app_summary(app: &App) -> hlog_core::contest::Summary {
+    fn app_summary(app: &App) -> oxilog_core::contest::Summary {
         app.active_contest.as_ref().and_then(|active| active.summary.clone()).unwrap_or_default()
     }
 
@@ -2582,10 +2601,10 @@ mod integration {
     }
 
     async fn log_with_profile(name: &str) -> (PathBuf, Uuid, Uuid) {
-        let path = std::env::temp_dir().join(format!("hlog-profile-{}.hlog", Uuid::now_v7()));
-        let book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let path = std::env::temp_dir().join(format!("oxilog-profile-{}.oxilog", Uuid::now_v7()));
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
         let id = book.info().log_id;
-        let station = hlog_core::StationValues::new().with("station_call", "SP9ABC").unwrap();
+        let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap();
         let profile = book.create_profile(name, station).await.unwrap();
         book.close().await;
         (path, id, profile.id)
@@ -2695,11 +2714,13 @@ mod integration {
     #[tokio::test]
     async fn wpisy_startu_profilu_operatora_i_zawodow() {
         use crate::applog::Level::{Info, Warn};
-        let before = log_count(Info, "app", &["HLog ", "uruchomiony; katalog danych:", "tryb Standard"]);
+        let before = log_count(Info, "app", &["OxiLog ", "uruchomiony; katalog danych:", "tryb Standard"]);
         let name = format!("Profil {}", Uuid::now_v7().simple());
         let (path, _, profile) = log_with_profile(&name).await;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
-        assert!(log_count(Info, "app", &[&format!("HLog {} uruchomiony", env!("CARGO_PKG_VERSION")), "tryb Standard"]) > before);
+        let dir = crate::store::dir().map_or_else(|| "-".to_owned(), |d| d.display().to_string());
+        assert!(dir == "-" || dir.ends_with("oxilog"), "własny katalog danych OxiLog: {dir}");
+        assert!(log_count(Info, "app", &[&format!("OxiLog {} uruchomiony", env!("CARGO_PKG_VERSION")), &format!("katalog danych: {dir}"), "tryb Standard"]) > before);
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
         assert!(log_count(Info, "app", &["Otwarto log", &path.display().to_string()]) >= 1, "otwarcie logu w Dzienniku");
 
@@ -2715,7 +2736,7 @@ mod integration {
         assert_eq!(log_count(Info, "session", &[&format!("Operator sesji: {call}")]), 1);
 
         // Zawody: wejście z nazwą zawodów i profilu, powrót do Standard.
-        let catalog = hlog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
+        let catalog = oxilog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
         app.toggle_contest();
         app.contest_catalog = catalog;
         app.choose_contest("cq-ww-cw".into());
@@ -2731,7 +2752,7 @@ mod integration {
 
         // Import ADIF.
         let before = log_count(Info, "app", &["Import ADIF zakończony: zaimportowane QSO: 1."]);
-        let adif = std::sync::Arc::new(hlog_core::adif::parse(b"<EOH><CALL:5>DL1AB<QSO_DATE:8>20261201<TIME_ON:4>1200<BAND:3>20M<MODE:2>CW<EOR>").unwrap());
+        let adif = std::sync::Arc::new(oxilog_core::adif::parse(b"<EOH><CALL:5>DL1AB<QSO_DATE:8>20261201<TIME_ON:4>1200<BAND:3>20M<MODE:2>CW<EOR>").unwrap());
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         app.core.send(Request::ImportAdif { adif, profile, progress }, Kind::AdifImport);
         until(&mut app, |_| log_count(Info, "app", &["Import ADIF zakończony: zaimportowane QSO: 1."]) > before).await;
@@ -2810,7 +2831,7 @@ mod integration {
     #[tokio::test]
     async fn usuniety_profil_z_innej_kopii_nie_jest_aktywowany() {
         let (path, log_id, profile) = log_with_profile("SOTA").await;
-        let mut book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let mut book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
         book.delete_profile(profile, DeleteMode::KeepQsos, Confirm::No).await.unwrap();
         book.close().await;
 
@@ -2884,8 +2905,8 @@ mod integration {
 
         let _ = app.run(Command::ChangeOperator);
         until(&mut app, App::operator_dialog_open).await;
-        let now = hlog_core::time::parse_utc("2026-12-19T12:34:00Z").unwrap();
-        let spot = hlog_core::spot::parse_line("DX de SP1ABC: 14030.0 DL1ABC CW 1234Z", now).unwrap();
+        let now = oxilog_core::time::parse_utc("2026-12-19T12:34:00Z").unwrap();
+        let spot = oxilog_core::spot::parse_line("DX de SP1ABC: 14030.0 DL1ABC CW 1234Z", now).unwrap();
         app.spots.add(spot, now);
         let _ = app.handle(Message::SpotClick(app.spots.spots()[0].id));
         let _ = app.handle(Message::EntrySubmit);
@@ -2901,6 +2922,57 @@ mod integration {
         assert_eq!(app.core.log.as_ref().unwrap().session.operator(), Some("SP9GHI"));
         drop(app);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// rename-project-to-oxilog 3.2: log `log.oxilog` utworzony, zapisany i otwierany ponownie
+    /// z menu, jako ostatni log i z argumentu uruchomienia.
+    #[tokio::test]
+    async fn log_oxilog_tworzenie_i_ponowne_otwarcie() {
+        let dir = std::env::temp_dir().join(format!("oxilog-plik-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.oxilog");
+        let rows = |app: &App| app.core.log.as_ref().map(|log| log.rows.len());
+
+        // Utworzenie nowego logu (jak z ekranu startowego) i zapamiętanie go jako ostatniego.
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        app.create_log(path.clone());
+        until(&mut app, |app| app.core.log.is_some()).await;
+        assert!(path.is_file());
+        let mut settings = app.settings.clone();
+        settings.last_log = app.core.last_log.clone();
+        assert_eq!(settings.last_log.as_deref(), Some(path.as_path()));
+        drop(app);
+
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap();
+        let profile = book.create_profile("Domyślny", station).await.unwrap().id;
+        book.close().await;
+
+        // Ponowne otwarcie z menu Log → Otwórz i zapis QSO.
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        app.open_log(path.clone());
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        let _ = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        let _ = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _ = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        let _ = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| rows(app) == Some(1)).await;
+        drop(app);
+
+        // Start z ostatnim logiem i start z plikiem w argumencie.
+        let (mut app, _task) = App::boot_with(settings, None);
+        until(&mut app, |app| rows(app) == Some(1)).await;
+        drop(app);
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| rows(app) == Some(1)).await;
+        drop(app);
+
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let qsos = book.qsos().await.unwrap();
+        assert_eq!(qsos.iter().map(|q| q.call.as_str()).collect::<Vec<_>>(), ["DL1ABC"]);
+        book.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// refine-operator-picker 2.1: bez multi-op Esc w oknie Operator wybiera „brak operatora”.
@@ -2947,7 +3019,7 @@ mod integration {
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2).await;
         drop(app);
 
-        let book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
         let qsos = book.qsos().await.unwrap();
         let op = |call: &str| qsos.iter().find(|q| q.call == call).unwrap().operator.clone();
         assert_eq!(op("DL1ABC").as_deref(), Some("SP9ABC"), "wcześniejsze QSO zachowuje operatora");
@@ -3011,9 +3083,9 @@ mod integration {
     async fn sesja_zawodow_zapis_qso_i_powrot() {
         use crate::dxcc_state::{Mark, SpotMarks};
 
-        let path = std::env::temp_dir().join(format!("hlog-contest-{}.sqlite", Uuid::now_v7()));
-        let mut book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
-        let home = book.create_profile("Dom", hlog_core::StationValues::new().with("station_call", "SP9ABC").unwrap()).await.unwrap();
+        let path = std::env::temp_dir().join(format!("oxilog-contest-{}.sqlite", Uuid::now_v7()));
+        let mut book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let home = book.create_profile("Dom", oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap()).await.unwrap();
         book.set_active_profile(home.id).await.unwrap();
         let home_qso = book.save_qso(NewQso {
             call: "JA1ABC".into(), freq_hz: Some(14_025_000), band: Some("20M".into()), mode: "CW".into(),
@@ -3025,14 +3097,14 @@ mod integration {
         let other_qso = book.save_qso(NewQso {
             call: "JA1ABC".into(), freq_hz: Some(14_025_000), band: Some("20M".into()), mode: "CW".into(),
             srx_string: Some("25".into()),
-            dxcc: hlog_core::model::DxccFields { dxcc: Some(339), cqz: Some(25), ..Default::default() },
+            dxcc: oxilog_core::model::DxccFields { dxcc: Some(339), cqz: Some(25), ..Default::default() },
             ..Default::default()
         }).await.unwrap();
         book.close().await;
 
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
         let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
-        app.cty = Some(std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
         app.big_cty = app.cty.clone();
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 2 && log.dxcc.is_loaded())).await;
         let _task = app.handle(Message::PickProfile(home.id));
@@ -3040,10 +3112,10 @@ mod integration {
         let _task = app.handle(Message::FilterProfile(Some(Some(home.id))));
 
         let now = unix_now();
-        let spot = hlog_core::spot::Spot { id: 0, time: now, dx_call: "JA1ABC".into(), freq_hz: 14_025_000, band: Some("20M"),
+        let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "JA1ABC".into(), freq_hz: 14_025_000, band: Some("20M"),
             mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new() };
         assert!(app.spots.add(spot.clone(), now));
-        assert!(app.spots.add(hlog_core::spot::Spot { band: Some("40M"), freq_hz: 7_025_000, ..spot }, now));
+        assert!(app.spots.add(oxilog_core::spot::Spot { band: Some("40M"), freq_hz: 7_025_000, ..spot }, now));
         app.spots_changed = true;
         let spot = app.spots.spots().iter().find(|spot| spot.band == Some("20M")).unwrap().clone();
         let spot_40m = app.spots.spots().iter().find(|spot| spot.band == Some("40M")).unwrap().clone();
@@ -3056,11 +3128,11 @@ mod integration {
         }, false));
 
         app.toggle_contest();
-        app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
         app.cancel_contest();
         assert_eq!(app.settings.work_mode, WorkMode::Standard);
         app.toggle_contest();
-        app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
         app.choose_contest("cq-ww-cw".into());
         app.accept_contest();
         until(&mut app, |app| app.active_contest.as_ref().is_some_and(|contest| contest.state.is_some())).await;
@@ -3152,7 +3224,7 @@ mod integration {
         assert_eq!(app.cluster_spot_marks(&spot), standard_marks);
 
         app.toggle_contest();
-        app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
         app.choose_contest("cq-ww-cw".into());
         let _task = app.handle(Message::ContestProfile(Some(other.id)));
         app.accept_contest();
@@ -3161,7 +3233,7 @@ mod integration {
         let s = app_summary(&app);
         assert_eq!((s.qsos, s.points, s.unscored), (1, Some(0), 1));
         // Spóźniona odpowiedź poprzedniej sesji nie nadpisuje bieżącego wyniku.
-        let late = hlog_core::contest::ContestQso {
+        let late = oxilog_core::contest::ContestQso {
             call: "DL1ABC".into(), band: Some("20M".into()), mode: "CW".into(), dxcc: Some(230),
             contest_id: Some("CQ-WW-CW".into()), ..Default::default()
         };
@@ -3175,7 +3247,7 @@ mod integration {
         drop(app);
 
         let (mut reopened, _task) = App::boot_with(saved, Some(path.clone()));
-        reopened.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        reopened.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
         until(&mut reopened, |app| app.active_contest.as_ref().is_some_and(|contest| contest.state.is_some())).await;
         assert_eq!(reopened.active_contest.as_ref().unwrap().profile, profile);
         assert_eq!((app_summary(&reopened).qsos, app_summary(&reopened).points), (0, Some(0)));
@@ -3213,6 +3285,45 @@ mod integration {
         let checked: Vec<_> = items.iter().filter(|e| e.label.starts_with('✓')).map(|e| e.command).collect();
         assert!(matches!(checked.as_slice(), [Command::SetTheme(ThemePref::Dark)]));
         assert!(items[0].label.contains(&tr!("menu-theme-system")) && items[0].label.contains(&tr!("menu-theme")));
+    }
+
+    #[tokio::test]
+    async fn about_window_without_log() {
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            let settings = Settings { window_mode: mode, ..Settings::default().upgraded(Lang::Pl) };
+            let (mut app, _task) = App::boot_with(settings, None);
+            assert!(app.core.log.is_none());
+            let help = crate::menubar::MENUS.iter().position(|m| m.title == "menu-help").unwrap();
+            let entries = crate::menubar::entries(&app, help);
+            assert_eq!(entries.len(), 1);
+            let about = &entries[0];
+            assert!(about.enabled);
+            assert_eq!(about.label, tr!("menu-about"));
+            for open in [true, false, true] {
+                let _task = app.run(about.command);
+                let _task = app.after_update();
+                assert_eq!(app.ws.is_open(WindowKind::About), open);
+                assert_eq!(app.os_windows.contains_key(&WindowKind::About), open);
+                assert!(!app.ws.dock().panes().contains(&WindowKind::About));
+                if open {
+                    let id = app.os_windows[&WindowKind::About];
+                    assert_eq!(app.title(id), "OxiLog", "pasek tytułu okna O programie");
+                    // add-about-window 2.3: zmiana wyglądu przy otwartym oknie zmienia jego motyw;
+                    // przy ustawieniu System motyw należy do systemu (iced rysuje okno ponownie).
+                    use crate::settings::ThemePref;
+                    for (pref, theme) in [
+                        (ThemePref::Light, Some(iced::Theme::Light)),
+                        (ThemePref::Dark, Some(iced::Theme::Dark)),
+                        (ThemePref::Light, Some(iced::Theme::Light)),
+                        (ThemePref::System, None),
+                    ] {
+                        let _task = app.run(Command::SetTheme(pref));
+                        assert_eq!(app.theme(id), theme, "{pref:?}");
+                        assert!(app.ws.is_open(WindowKind::About), "okno zostaje otwarte");
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -3255,7 +3366,7 @@ mod integration {
         let (path, _, profile) = log_with_profile("Dom").await;
         let settings = Settings { window_mode: WindowMode::Multi, ..Settings::default().upgraded(Lang::Pl) };
         let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
-        let cty = std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap());
+        let cty = std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap());
         app.cty = Some(cty.clone());
         app.big_cty = app.cty.clone();
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1 && log.dxcc.is_loaded())).await;
@@ -3282,12 +3393,12 @@ mod integration {
         assert!(waz.cell(Key::Num(4), "20M", Group::Cw).is_some(), "WAZ ze strefy pełnego znaku");
         assert!(waz.cell(Key::Num(1), "20M", Group::Cw).is_none());
         drop(app);
-        let book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
         let qsos = book.qsos().await.unwrap();
         let get = |call: &str| qsos.iter().find(|q| q.call == call).unwrap().dxcc.clone();
         let ar = get("KL7AR");
         assert_eq!((ar.dxcc, ar.cont.as_deref(), ar.cqz, ar.ituz), (Some(291), Some("NA"), Some(4), Some(7)));
-        assert_eq!(hlog_core::model::DxccFields::from_info(&cty.explain("KL7AR").unwrap().info), ar, "zapis jak podgląd");
+        assert_eq!(oxilog_core::model::DxccFields::from_info(&cty.explain("KL7AR").unwrap().info), ar, "zapis jak podgląd");
         assert_eq!(get("RA0LQ/MM").dxcc, None, "stacja morska bez kraju DXCC");
         book.close().await;
         let _ = std::fs::remove_file(&path);
@@ -3299,7 +3410,7 @@ mod integration {
     async fn zrodlo_dxcc_wedlug_trybu() {
         use crate::applog::Level;
         use std::sync::Arc;
-        let parse = |t: &str| Arc::new(hlog_core::dxcc::CtyList::parse(t).unwrap());
+        let parse = |t: &str| Arc::new(oxilog_core::dxcc::CtyList::parse(t).unwrap());
         let (cty, big) = (parse(include_str!("../../core/testdata/cty.csv")), parse(include_str!("../../core/testdata/big-cty.csv")));
         assert_eq!(cty.lookup("OR4TN").unwrap().dxcc, 209, "CTY: Belgia po prefiksie");
         assert_eq!(big.lookup("OR4TN").unwrap().dxcc, 13, "Big CTY: pełny znak w Antarktydzie");
@@ -3332,7 +3443,7 @@ mod integration {
         assert_eq!(app.dxcc_source_changes, 0, "start ustala punkt odniesienia bez wpisu");
 
         // Wejście w Contest: odpowiedź rdzenia przychodzi później, źródło zmienia się z trybem.
-        let catalog = hlog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
+        let catalog = oxilog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
         app.toggle_contest();
         app.contest_catalog = catalog;
         app.choose_contest("cq-ww-cw".into());
@@ -3386,7 +3497,7 @@ mod integration {
 
         // Zapisane QSO zachowują dane z listy użytej przy zapisie.
         drop(app);
-        let book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
         let qsos = book.qsos().await.unwrap();
         let dxcc: Vec<_> = qsos.iter().map(|q| (q.call.as_str(), q.dxcc.dxcc)).collect();
         assert!(dxcc.contains(&("OR4TN", Some(13))), "{dxcc:?}");
@@ -3420,8 +3531,8 @@ mod integration {
             assert!(!items[0].enabled && items[0].label == tr!("window-awards"));
             drop(app);
 
-            let path = std::env::temp_dir().join(format!("hlog-awards-{}.sqlite", Uuid::now_v7()));
-            hlog_core::Log::create_sqlite(&path).await.unwrap().close().await;
+            let path = std::env::temp_dir().join(format!("oxilog-awards-{}.sqlite", Uuid::now_v7()));
+            oxilog_core::Log::create_sqlite(&path).await.unwrap().close().await;
             let settings = Settings { window_mode: mode, ..Settings::default().upgraded(Lang::Pl) };
             let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
             until(&mut app, |app| app.core.log.is_some()).await;
@@ -3453,7 +3564,7 @@ mod integration {
             // Rysowanie obu dyplomów, z listą krajów i bez niej.
             let id = app.os_windows[&WindowKind::Awards];
             drop(app.view(id));
-            app.cty = Some(std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+            app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
             app.big_cty = app.cty.clone();
             let _task = app.update(Message::Awards(AwardsMsg::HideUnworked(true)));
             // Rysowanie każdego dyplomu.
@@ -3473,8 +3584,8 @@ mod integration {
     #[tokio::test]
     async fn uklady_okien_trybu_pracy() {
         for mode in [WindowMode::Single, WindowMode::Multi] {
-            let path = std::env::temp_dir().join(format!("hlog-work-layout-{}.sqlite", Uuid::now_v7()));
-            hlog_core::Log::create_sqlite(&path).await.unwrap().close().await;
+            let path = std::env::temp_dir().join(format!("oxilog-work-layout-{}.sqlite", Uuid::now_v7()));
+            oxilog_core::Log::create_sqlite(&path).await.unwrap().close().await;
             let settings = Settings { window_mode: mode, ..Settings::default().upgraded(Lang::Pl) };
             let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
             until(&mut app, |app| app.core.log.is_some()).await;
@@ -3545,27 +3656,27 @@ mod integration {
         assert_eq!(app.snapshot().wsjtx, crate::wsjtx::WsjtxSettings { enabled: true, port: 2238 });
     }
 
-    /// add-wsjt-x-udp, zadanie 3.2: lokalny nadawca UDP jak WSJT-X, odbiornik HLog
+    /// add-wsjt-x-udp, zadanie 3.2: lokalny nadawca UDP jak WSJT-X, odbiornik OxiLog
     /// i aplikacja z otwartym logiem.
     #[tokio::test]
     async fn wsjtx_spoty_wyroznienia_i_zapis_qso() {
         use crate::wsjtx::{WsjtxEvent, bind, serve};
-        use hlog_core::spot::SpotSource;
-        use hlog_core::wsjtx::{self as proto, Decode, Status, sender};
+        use oxilog_core::spot::SpotSource;
+        use oxilog_core::wsjtx::{self as proto, Decode, Status, sender};
 
-        let path = std::env::temp_dir().join(format!("hlog-wsjtx-{}.sqlite", Uuid::now_v7()));
-        let mut book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
-        let dom = book.create_profile("Dom", hlog_core::StationValues::new().with("station_call", "SP9ABC").unwrap()).await.unwrap();
+        let path = std::env::temp_dir().join(format!("oxilog-wsjtx-{}.sqlite", Uuid::now_v7()));
+        let mut book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let dom = book.create_profile("Dom", oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap()).await.unwrap();
         book.set_active_profile(dom.id).await.unwrap();
         // Niemcy już zaliczone.
-        let dl = NewQso { call: "DL1ABC".into(), band: Some("20M".into()), mode: "FT8".into(), dxcc: hlog_core::model::DxccFields { dxcc: Some(230), ..Default::default() }, ..Default::default() };
+        let dl = NewQso { call: "DL1ABC".into(), band: Some("20M".into()), mode: "FT8".into(), dxcc: oxilog_core::model::DxccFields { dxcc: Some(230), ..Default::default() }, ..Default::default() };
         book.save_qso(dl).await.unwrap();
         book.close().await;
 
         let mut settings = Settings::default().upgraded(Lang::Pl);
         settings.wsjtx.enabled = true;
         let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
-        app.cty = Some(std::sync::Arc::new(hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
         app.big_cty = app.cty.clone();
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1 && log.dxcc.is_loaded() && log.rows.len() == 1)).await;
         let _task = app.handle(Message::PickProfile(dom.id));
@@ -3649,7 +3760,7 @@ mod integration {
         send_and_handle!(sender::logged_adif(2, "WSJT-X", &adif.replace("123445", "130000")));
         assert_eq!(app.core.status.as_ref().map(|(m, e)| (m.clone(), *e)), Some((tr!("wsjtx-no-log"), true)));
         drop(app);
-        let book = hlog_core::Logbook::new(hlog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
         assert_eq!(book.qsos().await.unwrap().len(), 2);
         book.close().await;
         std::fs::remove_file(path).unwrap();
@@ -3657,9 +3768,9 @@ mod integration {
 
     #[tokio::test]
     async fn automatyczny_wybor_zawodow_i_profile_w_oknie() {
-        let path = std::env::temp_dir().join(format!("hlog-auto-contest-{}.sqlite", Uuid::now_v7()));
-        let mut book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
-        let station = hlog_core::StationValues::new().with("station_call", "SP9ABC").unwrap();
+        let path = std::env::temp_dir().join(format!("oxilog-auto-contest-{}.sqlite", Uuid::now_v7()));
+        let mut book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap();
         let home = book.create_profile("Dom", station.clone()).await.unwrap();
         let cw = book.create_profile("CQ CW", station.clone().with("contest_id", "cq-ww-cw").unwrap()).await.unwrap();
         book.create_profile("CQ SSB", station.with("contest_id", "CQ-WW-SSB").unwrap()).await.unwrap();
@@ -3677,7 +3788,7 @@ mod integration {
         let filter = app.core.log.as_ref().unwrap().filter.clone();
 
         // Jedna pasująca definicja: zawody bez okna wyboru, Log filtruje po profilu zawodów.
-        app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+        app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
         app.select_contest();
         assert!(app.contest_picker.is_none());
         until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
@@ -3753,15 +3864,15 @@ mod integration {
     async fn wymiana_sp_dx_i_iaru_w_formularzu() {
         let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
         let countries = std::sync::Arc::new(
-            hlog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap(),
+            oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap(),
         );
         for (station, prefix, received_field, exchange, sent_serial) in [
             ("SP9ABC", "DL1", "serial", "40", false),
             ("DL1ABC", "SP9", "province", "K", true),
         ] {
-            let path = std::env::temp_dir().join(format!("hlog-sp-dx-{}.sqlite", Uuid::now_v7()));
-            let book = hlog_core::Logbook::new(hlog_core::Log::create_sqlite(&path).await.unwrap(), false);
-            let person = hlog_core::StationValues::new()
+            let path = std::env::temp_dir().join(format!("oxilog-sp-dx-{}.sqlite", Uuid::now_v7()));
+            let book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
+            let person = oxilog_core::StationValues::new()
                 .with("station_call", station).unwrap()
                 .with("my_state", "K").unwrap()
                 .with("my_itu_zone", 28).unwrap();
@@ -3774,7 +3885,7 @@ mod integration {
             let _task = app.handle(Message::PickProfile(home.id));
             until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
             app.toggle_contest();
-            app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+            app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
             app.choose_contest("sp-dx".into());
             app.accept_contest();
             until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
@@ -3814,7 +3925,7 @@ mod integration {
                 app.toggle_contest();
                 until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
                 app.toggle_contest();
-                app.contest_catalog = hlog_core::contest::Catalog::read(&catalog_path);
+                app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
                 app.choose_contest("iaru-hf".into());
                 app.accept_contest();
                 until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;

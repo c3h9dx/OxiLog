@@ -5,6 +5,16 @@ context: |
   (## ADDED Requirements, ### Requirement:, #### Scenario:), słowa kluczowe
   SHALL / MUST / MAY oraz znaczniki WHEN / GIVEN / THEN.
   Nowe kolumny bazy odpowiadające polom ADIF nazywaj jak te pola, małymi literami.
+  Każde pole ADIF, którego program używa (liczy z niego, edytuje je albo wysyła), ma
+  własną kolumnę w tabeli qso. Kolumna adif_extra służy tylko do pól, których program
+  nie obsługuje, oraz do niepoprawnych wartości z importu. Import zapisuje poprawne
+  wartości w kolumnach, a eksport bierze je z kolumn.
+  Do wydania pierwszej wersji programu nie ma wstecznej kompatybilności ani migracji
+  bazy. Zmiany schematu wprowadzaj w istniejących plikach crates/core/migrations/sqlite/
+  (tabele w 0001_init.sql, widok qso_effective tam, gdzie jest zdefiniowany), bez
+  nowych plików migracji i bez zmiany wersji schematu. Nie planuj przenoszenia
+  istniejących danych: logi deweloperskie tworzy się od nowa. Migracje pojawią się
+  dopiero po wydaniu pierwszej wersji.
   Każda zmiana, która dodaje albo zmienia ważne działanie programu (pobieranie danych
   z internetu, połączenia z serwerami i urządzeniami, otwieranie i przełączanie logów,
   zmiana trybu pracy, import i eksport, każde nieprawidłowe działanie), musi zapisywać je

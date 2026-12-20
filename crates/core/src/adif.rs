@@ -151,7 +151,7 @@ pub fn write_record(out: &mut String, record: &[Field]) {
 
 /// Dopisuje nagłówek: linię opisu, pola (każde w osobnej linii) i `<EOH>`.
 pub fn write_header(out: &mut String, header: &[Field]) {
-    out.push_str("HLog ADIF export\n");
+    out.push_str("OxiLog ADIF export\n");
     for f in header {
         write_field(out, f);
         out.push('\n');
@@ -159,13 +159,13 @@ pub fn write_header(out: &mut String, header: &[Field]) {
     out.push_str("<EOH>\n");
 }
 
-/// Pola nagłówka pliku z HLog: wersja ADIF, program, jego wersja i czas utworzenia (UTC).
+/// Pola nagłówka pliku z OxiLog: wersja ADIF, program, jego wersja i czas utworzenia (UTC).
 pub fn header_fields(created_utc: &str) -> Vec<Field> {
     // `YYYY-MM-DDTHH:MM:SSZ` → `YYYYMMDD HHMMSS`.
     let ts = format!("{} {}", created_utc.get(..10).unwrap_or_default().replace('-', ""), created_utc.get(11..19).unwrap_or_default().replace(':', ""));
     vec![
         Field { name: "ADIF_VER".into(), value: "3.1.5".into() },
-        Field { name: "PROGRAMID".into(), value: "HLog".into() },
+        Field { name: "PROGRAMID".into(), value: "OxiLog".into() },
         Field { name: "PROGRAMVERSION".into(), value: env!("CARGO_PKG_VERSION").into() },
         Field { name: "CREATED_TIMESTAMP".into(), value: ts },
     ]
@@ -254,13 +254,13 @@ mod tests {
     fn zapis_i_odczyt_daja_te_same_pola() {
         let header = header_fields("2026-12-19T10:20:30Z");
         assert!(header.contains(&f("CREATED_TIMESTAMP", "20261219 102030")));
-        assert!(header.contains(&f("ADIF_VER", "3.1.5")) && header.contains(&f("PROGRAMID", "HLog")));
+        assert!(header.contains(&f("ADIF_VER", "3.1.5")) && header.contains(&f("PROGRAMID", "OxiLog")));
         let records = vec![
             vec![f("CALL", "DL1ABC"), f("QTH", "Kraków"), f("COMMENT", "a <b> c"), f("NAME", "Zoë")],
             vec![f("CALL", "SP9AB"), f("NOTES", "linia 1\nlinia 2")],
         ];
         let text = write(&header, &records);
-        assert!(text.starts_with("HLog ADIF export\n"));
+        assert!(text.starts_with("OxiLog ADIF export\n"));
         assert!(text.contains("<QTH:7>Kraków"), "długość w bajtach UTF-8: {text}");
         let back = parse(text.as_bytes()).unwrap();
         assert_eq!(back.header, header);

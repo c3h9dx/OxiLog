@@ -13,9 +13,6 @@ use crate::dock::Dock;
 use crate::geom::Rect;
 use crate::i18n::Lang;
 
-/// Klucz ustawień w magazynie eframe wersji egui (import, `store`).
-pub const SETTINGS_KEY: &str = "hlog.settings";
-
 /// Bieżąca wersja formatu ustawień.
 pub const SETTINGS_VERSION: u32 = 3;
 
@@ -51,6 +48,7 @@ pub enum WindowKind {
     AppLog,
     /// Okno Dyplomy (add-awards D6), zawsze osobne okno systemowe.
     Awards,
+    About,
 }
 
 /// Układ okien jednego trybu (D3).
@@ -119,17 +117,17 @@ pub struct CwMessages {
 }
 
 impl CwMessages {
-    pub fn bank(&self, mode: hlog_core::entry_messages::OperatingMode) -> &[CwMessage; 8] {
+    pub fn bank(&self, mode: oxilog_core::entry_messages::OperatingMode) -> &[CwMessage; 8] {
         match mode {
-            hlog_core::entry_messages::OperatingMode::Run => &self.run,
-            hlog_core::entry_messages::OperatingMode::SearchAndPounce => &self.search,
+            oxilog_core::entry_messages::OperatingMode::Run => &self.run,
+            oxilog_core::entry_messages::OperatingMode::SearchAndPounce => &self.search,
         }
     }
 
-    pub fn bank_mut(&mut self, mode: hlog_core::entry_messages::OperatingMode) -> &mut [CwMessage; 8] {
+    pub fn bank_mut(&mut self, mode: oxilog_core::entry_messages::OperatingMode) -> &mut [CwMessage; 8] {
         match mode {
-            hlog_core::entry_messages::OperatingMode::Run => &mut self.run,
-            hlog_core::entry_messages::OperatingMode::SearchAndPounce => &mut self.search,
+            oxilog_core::entry_messages::OperatingMode::Run => &mut self.run,
+            oxilog_core::entry_messages::OperatingMode::SearchAndPounce => &mut self.search,
         }
     }
 }
@@ -316,11 +314,11 @@ mod tests {
     #[test]
     fn ustawienia_z_add_log_core_wczytuja_sie_bez_utraty() {
         // Format zapisywany przez `add-log-core` (RON, jak w magazynie eframe).
-        let old = r#"(multi_op:true,last_log:Some("/Users/op/log.hlog"))"#;
+        let old = r#"(multi_op:true,last_log:Some("/Users/op/log.oxilog"))"#;
         let s: Settings = ron::from_str(old).unwrap();
         let s = s.upgraded(Lang::Pl);
         assert!(s.multi_op);
-        assert_eq!(s.last_log, Some(PathBuf::from("/Users/op/log.hlog")));
+        assert_eq!(s.last_log, Some(PathBuf::from("/Users/op/log.oxilog")));
         assert_eq!(s.version, SETTINGS_VERSION);
         assert_eq!(s.window_mode, WindowMode::Single);
         assert_eq!(s.lang, Some(Lang::Pl), "pierwsze uruchomienie: język systemu");

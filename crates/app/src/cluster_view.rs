@@ -35,7 +35,7 @@ fn spot_row_style(theme: &Theme, multiplier: bool, selected: bool, odd: bool) ->
 }
 
 impl App {
-    pub(crate) fn cluster_spot_marks(&self, spot: &hlog_core::spot::Spot) -> (SpotMarks, bool) {
+    pub(crate) fn cluster_spot_marks(&self, spot: &oxilog_core::spot::Spot) -> (SpotMarks, bool) {
         match self.contest_spot(spot) {
             Some(status) => (
                 SpotMarks { row: status.call_new.then_some(Mark::New), ..Default::default() },
@@ -154,7 +154,7 @@ impl App {
             tr!("cluster-col-time"),
             tr!("cluster-col-dx"),
             tr!("col-khz"),
-            crate::i18n::field_label(hlog_core::field::MODE),
+            crate::i18n::field_label(oxilog_core::field::MODE),
             tr!("cluster-col-spotter"),
             tr!("cluster-col-comment"),
             "SOTA".to_owned(),

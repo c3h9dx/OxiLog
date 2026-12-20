@@ -8,8 +8,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Fill, Length, Theme, window};
 
-use hlog_core::Backend;
-use hlog_core::station_fields::{STATION_FIELDS, StationField};
+use oxilog_core::Backend;
+use oxilog_core::station_fields::{STATION_FIELDS, StationField};
 use uuid::Uuid;
 
 use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, FRAME_SPACING, FRAMES_PAD, Message, OPERATOR_ID, RECEIVED_RST_ID, TableId};
@@ -22,6 +22,9 @@ use crate::style::{self, WINDOW_RADIUS, rounded};
 
 type El<'a> = Element<'a, Message>;
 
+#[path = "about_view.rs"]
+mod about_view;
+pub(crate) use about_view::browser_command;
 #[path = "cluster_view.rs"]
 mod cluster_view;
 #[path = "dxcc_view.rs"]
@@ -417,6 +420,7 @@ impl App {
             WindowKind::EditQso => self.edit_qso_window(),
             WindowKind::AppLog => self.app_log_window(),
             WindowKind::Awards => self.awards_window(),
+            WindowKind::About => about_view::view(),
         }
     }
 
@@ -476,7 +480,7 @@ impl App {
 
     fn start_screen(&self) -> El<'_> {
         let start = &self.core.start;
-        let mut col = column![text("HLog").size(26).font(bold())].spacing(8);
+        let mut col = column![text("OxiLog").size(26).font(bold())].spacing(8);
         if let Some(reason) = &start.reason {
             col = col.push(warn(reason.clone()));
         }
@@ -506,7 +510,7 @@ impl App {
 
     /// Wybór rodzaju importu potwierdzeń (add-dxcc D5); potem wybór pliku.
     fn import_dialog(&self) -> El<'_> {
-        use hlog_core::qsl::QslSource;
+        use oxilog_core::qsl::QslSource;
         column![
             strong(tr!("import-qsl-title")),
             label(tr!("import-qsl-hint")),
@@ -663,7 +667,7 @@ impl App {
     }
 
     fn messages_tab(&self) -> El<'_> {
-        use hlog_core::entry_messages::OperatingMode;
+        use oxilog_core::entry_messages::OperatingMode;
         let mut body = column![].spacing(6);
         for (mode, title) in [(OperatingMode::Run, "Run"), (OperatingMode::SearchAndPounce, "S&P")] {
             body = body.push(strong(title));
@@ -791,7 +795,7 @@ impl App {
     fn profile_editor<'a>(&'a self, ed: &'a crate::state::ProfileEditor) -> El<'a> {
         let title = if ed.id.is_some() { tr!("profile-editor-title") } else { tr!("profile-editor-new-title") };
         let mut fields = column![labelled(
-            format!("{} *", field_label(hlog_core::field::PROFILE_NAME)),
+            format!("{} *", field_label(oxilog_core::field::PROFILE_NAME)),
             input("", &ed.name, 240.0, Message::EdName)
         )]
         .spacing(4);
@@ -854,13 +858,13 @@ impl App {
             labelled(name, input("", value, width, move |s| Message::Entry(f, s)).on_submit(submit.clone()))
         };
         let call = input("", &e.call, 110.0, |s| Message::Entry(EntryField::Call, s)).id(CALL_ID).on_submit(submit.clone());
-        let mut call_field = row![labelled(field_label(hlog_core::field::CALL), call)].spacing(4);
+        let mut call_field = row![labelled(field_label(oxilog_core::field::CALL), call)].spacing(4);
         if e.duplicate {
             call_field = call_field.push(warn(tr!("entry-duplicate")));
         }
         if self.active_contest.is_some() {
             let profile_row = label(tr!("status-profile", profile = active.map(|id| log.profile_name(id)).unwrap_or_default()));
-            use hlog_core::entry_messages::OperatingMode;
+            use oxilog_core::entry_messages::OperatingMode;
             let mode = match self.contest_mode {
                 OperatingMode::Run => "Run",
                 OperatingMode::SearchAndPounce => "S&P",
@@ -885,7 +889,7 @@ impl App {
             let mut radio = row![
                 field(tr!("entry-freq"), &e.freq_khz, 80.0, EntryField::Freq),
                 field(field_label("band"), &e.band, 50.0, EntryField::Band),
-                field(field_label(hlog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
+                field(field_label(oxilog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
                 btn(mode.to_owned(), Some(Message::ToggleRun)),
                 label(format!("{} WPM", self.settings.cw_wpm)),
                 btn(tr!("entry-save"), Some(Message::EntrySubmit)),
@@ -924,7 +928,7 @@ impl App {
             call_field,
             field(tr!("entry-freq"), &e.freq_khz, 80.0, EntryField::Freq),
             field(field_label("band"), &e.band, 50.0, EntryField::Band),
-            field(field_label(hlog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
+            field(field_label(oxilog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
         ]
         .spacing(10);
         let (me, dx) = crate::map::positions(self);
@@ -935,7 +939,7 @@ impl App {
             field(tr!("entry-rst-sent"), &e.rst_sent, 40.0, EntryField::RstSent),
             field(tr!("entry-rst-rcvd"), &e.rst_rcvd, 40.0, EntryField::RstRcvd),
             row![
-                field(field_label(hlog_core::field::GRID), &e.grid, 80.0, EntryField::Grid),
+                field(field_label(oxilog_core::field::GRID), &e.grid, 80.0, EntryField::Grid),
                 // Stała szerokość: przycisk Zapisz nie skacze, gdy azymut się pojawia (D3).
                 container(label(azimuth)).width(80),
             ]
@@ -1007,7 +1011,7 @@ impl App {
             labelled(tr!("filter-search"), input(&tr!("filter-search-hint"), &f.search, 100.0, Message::Search)),
             combo(field_label("band"), pick_list(bands, band, |p: Pick<Option<String>>| Message::FilterBand(p.value)).style(style::pick).text_size(SIZE).into()),
             combo(
-                field_label(hlog_core::field::MODE),
+                field_label(oxilog_core::field::MODE),
                 pick_list(modes, mode, |p: Pick<Option<String>>| Message::FilterMode(p.value)).style(style::pick).text_size(SIZE).into()
             ),
             combo(tr!("col-profile"), match log.contest_profile {
@@ -1045,11 +1049,11 @@ impl App {
         };
         let mut form = column![].spacing(4);
         for (name, value, f) in [
-            (field_label(hlog_core::field::CALL), &edit.call, EditField::Call),
-            (field_label(hlog_core::field::QSO_TIME), &edit.qso_time, EditField::Time),
+            (field_label(oxilog_core::field::CALL), &edit.call, EditField::Call),
+            (field_label(oxilog_core::field::QSO_TIME), &edit.qso_time, EditField::Time),
             (tr!("entry-freq"), &edit.freq_khz, EditField::Freq),
             (field_label("band"), &edit.band, EditField::Band),
-            (field_label(hlog_core::field::MODE), &edit.mode, EditField::Mode),
+            (field_label(oxilog_core::field::MODE), &edit.mode, EditField::Mode),
             (tr!("entry-rst-sent"), &edit.rst_sent, EditField::RstSent),
             (tr!("entry-rst-rcvd"), &edit.rst_rcvd, EditField::RstRcvd),
             (tr!("contest-stx"), &edit.stx, EditField::Stx),
@@ -1057,7 +1061,7 @@ impl App {
             (tr!("entry-exchange-sent"), &edit.stx_string, EditField::SentText),
             (tr!("entry-exchange-received"), &edit.srx_string, EditField::ReceivedText),
             (tr!("contest-region"), &edit.state, EditField::State),
-            (field_label(hlog_core::field::GRID), &edit.grid, EditField::Grid),
+            (field_label(oxilog_core::field::GRID), &edit.grid, EditField::Grid),
         ] {
             form = form.push(
                 row![container(label(name)).width(150), input("", value, 200.0, move |s| Message::Edit(f, s))]
@@ -1078,11 +1082,11 @@ impl App {
         // Kraj DXCC i strefy: wartości z chwili zapisu, do ręcznej poprawki (add-dxcc 2.3).
         form = form.push(rule::horizontal(1)).push(weak(tr!("edit-dxcc-hint")));
         for (column, value, f, hint) in [
-            (hlog_core::field::DXCC, &edit.dxcc.dxcc, EditField::Dxcc, "230"),
+            (oxilog_core::field::DXCC, &edit.dxcc.dxcc, EditField::Dxcc, "230"),
             ("country", &edit.dxcc.country, EditField::Country, ""),
-            (hlog_core::field::CONT, &edit.dxcc.cont, EditField::Cont, "EU"),
-            (hlog_core::field::CQZ, &edit.dxcc.cqz, EditField::Cqz, "14"),
-            (hlog_core::field::ITUZ, &edit.dxcc.ituz, EditField::Ituz, "28"),
+            (oxilog_core::field::CONT, &edit.dxcc.cont, EditField::Cont, "EU"),
+            (oxilog_core::field::CQZ, &edit.dxcc.cqz, EditField::Cqz, "14"),
+            (oxilog_core::field::ITUZ, &edit.dxcc.ituz, EditField::Ituz, "28"),
         ] {
             form = form.push(
                 row![container(label(field_label(column))).width(150), input(hint, value, 200.0, move |s| Message::Edit(f, s))]

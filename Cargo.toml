@@ -6,11 +6,12 @@ members = ["crates/core", "crates/app", "crates/mapdata"]
 edition = "2024"
 version = "0.1.0"
 publish = false
+repository = "https://github.com/c3h9dx/OxiLog"
 
 # Wersje przypięte do wersji pomocniczej (design.md, D1). egui, eframe i egui_extras
 # aktualizujemy razem i świadomie, bo zmieniają API między wersjami 0.x.
 [workspace.dependencies]
-hlog-core = { path = "crates/core" }
+oxilog-core = { path = "crates/core" }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "macros", "time", "net", "io-util"] }
 uuid = { version = "1.29", features = ["v7", "serde"] }
@@ -35,3 +36,5 @@ serde_json = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Już w drzewie zależności przez png; rozpakowanie cty.csv z archiwum Big CTY (use-big-cty-in-standard).
 flate2 = "1"
+# Już w drzewie zależności przez muda; odczyt wbudowanej ikony okien (add-app-icon).
+png = "0.18"

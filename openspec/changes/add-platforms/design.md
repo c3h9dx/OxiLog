@@ -4,7 +4,7 @@
 
 - **CI:** przebieg dla macOS jest napisany (`.github/workflows/ci.yml`), ale jeszcze nie działał, bo repozytorium nie jest na GitHubie.
 - **Pakowanie:** `cargo-packager` buduje dziś `.app` (`crates/app/Cargo.toml`).
-- **Kod tylko dla macOS:** natywne menu (`menu_macos.rs`, `muda`). Na Windows i Linuksie program ma pasek menu rysowany przez iced w oknie głównym (`menubar.rs`, zmiana `switch-to-iced`, D8). Na macOS ten pasek włącza zmienna `HLOG_MENU_BAR=1`.
+- **Kod tylko dla macOS:** natywne menu (`menu_macos.rs`, `muda`). Na Windows i Linuksie program ma pasek menu rysowany przez iced w oknie głównym (`menubar.rs`, zmiana `switch-to-iced`, D8). Na macOS ten pasek włącza zmienna `OXILOG_MENU_BAR=1`.
 - **Interfejs:** iced 0.14 na winit i wgpu (zmiana `switch-to-iced`). Tryb jednookienkowy ma ramki dokowane obok siebie, Ustawienia i Edycja QSO są w nim oknami dialogowymi.
 - **Dostępność:** iced nie obsługuje jeszcze czytników ekranu. Zmiana `switch-to-iced` odłożyła dostępność na później, więc sprawdzenie czytnikami jest wstrzymane (D3).
 

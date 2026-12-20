@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use hlog_core::{Confirm, DeleteMode, Error, Invalid, Value};
+use oxilog_core::{Confirm, DeleteMode, Error, Invalid, Value};
 
 // ---- Pola Profilu QSO (5.1) ----
 
@@ -30,7 +30,7 @@ async fn profil_qso_nie_zawiera_operatora() {
     lb.choose_operator(Some("SP9ABC")).await.unwrap();
     let p = profile(&lb, "Domyślny", &[("station_call", "SP9XYZ")]).await;
     lb.set_active_profile(p.id).await.unwrap();
-    assert!(hlog_core::station_fields::by_column("operator").is_none(), "profil nie ma pola operatora");
+    assert!(oxilog_core::station_fields::by_column("operator").is_none(), "profil nie ma pola operatora");
     assert_eq!(lb.session().operator(), Some("SP9ABC"));
 }
 
@@ -45,7 +45,7 @@ async fn brak_znaku_stacji() {
 // ---- Edycja (5.2) ----
 
 /// Profil z lokatorem KN09AB i 30 QSO, z których 2 mają nadpisany lokator.
-async fn profil_z_30_qso(lb: &mut hlog_core::Logbook) -> hlog_core::QsoProfile {
+async fn profil_z_30_qso(lb: &mut oxilog_core::Logbook) -> oxilog_core::QsoProfile {
     let p = profile(lb, "Aktywacja", &[("station_call", "SP9XYZ/P"), ("my_grid", "KN09AB")]).await;
     lb.set_active_profile(p.id).await.unwrap();
     for i in 0..30 {

@@ -125,7 +125,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         labels.push((Item::Predefined(item.clone()), key));
         item
     };
-    let about = predefined(PredefinedMenuItem::about(Some(tr!("menu-about").as_str()), None), "menu-about", &mut labels);
+    let about = plain("menu-about", Command::ToggleWindow(WindowKind::About), None);
     let hide = predefined(PredefinedMenuItem::hide(Some(tr!("menu-hide").as_str())), "menu-hide", &mut labels);
     let hide_others = predefined(
         PredefinedMenuItem::hide_others(Some(tr!("menu-hide-others").as_str())),
@@ -164,7 +164,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     labels.push((Item::Sub(appearance.clone()), "menu-theme"));
 
     let app = Submenu::with_items(
-        "HLog",
+        "OxiLog",
         true,
         &[
             &about,
