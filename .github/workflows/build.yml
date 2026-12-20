@@ -1,0 +1,81 @@
+# Pliki programu dla macOS (Apple Silicon), Windows i Linuksa po każdym
+# wysłaniu kodu na dev; archiwa trafiają do artefaktów przebiegu
+# (add-platforms, D5–D7). Pliki nie są podpisane (D8).
+name: Build
+
+on:
+  push:
+    branches: [dev]
+
+# Nowe wysłanie kodu przerywa poprzednie budowanie (D5).
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: macos-arm64
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            exe: oxilog
+          - system: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: oxilog.exe
+          # Najstarsze Ubuntu: plik działa na systemach z glibc >= 2.35 (D6).
+          - system: linux-x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            exe: oxilog
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Biblioteki systemowe (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Budowanie
+        run: cargo build --release --locked -p oxilog-app --target ${{ matrix.target }}
+
+      - name: Nazwa archiwum
+        id: name
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "name=oxilog-${version}-${GITHUB_SHA::7}-${{ matrix.system }}" >> "$GITHUB_OUTPUT"
+
+      # tar zachowuje prawo uruchamiania, którego zip z artefaktu nie przenosi (D7).
+      - name: Archiwum (macOS, Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: tar -czf "${{ steps.name.outputs.name }}.tar.gz" -C "target/${{ matrix.target }}/release" "${{ matrix.exe }}"
+
+      - name: Archiwum (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.exe }}" -DestinationPath "${{ steps.name.outputs.name }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: ${{ steps.name.outputs.name }}.*
+          if-no-files-found: error
