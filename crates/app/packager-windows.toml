@@ -1,0 +1,22 @@
+# Pakowanie na Windows (.msi): `cargo packager --release --config crates/app/packager-windows.toml`
+# (add-platforms 3.1, add-hamlib-platforms D1, D3, D7). Plik podany w --config zastępuje
+# [package.metadata.packager] z Cargo.toml, więc pola wspólne są tu powtórzone, a ścieżki są
+# względem katalogu tego pliku.
+name = "oxilog-app"
+product-name = "OxiLog"
+# Taka sama jak version w [workspace.package] w Cargo.toml: przy zmianie wersji popraw oba pliki.
+version = "0.1.0"
+identifier = "pl.oxilog.desktop"
+description = "Log łączności krótkofalarskich"
+category = "Utility"
+# Hak działa w cmd: program release i Hamlib z oficjalnego wydania w target\hamlib-bundle.
+before-packaging-command = "cargo build --release -p oxilog-app && powershell -NoProfile -ExecutionPolicy Bypass -File ..\\..\\scripts\\bundle-hamlib-windows.ps1"
+out-dir = "../../target/release"
+binaries = [{ path = "oxilog", main = true }]
+formats = ["wix"]
+icons = ["../../assets/icon.ico", "../../assets/icon-256.png"]
+# DLL Hamlib obok oxilog.exe (D3) i licencje w LICENSES (D7).
+resources = [
+    "../../target/hamlib-bundle/*.dll",
+    { src = "../../target/hamlib-bundle/LICENSES/*", target = "LICENSES" },
+]

@@ -992,7 +992,7 @@ impl App {
             }
             col = col.push(list);
         }
-        col = col.push(labelled(tr!("settings-rig-device"), input("/dev/cu.usbserial-0001", &rig.device, 260.0, Message::RigDevice)));
+        col = col.push(labelled(tr!("settings-rig-device"), input(crate::hamlib::port_example(), &rig.device, 260.0, Message::RigDevice)));
         col = col.push(weak(tr!("settings-rig-device-note")));
         let mut ports = row![].spacing(4).align_y(Alignment::Center);
         for p in &self.rig_ports {

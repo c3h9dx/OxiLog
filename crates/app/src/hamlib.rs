@@ -126,24 +126,51 @@ impl Model {
     }
 }
 
-/// Ścieżki do sprawdzenia według D1. Zmienna `OXILOG_HAMLIB` wskazuje jedyną ścieżkę:
-/// pozwala sprawdzić program bez biblioteki (`OXILOG_HAMLIB=/nie/ma`) na komputerze z Hamlib.
+/// System, dla którego liczona jest kolejność ścieżek (testy sprawdzają każdy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Os {
+    Mac,
+    Windows,
+    Linux,
+}
+
+const OS: Os = if cfg!(target_os = "macos") {
+    Os::Mac
+} else if cfg!(windows) {
+    Os::Windows
+} else {
+    Os::Linux
+};
+
+/// Ścieżki do sprawdzenia według D1 (add-hamlib-direct) i D3 (add-hamlib-platforms): najpierw
+/// biblioteka dołączona do programu, potem systemowa. Zmienna `OXILOG_HAMLIB` wskazuje jedyną
+/// ścieżkę: pozwala sprawdzić program bez biblioteki (`OXILOG_HAMLIB=/nie/ma`) na komputerze z Hamlib.
 fn candidates(env: Option<OsString>, exe: Option<&Path>) -> Vec<PathBuf> {
+    candidates_for(OS, env, exe)
+}
+
+fn candidates_for(os: Os, env: Option<OsString>, exe: Option<&Path>) -> Vec<PathBuf> {
     if let Some(path) = env.filter(|p| !p.is_empty()) {
         return vec![PathBuf::from(path)];
     }
+    let dir = exe.and_then(Path::parent);
     let mut out = Vec::new();
-    if let Some(dir) = exe.and_then(Path::parent) {
-        out.push(dir.join("../Frameworks/libhamlib.4.dylib"));
-    }
-    if cfg!(target_os = "macos") {
-        for dir in ["/opt/homebrew/lib", "/opt/local/lib", "/usr/local/lib"] {
-            out.push(Path::new(dir).join("libhamlib.4.dylib"));
+    match os {
+        Os::Mac => {
+            out.extend(dir.map(|d| d.join("../Frameworks/libhamlib.4.dylib")));
+            for dir in ["/opt/homebrew/lib", "/opt/local/lib", "/usr/local/lib"] {
+                out.push(Path::new(dir).join("libhamlib.4.dylib"));
+            }
         }
-    } else if cfg!(windows) {
-        out.push("libhamlib-4.dll".into());
-    } else {
-        out.push("libhamlib.so.4".into());
+        Os::Windows => {
+            out.extend(dir.map(|d| d.join("libhamlib-4.dll")));
+            out.push("libhamlib-4.dll".into());
+        }
+        Os::Linux => {
+            // AppImage: program w `usr/bin`, biblioteka w `usr/lib`.
+            out.extend(dir.map(|d| d.join("../lib/libhamlib.so.4")));
+            out.push("libhamlib.so.4".into());
+        }
     }
     out
 }
@@ -155,11 +182,25 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
+/// Otwarcie biblioteki. Na Windows pełna ścieżka idzie z `LOAD_WITH_ALTERED_SEARCH_PATH`:
+/// DLL, których wymaga Hamlib (`libusb-1.0.dll`, `libwinpthread-1.dll`), system szuka wtedy
+/// w jej katalogu, a nie tylko w katalogu programu (np. `OXILOG_HAMLIB` w testach). Sama
+/// nazwa idzie zwykłą ścieżką wyszukiwania (dla niej ta flaga nie jest określona).
+fn open(path: &Path) -> Result<libloading::Library, libloading::Error> {
+    #[cfg(windows)]
+    if path.is_absolute() {
+        const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x8;
+        // SAFETY: jak niżej.
+        return unsafe { libloading::os::windows::Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }.map(Into::into);
+    }
+    // SAFETY: inicjalizacja Hamlib nie ma efektów ubocznych poza rejestracją sterowników.
+    unsafe { libloading::Library::new(path) }
+}
+
 fn load_from(paths: &[PathBuf]) -> Result<Lib, Unavailable> {
     let (lib, path) = paths
         .iter()
-        // SAFETY: inicjalizacja Hamlib nie ma efektów ubocznych poza rejestracją sterowników.
-        .find_map(|p| unsafe { libloading::Library::new(p) }.ok().map(|l| (l, p.clone())))
+        .find_map(|p| open(p).ok().map(|l| (l, p.clone())))
         .ok_or(Unavailable::Missing)?;
     macro_rules! sym {
         ($name:literal) => {
@@ -280,20 +321,82 @@ pub fn describe_rig(model: Option<u32>, device: &str) -> String {
     if device.is_empty() { format!("Hamlib {name}") } else { format!("Hamlib {name} {device}") }
 }
 
-/// Porty szeregowe do podpowiedzi na karcie Radio (D5): `/dev/cu.*` na macOS,
-/// `/dev/ttyUSB*` i `/dev/ttyACM*` na Linuksie.
+/// Porty szeregowe do podpowiedzi na karcie Radio (add-hamlib-direct D5, add-hamlib-platforms
+/// D4): `/dev/cu.*` na macOS, `/dev/ttyUSB*`, `/dev/ttyACM*` i `/dev/serial/by-id/*` na Linuksie,
+/// `COM<n>` na Windows.
 pub fn serial_ports() -> Vec<String> {
-    let prefixes: &[&str] = if cfg!(target_os = "macos") { &["cu."] } else { &["ttyUSB", "ttyACM"] };
-    let mut out: Vec<String> = std::fs::read_dir("/dev")
+    #[cfg(windows)]
+    {
+        com_ports(dos_devices())
+    }
+    #[cfg(not(windows))]
+    {
+        dev_ports(Path::new("/dev"), OS)
+    }
+}
+
+/// Porty w katalogu urządzeń `dev` (w testach katalog tymczasowy).
+#[cfg_attr(windows, allow(dead_code))]
+fn dev_ports(dev: &Path, os: Os) -> Vec<String> {
+    let names = |dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect()
+    };
+    let prefixes: &[&str] = if os == Os::Mac { &["cu."] } else { &["ttyUSB", "ttyACM"] };
+    let mut out: Vec<String> =
+        names(dev).into_iter().filter(|n| prefixes.iter().any(|p| n.starts_with(p))).map(|n| dev.join(n).display().to_string()).collect();
+    out.sort();
+    if os == Os::Linux {
+        // Stałe nazwy: nie zmieniają się po ponownym podłączeniu, w przeciwieństwie do `ttyUSB0`.
+        let by_id = dev.join("serial/by-id");
+        let mut stable: Vec<String> = names(&by_id).into_iter().map(|n| by_id.join(n).display().to_string()).collect();
+        stable.sort();
+        out.extend(stable);
+    }
+    out
+}
+
+/// Nazwy `COM<n>` z listy urządzeń DOS, posortowane numerycznie (`COM3` przed `COM10`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn com_ports(devices: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<(u32, String)> = devices
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| prefixes.iter().any(|p| n.starts_with(p)))
-        .map(|n| format!("/dev/{n}"))
+        .filter_map(|d| {
+            let n = d.strip_prefix("COM")?.parse().ok()?;
+            Some((n, d))
+        })
         .collect();
     out.sort();
-    out
+    out.dedup();
+    out.into_iter().map(|(_, d)| d).collect()
+}
+
+/// Wszystkie nazwy urządzeń DOS (`QueryDosDeviceW` z pustą nazwą).
+#[cfg(windows)]
+fn dos_devices() -> Vec<String> {
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let mut buf = vec![0u16; 64 * 1024];
+    loop {
+        // SAFETY: bufor ma `buf.len()` elementów; pusta nazwa zwraca listę wszystkich urządzeń.
+        let n = unsafe { QueryDosDeviceW(std::ptr::null(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n > 0 {
+            return buf[..n].split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect();
+        }
+        // SAFETY: odczyt kodu błędu bieżącego wątku.
+        if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER || buf.len() >= 16 * 1024 * 1024 {
+            return Vec::new();
+        }
+        buf.resize(buf.len() * 4, 0);
+    }
+}
+
+/// Przykład w polu „Port albo adres” dla systemu, na którym działa program.
+pub fn port_example() -> &'static str {
+    match OS {
+        Os::Mac => "/dev/cu.usbserial-0001",
+        Os::Windows => "COM3",
+        Os::Linux => "/dev/ttyUSB0",
+    }
 }
 
 /// Modele pasujące do wyszukiwania: fragment producenta, nazwy albo numeru, bez wielkości
@@ -442,12 +545,54 @@ mod tests {
 
     #[test]
     fn kolejnosc_sciezek() {
-        let paths = candidates(None, Some(Path::new("/Applications/OxiLog.app/Contents/MacOS/oxilog")));
-        assert_eq!(paths[0], PathBuf::from("/Applications/OxiLog.app/Contents/MacOS/../Frameworks/libhamlib.4.dylib"));
-        if cfg!(target_os = "macos") {
-            assert_eq!(paths[1..], ["/opt/homebrew/lib/libhamlib.4.dylib", "/opt/local/lib/libhamlib.4.dylib", "/usr/local/lib/libhamlib.4.dylib"].map(PathBuf::from));
+        let paths = |os, exe: &str| candidates_for(os, None, Some(Path::new(exe)));
+        assert_eq!(
+            paths(Os::Mac, "/Applications/OxiLog.app/Contents/MacOS/oxilog"),
+            [
+                "/Applications/OxiLog.app/Contents/MacOS/../Frameworks/libhamlib.4.dylib",
+                "/opt/homebrew/lib/libhamlib.4.dylib",
+                "/opt/local/lib/libhamlib.4.dylib",
+                "/usr/local/lib/libhamlib.4.dylib"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            paths(Os::Windows, "C:/Program Files/OxiLog/oxilog.exe"),
+            ["C:/Program Files/OxiLog/libhamlib-4.dll", "libhamlib-4.dll"].map(PathBuf::from)
+        );
+        assert_eq!(
+            paths(Os::Linux, "/tmp/.mount_OxiLog/usr/bin/oxilog"),
+            ["/tmp/.mount_OxiLog/usr/bin/../lib/libhamlib.so.4", "libhamlib.so.4"].map(PathBuf::from)
+        );
+        for os in [Os::Mac, Os::Windows, Os::Linux] {
+            assert_eq!(candidates_for(os, Some("/x/lib".into()), Some(Path::new("/a/b"))), [PathBuf::from("/x/lib")], "{os:?}: jedyna ścieżka");
+            assert_eq!(candidates_for(os, Some("".into()), Some(Path::new("/a/b"))), paths(os, "/a/b"), "{os:?}: pusta zmienna jak brak");
         }
-        assert_eq!(candidates(Some("".into()), None).len(), paths.len() - 1, "pusta zmienna jak brak");
+        assert_eq!(candidates(None, None), candidates_for(OS, None, None));
+    }
+
+    /// Porty COM posortowane numerycznie, bez innych urządzeń DOS.
+    #[test]
+    fn porty_com() {
+        let devices = ["COM1", "C:", "COM10", "GLOBALROOT", "COM3", "COMPORT", "NUL", "COM3"].map(String::from);
+        assert_eq!(com_ports(devices), ["COM1", "COM3", "COM10"]);
+    }
+
+    /// Porty z katalogu urządzeń: `ttyUSB` i stałe nazwy z `serial/by-id` na Linuksie, bez `ttyS`.
+    #[test]
+    fn porty_w_dev() {
+        let dev = std::env::temp_dir().join(format!("oxilog-dev-{}", std::process::id()));
+        std::fs::create_dir_all(dev.join("serial/by-id")).unwrap();
+        for f in ["ttyUSB0", "ttyS0", "ttyACM1", "cu.usbserial-1", "tty.usbserial-1", "serial/by-id/usb-Silicon_Labs_CP2102-if00-port0"] {
+            std::fs::write(dev.join(f), "").unwrap();
+        }
+        let d = dev.display();
+        assert_eq!(
+            dev_ports(&dev, Os::Linux),
+            [format!("{d}/ttyACM1"), format!("{d}/ttyUSB0"), format!("{d}/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0")]
+        );
+        assert_eq!(dev_ports(&dev, Os::Mac), [format!("{d}/cu.usbserial-1")]);
+        let _ = std::fs::remove_dir_all(&dev);
     }
 
     #[test]

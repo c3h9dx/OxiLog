@@ -1,0 +1,33 @@
+# Pakowanie na Linuksie (AppImage): `cargo packager --release --config crates/app/packager-linux.toml`
+# (add-platforms 3.1, add-hamlib-platforms D2, D3, D7). Plik podany w --config zastępuje
+# [package.metadata.packager] z Cargo.toml, więc pola wspólne są tu powtórzone, a ścieżki są
+# względem katalogu tego pliku.
+name = "oxilog-app"
+product-name = "OxiLog"
+# Taka sama jak version w [workspace.package] w Cargo.toml: przy zmianie wersji popraw oba pliki.
+version = "0.1.0"
+identifier = "pl.oxilog.desktop"
+description = "Log łączności krótkofalarskich"
+category = "Utility"
+# Program release i Hamlib 4.7.2 zbudowana w target/hamlib-bundle. Potem prawa 0755 pliku
+# AppRun w pamięci podręcznej cargo-packager: wersja 0.11.8 zapisuje go z 0764, a appimagetool
+# odrzuca wtedy AppDir. Packager pobiera narzędzia tylko, gdy ich brak, więc wystarczy
+# przygotować tam AppRun (adres jak w cargo-packager).
+before-packaging-command = """
+set -e
+cargo build --release -p oxilog-app
+../../scripts/bundle-hamlib-linux.sh
+apprun="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage/AppRun-x86_64"
+[ -f "$apprun" ] || curl -fsSL --create-dirs -o "$apprun" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+chmod 0755 "$apprun"
+"""
+out-dir = "../../target/release"
+binaries = [{ path = "oxilog", main = true }]
+formats = ["appimage"]
+icons = ["../../assets/icon-256.png"]
+# Licencje Hamlib i libusb w usr/lib/oxilog/LICENSES (D7).
+resources = [{ src = "../../target/hamlib-bundle/LICENSES/*", target = "LICENSES" }]
+
+# Hamlib w usr/lib: program w usr/bin szuka jej w ../lib (D3).
+[appimage]
+files = { "../../target/hamlib-bundle/libhamlib.so.4" = "usr/lib/libhamlib.so.4", "../../target/hamlib-bundle/libusb-1.0.so.0" = "usr/lib/libusb-1.0.so.0" }

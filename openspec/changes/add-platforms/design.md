@@ -15,14 +15,14 @@
 **Goals:**
 
 - Zielone CI na trzech systemach przy każdym wysłaniu kodu.
-- Plik programu dla macOS (Apple Silicon), Windows i Linuksa do pobrania z artefaktów GitHub Actions po każdym wysłaniu kodu na `dev`.
+- Program dla macOS (Apple Silicon), Windows i Linuksa do pobrania z artefaktów GitHub Actions po każdym wysłaniu kodu na `dev`.
 - Spełnione na Windows i Linuksie te same kryteria, które sprawdziliśmy na macOS.
 
 **Non-Goals:**
 
 - Podpisywanie paczek i notaryzacja (osobna decyzja przy pierwszym wydaniu).
 - Paczki inne niż `.msi` i AppImage (np. `.deb`, Flatpak).
-- Instalatory w artefaktach przebiegu `build.yml`: artefakty to same pliki programu (decyzja użytkownika). Instalatory `.msi` i AppImage zostają w zadaniu 3.1.
+- Instalator `.msi` w artefaktach przebiegu `build.yml`: Windows dostaje archiwum `.zip` (D7). `.msi` buduje się lokalnie (zadanie 3.1).
 - Wydania (GitHub Releases), budowanie z tagów i ręczne uruchamianie przebiegu.
 - macOS na procesorach Intel (x86_64) i paczka universal, Windows i Linux na ARM.
 
@@ -68,22 +68,23 @@ Linux budujemy na najstarszym dostępnym Ubuntu: plik wymaga glibc w wersji nie 
 
 Budowanie: `cargo build --release --locked -p oxilog-app` z `Swatinem/rust-cache`. `--locked` pilnuje, żeby plik powstał z wersji zależności zapisanych w `Cargo.lock`.
 
-### D7. Archiwum i nazwa artefaktu
+### D7. Artefakty i ich nazwy
 
-Artefaktem jest archiwum z samym plikiem programu:
+Decyzja użytkownika (zmieniona w `add-hamlib-platforms`): artefaktem jest paczka tam, gdzie da się ją uruchomić bez instalacji, a na Windows archiwum.
 
-- macOS i Linux: `.tar.gz` z plikiem `oxilog`. Archiwum tar zachowuje prawo uruchamiania; `actions/upload-artifact` pakuje pliki do zip bez uprawnień, więc goły plik po pobraniu trzeba by oznaczać `chmod +x`.
-- Windows: `.zip` z plikiem `oxilog.exe`.
+- macOS: paczka `OxiLog.app` z `cargo packager` (podpisana ad hoc, z Hamlib w `Frameworks`), spakowana w `.tar.gz`. `actions/upload-artifact` pakuje pliki do zip bez uprawnień i dowiązań, a tar je zachowuje.
+- Linux: AppImage z `cargo packager --config crates/app/packager-linux.toml`, wysyłany bez dodatkowego archiwum. Prawo uruchamiania znika przy pobraniu, więc po pobraniu trzeba je nadać (`chmod +x`), jak każdemu AppImage pobranemu z internetu.
+- Windows: `.zip` z `oxilog.exe`, bibliotekami Hamlib obok i licencjami (`add-hamlib-platforms` D3, D7).
 
-Nazwa archiwum i artefaktu: `oxilog-<wersja>-<7 znaków SHA commita>-<system>`, np. `oxilog-0.1.0-cd8cac3-macos-arm64`, `oxilog-0.1.0-cd8cac3-windows-x64`, `oxilog-0.1.0-cd8cac3-linux-x64`. Wersja z `Cargo.toml`, SHA odróżnia kolejne budowania tej samej wersji. GitHub przy pobieraniu i tak pakuje artefakt w zip, więc pobrany plik to zip z archiwum w środku. Czas przechowywania artefaktów: domyślny ustawiony w repozytorium (bez `retention-days`).
+Nazwa pliku i artefaktu: `oxilog-<wersja>-<7 znaków SHA commita>-<system>` z rozszerzeniem `.tar.gz`, `.AppImage` albo `.zip`, np. `oxilog-0.1.0-cd8cac3-macos-arm64.tar.gz`, `oxilog-0.1.0-cd8cac3-linux-x64.AppImage`, `oxilog-0.1.0-cd8cac3-windows-x64.zip`. Wersja z `Cargo.toml`, SHA odróżnia kolejne budowania tej samej wersji. GitHub przy pobieraniu i tak pakuje artefakt w zip, więc pobrany plik to zip z paczką albo archiwum w środku. Czas przechowywania artefaktów: domyślny ustawiony w repozytorium (bez `retention-days`).
 
 ### D8. Niepodpisany plik programu
 
-Pliki nie są podpisane (podpis i notaryzacja to Non-Goal). Konsekwencje opisujemy w `README.md`:
+Paczki i pliki nie są podpisane certyfikatem wydawcy (podpis i notaryzacja to Non-Goal; `.app` ma tylko podpis ad hoc). Konsekwencje opisujemy w `README.md`:
 
-- macOS: plik z przeglądarki ma atrybut kwarantanny i system go zablokuje. Trzeba go zdjąć: `xattr -c oxilog` (tar przenosi kwarantannę z archiwum na rozpakowany plik). Program uruchomiony bez paczki `.app` ma w menu nazwę pliku, a nie „OxiLog”, ale ikonę w Docku ustawia sam.
+- macOS: paczka z przeglądarki ma atrybut kwarantanny i system ją zablokuje. Trzeba go zdjąć z całej paczki: `xattr -cr OxiLog.app` (tar przenosi kwarantannę z archiwum na rozpakowane pliki).
 - Windows: SmartScreen pokaże ostrzeżenie; uruchomienie przez „Więcej informacji → Uruchom mimo to”.
-- Linux: `tar xzf …`, potem `./oxilog`; potrzebny jest działający sterownik Vulkan albo OpenGL (D4).
+- Linux: `chmod +x oxilog-…-linux-x64.AppImage`, potem uruchomienie pliku; potrzebny jest działający sterownik Vulkan albo OpenGL (D4).
 
 ### D9. Bez zmian w programie i bez wpisów w Dzienniku
 
@@ -95,7 +96,7 @@ Budowanie w GitHub Actions nie zmienia działania programu, więc ta część zm
 - **[Pierwsze budowanie na Windows i Linuksie]** Kod nie był jeszcze kompilowany na tych systemach. → Błędy kompilacji poprawiamy w zadaniu 4.1; to te same poprawki, których wymaga CI z zadania 1.2.
 - **[Ubuntu 22.04 zniknie z runnerów GitHub]** → Wtedy przechodzimy na najstarszy dostępny obraz i poprawiamy w `README.md` minimalną wersję glibc.
 - **[Okno konsoli na Windows]** Plik programu nie ma `windows_subsystem = "windows"`, więc obok okna programu otwiera się konsola z wpisami Dziennika. → Na razie akceptowane (konsola pokazuje Dziennik); decyzja w pytaniu otwartym poniżej.
-- **[Limit miejsca na artefakty]** Każde wysłanie na `dev` dodaje trzy archiwa (kilkadziesiąt MB). → Domyślny czas przechowywania usuwa stare; w razie potrzeby można ustawić krótszy w ustawieniach repozytorium.
+- **[Limit miejsca na artefakty]** Każde wysłanie na `dev` dodaje trzy artefakty (kilkadziesiąt MB). → Domyślny czas przechowywania usuwa stare; w razie potrzeby można ustawić krótszy w ustawieniach repozytorium.
 - **[Brak dostępu do sprzętu]** Windows i Linux sprawdza użytkownik na własnym sprzęcie albo w maszynie wirtualnej. → Kryteria zapisane w zadaniach tak, żeby dało się je przejść bez znajomości kodu.
 
 ## Open Questions

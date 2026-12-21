@@ -8,15 +8,63 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  macos:
-    # Na razie tylko macOS; Windows i Linux dochodzą w zmianie add-platforms.
-    runs-on: macos-latest
+  test:
+    # Budowanie, testy i Clippy na trzech systemach (add-platforms 1.2, D4), z prawdziwą
+    # biblioteką Hamlib wskazaną przez OXILOG_HAMLIB (add-hamlib-platforms D5).
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: macos
+            runner: macos-latest
+            hamlib: /target/hamlib-bundle/libhamlib.4.dylib
+          - system: windows
+            runner: windows-latest
+            # LoadLibraryExW wymaga ukośników wstecznych w ścieżce.
+            hamlib: \target\hamlib-bundle\libhamlib-4.dll
+          - system: linux
+            runner: ubuntu-22.04
+            hamlib: /target/hamlib-bundle/libhamlib.so.4
+    runs-on: ${{ matrix.runner }}
+    env:
+      OXILOG_HAMLIB: ${{ github.workspace }}${{ matrix.hamlib }}
     steps:
       - uses: actions/checkout@v4
+
+      # Biblioteki iced (winit, wgpu) oraz narzędzia scripts/bundle-hamlib-linux.sh.
+      - name: Biblioteki systemowe (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libusb-1.0-0-dev patchelf
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+
+      # Hamlib zbudowana albo pobrana raz dla wersji skryptu (wersja i suma SHA-256 są w nim).
+      - name: Hamlib z pamięci podręcznej (Windows, Linux)
+        id: hamlib-cache
+        if: runner.os != 'macOS'
+        uses: actions/cache@v4
+        with:
+          path: target/hamlib-bundle
+          key: hamlib-${{ runner.os }}-${{ hashFiles(runner.os == 'Windows' && 'scripts/bundle-hamlib-windows.ps1' || 'scripts/bundle-hamlib-linux.sh') }}
+      - name: Hamlib (Linux)
+        if: runner.os == 'Linux' && steps.hamlib-cache.outputs.cache-hit != 'true'
+        run: scripts/bundle-hamlib-linux.sh
+      - name: Hamlib (Windows)
+        if: runner.os == 'Windows' && steps.hamlib-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: scripts/bundle-hamlib-windows.ps1
+      - name: Hamlib (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install hamlib
+          scripts/bundle-hamlib.sh
+
       - name: Budowanie
         run: cargo build --workspace --all-targets
       - name: Testy

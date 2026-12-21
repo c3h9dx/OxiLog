@@ -6,9 +6,13 @@ Plan prac i specyfikacje są w `openspec/` (zmiana `openspec/changes/add-log-cor
 
 ## Wymagania
 
-- macOS na Apple Silicon albo Intel.
+- macOS na Apple Silicon albo Intel, Windows 10 lub nowszy (x64) albo Linux x64 z glibc 2.35 lub nowszą (np. Ubuntu 22.04, Debian 12).
 - Rust 1.95 lub nowszy (`rustup update stable`).
-- Narzędzia Xcode do kompilacji (`xcode-select --install`).
+- Kompilator C dla zależności z kodem C (SQLite, aws-lc):
+  - macOS: narzędzia Xcode (`xcode-select --install`);
+  - Windows: Visual Studio Build Tools z „Programowanie aplikacji klasycznych w języku C++”;
+  - Linux (Debian, Ubuntu): `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev`. Te same pakiety instaluje CI (`.github/workflows/ci.yml`).
+- Do uruchomienia na Linuksie: sesja X11 albo Wayland i sterownik grafiki z Vulkan albo OpenGL.
 
 
 ## Układ Contest w New QSO
@@ -293,7 +297,12 @@ Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje
 OxiLog odczytuje częstotliwość i emisję radia, przestraja je i nadaje CW na jeden z dwóch sposobów, wybieranych w Ustawienia → Radio → „Sposób połączenia”:
 
 - **Przez rigctld** (domyślnie): program łączy się z uruchomionym `rigctld` z pakietu Hamlib. Sam go nie uruchamia. Ten sposób wybierz, gdy z radia korzystają też inne programy (np. WSJT-X).
-- **Bezpośrednio (biblioteka Hamlib):** OxiLog sam otwiera radio przez bibliotekę `libhamlib`, bez `rigctld`. Paczka `OxiLog.app` zawiera tę bibliotekę. Przy uruchamianiu z `cargo run` program szuka jej w `/opt/homebrew/lib`, `/opt/local/lib` (MacPorts) i `/usr/local/lib`, a na Linuksie i w Windows w bibliotekach systemowych. Zmienna `OXILOG_HAMLIB` wskazuje jedyną ścieżkę do biblioteki, np. `OXILOG_HAMLIB=/nie/ma` pozwala sprawdzić program bez Hamlib. Wymagana jest Hamlib 4.5 lub nowsza. Gdy biblioteki brak, karta Radio pokazuje przyczynę, a połączenie przez `rigctld` działa jak dotąd.
+- **Bezpośrednio (biblioteka Hamlib):** OxiLog sam otwiera radio przez bibliotekę `libhamlib`, bez `rigctld`. Program szuka biblioteki najpierw obok siebie, potem w systemie:
+  - macOS: `OxiLog.app/Contents/Frameworks` (paczka zawiera bibliotekę), potem `/opt/homebrew/lib`, `/opt/local/lib` (MacPorts) i `/usr/local/lib`;
+  - Windows: `libhamlib-4.dll` w katalogu `oxilog.exe`, potem w `PATH`;
+  - Linux: `../lib` względem programu (AppImage: program w `usr/bin`, biblioteka w `usr/lib`), potem systemowe `libhamlib.so.4`.
+
+  Zmienna `OXILOG_HAMLIB` wskazuje jedyną ścieżkę do biblioteki, np. `OXILOG_HAMLIB=/nie/ma` pozwala sprawdzić program bez Hamlib. Wymagana jest Hamlib 4.5 lub nowsza: systemowa Hamlib z Ubuntu 22.04 (4.4) jest za stara, więc tam potrzebna jest biblioteka dołączona do programu (`scripts/bundle-hamlib-linux.sh`, niżej). Gdy biblioteki brak, karta Radio pokazuje przyczynę, a połączenie przez `rigctld` działa jak dotąd.
 
 Pozostałe działanie (podążanie New QSO za radiem, przestrajanie z innych okien, nadawanie CW, pasek stanu, ponowne łączenie co kilka sekund) jest takie samo przy obu sposobach.
 
@@ -301,9 +310,9 @@ Pozostałe działanie (podążanie New QSO za radiem, przestrajanie z innych oki
 
 1. Ustawienia → Radio: „Sterowanie radiem”, sposób „Bezpośrednio”.
 2. Model: wpisz fragment nazwy, producenta albo numeru (np. `7300`) i wybierz radio z listy.
-3. Port albo adres: port szeregowy radia (przyciski pod polem podpowiadają porty `/dev/cu.*`) z prędkością portu („Domyślna modelu” albo 4800–115 200), albo adres radia sieciowego w postaci `host:port`, np. `192.168.33.100:9200`.
+3. Port albo adres: port szeregowy radia (przyciski pod polem podpowiadają porty: `/dev/cu.*` na macOS, `COM<n>` na Windows, `/dev/ttyUSB*`, `/dev/ttyACM*` i stałe nazwy z `/dev/serial/by-id` na Linuksie) z prędkością portu („Domyślna modelu” albo 4800–115 200), albo adres radia sieciowego w postaci `host:port`, np. `192.168.33.100:9200`.
 
-Każdy odczyt pyta radio (OxiLog wyłącza pamięć podręczną Hamlib i jej wewnętrzny wątek odpytujący radio co sekundę, `poll_interval`), więc zmiana częstotliwości gałką pojawia się w New QSO po jednym odstępie odczytu. Odstęp odczytu (Ustawienia → Radio, od 50 do 2000 ms, domyślnie 500 ms) decyduje o szybkości reakcji: Hamlib nie obsługuje zmian wysyłanych przez radio (np. Auto Info w K4), więc program pyta radio w stałym rytmie. Dla radia sieciowego wystarcza 50–100 ms. Wartość spoza zakresu program po zatwierdzeniu pola (Enter, inna karta albo zamknięcie Ustawień) ustawia na 50 albo 2000 ms. Radio otwarte przez OxiLog nie jest dostępne dla innych programów. Modele wymagające dodatkowej konfiguracji (np. innego adresu CI-V) obsłuż przez `rigctld` z pełną konfiguracją.
+Każdy odczyt pyta radio (OxiLog wyłącza pamięć podręczną Hamlib i jej wewnętrzny wątek odpytujący radio co sekundę, `poll_interval`), więc zmiana częstotliwości gałką pojawia się w New QSO po jednym odstępie odczytu. Odstęp odczytu (Ustawienia → Radio, od 50 do 2000 ms, domyślnie 500 ms) decyduje o szybkości reakcji: Hamlib nie obsługuje zmian wysyłanych przez radio (np. Auto Info w K4), więc program pyta radio w stałym rytmie. Dla radia sieciowego wystarcza 50–100 ms. Wartość spoza zakresu program po zatwierdzeniu pola (Enter, inna karta albo zamknięcie Ustawień) ustawia na 50 albo 2000 ms. Radio otwarte przez OxiLog nie jest dostępne dla innych programów. Na Linuksie użytkownik musi należeć do grupy `dialout` (w Arch `uucp`), np. `sudo usermod -aG dialout $USER` i ponowne zalogowanie; bez tego otwarcie portu się nie udaje, a karta Radio pokazuje brak połączenia. Nazwa z `/dev/serial/by-id` nie zmienia się po ponownym podłączeniu radia, w przeciwieństwie do `ttyUSB0`. Modele wymagające dodatkowej konfiguracji (np. innego adresu CI-V) obsłuż przez `rigctld` z pełną konfiguracją.
 
 ### Połączenie przez rigctld
 
@@ -361,61 +370,75 @@ OxiLog obsługuje schematy 1–3 protokołu WSJT-X (WSJT-X 2.x i 3.x; sprawdzone
 
 Wersja na iced nie obsługuje jeszcze czytników ekranu (VoiceOver, NVDA, Orca). Obsługa wróci, gdy będzie ją miała biblioteka iced.
 
-## Pakowanie (macOS)
+## Pakowanie
 
 ```bash
-cargo install cargo-packager --locked   # jednorazowo
-cargo packager --release -p oxilog-app  # tworzy i podpisuje target/release/OxiLog.app
+cargo install cargo-packager --locked                                    # jednorazowo
+cargo packager --release -p oxilog-app                                     # macOS: tworzy i podpisuje target/release/OxiLog.app
+cargo packager --release --config crates/app/packager-windows.toml         # Windows: instalator .msi w target/release
+cargo packager --release --config crates/app/packager-linux.toml           # Linux: target/release/oxilog_<wersja>_x86_64.AppImage
 ```
 
-Konfiguracja paczki jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`). Tylko w paczce `.app` menu aplikacji ma nazwę programu (OxiLog).
+Konfiguracja paczki macOS jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`), a paczek Windows i Linuksa w osobnych plikach `crates/app/packager-windows.toml` i `crates/app/packager-linux.toml`. Plik podany w `--config` zastępuje konfigurację z `Cargo.toml`, więc powtarza wspólne pola. Wersję programu trzeba w nim poprawić razem z `Cargo.toml`. Przed pakowaniem każda konfiguracja buduje program w wersji release i przygotowuje Hamlib w `target/hamlib-bundle` skryptem dla swojego systemu (opis niżej). Na Windows `cargo packager` pobiera przy pierwszym użyciu WiX Toolset, a na Linuksie linuxdeploy i appimagetool (do `~/.cache/.cargo-packager`). Do pakowania na Linuksie potrzebne są też pakiety `libusb-1.0-0-dev` i `patchelf`. Konfiguracja Linuksa ustawia też prawa 0755 pobranego pliku `AppRun`: cargo-packager 0.11.8 zapisuje go z prawami 0764, a appimagetool odrzuca wtedy paczkę.
+
+- **`.msi`**: instaluje `oxilog.exe` z `libhamlib-4.dll`, `libusb-1.0.dll` i `libwinpthread-1.dll` w tym samym katalogu oraz z licencjami w `LICENSES`.
+- **AppImage**: program jest w `usr/bin`, Hamlib i `libusb` w `usr/lib`, licencje w `usr/lib/oxilog/LICENSES`. Plik uruchamia się bez instalacji (`chmod +x oxilog_*.AppImage && ./oxilog_*.AppImage`). Systemowa Hamlib nie jest potrzebna.
+- **`.app`**: opis niżej.
+
+Tylko w paczce `.app` menu aplikacji ma nazwę programu (OxiLog).
 
 **Hamlib w paczce.** Przed pakowaniem `scripts/bundle-hamlib.sh` kopiuje `libhamlib.4.dylib` i jej zależność `libusb-1.0.0.dylib` z Homebrew albo MacPorts (pierwsza znaleziona; `HAMLIB_LIB=/ścieżka/libhamlib.4.dylib` wskazuje ją jawnie) do `target/hamlib-bundle`, zmienia ścieżki na `@loader_path` i podpisuje biblioteki (`CODESIGN_IDENTITY`, domyślnie podpis ad hoc). `cargo packager` umieszcza je w `OxiLog.app/Contents/Frameworks`. Do pakowania potrzebna jest więc Hamlib zainstalowana na komputerze budującym; do budowania i testów nie. Obecnie paczka zawiera Hamlib 4.7.2 (MacPorts). Komunikaty samej Hamlib (diagnostyka połączenia) włącza zmienna `OXILOG_HAMLIB_DEBUG` (0–5, 5 to TRACE), np. `open -W --env OXILOG_HAMLIB_DEBUG=4 --stderr hamlib.txt target/release/OxiLog.app`. Sprawdzenie, że paczka nie zależy od bibliotek z systemu budującego: `otool -L target/release/OxiLog.app/Contents/Frameworks/*.dylib`.
+
+**Hamlib dla Windows i Linuksa.** Biblioteki do dołączenia obok programu przygotowują dwa skrypty; oba zapisują wynik w `target/hamlib-bundle` razem z licencjami w `LICENSES/`:
+- `scripts/bundle-hamlib-linux.sh` buduje Hamlib 4.7.2 ze źródeł (suma SHA-256 sprawdzana), kopiuje `libhamlib.so.4` i `libusb-1.0.so.0` z systemu budującego, ustawia `RUNPATH` na `$ORIGIN` i kończy się błędem, gdy biblioteka zależy od czegoś spoza glibc, `libudev` i plików obok. Wymaga `build-essential pkg-config patchelf libusb-1.0-0-dev`. Budowanie na Ubuntu 22.04 daje bibliotekę działającą z glibc 2.35 i nowszą.
+- `scripts/bundle-hamlib-windows.ps1` pobiera oficjalne wydanie `hamlib-w64-4.7.2.zip` (suma SHA-256 sprawdzana) i kopiuje `libhamlib-4.dll` z DLL, które ona importuje (`libusb-1.0.dll`, `libwinpthread-1.dll`). Zależności czyta z tabeli importów DLL i kończy się błędem, gdy różnią się od zapisanej listy. Uruchomienie: `powershell -ExecutionPolicy Bypass -File scripts\bundle-hamlib-windows.ps1`.
+
+Sprawdzenie z prawdziwą biblioteką: `OXILOG_HAMLIB=target/hamlib-bundle/libhamlib.so.4 cargo test -p oxilog-app hamlib` (na Windows `target\hamlib-bundle\libhamlib-4.dll`).
 
 **Podpis.** `cargo packager` podpisuje program, biblioteki z `Frameworks` i całą paczkę tożsamością `signing-identity` z `crates/app/Cargo.toml` (domyślnie `-`, podpis ad hoc, z hardened runtime). Notaryzację pomija, gdy nie ma danych konta Apple (`APPLE_ID` i pokrewne). Bez podpisu całej paczki macOS nie daje jej dostępu do sieci lokalnej, mimo zgody widocznej w Ustawieniach systemowych.
 
 **Sieć lokalna.** `crates/app/macos/Info.plist` dodaje do paczki opis `NSLocalNetworkUsageDescription`. Bez niego macOS bez pytania blokuje połączenia `OxiLog.app` z adresami w sieci lokalnej (radio sieciowe, `rigctld` na innym komputerze); program uruchomiony z Terminala korzysta z uprawnień Terminala, więc tam problemu nie widać. Przy pierwszym połączeniu system pyta o zgodę; zmienia się ją w Ustawienia systemowe → Prywatność i ochrona → Sieć lokalna.
 
-**Licencja Hamlib.** Biblioteka Hamlib jest objęta licencją GNU LGPL 2.1 lub nowszą (źródła: <https://github.com/Hamlib/Hamlib>), podobnie jak dołączona `libusb` (<https://github.com/libusb/libusb>). OxiLog ładuje ją dynamicznie w czasie działania, nie linkuje jej. Bibliotekę można podmienić na własną wersję: zastąp `OxiLog.app/Contents/Frameworks/libhamlib.4.dylib` (po zmianie podpisz paczkę ponownie, np. `codesign --force --deep -s - OxiLog.app`) albo uruchom program ze zmienną `OXILOG_HAMLIB=/ścieżka/libhamlib.4.dylib`.
+**Licencja Hamlib.** Biblioteka Hamlib jest objęta licencją GNU LGPL 2.1 lub nowszą (źródła: <https://github.com/Hamlib/Hamlib>), podobnie jak dołączona `libusb` (<https://github.com/libusb/libusb>). OxiLog ładuje ją dynamicznie w czasie działania, nie linkuje jej. Bibliotekę można podmienić na własną wersję: zastąp `OxiLog.app/Contents/Frameworks/libhamlib.4.dylib` (po zmianie podpisz paczkę ponownie, np. `codesign --force --deep -s - OxiLog.app`) albo uruchom program ze zmienną `OXILOG_HAMLIB=/ścieżka/libhamlib.4.dylib`. Na Windows wystarczy podmienić `libhamlib-4.dll` obok programu, a na Linuksie (AppImage) wskazać własną bibliotekę zmienną `OXILOG_HAMLIB`. Teksty licencji Hamlib i `libusb` są w katalogu `LICENSES` obok programu (Windows) albo w `usr/lib/oxilog/LICENSES` w AppImage.
 
 Przy ręcznej podmianie pliku programu w gotowej paczce najpierw usuń stary plik (`rm`), potem skopiuj nowy. Nadpisanie pliku w miejscu kończy się przy starcie zabiciem procesu przez macOS (`Killed: 9`), bo system pamięta podpis starego pliku.
 
 ## Pobieranie zbudowanego programu
 
-Po każdym wysłaniu kodu na gałąź `dev` przebieg GitHub Actions „Build” (`.github/workflows/build.yml`) buduje program dla trzech systemów. Gotowe pliki są w zakładce **Actions** repozytorium: wybierz przebieg „Build” dla danego commita, a na dole strony, w sekcji **Artifacts**, są archiwa do pobrania. Pobieranie wymaga zalogowania na GitHubie.
+Po każdym wysłaniu kodu na gałąź `dev` przebieg GitHub Actions „Build” (`.github/workflows/build.yml`) buduje program dla trzech systemów. Gotowe pliki są w zakładce **Actions** repozytorium: wybierz przebieg „Build” dla danego commita, a na dole strony, w sekcji **Artifacts**, są artefakty do pobrania. Pobieranie wymaga zalogowania na GitHubie.
 
 | Artefakt | System | Zawartość |
 |---|---|---|
-| `oxilog-<wersja>-<commit>-macos-arm64` | macOS 11 lub nowszy, Apple Silicon | `.tar.gz` z plikiem `oxilog` |
-| `oxilog-<wersja>-<commit>-windows-x64` | Windows 10 lub nowszy, x64 | `.zip` z plikiem `oxilog.exe` |
-| `oxilog-<wersja>-<commit>-linux-x64` | Linux x64 z glibc 2.35 lub nowszą (np. Ubuntu 22.04, Debian 12) | `.tar.gz` z plikiem `oxilog` |
+| `oxilog-<wersja>-<commit>-macos-arm64` | macOS 11 lub nowszy, Apple Silicon | `.tar.gz` z paczką `OxiLog.app` (Hamlib w `Contents/Frameworks`) |
+| `oxilog-<wersja>-<commit>-windows-x64` | Windows 10 lub nowszy, x64 | `.zip` z plikiem `oxilog.exe`, bibliotekami Hamlib (`libhamlib-4.dll`, `libusb-1.0.dll`, `libwinpthread-1.dll`) i licencjami w `LICENSES` |
+| `oxilog-<wersja>-<commit>-linux-x64` | Linux x64 z glibc 2.35 lub nowszą (np. Ubuntu 22.04, Debian 12) | AppImage (Hamlib w `usr/lib`) |
 
-GitHub pakuje każdy artefakt w zip, więc pobrany plik to zip z archiwum w środku. W archiwum jest sam plik programu, bez instalatora: ikony, grafiki i tłumaczenia są wbudowane, a dane z internetu program pobiera sam. Pliki nie są podpisane, dlatego system ostrzega przy pierwszym uruchomieniu.
+GitHub pakuje każdy artefakt w zip, więc pobrany plik to zip z paczką albo archiwum w środku. Każdy artefakt ma bibliotekę Hamlib do połączenia bezpośredniego z radiem; ikony, grafiki i tłumaczenia są wbudowane, a dane z internetu program pobiera sam. Paczki nie są podpisane certyfikatem wydawcy, dlatego system ostrzega przy pierwszym uruchomieniu.
 
 **macOS**
 
 ```bash
 unzip oxilog-…-macos-arm64.zip
 tar xzf oxilog-…-macos-arm64.tar.gz
-xattr -c oxilog   # zdjęcie kwarantanny pliku z internetu
-./oxilog
+xattr -cr OxiLog.app   # zdjęcie kwarantanny z całej paczki z internetu
+open OxiLog.app
 ```
 
-Bez paczki `.app` menu aplikacji ma nazwę pliku (`oxilog`), a nie „OxiLog”. Paczkę `.app` buduje się lokalnie (sekcja [Pakowanie](#pakowanie-macos)).
+Paczkę można przenieść do katalogu Aplikacje.
 
 **Windows**
 
-Rozpakuj oba archiwa i uruchom `oxilog.exe`. SmartScreen pokaże ostrzeżenie o nieznanym wydawcy: wybierz „Więcej informacji”, potem „Uruchom mimo to”. Obok okna programu otwiera się okno konsoli z wpisami Dziennika.
+Rozpakuj oba archiwa i uruchom `oxilog.exe`. Biblioteki DLL muszą zostać w tym samym katalogu co program. SmartScreen pokaże ostrzeżenie o nieznanym wydawcy: wybierz „Więcej informacji”, potem „Uruchom mimo to”. Obok okna programu otwiera się okno konsoli z wpisami Dziennika.
 
 **Linux**
 
 ```bash
 unzip oxilog-…-linux-x64.zip
-tar xzf oxilog-…-linux-x64.tar.gz
-./oxilog
+chmod +x oxilog-…-linux-x64.AppImage   # zip artefaktu nie przenosi prawa uruchamiania
+./oxilog-…-linux-x64.AppImage
 ```
 
-Program potrzebuje sterownika grafiki z Vulkan albo OpenGL oraz sesji X11 albo Wayland.
+Program potrzebuje sterownika grafiki z Vulkan albo OpenGL oraz sesji X11 albo Wayland. Do portu szeregowego radia potrzebna jest grupa `dialout` (sekcja [Sterowanie radiem](#sterowanie-radiem-hamlib)).
 
 ## Ikona programu
 

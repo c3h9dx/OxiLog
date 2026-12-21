@@ -23,12 +23,11 @@
 
 **Goals:**
 
-- Połączenie bezpośrednie działa na Windows i Linuksie bez instalowania Hamlib, z paczki i z archiwum CI.
+- Połączenie bezpośrednie działa na każdym systemie bez instalowania Hamlib, z paczki i z artefaktu `build.yml`.
 - Te same testy z modelem Dummy przechodzą w CI na trzech systemach.
 
 **Non-Goals:**
 
-- Hamlib w archiwum macOS z `build.yml` (sam plik `oxilog` bez `.app`). Archiwum zostaje bez biblioteki i korzysta z Homebrew albo MacPorts. Połączenie bezpośrednie z biblioteką daje paczka `.app`.
 - Linux na ARM i Windows na ARM (jak w `add-platforms`).
 - Podpisywanie DLL i `.msi` (osobna decyzja przy wydaniu, jak w `add-platforms`).
 - Paczki `.deb` i Flatpak.
@@ -40,7 +39,7 @@
 `scripts/bundle-hamlib-windows.ps1` pobiera `hamlib-w64-4.7.2.zip` z wydań na GitHubie (`Hamlib/Hamlib`).
 
 - Pobrany plik sprawdza sumą SHA-256 zapisaną w skrypcie.
-- Kopiuje do `target/hamlib-bundle` `bin/libhamlib-4.dll` i DLL, które ona importuje. Zależności ustala `objdump -p` (MinGW na runnerze) albo `dumpbin /dependents`. Oczekiwana lista: `libusb-1.0.dll`, `libwinpthread-1.dll`, `libgcc_s_seh-1.dll`; sprawdza ją zadanie 1.2.
+- Kopiuje do `target/hamlib-bundle` `bin/libhamlib-4.dll` i DLL, które ona importuje. Zależności ustala `objdump -p` (MinGW na runnerze) albo `dumpbin /dependents`. Lista sprawdzona w zadaniu 1.2 (tabela importów DLL z wydania 4.7.2): `libusb-1.0.dll` i `libwinpthread-1.dll`. `libgcc_s_seh-1.dll` jest w wydaniu, ale żadna z tych DLL jej nie importuje, więc nie trafia do paczki. Skrypt czyta importy sam (tabela importów PE), bez `objdump` i `dumpbin`.
 - Skrypt kończy się błędem, gdy lista zależności różni się od zapisanej, tak jak `bundle-hamlib.sh` na macOS.
 
 Alternatywa: budowanie Hamlib przez MSYS2 w CI. Odrzucona: dłużej, a oficjalne wydanie jest tym, czego używają inne programy na Windows.
@@ -64,19 +63,23 @@ Alternatywa: biblioteka systemowa (zalecana w pytaniu do użytkownika). Odrzucon
 
 ### D3. Rozmieszczenie i kolejność szukania
 
-| System | Paczka | Archiwum CI | Potem |
+| System | Paczka | Artefakt `build.yml` (D8) | Potem |
 |---|---|---|---|
-| macOS | `Contents/Frameworks/libhamlib.4.dylib` | — | Homebrew, MacPorts, `/usr/local/lib` |
+| macOS | `Contents/Frameworks/libhamlib.4.dylib` | ta sama paczka `.app` | Homebrew, MacPorts, `/usr/local/lib` |
 | Windows | `libhamlib-4.dll` obok `oxilog.exe` (`.msi`, `resources`) | obok `oxilog.exe` w `.zip` | `libhamlib-4.dll` z `PATH` |
-| Linux | `usr/lib/libhamlib.so.4` w AppImage (`appimage.files`), program w `usr/bin` | `lib/libhamlib.so.4` obok `oxilog` w `.tar.gz` | systemowe `libhamlib.so.4` |
+| Linux | `usr/lib/libhamlib.so.4` w AppImage (`appimage.files`), program w `usr/bin` | ten sam AppImage | systemowe `libhamlib.so.4` |
 
-`candidates()` dodaje na Windows pełną ścieżkę `exe_dir/libhamlib-4.dll` przed samą nazwą. Na Linuksie dodaje `exe_dir/../lib/libhamlib.so.4` i `exe_dir/lib/libhamlib.so.4` przed nazwą systemową.
+`candidates()` dodaje na Windows pełną ścieżkę `exe_dir/libhamlib-4.dll` przed samą nazwą. Na Linuksie dodaje `exe_dir/../lib/libhamlib.so.4` przed nazwą systemową.
 
 Pełna ścieżka daje wpis Dziennika z prawdziwą lokalizacją. Windows szuka DLL importowanych przez `libhamlib-4.dll` najpierw w katalogu programu, więc zależności obok `oxilog.exe` wystarczają.
 
 W AppImage plik programu jest w `usr/bin`, a `current_exe()` wskazuje zamontowany obraz, więc `../lib` działa bez `LD_LIBRARY_PATH`.
 
 Kolejność „najpierw dołączona” jest taka sama jak na macOS.
+
+Na Windows pełną ścieżkę program ładuje z flagą `LOAD_WITH_ALTERED_SEARCH_PATH`, więc DLL wymagane przez Hamlib system szuka w jej katalogu. Bez tego biblioteka wskazana przez `OXILOG_HAMLIB` spoza katalogu programu (np. testy w CI) nie ładuje się, bo `libusb-1.0.dll` nie ma obok pliku testów.
+
+Hak `before-packaging-command` działa w `sh` na macOS i Linuksie, a w `cmd` na Windows, a `formats` dotyczy wszystkich systemów. Dlatego Windows i Linux mają osobne pliki konfiguracji pakowania (`crates/app/packager-windows.toml`, `crates/app/packager-linux.toml`, podawane w `--config`), a macOS zostaje przy `[package.metadata.packager]` w `Cargo.toml`. Plik z `--config` zastępuje konfigurację z `Cargo.toml`, więc powtarza wspólne pola i wersję programu. Hak Linuksa ustawia też prawa 0755 pliku `AppRun` w pamięci podręcznej cargo-packager. cargo-packager 0.11.8 zapisuje go z prawami 0764, a appimagetool odrzuca wtedy AppDir.
 
 ### D4. Porty szeregowe
 
@@ -106,8 +109,18 @@ Nowych wpisów nie ma. Istniejący wpis INFO `Hamlib library loaded: <wersja> (<
 
 ### D7. Licencja
 
-- Do `.msi`, AppImage i archiwów trafia plik `LICENSES/hamlib-COPYING.LIB` (LGPL 2.1) i licencja `libusb`.
+- Do `.msi`, AppImage i archiwum Windows trafia plik `LICENSES/hamlib-COPYING.LIB` (LGPL 2.1) i licencja `libusb`.
 - README opisuje, jak podmienić bibliotekę: plik obok programu albo `OXILOG_HAMLIB`.
+
+### D8. Artefakty `build.yml`
+
+Decyzja użytkownika, zmieniająca D7 zmiany `add-platforms`: artefakty to paczki tam, gdzie paczka uruchamia się bez instalacji.
+
+- macOS: `cargo packager --release -p oxilog-app` na `macos-latest`, z Hamlib z Homebrew (`brew install hamlib`, potem `bundle-hamlib.sh` w haku). Paczkę `OxiLog.app` pakujemy w `.tar.gz`, bo zip artefaktu gubi prawa i dowiązania.
+- Linux: `cargo packager --release --config crates/app/packager-linux.toml` na `ubuntu-22.04`. AppImage jest artefaktem bez dodatkowego archiwum.
+- Windows: archiwum `.zip` z `oxilog.exe`, DLL Hamlib (`bundle-hamlib-windows.ps1`, z `actions/cache`) i licencjami. `.msi` buduje się lokalnie.
+
+Na macOS i Linuksie Hamlib przygotowuje hak pakowania, więc `build.yml` nie trzyma jej w `actions/cache` (Linux buduje ją przy każdym przebiegu, około minuty). `cargo-packager` instaluje się raz i trafia do pamięci podręcznej `Swatinem/rust-cache` (`~/.cargo/bin`). Archiwum `lib/` obok programu na Linuksie znika, więc `candidates()` nie szuka już `exe_dir/lib`.
 
 ## Risks / Trade-offs
 

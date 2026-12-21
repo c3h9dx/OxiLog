@@ -1,12 +1,12 @@
 ## ADDED Requirements
 
 ### Requirement: Biblioteka Hamlib dołączona do programu
-Program w paczce i w archiwum z budowania SHALL mieć własną bibliotekę Hamlib, tak że połączenie bezpośrednie działa bez instalowania Hamlib w systemie:
-- na macOS paczka `.app`;
-- na Windows instalator `.msi` i archiwum `.zip`;
-- na Linuksie AppImage i archiwum `.tar.gz`.
+Program w paczce i w artefakcie z budowania SHALL mieć własną bibliotekę Hamlib, tak że połączenie bezpośrednie działa bez instalowania Hamlib w systemie:
+- na macOS paczka `.app`, także jako artefakt budowania;
+- na Windows instalator `.msi` i archiwum `.zip` z budowania;
+- na Linuksie AppImage, także jako artefakt budowania.
 
-Program MUST używać biblioteki dołączonej do programu przed biblioteką systemową. Gdy dołączonej nie ma, MUST szukać biblioteki systemowej. Zmienna środowiska `OXILOG_HAMLIB` MUST wskazywać jedyną ścieżkę, z której program ładuje bibliotekę. Wpis INFO `Hamlib library loaded: <wersja> (<ścieżka>)` MUST podawać ścieżkę biblioteki, którą program faktycznie załadował.
+Wpis INFO `Hamlib library loaded: <wersja> (<ścieżka>)` MUST podawać ścieżkę biblioteki, którą program faktycznie załadował.
 
 #### Scenario: Windows z instalatora
 - **GIVEN** Windows bez zainstalowanej Hamlib i OxiLog zainstalowany z `.msi`
@@ -17,6 +17,9 @@ Program MUST używać biblioteki dołączonej do programu przed biblioteką syst
 - **GIVEN** Linux z systemową Hamlib 4.4 albo bez Hamlib, OxiLog uruchomiony z AppImage
 - **WHEN** użytkownik wybiera połączenie bezpośrednie z modelem Dummy i włącza sterowanie radiem
 - **THEN** program łączy się z radiem przez Hamlib dołączoną do AppImage, a wpis `Hamlib library loaded` podaje jej ścieżkę wewnątrz AppImage
+
+### Requirement: Kolejność szukania biblioteki Hamlib
+Program SHALL używać biblioteki dołączonej do programu przed biblioteką systemową. Gdy dołączonej nie ma, MUST szukać biblioteki systemowej. Zmienna środowiska `OXILOG_HAMLIB` MUST wskazywać jedyną ścieżkę, z której program ładuje bibliotekę.
 
 #### Scenario: Program bez dołączonej biblioteki
 - **GIVEN** program uruchomiony bez dołączonej biblioteki (np. `cargo run`) na Linuksie z systemową Hamlib 4.5 lub nowszą

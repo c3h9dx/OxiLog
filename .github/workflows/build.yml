@@ -1,6 +1,7 @@
-# Pliki programu dla macOS (Apple Silicon), Windows i Linuksa po każdym
-# wysłaniu kodu na dev; archiwa trafiają do artefaktów przebiegu
-# (add-platforms, D5–D7). Pliki nie są podpisane (D8).
+# Program dla macOS (Apple Silicon), Windows i Linuksa po każdym wysłaniu kodu na dev;
+# wynik trafia do artefaktów przebiegu (add-platforms D5–D7, add-hamlib-platforms D8):
+# OxiLog.app w .tar.gz, AppImage i .zip z oxilog.exe, wszystkie z Hamlib. Paczki nie są
+# podpisane certyfikatem wydawcy (D8).
 name: Build
 
 on:
@@ -24,55 +25,82 @@ jobs:
         include:
           - system: macos-arm64
             runner: macos-latest
-            target: aarch64-apple-darwin
-            exe: oxilog
           - system: windows-x64
             runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            exe: oxilog.exe
-          # Najstarsze Ubuntu: plik działa na systemach z glibc >= 2.35 (D6).
+          # Najstarsze Ubuntu: AppImage działa na systemach z glibc >= 2.35 (D6).
           - system: linux-x64
             runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            exe: oxilog
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
+      # Biblioteki iced (winit, wgpu) oraz narzędzia scripts/bundle-hamlib-linux.sh.
       - name: Biblioteki systemowe (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libusb-1.0-0-dev patchelf
+
+      # Hamlib do OxiLog.app kopiuje scripts/bundle-hamlib.sh w haku pakowania.
+      - name: Hamlib (macOS)
+        if: runner.os == 'macOS'
+        run: brew install hamlib
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
+      # Zapisuje też ~/.cargo/bin, więc cargo-packager instaluje się tylko raz.
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
 
       - name: Budowanie
-        run: cargo build --release --locked -p oxilog-app --target ${{ matrix.target }}
+        run: cargo build --release --locked -p oxilog-app
 
-      - name: Nazwa archiwum
+      - name: Nazwa artefaktu
         id: name
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           echo "name=oxilog-${version}-${GITHUB_SHA::7}-${{ matrix.system }}" >> "$GITHUB_OUTPUT"
 
-      # tar zachowuje prawo uruchamiania, którego zip z artefaktu nie przenosi (D7).
-      - name: Archiwum (macOS, Linux)
+      - name: cargo-packager (macOS, Linux)
         if: runner.os != 'Windows'
-        shell: bash
-        run: tar -czf "${{ steps.name.outputs.name }}.tar.gz" -C "target/${{ matrix.target }}/release" "${{ matrix.exe }}"
+        run: cargo packager --version || cargo install cargo-packager --version 0.11.8 --locked
 
+      # Hak z crates/app/Cargo.toml dokłada Hamlib z Homebrew do Contents/Frameworks.
+      # tar zachowuje prawa i dowiązania, których zip z artefaktu nie przenosi (D7).
+      - name: Paczka OxiLog.app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cargo packager --release -p oxilog-app
+          tar -czf "${{ steps.name.outputs.name }}.tar.gz" -C target/release OxiLog.app
+
+      # Hak z packager-linux.toml buduje Hamlib 4.7.2 do usr/lib w AppImage.
+      - name: AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo packager --release --config crates/app/packager-linux.toml
+          mv target/release/oxilog_*.AppImage "${{ steps.name.outputs.name }}.AppImage"
+
+      # Windows: archiwum z DLL Hamlib obok programu (add-hamlib-platforms D3, D7).
+      - name: Hamlib z pamięci podręcznej (Windows)
+        id: hamlib-cache
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: target/hamlib-bundle
+          key: hamlib-${{ runner.os }}-${{ hashFiles('scripts/bundle-hamlib-windows.ps1') }}
+      - name: Hamlib (Windows)
+        if: runner.os == 'Windows' && steps.hamlib-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: scripts/bundle-hamlib-windows.ps1
       - name: Archiwum (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.exe }}" -DestinationPath "${{ steps.name.outputs.name }}.zip"
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/oxilog.exe, target/hamlib-bundle/*.dll dist/
+          Copy-Item -Recurse target/hamlib-bundle/LICENSES dist/
+          Get-ChildItem -Recurse dist | Select-Object FullName, Length
+          Compress-Archive -Path dist/* -DestinationPath "${{ steps.name.outputs.name }}.zip"
 
       - uses: actions/upload-artifact@v4
         with:
