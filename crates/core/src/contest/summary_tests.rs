@@ -182,3 +182,21 @@ fn iaru_hf_strefa_hq_i_funkcja() {
     assert_eq!(mults(&s), ["HQ:DARC/20M", "ITU:27/20M", "ITU:28/20M", "ITU:45/20M", "OFFICIAL:R1/20M"]);
     assert_eq!(s.score(), Some(60));
 }
+
+/// preserve-ssb-sideband 3.1: USB i LSB liczą się w zawodach SSB jak SSB, także jako
+/// duplikat tej samej emisji; FT8 jest odrzucane.
+#[test]
+fn wstegi_w_zawodach_ssb() {
+    let cty = cty();
+    let def = definition("iaru-hf");
+    let me = StationSide { ituz: Some(28), ..station("SP3ABC") };
+    let rows = [
+        log(&cty, &me, "DL1ABC", "20M", "USB", Some("28")),
+        log(&cty, &me, "G4ABC", "40M", "LSB", Some("27")),
+        log(&cty, &me, "DL1ABC", "20M", "SSB", Some("28")),
+        log(&cty, &me, "JA1ABC", "20M", "FT8", Some("45")),
+    ];
+    let s = build(&def, None, Some(&cty), &rows).summary;
+    assert_eq!((s.qsos, s.dupes, s.rejected), (2, 1, 1));
+    assert!(def.allows_mode("USB") && def.allows_mode("lsb") && def.allows_mode("SSB") && !def.allows_mode("FT8"));
+}

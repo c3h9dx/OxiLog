@@ -235,6 +235,27 @@ pub struct WorkedRow {
 /// Dane nowego QSO wpisane przez użytkownika.
 ///
 /// Czas, operator i Profil QSO uzupełnia rdzeń w chwili zapisu.
+/// Pogoda kosmiczna w chwili QSO: ADIF `SFI` (0–300), `K_INDEX` (0–9) i `A_INDEX` (0–400);
+/// `None` = brak wartości.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SolarIndices {
+    pub sfi: Option<i64>,
+    pub k_index: Option<i64>,
+    pub a_index: Option<i64>,
+}
+
+impl SolarIndices {
+    /// Pola z nazwą kolumny, nazwą ADIF, wartością i zakresem ADIF.
+    pub fn fields(&self) -> [(&'static str, &'static str, Option<i64>, i64); 3] {
+        [("sfi", "SFI", self.sfi, 300), ("k_index", "K_INDEX", self.k_index, 9), ("a_index", "A_INDEX", self.a_index, 400)]
+    }
+
+    /// Kolumna pierwszej wartości spoza zakresu ADIF.
+    pub fn out_of_range(&self) -> Option<&'static str> {
+        self.fields().into_iter().find(|(_, _, v, max)| v.is_some_and(|v| !(0..=*max).contains(&v))).map(|(c, ..)| c)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NewQso {
     pub call: String,
@@ -254,6 +275,8 @@ pub struct NewQso {
     pub name: Option<String>,
     /// QTH korespondenta (ADIF `QTH`).
     pub qth: Option<String>,
+    /// SFI, K i A w chwili QSO (add-qso-space-weather).
+    pub solar: SolarIndices,
     pub refs: ContactedRefs,
     /// Kraj DXCC; pusty, gdy lista krajów jest niedostępna albo znak nie ma kraju.
     pub dxcc: DxccFields,
@@ -335,6 +358,38 @@ impl QsoRow {
     }
 }
 
+/// Wartość pola chronionego otrzymana z WSJT-X, różna od profilu i pominięta przy zapisie:
+/// QSO dziedziczy wartość profilu (enforce-qso-profile-fields).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationDiff {
+    pub column: &'static str,
+    /// Wartość profilu; `None`, gdy pole profilu jest puste.
+    pub profile: Option<crate::values::Value>,
+    pub received: crate::values::Value,
+}
+
+/// QSO zapisane z `LoggedADIF` z pominiętymi różnicami pól chronionych.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoggedAdifSaved {
+    pub qso: Qso,
+    pub kept_profile: Vec<StationDiff>,
+}
+
+/// Rekord importu: QSO z profilem albo do dopasowania profilu w trybie Auto
+/// (enforce-qso-profile-fields), wtedy `record.profile_id` jest ustalany przy zapisie.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportItem {
+    pub record: QsoRecord,
+    pub auto: bool,
+}
+
+/// Wynik zapisu importu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportWrite {
+    pub imported: u64,
+    pub profiles_created: u64,
+}
+
 /// QSO gotowe do zapisu w repozytorium.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QsoRecord {
@@ -371,6 +426,7 @@ pub struct Qso {
     pub grid: Option<String>,
     pub name: Option<String>,
     pub qth: Option<String>,
+    pub solar: SolarIndices,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
     pub qsl: Confirmations,

@@ -38,3 +38,16 @@ scoring: [
     (points: 1),
 ],
 ```
+
+## Eksport Cabrillo — definicje dla edycji 2026
+
+Wspólne pola wiersza to częstotliwość HF w kHz, CW albo PH, data i minuta UTC, znak, raport i grupa każdej strony. Nagłówek zawiera CONTEST, CALLSIGN i deklarację kategorii. Dla kategorii wielooperatorskich należy podać OPERATORS. LOCATION opisuje lokalizację zawodniczą. Dane kontaktowe pochodzą z formularza. CHECKLOG zawiera własne QSO do kontroli. [Nagłówki WWROF](https://wwrof.org/cabrillo/cabrillo-v3-header/) · [Wiersz QSO](https://wwrof.org/cabrillo/cabrillo-qso-data/)
+
+- CQ-WW-CW i CQ-WW-SSB — obie stacje podają raport i strefę CQ. Kategorie jednooperatorskie rozróżniają pasmo, moc i wspomaganie. Dla multi-single i multi-two wymagane jest oznaczenie nadajnika 0/1 w każdym QSO. Obsługa kategorii specjalnych wymaga odpowiedniej deklaracji STATION lub OVERLAY. [Regulamin](https://cqww.com/rules/) · [Format i nagłówki](https://www.cqww.com/cabrillo.htm)
+- ARRL-DX-CW i ARRL-DX-SSB — W/VE podaje stan/prowincję, DX moc. Kategorie SO oraz SO Unlimited dopuszczają QRP, LOW i HIGH, jedno lub wszystkie pasma. Multi-single dopuszcza LOW i HIGH, multi-two i multi-multi HIGH. W multi-two wymagany jest identyfikator nadajnika. [Regulamin ARRL DX](https://contests.arrl.org/ContestRules/DX-Rules.pdf)
+- IARU-HF — raport i strefa ITU, skrót organizacji HQ lub oznaczenie oficjela. SO/SO Unlimited dopuszczają CW, SSB lub MIXED i trzy klasy mocy; kategorie wielooperatorskie są mieszane. [Regulamin IARU HF](https://contests.arrl.org/ContestRules/IARU-HF-Rules.pdf)
+- SP DX — identyfikator Cabrillo 3.0 SPDXC według rejestru WWROF. Stacja polska nadaje literę województwa, zagraniczna numer od 001. Kategorie obejmują MOAB MIXED HP/LP, SOAB MIXED HP/LP/QRP, SOAB CW/PHONE HP/LP, SOTB MIXED, SOSB CW/PHONE i CHECKLOG. SOTB wymaga zadeklarowania trzech pasm, SOSB jednego; dodatkowe łączności pozostają w pliku. Organizator pokazuje też starszy format deklaracji CATEGORY z pasmami. [Regulamin SP DX 2026](https://spdxcontest.pzk.org.pl/2026/rules.php) · [Przykłady organizatora](https://spdxcontest.pzk.org.pl/2022/help-logs.php)
+
+Opcjonalna sekcja `cabrillo` w RON zawiera `contest` (wartość nagłówka CONTEST), listę `required` (wymagane dane zgłoszenia), szerokość kolumny wymiany `exchange_width` i minimalną liczbę cyfr `serial_digits` oraz `zone_digits` (strefa CQ). Każda pozycja `categories` ma nazwę i mapę `headers`: pojedyncza wartość jest stała, kilka wartości daje wybór, pusty ciąg pozwala pominąć opcjonalny nagłówek. `bands` wymaga zadeklarowania tylu różnych pasm, a `tx_id` wymaga podania numeru nadajnika dla każdej łączności. Strony wymiany określa istniejąca sekcja `exchange`.
+
+Pliki wzorcowe dla powyższych źródeł i edycji są w `crates/core/tests/fixtures/cabrillo/`. Są to syntetyczne zgłoszenia testowe z kompletnym nagłówkiem i wierszem QSO. Opcja `soapbox_overlays` wskazuje nakładki kategorii wymagające komentarza operatora (np. rok urodzenia dla CQ WW YOUTH).

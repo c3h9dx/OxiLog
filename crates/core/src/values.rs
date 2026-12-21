@@ -13,6 +13,16 @@ pub enum Value {
     Real(f64),
 }
 
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Text(s) => f.write_str(s),
+            Value::Integer(v) => write!(f, "{v}"),
+            Value::Real(v) => write!(f, "{v}"),
+        }
+    }
+}
+
 impl Value {
     /// Równość wartości znormalizowanych: tekst po usunięciu spacji z brzegów
     /// z rozróżnieniem wielkości liter, liczby rzeczywiste z tolerancją 1e-6.
@@ -109,6 +119,25 @@ impl StationValues {
     /// (wsjtx-inherit-profile-fields D1, D2). Pola nieobecne w `base` zostają.
     pub fn retain_different(&mut self, base: &StationValues) {
         self.0.retain(|column, v| !base.get(column).is_some_and(|b| v.same_as(b)));
+    }
+
+    /// Wartości pól chronionych (klucz profilu przy imporcie Auto).
+    pub fn protected_part(&self) -> StationValues {
+        StationValues(self.0.iter().filter(|(c, _)| by_column(c).is_some_and(|f| f.protected)).map(|(c, v)| (*c, v.clone())).collect())
+    }
+
+    /// Te same wartości wszystkich pól chronionych; brak pola równa się tylko brakowi.
+    pub fn same_protected(&self, other: &StationValues) -> bool {
+        crate::station_fields::protected().all(|f| match (self.get(f.column), other.get(f.column)) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.same_as(b),
+            _ => false,
+        })
+    }
+
+    /// Usuwa wartości pól chronionych (QSO dziedziczy je z profilu).
+    pub fn remove_protected(&mut self) {
+        self.0.retain(|c, _| !by_column(c).is_some_and(|f| f.protected));
     }
 
     pub(crate) fn insert_raw(&mut self, column: &'static str, value: Value) {

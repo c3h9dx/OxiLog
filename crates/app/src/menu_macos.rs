@@ -130,6 +130,10 @@ impl NativeMenu {
     }
 }
 
+/// Kolejność menu systemowego (reorganize-help-contest-menus): klucze tytułów, „OxiLog” to
+/// menu aplikacji.
+pub const ORDER: [&str; 7] = ["OxiLog", "menu-log", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-help"];
+
 fn accel(code: Code) -> Option<Accelerator> {
     Some(Accelerator::new(Modifiers::META, code))
 }
@@ -145,6 +149,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         item
     };
 
+    let cabrillo = plain("cab-export", Command::ExportCabrillo, None);
     let settings = plain("menu-settings-mac", Command::Settings, accel(Code::Comma));
     let log_items: Vec<(MenuItem, Command)> =
         Command::LOG_MENU.iter().map(|(cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
@@ -216,28 +221,43 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let close = log_refs.len() - 1;
     log_refs.insert(close, &services);
     let log = Submenu::with_items(tr!("menu-log"), true, &log_refs).ok()?;
+    // Contest: przełącznik trybu (Cmd+L) i eksport Cabrillo (reorganize-help-contest-menus).
+    let contest = Submenu::with_items(tr!("menu-contest"), true, &[&entry_layout, &PredefinedMenuItem::separator(), &cabrillo]).ok()?;
+    labels.push((Item::Sub(contest.clone()), "menu-contest"));
     let operator = Submenu::with_items(tr!("menu-operator"), true, &[&change_operator]).ok()?;
     let awards_menu = Submenu::with_items(tr!("menu-awards"), true, &[&awards]).ok()?;
     let mut window_refs: Vec<&dyn muda::IsMenuItem> =
         windows.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
     let sep = PredefinedMenuItem::separator();
     window_refs.push(&sep);
-    window_refs.push(&app_log);
-    let sep2 = PredefinedMenuItem::separator();
-    window_refs.push(&sep2);
     window_refs.push(&separate);
-    window_refs.push(&entry_layout);
     window_refs.push(&appearance);
     let window = Submenu::with_items(tr!("menu-window"), true, &window_refs).ok()?;
+    // Pomoc: Dziennik ze znacznikiem, dostępny bez logu; „O programie” zostaje w menu OxiLog.
+    let help = Submenu::with_items(tr!("menu-help"), true, &[&app_log]).ok()?;
+    labels.push((Item::Sub(help.clone()), "menu-help"));
     labels.push((Item::Sub(log.clone()), "menu-log"));
     labels.push((Item::Sub(operator.clone()), "menu-operator"));
     labels.push((Item::Sub(awards_menu.clone()), "menu-awards"));
     labels.push((Item::Sub(window.clone()), "menu-window"));
 
     let menu = Menu::new();
-    menu.append_items(&[&app, &log, &operator, &awards_menu, &window]).ok()?;
+    for key in ORDER {
+        let sub = match key {
+            "OxiLog" => &app,
+            "menu-log" => &log,
+            "menu-operator" => &operator,
+            "menu-contest" => &contest,
+            "menu-awards" => &awards_menu,
+            "menu-window" => &window,
+            "menu-help" => &help,
+            _ => unreachable!("menu spoza ORDER"),
+        };
+        menu.append(sub).ok()?;
+    }
     menu.init_for_nsapp();
     window.set_as_windows_menu_for_nsapp();
+    help.set_as_help_menu_for_nsapp();
 
     let service_commands: Arc<Mutex<HashMap<MenuId, Command>>> = Arc::default();
     let shared = service_commands.clone();
@@ -255,6 +275,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     })));
 
     let mut needs_log = log_items;
+    needs_log.push((cabrillo, Command::ExportCabrillo));
     needs_log.push((change_operator, Command::ChangeOperator));
     needs_log.push((entry_layout, Command::ToggleWorkMode));
     Some(NativeMenu {
@@ -271,4 +292,15 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         service_commands,
         last: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn kolejnosc_menu_systemowego() {
+        assert_eq!(super::ORDER, ["OxiLog", "menu-log", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-help"]);
+        let pl = crate::i18n::Localizer::new(crate::i18n::Lang::Pl);
+        let names: Vec<String> = super::ORDER[1..].iter().map(|k| pl.format(k, None)).collect();
+        assert_eq!(names, ["Log", "Operator", "Contest", "Dyplomy", "Okno", "Pomoc"]);
+    }
 }

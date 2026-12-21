@@ -18,6 +18,9 @@ pub enum Invalid {
     NotPositive,
     /// QSO nie jest powiązane z Profilem QSO, więc pole nie ma skąd dziedziczyć.
     NoProfileToInherit,
+    /// Pole własnej stacji pochodzi z Profilu QSO powiązanego z łącznością i nie może być
+    /// zmienione w pojedynczym QSO (enforce-qso-profile-fields).
+    ProtectedByProfile,
     /// Wartość nie jest lokatorem Maidenhead o długości 2, 4, 6 albo 8 znaków.
     NotAGrid,
     /// Czas nie jest poprawnym czasem UTC w formacie `YYYY-MM-DDTHH:MM:SSZ`.
@@ -102,6 +105,11 @@ pub enum Error {
 
     #[error("QSO profile not found")]
     ProfileNotFound,
+
+    /// Import Auto: rekord (numer od 1) bez STATION_CALLSIGN; cały plik jest odrzucany
+    /// (enforce-qso-profile-fields).
+    #[error("ADIF record {record} has no STATION_CALLSIGN")]
+    MissingStationCall { record: usize },
 
     #[error("QSO not found")]
     QsoNotFound,

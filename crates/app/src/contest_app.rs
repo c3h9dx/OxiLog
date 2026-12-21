@@ -8,6 +8,7 @@ use uuid::Uuid;
 use super::App;
 use crate::settings::{ContestSession, WorkMode};
 use crate::state::{Effects, Kind};
+use crate::ui::contest_field_label;
 
 #[derive(Default)]
 pub(crate) struct ContestPicker {
@@ -221,7 +222,8 @@ impl App {
                 .and_then(|session| session.previous_profile);
             log.contest_profile = None;
             log.contest_sent.clear();
-            log.contest_rcvd.clear();
+            log.contest_sent_text = None;
+            log.contest_rcvd = None;
             if let Some(filter) = log.previous_filter.take() {
                 log.filter = filter;
             }
@@ -241,6 +243,9 @@ impl App {
     }
 
     pub(crate) fn update_contest(&mut self, fx: &mut Effects) {
+        if std::mem::take(&mut fx.contest_saved) && self.active_contest.is_some() {
+            self.carry_sent_group();
+        }
         if fx.opened || self.core.log.is_none() {
             self.active_contest = None;
             self.contest_pending = None;
@@ -313,10 +318,7 @@ impl App {
             log.contest_profile = Some(session.profile);
             log.views_dirty = true;
             log.entry.focus_call = true;
-            if !definition
-                .modes
-                .iter()
-                .any(|mode| mode.eq_ignore_ascii_case(&log.entry.mode))
+            if !definition.allows_mode(&log.entry.mode)
                 && let Some(mode) = definition.modes.first()
             {
                 log.entry.mode = mode.clone();
@@ -324,7 +326,8 @@ impl App {
                 log.entry.rst_rcvd.clear();
             }
             log.contest_sent.clear();
-            log.contest_rcvd.clear();
+            log.contest_sent_text = None;
+            log.contest_rcvd = None;
             let definition_name = definition.name.clone();
             self.active_contest = Some(ActiveContest {
                 name: definition.name.clone(),
@@ -435,7 +438,7 @@ impl App {
         if log.contest_call != candidate.call {
             let old = std::mem::replace(&mut log.contest_call, candidate.call.clone());
             if old.trim().is_empty() || candidate.call.trim().is_empty() {
-                log.contest_rcvd.clear();
+                log.contest_rcvd = None;
             }
         }
         log.entry.duplicate = active.state.as_ref().is_some_and(|state| {
@@ -470,45 +473,105 @@ impl App {
         }
     }
 
+    /// Podpowiedź grupy odebranej ze znaku (strefa CQ albo ITU), gdy każdy składnik ją ma.
+    fn received_hint(&self) -> String {
+        use oxilog_core::contest::Adif;
+        let Some(candidate) = self.candidate().filter(|c| !c.call.trim().is_empty()) else {
+            return String::new();
+        };
+        let mut values = BTreeMap::new();
+        for field in crate::contest_entry::components(self.contest_fields(false)) {
+            let hint = match field {
+                Field::Text { adif: Some(Adif::Cqz), .. } => candidate.cqz,
+                Field::Text { adif: Some(Adif::Ituz), .. } => candidate.ituz,
+                Field::Choice { alternatives, .. } if alternatives.iter().any(|a| a.adif == Some(Adif::Ituz)) => candidate.ituz,
+                _ => None,
+            };
+            match hint {
+                Some(hint) => values.insert(field.name().to_owned(), hint.to_string()),
+                None => return String::new(),
+            };
+        }
+        crate::contest_entry::join(self.contest_fields(false), &values)
+    }
+
+    /// Tekst grupy w polu formularza: wpis operatora albo propozycja (własna grupa z profilu
+    /// i licznika, odebrana z podpowiedzi ze znaku).
+    pub(crate) fn contest_group_text(&self, sent: bool) -> String {
+        let Some(log) = &self.core.log else { return String::new() };
+        match (sent, if sent { &log.contest_sent_text } else { &log.contest_rcvd }) {
+            (_, Some(text)) => text.clone(),
+            (true, None) => crate::contest_entry::join(self.contest_fields(true), &log.contest_sent),
+            (false, None) => self.received_hint(),
+        }
+    }
+
+    /// Wartości składników kierunku z tekstu grupy i RST, dla mnożnika, ESM i makr.
     pub(crate) fn exchange_values(&self, sent: bool) -> BTreeMap<String, String> {
         let Some(log) = &self.core.log else {
             return BTreeMap::new();
         };
-        let (mut values, rst) = if sent {
-            (log.contest_sent.clone(), &log.entry.rst_sent)
-        } else {
-            (log.contest_rcvd.clone(), &log.entry.rst_rcvd)
-        };
-        if !sent && let Some(candidate) = self.candidate() {
-            for field in self.contest_fields(false) {
-                use oxilog_core::contest::Adif;
-                let hint = match field {
-                    Field::Text {
-                        adif: Some(Adif::Cqz),
-                        ..
-                    } => candidate.cqz,
-                    Field::Text {
-                        adif: Some(Adif::Ituz),
-                        ..
-                    } => candidate.ituz,
-                    Field::Choice { alternatives, .. }
-                        if alternatives.iter().any(|a| a.adif == Some(Adif::Ituz)) =>
-                    {
-                        candidate.ituz
-                    }
-                    _ => None,
-                };
-                if !candidate.call.trim().is_empty()
-                    && let Some(hint) = hint
-                {
-                    values
-                        .entry(field.name().to_owned())
-                        .or_insert_with(|| hint.to_string());
-                }
-            }
-        }
+        let mut values = crate::contest_entry::best_effort(self.contest_fields(sent), &self.contest_group_text(sent));
+        let rst = if sent { &log.entry.rst_sent } else { &log.entry.rst_rcvd };
         values.insert("rst".into(), rst.clone());
         values
+    }
+
+    /// Napis trasy w nagłówku formularza Contest: „SP 300°  LP 120°  471 km”, z „≈” przy
+    /// pozycji przybliżonej i bez kierunków, gdy są nieokreślone. Pozycje jak na Mapie.
+    pub(crate) fn contest_route(&self) -> Option<String> {
+        let (me, dx) = crate::map::positions(self);
+        crate::contest_entry::route(me, dx).map(|r| {
+            let mut parts = Vec::new();
+            if let (Some(sp), Some(lp)) = (r.sp, r.lp) {
+                parts.push(format!("SP {sp}°"));
+                parts.push(format!("LP {lp}°"));
+            }
+            parts.push(format!("{} km", r.km));
+            crate::map::approx_label(dx, parts.join("  "))
+        })
+    }
+
+    /// Wymiana kierunku nie ma jeszcze wszystkich składników (albo RST).
+    pub(crate) fn exchange_missing(&self, sent: bool) -> bool {
+        let Some(log) = &self.core.log else { return true };
+        let rst = if sent { &log.entry.rst_sent } else { &log.entry.rst_rcvd };
+        matches!(
+            crate::contest_entry::record(self.contest_fields(sent), &self.contest_group_text(sent), rst),
+            Err(crate::contest_entry::GroupError::Missing(_))
+        )
+    }
+
+    /// Rekord kierunku do zapisu albo komunikat wskazujący grupę i składnik.
+    pub(crate) fn exchange_record(&self, sent: bool) -> Result<oxilog_core::contest::ExchangeRecord, String> {
+        use crate::contest_entry::GroupError;
+        let Some(log) = &self.core.log else { return Err(tr!("error-no-log-open")) };
+        let rst = if sent { &log.entry.rst_sent } else { &log.entry.rst_rcvd };
+        crate::contest_entry::record(self.contest_fields(sent), &self.contest_group_text(sent), rst).map_err(|error| {
+            let group = if sent { tr!("contest-group-sent") } else { tr!("contest-group-rcvd") };
+            match error {
+                GroupError::Missing(name) if name == "rst" => tr!("contest-invalid-field", field = tr!(if sent { "entry-rst-sent" } else { "entry-rst-rcvd" })),
+                GroupError::Invalid(name) if name == "rst" => tr!("contest-invalid-field", field = tr!(if sent { "entry-rst-sent" } else { "entry-rst-rcvd" })),
+                GroupError::Missing(name) => tr!("contest-group-missing", group = group, field = contest_field_label(&name)),
+                GroupError::Invalid(name) => tr!("contest-group-invalid", group = group, field = contest_field_label(&name)),
+                GroupError::Extra => tr!("contest-group-extra", group = group),
+                GroupError::Ambiguous => tr!("contest-group-ambiguous", group = group),
+            }
+        })
+    }
+
+    /// Po zapisie QSO poprawki własnej grupy (poza numerem) przechodzą na następne QSO, a
+    /// numer pochodzi znów z licznika.
+    fn carry_sent_group(&mut self) {
+        let fields = self.contest_fields(true).to_vec();
+        let Some(log) = self.core.log.as_mut() else { return };
+        if let Some(text) = log.contest_sent_text.take() {
+            match crate::contest_entry::split(&fields, &text) {
+                Ok(values) => log.contest_sent.extend(values.into_iter().filter(|(name, _)| name != "serial")),
+                Err(_) => log.contest_sent_text = Some(text),
+            }
+        }
+        log.contest_sent.remove("serial");
     }
 
     pub(crate) fn contest_multiplier(&self) -> Vec<String> {

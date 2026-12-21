@@ -1,6 +1,19 @@
 (
     name: "ARRL DX CW",
     contest_id: "ARRL-DX-CW",
+    cabrillo: Some((
+        contest: "ARRL-DX-CW",
+        serial_digits: 0, zone_digits: 0, exchange_width: 6,
+        required: ["NAME", "LOCATION", "ADDRESS-COUNTRY"],
+        categories: [
+            (name: "SINGLE-OP NON-ASSISTED", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-ASSISTED": ["NON-ASSISTED"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL", "160M", "80M", "40M", "20M", "15M", "10M"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["HIGH", "LOW", "QRP"], "CATEGORY-OVERLAY": ["", "LIMITED"]}),
+            (name: "SINGLE-OP ASSISTED", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-ASSISTED": ["ASSISTED"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL", "160M", "80M", "40M", "20M", "15M", "10M"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["HIGH", "LOW", "QRP"], "CATEGORY-OVERLAY": ["", "LIMITED"]}),
+            (name: "MULTI-OP ONE", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-ASSISTED": ["ASSISTED"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["LOW", "HIGH"]}),
+            (name: "MULTI-OP TWO", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-ASSISTED": ["ASSISTED"], "CATEGORY-TRANSMITTER": ["TWO"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["HIGH"]}, tx_id: true),
+            (name: "MULTI-OP UNLIMITED", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-ASSISTED": ["ASSISTED"], "CATEGORY-TRANSMITTER": ["UNLIMITED"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["HIGH"]}),
+            (name: "CHECKLOG", headers: {"CATEGORY-OPERATOR": ["CHECKLOG"]}),
+        ],
+    )),
     modes: ["CW"],
     bands: ["160M", "80M", "40M", "20M", "15M", "10M"],
     opponents: [(station: Dxcc([291, 1]), other: NotDxcc([291, 1])), (station: NotDxcc([291, 1]), other: Dxcc([291, 1]))],

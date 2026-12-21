@@ -3,6 +3,7 @@
 #[macro_use]
 mod i18n;
 mod adif_app;
+mod cabrillo_app;
 mod icon;
 mod app;
 mod applog;
@@ -25,6 +26,7 @@ mod settings;
 mod space_weather;
 mod callbook;
 mod clublog;
+mod contest_entry;
 mod cty;
 mod dxcc_state;
 mod state;

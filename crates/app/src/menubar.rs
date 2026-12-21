@@ -9,10 +9,11 @@ pub struct Menu {
     pub title: &'static str,
 }
 
-/// Menu paska, w kolejności.
-pub const MENUS: [Menu; 6] = [
+/// Menu paska, w kolejności (reorganize-help-contest-menus).
+pub const MENUS: [Menu; 7] = [
     Menu { title: "menu-log" },
     Menu { title: "menu-operator" },
+    Menu { title: "menu-contest" },
     Menu { title: "menu-awards" },
     Menu { title: "menu-window" },
     Menu { title: "menu-settings" },
@@ -31,11 +32,12 @@ fn entry(label: String, command: Command, enabled: bool) -> Entry {
     Entry { label, shortcut: None, enabled, command }
 }
 
-/// Pozycje menu o indeksie `i` dla bieżącego stanu programu.
-pub fn entries(app: &App, i: usize) -> Vec<Entry> {
+/// Pozycje menu o kluczu tytułu `menu` (z [`MENUS`]) dla bieżącego stanu programu. Menu
+/// wybiera się po kluczu, nie po indeksie, bo nowe menu przesuwa indeksy (design.md).
+pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
     let has_log = app.core.log.is_some();
-    match i {
-        0 => {
+    match menu {
+        "menu-log" => {
             let mut out: Vec<Entry> =
                 Command::LOG_MENU.iter().map(|(cmd, key)| entry(tr!(key), *cmd, has_log || !cmd.needs_log())).collect();
             // Log → Serwisy (add-online-services D8): pasek nie ma podmenu, więc pozycje mają
@@ -50,10 +52,15 @@ pub fn entries(app: &App, i: usize) -> Vec<Entry> {
             out.splice(close..close, services);
             out
         }
-        1 => vec![Entry { shortcut: Some("Ctrl+O".into()), ..entry(tr!("menu-change-operator"), Command::ChangeOperator, has_log) }],
+        "menu-operator" => vec![Entry { shortcut: Some("Ctrl+O".into()), ..entry(tr!("menu-change-operator"), Command::ChangeOperator, has_log) }],
+        // Contest: przełącznik trybu (Ctrl+L) i eksport Cabrillo, oba przy otwartym logu.
+        "menu-contest" => vec![
+            Entry { shortcut: Some("Ctrl+L".into()), ..entry(tr!("menu-entry-layout"), Command::ToggleWorkMode, has_log) },
+            entry(tr!("cab-export"), Command::ExportCabrillo, has_log),
+        ],
         // Dyplomy (add-awards): otwarcie okna, bez znacznika; aktywne przy otwartym logu.
-        2 => vec![entry(tr!(WindowKind::Awards.title_key()), Command::ShowWindow(WindowKind::Awards), has_log)],
-        3 => {
+        "menu-awards" => vec![entry(tr!(WindowKind::Awards.title_key()), Command::ShowWindow(WindowKind::Awards), has_log)],
+        "menu-window" => {
             let mode = app.ws.mode();
             let mut out: Vec<Entry> = WindowKind::MENU
                 .iter()
@@ -64,16 +71,8 @@ pub fn entries(app: &App, i: usize) -> Vec<Entry> {
                     entry(format!("{mark} {}", tr!(k.title_key())), Command::ToggleWindow(*k), has_log && !main)
                 })
                 .collect();
-            // Dziennik: zawsze osobne okno, dostępne także bez logu (add-app-log).
-            let log_mark = if app.ws.is_open(WindowKind::AppLog) { "✓" } else { "\u{2003}" };
-            out.push(entry(
-                format!("{log_mark} {}", tr!(WindowKind::AppLog.title_key())),
-                Command::ToggleWindow(WindowKind::AppLog),
-                true,
-            ));
             let mark = if mode == WindowMode::Multi { "✓" } else { "\u{2003}" };
             out.push(entry(format!("{mark} {}", tr!("menu-separate-windows")), Command::ToggleMode, true));
-            out.push(Entry { shortcut: Some("Ctrl+L".into()), ..entry(tr!("menu-entry-layout"), Command::ToggleWorkMode, has_log) });
             // Wygląd (add-theme-switch): pasek nie ma podmenu, więc pozycje mają nazwę grupy.
             for theme in ThemePref::ALL {
                 let mark = if app.settings.theme == theme { "✓" } else { "\u{2003}" };
@@ -81,8 +80,16 @@ pub fn entries(app: &App, i: usize) -> Vec<Entry> {
             }
             out
         }
-        5 => vec![entry(tr!("menu-about"), Command::ToggleWindow(WindowKind::About), true)],
-        _ => vec![Entry { shortcut: Some("Ctrl+,".into()), ..entry(tr!("menu-settings"), Command::Settings, true) }],
+        "menu-help" => {
+            // Dziennik: zawsze osobne okno, dostępne także bez logu (add-app-log).
+            let log_mark = if app.ws.is_open(WindowKind::AppLog) { "✓" } else { "\u{2003}" };
+            vec![
+                entry(tr!("menu-about"), Command::ToggleWindow(WindowKind::About), true),
+                entry(format!("{log_mark} {}", tr!(WindowKind::AppLog.title_key())), Command::ToggleWindow(WindowKind::AppLog), true),
+            ]
+        }
+        "menu-settings" => vec![Entry { shortcut: Some("Ctrl+,".into()), ..entry(tr!("menu-settings"), Command::Settings, true) }],
+        _ => Vec::new(),
     }
 }
 

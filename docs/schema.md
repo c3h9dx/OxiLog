@@ -81,6 +81,9 @@ Zasady migracji:
 | `grid` | `TEXT` | lokator korespondenta (ADIF `GRIDSQUARE`): Maidenhead, 2, 4, 6 albo 8 znaków, wielkimi literami; NULL = brak. Od wersji 2 |
 | `name` | `TEXT` | imię korespondenta (ADIF `NAME`), bez spacji na brzegach; NULL = brak |
 | `qth` | `TEXT` | QTH korespondenta (ADIF `QTH`), bez spacji na brzegach; NULL = brak |
+| `sfi` | `INTEGER` | SFI w chwili QSO (ADIF `SFI`, 0–300); NULL = brak |
+| `k_index` | `INTEGER` | Indeks K w chwili QSO (ADIF `K_INDEX`, 0–9) |
+| `a_index` | `INTEGER` | Dobowy indeks A (ADIF `A_INDEX`, 0–400) |
 | `sota_ref` | `TEXT` | referencja SOTA korespondenta (ADIF `SOTA_REF`), np. `OK/KR-001`; NULL = brak. Od wersji 3 |
 | `pota_ref` | `TEXT` | referencje POTA korespondenta (ADIF `POTA_REF`), np. `SP-0001`, kilka po przecinku bez spacji; NULL = brak. Od wersji 3 |
 | `wwff_ref` | `TEXT` | referencja WWFF korespondenta (ADIF `WWFF_REF`), np. `SPFF-0001`; NULL = brak. Od wersji 3 |

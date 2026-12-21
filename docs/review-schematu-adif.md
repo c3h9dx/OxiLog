@@ -12,11 +12,11 @@ Schemat SQLite odtworzyłem w pamięci, stosując migracje 1–8 z rewizji `2f4a
 
 | Zakres | Z odpowiednikiem | Pozostałe |
 |---|---:|---:|
-| 181 pól ADIF rekordu QSO | 52 mapowania do kolumn `qso` | 129 bez dedykowanej kolumny |
-| 53 kolumny `qso` | 50 | 3 techniczne lub zbiorcze |
+| 181 pól ADIF rekordu QSO | 55 mapowań do kolumn `qso` | 126 bez dedykowanej kolumny |
+| 56 kolumn `qso` | 53 | 3 techniczne lub zbiorcze |
 | 24 kolumny `qso_profile` | 21 | 3 wewnętrzne |
 
-`QSO_DATE` i `TIME_ON` tworzą `qso_time`, a `MODE` i `SUBMODE` korzystają z `mode`. Dlatego 52 tagi odpowiadają 50 kolumnom. Sześć kolumn poza bezpośrednim mapowaniem to `qso.id`, `qso.profile_id`, `qso.adif_extra` oraz `qso_profile.id`, `qso_profile.name` i `qso_profile.locked`.
+`QSO_DATE` i `TIME_ON` tworzą `qso_time`, a `MODE` i `SUBMODE` korzystają z `mode`. Dlatego 55 tagów odpowiada 53 kolumnom. `SFI`, `K_INDEX` i `A_INDEX` mają kolumny `sfi`, `k_index` i `a_index` (add-qso-space-weather); program dopisuje je przy zapisie QSO z New QSO i WSJT-X, a import przenosi tylko wartości z pliku. Sześć kolumn poza bezpośrednim mapowaniem to `qso.id`, `qso.profile_id`, `qso.adif_extra` oraz `qso_profile.id`, `qso_profile.name` i `qso_profile.locked`.
 
 Pola QSO bez dedykowanej kolumny, np. `NAME`, `COMMENT`, `FREQ_RX` i `TIME_OFF`, mogą być zachowywane w `qso.adif_extra` przy imporcie ADI. Kontener przechowuje nazwę i wartość bez oryginalnego wskaźnika typu. Przy eksporcie wartość z kolumny ma pierwszeństwo, jeśli występuje pod tą samą nazwą. OxiLog generuje cztery pola nagłówkowe: `ADIF_VER`, `CREATED_TIMESTAMP`, `PROGRAMID` i `PROGRAMVERSION`. Deklaracje nagłówka `USERDEFn` z importowanego pliku nie są odtwarzane w eksporcie.
 
@@ -27,7 +27,7 @@ Pola QSO bez dedykowanej kolumny, np. `NAME`, `COMMENT`, `FREQ_RX` i `TIME_OFF`,
 | `STX`, `SRX` | Liczby całkowite od 0 | Kolumny i walidacja zapisu wymagają liczby dodatniej. Import może zachować 0 jako wartość dodatkową. Można dopuścić edycję zera przy zachowaniu dodatniej numeracji zawodów. |
 | `DXCC`, `MY_DXCC` | Kod `0` oznacza stację poza podmiotem DXCC | Typowany import `DXCC` wymaga 1–999. `MY_DXCC` korzysta z osobnego, ogólnego parsera liczby całkowitej. Ujednolicenie powinno rozróżniać jawne 0 od braku danych. |
 | `POTA_REF`, `MY_POTA_REF` | Lista może zawierać referencję z lokalizacją, np. `VE-5082@CA-AB` | Walidator `POTA_REF` przyjmuje referencje bez sufiksu `@…`. Wartość odrzucona może wrócić z `adif_extra`. `MY_POTA_REF` jest obsługiwane przez ogólny parser tekstu pól stacji. |
-| `MODE`, `SUBMODE` | Odrębne wartości, podemisja zależna od emisji | Import scala obie w `mode` i normalizuje USB oraz LSB do SSB. Eksport odtwarza podemisję ze słownika lub wnioskuje USB albo LSB z pasma. Pierwotnej podemisji SSB nie zawsze da się odtworzyć. |
+| `MODE`, `SUBMODE` | Odrębne wartości, podemisja zależna od emisji | Import zapisuje w `mode` niepuste `SUBMODE`, a bez niego `MODE`; USB, LSB i ogólne SSB zostają bez zmian. Eksport zamienia `mode` na parę `MODE`/`SUBMODE` jedną funkcją (`band::adif_mode`): USB → `SSB` + `USB`, FT4 → `MFSK` + `FT4`, ogólne SSB bez `SUBMODE`. Wstęga nie jest wnioskowana z pasma. |
 | Pola `*_QSL_RCVD`, `QSL_RCVD` i daty | Standard przewiduje więcej stanów niż Y oraz odrębne reguły dat | Zapis typowany używa Y lub NULL. Pozostałe wartości i daty bez zaliczonego potwierdzenia mogą być zachowane w `adif_extra`. Jeżeli mają służyć do filtrów, potrzebny jest model stanów. |
 | `GRIDSQUARE_EXT`, `MY_GRIDSQUARE_EXT` | Odrębne dopełnienie lokatora | Brak dedykowanych kolumn. Obecne kolumny odpowiadają bazowym lokatorom do 8 znaków. Wykorzystanie dłuższych lokatorów w obliczeniach wymaga złożenia obu części. |
 | `QSO_DATE_OFF`, `TIME_OFF`, `BAND_RX`, `FREQ_RX` | Koniec QSO i parametry odbioru | OxiLog typuje początek QSO i podstawową częstotliwość. Dedykowane kolumny mają uzasadnienie, jeśli program ma liczyć czas QSO, obsługiwać split lub filtrować te wartości. |
@@ -57,7 +57,7 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `qso_time` | TEXT | nie | `QSO_DATE` + `TIME_ON` | UTC jako YYYY-MM-DDTHH:MM:SSZ, połączenie dwóch pól ADIF. |
 | `freq_hz` | INTEGER | tak | `FREQ` | ADIF w MHz, baza w całkowitych Hz. |
 | `band` | TEXT | tak | `BAND` | Tekst, np. 20M. Import może wyliczyć z częstotliwości. |
-| `mode` | TEXT | nie | `MODE` + `SUBMODE` | Emisja lub podemisja. USB/LSB są normalizowane do SSB. |
+| `mode` | TEXT | nie | `MODE` + `SUBMODE` | Emisja lub podemisja, w tym USB, LSB i ogólne SSB. |
 | `rst_sent` | TEXT | tak | `RST_SENT` |  |
 | `rst_rcvd` | TEXT | tak | `RST_RCVD` |  |
 | `operator` | TEXT | tak | `OPERATOR` |  |

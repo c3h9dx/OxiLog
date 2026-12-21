@@ -519,6 +519,7 @@ pub mod tests {
             grid: Some("JO62".to_owned()),
             name: Some("Hans".to_owned()),
             qth: Some("Berlin".to_owned()),
+            solar: Default::default(),
             refs: Default::default(),
             dxcc: Default::default(),
             qsl: Default::default(),

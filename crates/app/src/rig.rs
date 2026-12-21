@@ -278,6 +278,9 @@ mod tests {
         let tune = |f: i64, m: Option<&str>| Some(RigCommand::Tune { freq_hz: f, mode: m.map(str::to_owned) });
         assert_eq!(tune_command(true, true, 14_062_000, Some("CW")), tune(14_062_000, Some("CW")));
         assert_eq!(tune_command(true, true, 7_118_000, Some("SSB")), tune(7_118_000, Some("LSB")));
+        assert_eq!(tune_command(true, true, 7_100_000, Some("USB")), tune(7_100_000, Some("USB")), "jawna wstęga");
+        assert_eq!(tune_command(true, true, 14_200_000, Some("LSB")), tune(14_200_000, Some("LSB")));
+        assert_eq!(tune_command(true, true, 5_357_000, Some("SSB")), tune(5_357_000, Some("USB")), "60 m");
         assert_eq!(tune_command(true, true, 14_074_000, None), tune(14_074_000, None));
         assert_eq!(tune_command(true, false, 14_062_000, Some("CW")), None, "radio niepołączone");
         assert_eq!(tune_command(false, true, 14_062_000, Some("CW")), None, "sterowanie wyłączone");

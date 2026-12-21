@@ -59,7 +59,7 @@ async fn qso_z_wsjtx_do_wyslania() {
     let lb = logbook().await;
     let rec = "<CALL:6>DL1ABC<QSO_DATE:8>20261201<TIME_ON:6>101500<BAND:3>20m<MODE:3>FT8\
                <LOTW_QSL_SENT:1>Y<LOTW_QSLSDATE:8>20261201<CLUBLOG_QSO_UPLOAD_STATUS:1>Y<EOR>";
-    let q = lb.save_logged_adif(rec, None, None).await.unwrap().unwrap();
+    let q = lb.save_logged_adif(rec, None, None).await.unwrap().unwrap().qso;
     assert_eq!(q.upload, UploadStatus::default());
 }
 
@@ -78,7 +78,7 @@ async fn z_profilem() -> (Logbook, QsoProfile) {
 
 async fn import(lb: &Logbook, p: &QsoProfile, record: &str) -> (Qso, oxilog_core::adif::ImportSummary) {
     let text = format!("<CALL:6>DL1ABC<QSO_DATE:8>20261201<TIME_ON:4>1234<BAND:3>20m<MODE:2>CW{record}<EOR>\n");
-    let summary = lb.import_adif(&parse(text.as_bytes()).unwrap(), p.id, None).await.unwrap();
+    let summary = lb.import_adif(&parse(text.as_bytes()).unwrap(), oxilog_core::ImportProfile::Profile(p.id), None).await.unwrap();
     let q = lb.qsos().await.unwrap().pop().unwrap();
     (q, summary)
 }
@@ -266,14 +266,23 @@ use oxilog_core::qsl::QslSource;
 
 /// QSO z podanym stanem wysłania do każdego serwisu, w profilu `p`.
 async fn z_stanem(lb: &Logbook, p: &QsoProfile, call: &str, minute: u32, upload: UploadStatus) -> uuid::Uuid {
+    z_innym_znakiem(lb, p, call, minute, upload, None).await
+}
+
+/// QSO ze stanem wysłania i, gdy podany, innym znakiem stacji jako wyjątkiem z importu.
+async fn z_innym_znakiem(lb: &Logbook, p: &QsoProfile, call: &str, minute: u32, upload: UploadStatus, station: Option<&str>) -> uuid::Uuid {
     let id = uuid::Uuid::now_v7();
+    let mut contact = qso(call);
+    if let Some(station) = station {
+        contact.overrides.set("station_call", station).unwrap();
+    }
     lb.import_qsos(
         vec![QsoRecord {
             id,
             profile_id: Some(p.id),
             qso_time: format!("2026-12-01T10:{minute:02}:00Z"),
             operator: None,
-            qso: qso(call),
+            qso: contact,
             qsl: Default::default(),
             upload,
             adif_extra: None,
@@ -295,8 +304,7 @@ fn ids(p: &oxilog_core::PendingUploads) -> Vec<uuid::Uuid> {
 async fn qso_z_innym_znakiem_stacji() {
     let (lb, p) = z_profilem().await;
     let home = z_stanem(&lb, &p, "DL1ABC", 1, UploadStatus::default()).await;
-    let portable = z_stanem(&lb, &p, "DL2ABC", 2, UploadStatus::default()).await;
-    lb.set_qso_override(portable, "station_call", "SP9ABC/P").await.unwrap();
+    let portable = z_innym_znakiem(&lb, &p, "DL2ABC", 2, UploadStatus::default(), Some("SP9ABC/P")).await;
     let pending = lb.pending_uploads(UploadService::Eqsl, Some("sp9abc")).await.unwrap();
     assert_eq!((ids(&pending), pending.other_station), (vec![home], 1));
     let pending = lb.pending_uploads(UploadService::Eqsl, Some("SP9ABC/P")).await.unwrap();
@@ -383,8 +391,7 @@ async fn nowy_znak_w_profilu() {
     let (lb, p) = z_profilem().await;
     let clublog = |code: Option<char>, date: Option<&str>| UploadStatus { clublog: sent(code, date), ..Default::default() };
     let wyslane = z_stanem(&lb, &p, "DL1ABC", 1, clublog(Some('Y'), Some("20261202"))).await;
-    let portable = z_stanem(&lb, &p, "DL2ABC", 2, clublog(Some('Y'), Some("20261202"))).await;
-    lb.set_qso_override(portable, "station_call", "SP9ABC/P").await.unwrap();
+    let portable = z_innym_znakiem(&lb, &p, "DL2ABC", 2, clublog(Some('Y'), Some("20261202")), Some("SP9ABC/P")).await;
     let niewyslane = z_stanem(&lb, &p, "DL3ABC", 3, UploadStatus::default()).await;
     let nie_wysylac = z_stanem(&lb, &p, "DL4ABC", 4, clublog(Some('N'), None)).await;
     let mut st = p.station.clone();
@@ -416,8 +423,7 @@ async fn zmiana_lokatora_w_profilu() {
 async fn wybor_bez_znaku_konta() {
     let (lb, p) = z_profilem().await;
     let home = z_stanem(&lb, &p, "DL1ABC", 1, UploadStatus::default()).await;
-    let portable = z_stanem(&lb, &p, "DL2ABC", 2, UploadStatus::default()).await;
-    lb.set_qso_override(portable, "station_call", "SP9ABC/P").await.unwrap();
+    let portable = z_innym_znakiem(&lb, &p, "DL2ABC", 2, UploadStatus::default(), Some("SP9ABC/P")).await;
     let bez_znaku = uuid::Uuid::now_v7();
     lb.import_qsos(
         vec![QsoRecord {

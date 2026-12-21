@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use super::{Field, parse, write_field};
-use crate::band::{band_edges, band_for_freq, hamlib_mode_for_log};
+use crate::band::{adif_mode, band_for_freq, log_mode};
 use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso, SentState, UploadService, UploadStatus};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
@@ -97,37 +97,6 @@ fn format_location(v: f64, lat: bool) -> String {
     format!("{hemi}{:03} {:02}.{:03}", total / 60_000, total % 60_000 / 1000, total % 1000)
 }
 
-/// Emisja ogólna ADIF (`MODE`) dla emisji zapisywanej w ADIF jako `SUBMODE`; `None`, gdy
-/// emisja jest sama emisją ogólną (CW, FT8, RTTY…).
-pub fn submode_parent(mode: &str) -> Option<&'static str> {
-    let m = mode.trim().to_ascii_uppercase();
-    let parent = match m.as_str() {
-        "FT4" | "FST4" | "FST4W" | "JS8" | "Q65" | "FSQCALL" | "JTMS" => "MFSK",
-        "C4FM" | "DMR" | "DSTAR" | "FREEDV" | "M17" => "DIGITALVOICE",
-        "DOMINOEX" | "DOMINOF" => "DOMINO",
-        "FMHELL" | "FSKHELL" | "HELL80" | "HELLX5" | "HELLX9" | "HFSK" | "PSKHELL" | "SLOWHELL" => "HELL",
-        "FSK31" | "SIM31" => "PSK",
-        "PCW" => "CW",
-        "ASCI" => "RTTY",
-        "PAX2" => "PAX",
-        m if m.starts_with("MFSK") && m != "MFSK" => "MFSK",
-        m if (m.starts_with("PSK") || m.starts_with("QPSK") || m.starts_with("8PSK")) && m != "PSK" => "PSK",
-        m if m.starts_with("JT65") && m != "JT65" => "JT65",
-        m if m.starts_with("JT9") && m != "JT9" => "JT9",
-        m if m.starts_with("JT4") && m != "JT4" => "JT4",
-        m if m.starts_with("QRA64") && m != "QRA64" => "QRA64",
-        m if m.starts_with("OLIVIA") && m != "OLIVIA" => "OLIVIA",
-        m if m.starts_with("CONTESTI") && m != "CONTESTI" => "CONTESTI",
-        m if m.starts_with("THOR") && m != "THOR" => "THOR",
-        m if m.starts_with("THRBX") => "THRB",
-        m if m.starts_with("ISCAT-") => "ISCAT",
-        m if m.starts_with("ROS-") => "ROS",
-        m if m.starts_with("OPERA-") => "OPERA",
-        _ => return None,
-    };
-    Some(parent)
-}
-
 /// Pola dodatkowe zapisane w kolumnie `adif_extra`: fragment ADIF bez typów, pola rozdzielone spacją.
 pub fn encode_fields(fields: &[Field]) -> Option<String> {
     if fields.is_empty() {
@@ -212,6 +181,19 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             // Imię i QTH korespondenta: kolumny QSO (add-callbook-lookup D1).
             "NAME" => q.name = Some(v.to_owned()),
             "QTH" => q.qth = Some(v.to_owned()),
+            // Pogoda kosmiczna w chwili QSO; wartość spoza zakresu ADIF zostaje dodatkowa.
+            "SFI" => {
+                q.solar.sfi = int_in(v, 0, 300);
+                keep(q.solar.sfi.is_some());
+            }
+            "K_INDEX" => {
+                q.solar.k_index = int_in(v, 0, 9);
+                keep(q.solar.k_index.is_some());
+            }
+            "A_INDEX" => {
+                q.solar.a_index = int_in(v, 0, 400);
+                keep(q.solar.a_index.is_some());
+            }
             "STX" => {
                 q.stx = int_in(v, 1, i64::MAX);
                 keep(q.stx.is_some());
@@ -331,8 +313,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
         (Some(_), None) => {}
     }
     q.band = band;
-    let m = submode.or(mode).ok_or(Reject::NoMode)?;
-    q.mode = if m == "USB" || m == "LSB" { "SSB".into() } else { m };
+    q.mode = log_mode(mode.as_deref(), submode.as_deref()).ok_or(Reject::NoMode)?;
     q.overrides = overrides;
     Ok(ImportedQso { qso_time, operator, qso: q, qsl, upload, extra })
 }
@@ -376,17 +357,9 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "TIME_ON", q.qso_time.get(11..19).map(|t| t.replace(':', "")));
     push(&mut out, "BAND", q.band.as_ref().map(|b| b.to_lowercase()));
     push(&mut out, "FREQ", q.freq_hz.map(format_mhz));
-    let mode = q.mode.to_uppercase();
-    if mode == "SSB" {
-        push(&mut out, "MODE", Some(mode));
-        let hz = q.freq_hz.or_else(|| q.band.as_deref().and_then(band_edges).map(|(lo, _)| lo));
-        push(&mut out, "SUBMODE", hz.map(|hz| hamlib_mode_for_log("SSB", hz).to_owned()));
-    } else if let Some(parent) = submode_parent(&mode) {
-        push(&mut out, "MODE", Some(parent.to_owned()));
-        push(&mut out, "SUBMODE", Some(mode));
-    } else {
-        push(&mut out, "MODE", Some(mode));
-    }
+    let (mode, submode) = adif_mode(&q.mode);
+    push(&mut out, "MODE", Some(mode));
+    push(&mut out, "SUBMODE", submode);
     push(&mut out, "RST_SENT", q.rst_sent.clone());
     push(&mut out, "RST_RCVD", q.rst_rcvd.clone());
     push(&mut out, "STX", q.stx.map(|n| n.to_string()));
@@ -397,6 +370,9 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "GRIDSQUARE", q.grid.clone());
     push(&mut out, "NAME", q.name.clone());
     push(&mut out, "QTH", q.qth.clone());
+    for (_, name, value, _) in q.solar.fields() {
+        push(&mut out, name, value.map(|v| v.to_string()));
+    }
     let ContactedRefs { sota_ref, pota_ref, wwff_ref, iota } = &q.refs;
     push(&mut out, "SOTA_REF", sota_ref.clone());
     push(&mut out, "POTA_REF", pota_ref.clone());
@@ -473,6 +449,7 @@ mod tests {
             grid: i.qso.grid.clone(),
             name: i.qso.name.clone(),
             qth: i.qso.qth.clone(),
+            solar: i.qso.solar,
             refs: i.qso.refs.clone(),
             dxcc: i.qso.dxcc.clone(),
             qsl: i.qsl.clone(),
@@ -511,8 +488,10 @@ mod tests {
         let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "MFSK"), ("SUBMODE", "FT4")])).unwrap();
         assert_eq!(q.qso.mode, "FT4");
         let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "SSB"), ("SUBMODE", "USB")])).unwrap();
-        assert_eq!(q.qso.mode, "SSB");
+        assert_eq!(q.qso.mode, "USB");
         let q = to_qso(&base(&[("BAND", "40m"), ("MODE", "LSB")])).unwrap();
+        assert_eq!(q.qso.mode, "LSB");
+        let q = to_qso(&base(&[("BAND", "40m"), ("MODE", "SSB")])).unwrap();
         assert_eq!(q.qso.mode, "SSB");
     }
 
@@ -597,16 +576,16 @@ mod tests {
         assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE")), (Some("MFSK"), Some("FT4")));
         let q = to_qso(&base(&[("BAND", "40m"), ("MODE", "SSB")])).unwrap();
         let f = from_qso(&qso_from(&q));
-        assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE")), (Some("SSB"), Some("LSB")));
-        let q = to_qso(&base(&[("FREQ", "14.2"), ("MODE", "SSB")])).unwrap();
+        assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE")), (Some("SSB"), None), "ogólne SSB bez SUBMODE");
+        let q = to_qso(&base(&[("FREQ", "7.1"), ("MODE", "SSB"), ("SUBMODE", "USB")])).unwrap();
         let f = from_qso(&qso_from(&q));
-        assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE"), field(&f, "FREQ")), (Some("SSB"), Some("USB"), Some("14.2")));
+        assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE"), field(&f, "FREQ")), (Some("SSB"), Some("USB"), Some("7.1")));
+        let q = to_qso(&base(&[("FREQ", "14.2"), ("MODE", "LSB")])).unwrap();
+        let f = from_qso(&qso_from(&q));
+        assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE")), (Some("SSB"), Some("LSB")));
         let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "FT8")])).unwrap();
         let f = from_qso(&qso_from(&q));
         assert_eq!((field(&f, "MODE"), field(&f, "SUBMODE")), (Some("FT8"), None));
-        assert_eq!(submode_parent("PSK31"), Some("PSK"));
-        assert_eq!(submode_parent("JT65B"), Some("JT65"));
-        assert_eq!(submode_parent("PSK"), None);
     }
 
     #[test]

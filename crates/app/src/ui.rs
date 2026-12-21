@@ -43,6 +43,8 @@ mod cluster_view;
 mod dxcc_view;
 #[path = "contest_view.rs"]
 mod contest_view;
+#[path = "cabrillo_view.rs"]
+mod cabrillo_view;
 #[path = "awards_view.rs"]
 pub(crate) mod awards_view;
 
@@ -185,6 +187,11 @@ fn labelled<'a>(name: String, field: impl Into<El<'a>>) -> El<'a> {
     row![label(name), field.into()].spacing(4).align_y(Alignment::Center).into()
 }
 
+/// Pole z podpisem nad nim (formularz Contest).
+fn stacked<'a>(name: String, field: impl Into<El<'a>>) -> El<'a> {
+    column![label(name), field.into()].spacing(2).into()
+}
+
 fn btn(s: impl Into<String>, msg: Option<Message>) -> button::Button<'static, Message> {
     button(text(s.into()).size(SIZE)).padding([4, 10]).on_press_maybe(msg).style(rounded(button::primary))
 }
@@ -196,7 +203,7 @@ fn tip<'a>(content: impl Into<El<'a>>, hint: String) -> El<'a> {
 /// Warstwa okna dialogowego nad zawartością okna (tło przyciemnione, kliknięcie obok nic nie robi).
 /// Warstwa jest zawsze, najwyżej pusta: inaczej pojawienie się dialogu zmieniałoby budowę drzewa
 /// widżetów i kasowało stan okna pod spodem (fokus, przewinięcie).
-fn contest_field_label(name: &str) -> String {
+pub(crate) fn contest_field_label(name: &str) -> String {
     match name {
         "serial" => tr!("contest-serial"),
         "zone" => tr!("contest-zone"),
@@ -223,6 +230,20 @@ fn modal<'a>(base: El<'a>, dialog: Option<El<'a>>, width: f32) -> El<'a> {
 
 /// Wiersz pola danych stacji (New QSO, Edycja QSO): nazwa (kolor = nadpisane), pole
 /// z podpowiedzią wartości dziedziczonej i przycisk cofnięcia nadpisania.
+/// Pole własnej stacji tylko do odczytu: wartość efektywna, z oznaczeniem wyjątku z importu.
+fn station_field_readonly<'a>(f: &'static StationField, value: String, overridden: bool) -> El<'a> {
+    let name: El<'a> = if overridden {
+        tip(text(format!("● {}", field_label(f.column))).size(SIZE).color(OVERRIDDEN), tr!("field-overridden-hint"))
+    } else {
+        tip(label(field_label(f.column)), tr!("field-protected-hint"))
+    };
+    let shown = if value.is_empty() { weak(tr!("value-none")) } else { label(value) };
+    row![container(name).width(STATION_LABEL_WIDTH), container(shown).width(Fill).padding(4), Space::new().width(UNDO_WIDTH)]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into()
+}
+
 fn station_field_line<'a>(
     f: &'static StationField,
     value: &str,
@@ -301,6 +322,7 @@ impl App {
         view = modal(view, log.filter(|l| l.import_dialog).map(|_| self.import_dialog()), 420.0);
         view = modal(view, log.and_then(|l| l.adif_import.as_ref()).map(|i| self.adif_import_dialog(i)), 480.0);
         view = modal(view, log.and_then(|l| l.adif_export.as_ref()).map(|e| self.adif_export_dialog(e)), 420.0);
+        view = modal(view, log.and_then(|l| l.cabrillo.as_ref()).map(|d| self.cabrillo_view(d)), 610.0);
         view = modal(view, self.contest_picker.as_ref().map(|picker| self.contest_picker_view(picker)), 560.0);
         view = modal(view, log.filter(|l| l.session.operator_pending()).map(|_| self.operator_dialog()), 340.0);
         view
@@ -430,7 +452,7 @@ impl App {
     /// Rozwinięte menu paska w oknie: lista poleceń jako nakładka, kliknięcie obok zamyka.
     fn menu_dropdown<'a>(&'a self, base: El<'a>) -> El<'a> {
         let Some(i) = self.menu_bar_open else { return stack![base, Space::new()].into() };
-        let entries = crate::menubar::entries(self, i);
+        let entries = crate::menubar::entries(self, crate::menubar::MENUS[i].title);
         let list = column(entries.into_iter().map(|e| {
             let label = row![text(e.label).size(SIZE).width(Fill), weak(e.shortcut.unwrap_or_default())].spacing(16);
             button(label)
@@ -590,13 +612,18 @@ impl App {
             ImportStage::Reading => body = body.push(label(tr!("adif-import-reading"))),
             ImportStage::Ready(adif) => {
                 body = body.push(label(tr!("adif-import-records", count = adif.records.len())));
-                let profiles: Vec<Pick<Uuid>> =
-                    self.core.log.iter().flat_map(|l| &l.profiles).map(|p| pick(p.name.clone(), p.id)).collect();
-                let selected = profiles.iter().find(|p| Some(p.value) == import.profile).cloned();
+                use oxilog_core::ImportProfile;
+                let mut profiles: Vec<Pick<ImportProfile>> = vec![pick(tr!("adif-import-auto"), ImportProfile::Auto)];
+                profiles.extend(self.core.log.iter().flat_map(|l| &l.profiles).map(|p| pick(p.name.clone(), ImportProfile::Profile(p.id))));
+                let selected = profiles.iter().find(|p| p.value == import.profile).cloned();
+                let hint = match import.profile {
+                    ImportProfile::Auto => tr!("adif-import-auto-hint"),
+                    ImportProfile::Profile(_) => tr!("adif-import-hint"),
+                };
                 body = body
-                    .push(labelled(tr!("adif-import-profile"), pick_list(profiles, selected, |p: Pick<Uuid>| Message::AdifProfile(p.value)).text_size(SIZE)))
-                    .push(weak(tr!("adif-import-hint")));
-                let ready = import.profile.is_some() && !adif.records.is_empty();
+                    .push(labelled(tr!("adif-import-profile"), pick_list(profiles, selected, |p: Pick<ImportProfile>| Message::AdifProfile(p.value)).text_size(SIZE)))
+                    .push(weak(hint));
+                let ready = !adif.records.is_empty();
                 buttons = buttons
                     .push(btn(tr!("edit-cancel"), close.clone()))
                     .push(btn(tr!("adif-import-start"), ready.then_some(Message::AdifImportStart)));
@@ -972,46 +999,63 @@ impl App {
             call_field = call_field.push(warn(tr!("entry-duplicate")));
         }
         if self.active_contest.is_some() {
-            let profile_row = label(tr!("status-profile", profile = active.map(|id| log.profile_name(id)).unwrap_or_default()));
             use oxilog_core::entry_messages::OperatingMode;
-            let mode = match self.contest_mode {
-                OperatingMode::Run => "Run",
-                OperatingMode::SearchAndPounce => "S&P",
+            // Nagłówek: Profil QSO po lewej, trasa do korespondenta po prawej (SP, LP, km).
+            let route = self.contest_route();
+            let profile_row = row![
+                label(tr!("status-profile", profile = active.map(|id| log.profile_name(id)).unwrap_or_default())),
+                Space::new().width(Fill),
+                label(route.unwrap_or_default()),
+            ]
+            .align_y(Alignment::Center);
+            // Drugi wiersz: znak, RST nadany, grupa nadawana, RST odebrany, grupa odebrana.
+            let has_rst = |sent| self.contest_fields(sent).iter().any(|f| matches!(f, oxilog_core::contest::Field::Rst));
+            let group_hint = |sent| {
+                crate::contest_entry::components(self.contest_fields(sent)).iter().map(|f| contest_field_label(f.name())).collect::<Vec<_>>().join(" ")
             };
-            let mut line = row![call_field].spacing(10);
-            if self.contest_fields(true).iter().any(|field| field.name() == "rst") {
-                line = line.push(field(tr!("entry-rst-sent"), &e.rst_sent, 40.0, EntryField::RstSent));
+            // Podpisy nad polami; ostrzeżenie o duplikacie obok pola znaku.
+            let call = input("", &e.call, 110.0, |s| Message::Entry(EntryField::Call, s)).id(CALL_ID).on_submit(Message::ContestEnter);
+            let mut call_input = row![call].spacing(4).align_y(Alignment::Center);
+            if e.duplicate {
+                call_input = call_input.push(warn(tr!("entry-duplicate")));
             }
-            if self.contest_fields(false).iter().any(|field| field.name() == "rst") {
-                line = line.push(labelled(tr!("entry-rst-rcvd"), input("", &e.rst_rcvd, 40.0, |s| Message::Entry(EntryField::RstRcvd, s))
+            let mut line = row![stacked(field_label(oxilog_core::field::CALL), call_input)].spacing(10);
+            if has_rst(true) {
+                line = line.push(stacked(tr!("entry-rst-sent"), input("", &e.rst_sent, 40.0, |s| Message::Entry(EntryField::RstSent, s))
+                    .id(crate::app::SENT_RST_ID).on_submit(Message::ContestEnter)));
+            }
+            let sent_hint = group_hint(true);
+            if !sent_hint.is_empty() {
+                let text = self.contest_group_text(true);
+                line = line.push(stacked(tr!("contest-group-sent"), input(&sent_hint, &text, 140.0, |value| Message::ContestGroup { sent: true, value })
+                    .id(crate::app::SENT_GROUP_ID).on_submit(Message::ContestEnter)));
+            }
+            if has_rst(false) {
+                line = line.push(stacked(tr!("entry-rst-rcvd"), input("", &e.rst_rcvd, 40.0, |s| Message::Entry(EntryField::RstRcvd, s))
                     .id(RECEIVED_RST_ID).on_submit(Message::ContestEnter)));
             }
-            let received = self.exchange_values(false);
-            for item in self.contest_fields(false).iter().filter(|item| item.name() != "rst") {
-                let name = item.name().to_owned();
-                let widget = input("", received.get(&name).map_or("", String::as_str), 90.0, {
-                    let name = name.clone();
-                    move |value| Message::ContestExchange { sent: false, name: name.clone(), value }
-                }).id(format!("contest-{name}")).on_submit(Message::ContestEnter);
-                line = line.push(labelled(contest_field_label(&name), widget));
+            let rcvd_hint = group_hint(false);
+            if !rcvd_hint.is_empty() {
+                let text = self.contest_group_text(false);
+                line = line.push(stacked(tr!("contest-group-rcvd"), input(&rcvd_hint, &text, 140.0, |value| Message::ContestGroup { sent: false, value })
+                    .id(crate::app::RECEIVED_GROUP_ID).on_submit(Message::ContestEnter)));
             }
-            let mut radio = row![
-                field(tr!("entry-freq"), &e.freq_khz, 80.0, EntryField::Freq),
-                field(field_label("band"), &e.band, 50.0, EntryField::Band),
-                field(field_label(oxilog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
-                btn(mode.to_owned(), Some(Message::ToggleRun)),
+            // Trzeci wiersz: częstotliwość, pasmo, emisja, Run/S&P, szybkość CW i Zapisz.
+            let mode = Some(self.contest_mode);
+            let above = |name: String, value: &str, width: f32, f: EntryField| {
+                stacked(name, input("", value, width, move |s| Message::Entry(f, s)).on_submit(submit.clone()))
+            };
+            let radio = row![
+                above(tr!("entry-freq"), &e.freq_khz, 80.0, EntryField::Freq),
+                above(field_label("band"), &e.band, 50.0, EntryField::Band),
+                above(field_label(oxilog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
+                radio(tr!("contest-run"), OperatingMode::Run, mode, Message::SetRunMode).size(14).text_size(SIZE),
+                radio(tr!("contest-sp"), OperatingMode::SearchAndPounce, mode, Message::SetRunMode).size(14).text_size(SIZE),
                 label(format!("{} WPM", self.settings.cw_wpm)),
                 btn(tr!("entry-save"), Some(Message::EntrySubmit)),
-            ].spacing(10);
-            let sent = self.exchange_values(true);
-            for item in self.contest_fields(true).iter().filter(|item| item.name() != "rst") {
-                let name = item.name().to_owned();
-                let widget = input("", sent.get(&name).map_or("", String::as_str), 90.0, {
-                    let name = name.clone();
-                    move |value| Message::ContestExchange { sent: true, name: name.clone(), value }
-                }).on_submit(Message::ContestEnter);
-                radio = radio.push(labelled(contest_field_label(&name), widget));
-            }
+            ]
+            .spacing(10)
+            .align_y(Alignment::End);
             let mut messages = row![].spacing(6);
             for (index, message) in self.settings.messages.bank(self.contest_mode).iter().enumerate() {
                 let key = (index + 1) as u8;
@@ -1083,9 +1127,14 @@ impl App {
         .spacing(8);
         if e.show_station {
             col = col.push(weak(tr!("entry-station-hint")));
-            let station = log.active_profile().map(|p| p.station.clone()).unwrap_or_default();
+            let profile = log.active_profile();
+            let station = profile.map(|p| p.station.clone()).unwrap_or_default();
             for f in STATION_FIELDS {
                 let hint = format_value(station.get(f.column));
+                if profile.is_some() && f.protected {
+                    col = col.push(station_field_readonly(f, hint, false));
+                    continue;
+                }
                 let column = f.column;
                 col = col.push(station_field_line(
                     f,
@@ -1254,6 +1303,10 @@ impl App {
         form = form.push(rule::horizontal(1)).push(weak(tr!("edit-station-hint")));
         for f in STATION_FIELDS {
             // Pole bez nadpisania pokazuje wartość dziedziczoną z profilu jako podpowiedź.
+            if qso.profile_id.is_some() && f.protected {
+                form = form.push(station_field_readonly(f, format_value(qso.station.get(f.column)), qso.is_overridden(f.column)));
+                continue;
+            }
             let hint = if qso.is_overridden(f.column) { String::new() } else { format_value(qso.station.get(f.column)) };
             let column = f.column;
             form = form.push(station_field_line(f, &edit.overrides[f.column], &hint, move |s| Message::EditOverride(column, s), None));

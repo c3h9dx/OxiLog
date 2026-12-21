@@ -9,6 +9,8 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
+    #[serde(default)]
+    pub cabrillo: Option<crate::cabrillo::Format>,
     pub name: String,
     pub contest_id: String,
     pub modes: Vec<String>,
@@ -283,8 +285,15 @@ impl Definition {
         {
             return Err("nieznany zbiór podmiotów dla mnożnika krajowego".into());
         }
+        if let Some(format) = &def.cabrillo { format.validate()?; }
         score::check(&def.scoring, &def.exchange_kinds())?;
         Ok(def)
+    }
+
+    /// Czy emisja z logu jest dozwolona w zawodach: wprost albo przez emisję ogólną ADIF
+    /// (USB i LSB w zawodach SSB).
+    pub fn allows_mode(&self, mode: &str) -> bool {
+        self.modes.iter().any(|allowed| crate::band::mode_matches(allowed, mode))
     }
 
     pub fn allows(
@@ -294,12 +303,7 @@ impl Definition {
         band: Option<&str>,
         mode: &str,
     ) -> bool {
-        let mode = mode.trim();
-        let allows_mode = mode.is_empty()
-            || self
-                .modes
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(mode));
+        let allows_mode = mode.trim().is_empty() || self.allows_mode(mode);
         let allows_band = self.bands.is_empty()
             || band.is_some_and(|band| self.bands.iter().any(|b| b.eq_ignore_ascii_case(band)));
         let allows_opponent = match (station, other) {
@@ -395,6 +399,7 @@ impl Catalog {
     }
 }
 
+pub mod group;
 mod score;
 mod state;
 #[cfg(test)]

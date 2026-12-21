@@ -81,7 +81,9 @@ async fn nadpisanie_lokatora() {
     let (lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09ab")]).await;
     let mut q = qso("DL1ABC");
     q.overrides.set("my_grid", "KN09ac").unwrap();
-    let q = lb.save_qso(q).await.unwrap();
+    // Ręczny zapis odrzuca pole chronione; wyjątek pochodzi z importu.
+    assert!(matches!(lb.save_qso(q.clone()).await, Err(Error::Validation { field: "my_grid", kind: Invalid::ProtectedByProfile })));
+    let q = save_imported(&lb, q).await;
     assert_eq!(q.station.text("my_grid"), Some("KN09AC"));
     assert_eq!(lb.profile(p.id).await.unwrap().station.text("my_grid"), Some("KN09AB"));
 
@@ -113,7 +115,7 @@ async fn rozroznienie_pol_w_podgladzie_qso() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
     let mut q = qso("DL1ABC");
     q.overrides.set("my_grid", "KN09AC").unwrap();
-    let q = lb.save_qso(q).await.unwrap();
+    let q = save_imported(&lb, q).await;
     let q = lb.qso(q.id).await.unwrap();
     assert_eq!(q.station.text("station_call"), Some("SP9XYZ"));
     assert_eq!(q.station.text("my_grid"), Some("KN09AC"));
@@ -125,13 +127,47 @@ async fn rozroznienie_pol_w_podgladzie_qso() {
 
 #[tokio::test]
 async fn powrot_do_wartosci_z_profilu() {
-    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
+    let mut st = station(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]);
+    st.set("tx_pwr", 50.0).unwrap();
+    let mut lb = logbook().await;
+    let p = lb.create_profile("Dom", st).await.unwrap();
+    lb.set_active_profile(p.id).await.unwrap();
     let q = save(&lb, "DL1ABC").await;
-    let q = lb.set_qso_override(q.id, "my_grid", "KN09AC").await.unwrap();
-    assert!(q.is_overridden("my_grid"));
-    let q = lb.clear_qso_override(q.id, "my_grid").await.unwrap();
-    assert_eq!(q.station.text("my_grid"), Some("KN09AB"));
-    assert!(!q.is_overridden("my_grid"));
+    let q = lb.set_qso_override(q.id, "tx_pwr", 5.0).await.unwrap();
+    assert!(q.is_overridden("tx_pwr"));
+    let q = lb.clear_qso_override(q.id, "tx_pwr").await.unwrap();
+    assert_eq!(q.station.get("tx_pwr"), Some(&Value::Real(50.0)));
+    assert!(!q.is_overridden("tx_pwr"));
+}
+
+/// enforce-qso-profile-fields 1.2: w QSO z profilem pól chronionych nie da się nadpisać ani
+/// cofnąć ich wyjątku; edycja raportu zachowuje wyjątek z importu, a QSO bez profilu
+/// pozostaje edytowalne.
+#[tokio::test]
+async fn pola_chronione_w_pojedynczym_qso() {
+    let (mut lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
+    let protected = |r: oxilog_core::Result<oxilog_core::Qso>| matches!(r, Err(Error::Validation { kind: Invalid::ProtectedByProfile, .. }));
+    let q = save(&lb, "DL1ABC").await;
+    assert!(protected(lb.set_qso_override(q.id, "my_grid", "KN09AC").await));
+    assert!(protected(lb.set_qso_override(q.id, "station_call", "SP9XYZ/P").await));
+
+    // Wyjątek z importu zostaje po edycji raportu i nie da się go cofnąć ręcznie.
+    let imported = save_imported(&lb, NewQso { overrides: station(&[("my_grid", "JO90")]), ..qso("DL2ABC") }).await;
+    assert!(protected(lb.clear_qso_override(imported.id, "my_grid").await));
+    let edited = lb.edit_qso(imported.id, QsoEdit { rst_rcvd: Some("559".into()), ..imported.to_edit() }).await.unwrap();
+    assert_eq!((edited.station.text("my_grid"), edited.is_overridden("my_grid")), (Some("JO90"), true));
+    assert_eq!(edited.rst_rcvd.as_deref(), Some("559"));
+
+    // Zmiana profilu: QSO bez wyjątku dziedziczy nowy lokator, wyjątek zostaje.
+    let st = station(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AD")]);
+    lb.edit_profile(p.id, &p.name, st, Confirm::Yes { affected: 1 }).await.unwrap();
+    assert_eq!(lb.qso(q.id).await.unwrap().station.text("my_grid"), Some("KN09AD"));
+    assert_eq!(lb.qso(imported.id).await.unwrap().station.text("my_grid"), Some("JO90"));
+
+    // QSO bez profilu: pola własnej stacji edytowalne.
+    lb.delete_profile(p.id, oxilog_core::DeleteMode::KeepQsos, Confirm::Yes { affected: 2 }).await.unwrap();
+    let free = lb.set_qso_override(q.id, "my_grid", "JO91").await.unwrap();
+    assert_eq!(free.station.text("my_grid"), Some("JO91"));
 }
 
 #[tokio::test]
@@ -277,8 +313,8 @@ async fn wiersze_listy_zgodne_z_rekordem() {
     let (mut lb, home) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
     lb.choose_operator(Some("SP9ABC")).await.unwrap();
     let a = lb.save_qso(NewQso { grid: Some("JO90".into()), ..qso("DL1ABC") }).await.unwrap();
-    let b = lb.save_qso(NewQso { overrides: station(&[("my_grid", "KN09AC")]), ..qso("OK1XYZ") }).await.unwrap();
-    let c = lb.save_qso(NewQso { overrides: station(&[("station_call", "SP9XYZ/P")]), ..qso("SP5AAA") }).await.unwrap();
+    let b = save_imported(&lb, NewQso { overrides: station(&[("my_grid", "KN09AC")]), ..qso("OK1XYZ") }).await;
+    let c = save_imported(&lb, NewQso { overrides: station(&[("station_call", "SP9XYZ/P")]), ..qso("SP5AAA") }).await;
 
     let rows = lb.qso_rows().await.unwrap();
     let qsos = lb.qsos().await.unwrap();
@@ -423,7 +459,7 @@ async fn identyfikator_zawodow_korzysta_z_regul_profilu() {
     let inherited = save(&lb, "DL1ABC").await;
     let mut entry = qso("DL2ABC");
     entry.overrides.set("contest_id", " arrl-dx-cw ").unwrap();
-    let overridden = lb.save_qso(entry).await.unwrap();
+    let overridden = save_imported(&lb, entry).await;
 
     let mut station = profile.station.clone();
     station.set("contest_id", "CQ-WW-CW").unwrap();

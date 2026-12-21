@@ -26,6 +26,32 @@ fn contact(cty: &CtyList, call: &str, exchange: Option<&str>) -> NewQso {
     }
 }
 
+/// Rekord ADIF łączności na 20 m CW z krajem ze znaku i dodatkowymi polami `extra`.
+fn adif_contact(cty: &CtyList, call: &str, time: &str, extra: &[(&str, &str)]) -> String {
+    let info = cty.lookup(call).unwrap();
+    let mut fields = vec![
+        ("CALL", call.to_owned()),
+        ("QSO_DATE", "20240501".to_owned()),
+        ("TIME_ON", time.to_owned()),
+        ("BAND", "20m".to_owned()),
+        ("MODE", "CW".to_owned()),
+        ("DXCC", info.dxcc.to_string()),
+        ("CONT", info.cont.clone()),
+        ("CQZ", info.cqz.to_string()),
+    ];
+    fields.extend(extra.iter().map(|(k, v)| (*k, (*v).to_owned())));
+    let mut out: String = fields.iter().map(|(k, v)| format!("<{k}:{}>{v}", v.len())).collect();
+    out.push_str("<EOR>\n");
+    out
+}
+
+/// Import rekordów do wskazanego profilu: różne dane stacji zostają wyjątkami w QSO.
+async fn import_to(lb: &oxilog_core::Logbook, profile: uuid::Uuid, text: &str) {
+    let adif = oxilog_core::adif::parse(text.as_bytes()).unwrap();
+    let r = lb.import_adif(&adif, oxilog_core::ImportProfile::Profile(profile), None).await.unwrap();
+    assert_eq!(r.imported, adif.records.len() as u64);
+}
+
 async fn summary(lb: &oxilog_core::Logbook, profile: uuid::Uuid, def: &Definition, cty: &CtyList) -> Summary {
     let rows = lb.contest_qsos(profile).await.unwrap();
     ContestState::from_qsos(def, None, Some(cty), &rows).summary
@@ -47,15 +73,11 @@ async fn profil_identyfikator_nadpisania_kolejnosc_i_braki() {
     lb.save_qso(contact(&cty, "JA1ABC", None)).await.unwrap();
     // Duplikat bez danych kraju: o zaliczeniu decyduje kolejność czasu.
     let late = lb.save_qso(NewQso { band: Some("20M".into()), ..qso("DL1ABC") }).await.unwrap();
-    // Nadpisany identyfikator innych zawodów.
-    let mut cq = contact(&cty, "VK2ABC", None);
-    cq.overrides.set("contest_id", "CQ-WW-CW").unwrap();
-    lb.save_qso(cq).await.unwrap();
-    // Nadpisana stacja: praca spoza Polski, więc QSO z SP za 3 punkty i mnożnik województwa.
-    let mut abroad = contact(&cty, "SP5XYZ", Some("K"));
-    abroad.overrides.set("station_call", "DL/SP3ABC").unwrap();
-    abroad.overrides.set("my_dxcc", 230).unwrap();
-    lb.save_qso(abroad).await.unwrap();
+    // Wyjątki z importu do profilu: identyfikator innych zawodów oraz praca spoza Polski,
+    // więc QSO z SP za 3 punkty i mnożnik województwa.
+    let cq = adif_contact(&cty, "VK2ABC", "1000", &[("CONTEST_ID", "CQ-WW-CW")]);
+    let abroad = adif_contact(&cty, "SP5XYZ", "1001", &[("SRX_STRING", "K"), ("STATION_CALLSIGN", "DL/SP3ABC"), ("MY_DXCC", "230")]);
+    import_to(&lb, sp.id, &(cq + &abroad)).await;
 
     let s = summary(&lb, sp.id, &def, &cty).await;
     assert_eq!((s.qsos, s.dupes, s.rejected, s.unscored), (3, 1, 0, 0));
@@ -86,10 +108,7 @@ async fn numer_nadany_z_calej_sesji() {
     let mut lb = logbook().await;
     let p = profile(&lb, "SP DX", &[("station_call", "DL1ABC"), ("contest_id", "SP-DX")]).await;
     lb.set_active_profile(p.id).await.unwrap();
-    let mut first = contact(&cty, "SP3ABC", Some("P"));
-    first.stx = Some(7);
-    first.overrides.set("contest_id", "TEST").unwrap();
-    lb.save_qso(first).await.unwrap();
+    import_to(&lb, p.id, &adif_contact(&cty, "SP3ABC", "1000", &[("SRX_STRING", "P"), ("STX", "7"), ("CONTEST_ID", "TEST")])).await;
     let rows = lb.contest_qsos(p.id).await.unwrap();
     let state = ContestState::from_qsos(&def, None, Some(&cty), &rows);
     assert_eq!(state.summary.qsos, 0);

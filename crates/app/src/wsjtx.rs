@@ -236,25 +236,39 @@ impl Highlights {
     }
 }
 
-/// Treść ostrzeżenia o polach stacji z WSJT-X różnych od profilu QSO
-/// (wsjtx-inherit-profile-fields D5); `None` bez profilu albo bez nadpisań.
-pub fn override_warning(qso: &oxilog_core::Qso, profile: Option<&oxilog_core::QsoProfile>) -> Option<String> {
+/// Treść ostrzeżenia o danych stacji z WSJT-X różnych od profilu QSO
+/// (wsjtx-inherit-profile-fields D5, enforce-qso-profile-fields): osobno pola chronione, w
+/// których zachowano wartość profilu, i zastosowane nadpisania pozostałych pól. `None` bez
+/// profilu albo bez różnic.
+pub fn override_warning(
+    qso: &oxilog_core::Qso,
+    profile: Option<&oxilog_core::QsoProfile>,
+    kept_profile: &[oxilog_core::model::StationDiff],
+) -> Option<String> {
     let profile = profile.filter(|p| Some(p.id) == qso.profile_id)?;
-    if qso.overridden.is_empty() {
-        return None;
-    }
-    let fields: Vec<String> = oxilog_core::station_fields::STATION_FIELDS
+    let fields = oxilog_core::station_fields::STATION_FIELDS;
+    let value = |v: Option<&oxilog_core::Value>| v.map_or_else(|| "none".to_owned(), |v| crate::fields::format_value(Some(v)));
+    let kept: Vec<String> = fields
+        .iter()
+        .filter_map(|f| kept_profile.iter().find(|d| d.column == f.column).map(|d| (f, d)))
+        .map(|(f, d)| format!("{}={} (received {})", f.adif, value(d.profile.as_ref()), value(Some(&d.received))))
+        .collect();
+    let applied: Vec<String> = fields
         .iter()
         .filter(|f| qso.overridden.contains(f.column))
-        .map(|f| {
-            let base = match profile.station.get(f.column) {
-                Some(v) => crate::fields::format_value(Some(v)),
-                None => "none".to_owned(),
-            };
-            format!("{}={} (profile: {base})", f.adif, crate::fields::format_value(qso.station.get(f.column)))
-        })
+        .map(|f| format!("{}={} (profile: {})", f.adif, value(qso.station.get(f.column)), value(profile.station.get(f.column))))
         .collect();
-    Some(format!("QSO with {} {}, profile \"{}\": {}", qso.call, qso.qso_time, profile.name, fields.join(", ")))
+    if kept.is_empty() && applied.is_empty() {
+        return None;
+    }
+    let mut text = format!("WSJT-X station data differs from profile \"{}\" for QSO with {} {}", profile.name, qso.call, qso.qso_time);
+    if !kept.is_empty() {
+        text.push_str(&format!("; kept profile {}", kept.join(", ")));
+    }
+    if !applied.is_empty() {
+        text.push_str(&format!("; applied {}", applied.join(", ")));
+    }
+    Some(text)
 }
 
 #[cfg(test)]
@@ -471,6 +485,7 @@ mod tests {
             grid: None,
             name: None,
             qth: None,
+            solar: Default::default(),
             refs: Default::default(),
             dxcc: Default::default(),
             qsl: Default::default(),
@@ -511,23 +526,26 @@ mod warning_tests {
         // Tylko do Dziennika: po angielsku także przy polskim interfejsie (english-app-log).
         crate::i18n::set_lang(crate::i18n::Lang::Pl);
         let p = profile();
-        let one = override_warning(&qso(&[("my_grid", "JO90AB")]), Some(&p)).expect("ostrzeżenie");
-        assert_eq!(one, "QSO with JA1ABC 2026-12-18T12:34:45Z, profile \"Dom\": MY_GRIDSQUARE=JO90AB (profile: JO90)");
-        for part in ["JA1ABC", "2026-12-18T12:34:45Z", "Dom", "MY_GRIDSQUARE=JO90AB", "JO90)"] {
-            assert!(one.contains(part), "{part} w {one}");
-        }
-        assert!(!one.contains("STATION_CALLSIGN"), "tylko nadpisane pola: {one}");
+        let grid = oxilog_core::model::StationDiff { column: "my_grid", profile: p.station.get("my_grid").cloned(), received: "JO90AB".into() };
+        let one = override_warning(&qso(&[]), Some(&p), std::slice::from_ref(&grid)).expect("ostrzeżenie");
+        assert_eq!(
+            one,
+            "WSJT-X station data differs from profile \"Dom\" for QSO with JA1ABC 2026-12-18T12:34:45Z; kept profile MY_GRIDSQUARE=JO90 (received JO90AB)"
+        );
+        assert!(!one.contains("STATION_CALLSIGN"), "tylko różne pola: {one}");
 
-        // Kilka pól, w tym nieobecne w profilu.
-        let many = override_warning(&qso(&[("my_grid", "JO90AB"), ("my_rig", "IC7300")]), Some(&p)).unwrap();
-        assert!(many.contains("MY_GRIDSQUARE=JO90AB") && many.contains("MY_RIG=IC7300"), "{many}");
-        assert!(many.contains("MY_RIG=IC7300 (profile: none)"), "pole spoza profilu: {many}");
+        // Zachowane pole chronione i zastosowane nadpisanie pola spoza profilu, osobno.
+        let many = override_warning(&qso(&[("my_rig", "IC7300")]), Some(&p), std::slice::from_ref(&grid)).unwrap();
+        assert!(many.ends_with("; kept profile MY_GRIDSQUARE=JO90 (received JO90AB); applied MY_RIG=IC7300 (profile: none)"), "{many}");
+        // Pusta wartość profilu.
+        let empty = oxilog_core::model::StationDiff { column: "my_city", profile: None, received: "Kraków".into() };
+        assert!(override_warning(&qso(&[]), Some(&p), &[empty]).unwrap().contains("MY_CITY=none (received Kraków)"));
 
-        // Bez nadpisań, bez profilu albo z profilem innym niż w QSO: brak ostrzeżenia.
-        assert_eq!(override_warning(&qso(&[]), Some(&p)), None);
-        assert_eq!(override_warning(&qso(&[("my_grid", "JO90AB")]), None), None);
-        let mut none = qso(&[("my_grid", "JO90AB")]);
+        // Bez różnic, bez profilu albo z profilem innym niż w QSO: brak ostrzeżenia.
+        assert_eq!(override_warning(&qso(&[]), Some(&p), &[]), None);
+        assert_eq!(override_warning(&qso(&[]), None, std::slice::from_ref(&grid)), None);
+        let mut none = qso(&[]);
         none.profile_id = None;
-        assert_eq!(override_warning(&none, Some(&p)), None);
+        assert_eq!(override_warning(&none, Some(&p), std::slice::from_ref(&grid)), None);
     }
 }

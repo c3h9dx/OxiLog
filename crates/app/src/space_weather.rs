@@ -1,29 +1,43 @@
-//! Planetarny indeks K i strumień słoneczny 10,7 cm z NOAA SWPC (add-space-weather D1, D5).
+//! Planetarny indeks K, dobowy planetarny indeks A i strumień słoneczny 10,7 cm z NOAA SWPC
+//! (add-space-weather D1, add-qso-space-weather).
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use oxilog_core::model::SolarIndices;
+
 use crate::online::Dataset;
 
 const KP_URL: &str = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json";
 const SFI_URL: &str = "https://services.swpc.noaa.gov/json/f107_cm_flux.json";
+const AP_URL: &str = "https://services.swpc.noaa.gov/text/daily-geomagnetic-indices.txt";
 
-/// Zbiór „space-weather”: K i SFI, odświeżane co 3 godziny.
+/// Zbiór „space-weather”: K, A i SFI, odświeżane co 15 minut, żeby nowy K był w programie
+/// tuż po końcu okresu (design.md).
 pub static DATASET: Dataset<SpaceWeather> = Dataset {
     id: "space-weather",
-    log_name: "space weather (K, SFI)",
+    log_name: "space weather (K, A, SFI)",
     log_describe: describe,
-    urls: &[KP_URL, SFI_URL],
-    interval: Duration::from_secs(3 * 3600),
+    urls: &[KP_URL, SFI_URL, AP_URL],
+    interval: Duration::from_secs(15 * 60),
     parse,
 };
 
-/// Opis do Dziennika, po angielsku: K i SFI z czasami pomiarów UTC.
+/// Opis do Dziennika, po angielsku: K, A i SFI z czasami, których dotyczą (UTC).
 fn describe(sw: &SpaceWeather) -> String {
     let time = |t: i64| oxilog_core::time::format_utc(t);
-    format!("K {} ({}), SFI {:.0} ({})", kp_text(sw.kp, false), time(sw.kp_time), sw.sfi, time(sw.sfi_time))
+    let day = time(sw.ap_day);
+    format!(
+        "K {} ({}), A {} ({}), SFI {:.0} ({})",
+        kp_text(sw.kp),
+        time(sw.kp_time),
+        sw.ap,
+        day.get(..10).unwrap_or(&day),
+        sw.sfi,
+        time(sw.sfi_time)
+    )
 }
 
 /// Wartości z lokalnej kopii przy starcie, z wpisem w Dzienniku.
@@ -33,26 +47,95 @@ pub fn load_cached() -> Option<SpaceWeather> {
 
 /// Okres, z którego liczony jest Kp.
 const KP_PERIOD: i64 = 3 * 3600;
-/// Kp starszy niż 12 godzin jest nieaktualny (D5).
-pub const KP_STALE_AFTER: i64 = 12 * 3600;
-/// SFI mierzy się raz dziennie i publikuje z opóźnieniem, więc jest nieaktualny dopiero
-/// po 48 godzinach (D5, decyzja użytkownika 2026-12-18).
-pub const SFI_STALE_AFTER: i64 = 48 * 3600;
+const DAY: i64 = 24 * 3600;
+/// Zapas ważności po końcu okresu, którego dotyczy wartość (design.md): K o 30 min dłużej
+/// niż do końca następnego okresu, A dobę i 3 h po końcu swojej doby, SFI 26 h po pomiarze,
+/// co pokrywa nocną przerwę w pomiarach (ok. 19 h) i opóźnienie publikacji.
+const KP_GRACE: i64 = 3 * 3600 + 30 * 60;
+const AP_GRACE: i64 = 27 * 3600;
+const SFI_GRACE: i64 = 26 * 3600;
 
-/// Ostatnie wartości z czasem pomiaru (sekundy od 1970-01-01 UTC).
+/// Ostatnie wartości z czasem, którego dotyczą (sekundy od 1970-01-01 UTC).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SpaceWeather {
     pub kp: f32,
     /// Koniec 3-godzinnego okresu, którego dotyczy Kp.
     pub kp_time: i64,
+    /// Dobowe planetarne Ap ostatniej pełnej doby UT.
+    pub ap: u16,
+    /// Początek (00:00 UTC) doby, której dotyczy Ap.
+    pub ap_day: i64,
     pub sfi: f32,
     pub sfi_time: i64,
 }
 
+/// Wartość pogody kosmicznej; nazwy jak pola ADIF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    K,
+    A,
+    Sfi,
+}
+
+impl Field {
+    pub const ALL: [Field; 3] = [Field::K, Field::A, Field::Sfi];
+
+    pub fn adif(self) -> &'static str {
+        match self {
+            Field::K => "K_INDEX",
+            Field::A => "A_INDEX",
+            Field::Sfi => "SFI",
+        }
+    }
+}
+
 impl SpaceWeather {
-    /// Któryś pomiar przekroczył swój próg wieku.
-    pub fn is_stale(&self, now: i64) -> bool {
-        now - self.kp_time > KP_STALE_AFTER || now - self.sfi_time > SFI_STALE_AFTER
+    /// Okres, którego dotyczy wartość: początek i koniec.
+    fn period(&self, f: Field) -> (i64, i64) {
+        match f {
+            Field::K => (self.kp_time - KP_PERIOD, self.kp_time),
+            Field::A => (self.ap_day, self.ap_day + DAY),
+            Field::Sfi => (self.sfi_time, self.sfi_time),
+        }
+    }
+
+    /// Ostatnia chwila ważności wartości.
+    pub fn valid_until(&self, f: Field) -> i64 {
+        let grace = match f {
+            Field::K => KP_GRACE,
+            Field::A => AP_GRACE,
+            Field::Sfi => SFI_GRACE,
+        };
+        self.period(f).1 + grace
+    }
+
+    /// Czy wartość jest ważna w chwili `t`: od początku jej okresu do końca ważności. Ta sama
+    /// reguła dla mapy (`t` = teraz) i dla QSO (`t` = czas QSO).
+    pub fn valid_at(&self, f: Field, t: i64) -> bool {
+        (self.period(f).0..=self.valid_until(f)).contains(&t)
+    }
+
+    /// Czas, którego dotyczy wartość, do wpisu w Dzienniku.
+    pub fn period_text(&self, f: Field) -> String {
+        let end = oxilog_core::time::format_utc(self.period(f).1);
+        match f {
+            Field::K => format!("period ended {end}"),
+            Field::A => {
+                let day = oxilog_core::time::format_utc(self.ap_day);
+                format!("day {}", day.get(..10).unwrap_or(&day))
+            }
+            Field::Sfi => format!("measured {end}"),
+        }
+    }
+
+    /// Wartości ważne w chwili QSO, zaokrąglone do liczb całkowitych.
+    pub fn for_qso(&self, t: i64) -> SolarIndices {
+        let ok = |f| self.valid_at(f, t);
+        SolarIndices {
+            sfi: ok(Field::Sfi).then(|| self.sfi.round() as i64),
+            k_index: ok(Field::K).then(|| self.kp.round() as i64),
+            a_index: ok(Field::A).then_some(i64::from(self.ap)),
+        }
     }
 }
 
@@ -112,25 +195,59 @@ pub fn parse_sfi(body: &[u8]) -> Result<(f32, i64), String> {
         .ok_or_else(|| "unknown format: no SFI measurements".to_owned())
 }
 
+/// Dobowe planetarne Ap z `daily-geomagnetic-indices.txt`: ostatnia pełna doba (bez `-1`
+/// w A i w 8 wartościach Kp) i jej początek. Blok planetarny to 9 ostatnich liczb wiersza
+/// (A i 8 Kp); bloki Fredericksburg i College mają zlepione `-1`, więc czytane są od końca.
+pub fn parse_ap(body: &[u8]) -> Result<(u16, i64), String> {
+    let text = std::str::from_utf8(body).map_err(|_| "unknown format: not text".to_owned())?;
+    text.lines()
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+        .filter_map(|l| {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.len() < 12 {
+                return None;
+            }
+            let day = oxilog_core::time::parse_utc(&format!(
+                "{}-{:0>2}-{:0>2}T00:00:00Z",
+                t[0], t[1], t[2]
+            ))?;
+            let block = &t[t.len() - 9..];
+            let a: i32 = block[0].parse().ok()?;
+            let kps: Option<Vec<f32>> = block[1..].iter().map(|k| k.parse().ok()).collect();
+            let complete = (0..=400).contains(&a) && kps?.iter().all(|k| (0.0..=9.0).contains(k));
+            complete.then_some((a as u16, day))
+        })
+        .max_by_key(|&(_, day)| day)
+        .ok_or_else(|| "unknown format: no complete daily Ap".to_owned())
+}
+
 fn parse(bodies: &[Vec<u8>]) -> Result<SpaceWeather, String> {
-    let [kp, sfi] = bodies else { return Err("two responses expected".to_owned()) };
+    let [kp, sfi, ap] = bodies else { return Err("three responses expected".to_owned()) };
     let (kp, kp_time) = parse_kp(kp)?;
     let (sfi, sfi_time) = parse_sfi(sfi)?;
-    Ok(SpaceWeather { kp, kp_time, sfi, sfi_time })
+    let (ap, ap_day) = parse_ap(ap)?;
+    Ok(SpaceWeather { kp, kp_time, ap, ap_day, sfi, sfi_time })
 }
 
-/// Kp z jedną cyfrą po przecinku bez zbędnego zera (3, 0,7).
-fn kp_text(kp: f32, lang_pl: bool) -> String {
+/// Kp z jedną cyfrą po kropce bez zbędnego zera (3, 0.7), w każdym języku.
+fn kp_text(kp: f32) -> String {
     let s = format!("{:.1}", kp);
-    let s = s.strip_suffix(".0").map_or(s.clone(), str::to_owned);
-    if lang_pl { s.replace('.', ",") } else { s }
+    s.strip_suffix(".0").map_or(s.clone(), str::to_owned)
 }
 
-/// Napis na mapie, np. „K 3 · SFI 145”, bez czasu pomiaru, ze znacznikiem nieaktualnych
-/// danych (D5).
-pub fn label(sw: &SpaceWeather, now: i64, lang_pl: bool) -> String {
-    let key = if sw.is_stale(now) { "map-space-weather-stale" } else { "map-space-weather" };
-    tr!(key, kp = kp_text(sw.kp, lang_pl), sfi = format!("{:.0}", sw.sfi))
+/// Napis na mapie z ważnych wartości, np. „K 2.3 · A 6 · SFI 145”, bez czasu pomiaru i
+/// z kropką dziesiętną; `None`, gdy żadna nie jest ważna.
+pub fn label(sw: &SpaceWeather, now: i64) -> Option<String> {
+    let parts: Vec<String> = Field::ALL
+        .into_iter()
+        .filter(|&f| sw.valid_at(f, now))
+        .map(|f| match f {
+            Field::K => tr!("map-space-weather-k", value = kp_text(sw.kp)),
+            Field::A => tr!("map-space-weather-a", value = sw.ap.to_string()),
+            Field::Sfi => tr!("map-space-weather-sfi", value = format!("{:.0}", sw.sfi)),
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 #[cfg(test)]
@@ -140,17 +257,29 @@ mod tests {
 
     const KP: &[u8] = include_bytes!("../tests/data/noaa-planetary-k-index.json");
     const SFI: &[u8] = include_bytes!("../tests/data/f107_cm_flux.json");
+    const AP: &[u8] = include_bytes!("../tests/data/daily-geomagnetic-indices.txt");
 
     fn t(s: &str) -> i64 {
         parse_utc(s).unwrap()
     }
 
+    fn sample() -> SpaceWeather {
+        SpaceWeather {
+            kp: 2.33,
+            kp_time: t("2026-12-21T12:00:00Z"),
+            ap: 6,
+            ap_day: t("2026-12-20T00:00:00Z"),
+            sfi: 145.4,
+            sfi_time: t("2026-12-20T20:00:00Z"),
+        }
+    }
+
     #[test]
     fn opis_do_dziennika() {
-        crate::i18n::set_lang(crate::i18n::Lang::Pl);
-        let sw = parse(&[KP.to_vec(), SFI.to_vec()]).unwrap();
-        assert_eq!(describe(&sw), "K 1 (2026-12-18T18:00:00Z), SFI 86 (2026-12-17T22:00:00Z)");
-        assert_eq!(DATASET.log_name, "space weather (K, SFI)");
+        let sw = parse(&[KP.to_vec(), SFI.to_vec(), AP.to_vec()]).unwrap();
+        assert_eq!(describe(&sw), "K 1 (2026-12-18T18:00:00Z), A 6 (2026-12-20), SFI 86 (2026-12-17T22:00:00Z)");
+        assert_eq!(DATASET.log_name, "space weather (K, A, SFI)");
+        assert_eq!(DATASET.interval, Duration::from_secs(15 * 60));
     }
 
     #[test]
@@ -166,18 +295,44 @@ mod tests {
     }
 
     #[test]
-    fn caly_zbior() {
-        let sw = parse(&[KP.to_vec(), SFI.to_vec()]).unwrap();
-        assert_eq!(sw.kp, 1.0);
-        assert_eq!(sw.sfi, 86.0);
-        assert_eq!(sw.kp_time, t("2026-12-18T18:00:00Z"));
-        // SFI z 17.12 22:00 ma 20 h, ale jego próg to 48 h; Kp jest świeży.
-        assert!(!sw.is_stale(t("2026-12-18T18:30:00Z")));
-        // Kp ponad 12 h po końcu okresu.
-        assert!(sw.is_stale(t("2026-12-19T06:01:00Z")));
-        // SFI ponad 48 h przy świeżym Kp.
-        let old_sfi = SpaceWeather { kp_time: t("2026-12-19T23:00:00Z"), ..sw };
-        assert!(old_sfi.is_stale(t("2026-12-19T23:00:00Z")));
+    fn ap_z_ostatniej_pelnej_doby() {
+        // 21 grudnia ma `-1` (doba trwa), więc Ap 6 za 20 grudnia.
+        assert_eq!(parse_ap(AP).unwrap(), (6, t("2026-12-20T00:00:00Z")));
+        let only_partial = b"2026 12 21    -1  1 2 1-1-1-1-1-1    -1  1 1 2-1-1-1-1-1     6   2.33  2.33  1.00 -1.00 -1.00 -1.00 -1.00 -1.00\n";
+        assert!(parse_ap(only_partial).is_err());
+        assert!(parse_ap(b"<html>maintenance</html>").is_err());
+        assert!(parse_ap(&[0xff, 0xfe]).is_err());
+    }
+
+    #[test]
+    fn okna_waznosci() {
+        let sw = sample();
+        // K za okres 09–12 UTC: ważny od 09:00 do 15:30.
+        assert!(sw.valid_at(Field::K, t("2026-12-21T15:30:00Z")));
+        assert!(!sw.valid_at(Field::K, t("2026-12-21T15:31:00Z")));
+        assert!(sw.valid_at(Field::K, t("2026-12-21T09:00:00Z")));
+        assert!(!sw.valid_at(Field::K, t("2026-12-21T08:59:00Z")), "przed początkiem okresu");
+        // SFI z 22:00: ważny następnego dnia o 18:00, nieważny po 00:00 kolejnego.
+        let sfi = SpaceWeather { sfi_time: t("2026-12-20T22:00:00Z"), ..sw };
+        assert!(sfi.valid_at(Field::Sfi, t("2026-12-21T18:00:00Z")));
+        assert!(sfi.valid_at(Field::Sfi, t("2026-12-22T00:00:00Z")));
+        assert!(!sfi.valid_at(Field::Sfi, t("2026-12-22T00:01:00Z")));
+        assert!(!sfi.valid_at(Field::Sfi, t("2026-12-20T21:00:00Z")), "przed pomiarem");
+        // Ap za 20.12: ważne do 22.12 03:00.
+        assert!(sw.valid_at(Field::A, t("2026-12-22T03:00:00Z")));
+        assert!(!sw.valid_at(Field::A, t("2026-12-22T03:01:00Z")));
+        assert!(!sw.valid_at(Field::A, t("2026-12-19T23:59:00Z")));
+        assert_eq!(sw.period_text(Field::K), "period ended 2026-12-21T12:00:00Z");
+        assert_eq!(sw.period_text(Field::A), "day 2026-12-20");
+    }
+
+    #[test]
+    fn wartosci_do_qso() {
+        let sw = SpaceWeather { kp: 2.67, ..sample() };
+        let now = t("2026-12-21T13:05:00Z");
+        assert_eq!(sw.for_qso(now), SolarIndices { sfi: Some(145), k_index: Some(3), a_index: Some(6) });
+        assert_eq!(SpaceWeather { kp: 2.33, ..sw }.for_qso(now).k_index, Some(2));
+        assert_eq!(sw.for_qso(now - 3 * DAY), SolarIndices::default(), "QSO sprzed trzech dni");
     }
 
     #[test]
@@ -200,22 +355,24 @@ mod tests {
         assert!(parse_kp(br#"{"Kp": 3}"#).is_err());
         assert!(parse_kp(b"[]").is_err());
         assert!(parse_sfi(br#"[{"a":1}]"#).is_err());
-        assert!(parse(&[KP.to_vec()]).is_err());
+        assert!(parse(&[KP.to_vec(), SFI.to_vec()]).is_err());
+        assert!(parse(&[KP.to_vec(), SFI.to_vec(), b"x".to_vec()]).is_err());
     }
 
     #[test]
     fn napis_na_mapie() {
-        let now = t("2026-12-18T19:00:00Z");
-        let sw = SpaceWeather { kp: 3.0, kp_time: t("2026-12-18T12:00:00Z"), sfi: 145.0, sfi_time: t("2026-12-18T08:00:00Z") };
-        assert_eq!(kp_text(0.67, true), "0,7");
-        assert_eq!(kp_text(0.67, false), "0.7");
-        assert_eq!(kp_text(3.0, true), "3");
+        let sw = sample();
+        let now = t("2026-12-21T13:00:00Z");
+        assert_eq!(kp_text(0.67), "0.7");
+        assert_eq!(kp_text(3.0), "3");
+        for lang in [crate::i18n::Lang::Pl, crate::i18n::Lang::En] {
+            crate::i18n::set_lang(lang);
+            assert_eq!(label(&sw, now).as_deref(), Some("K 2.3 · A 6 · SFI 145"), "kropka w każdym języku");
+        }
         crate::i18n::set_lang(crate::i18n::Lang::Pl);
-        assert_eq!(label(&sw, now, true), "K 3 · SFI 145");
-        // Dane sprzed dwóch dni: oznaczenie, bez czasu pomiaru.
-        let old = SpaceWeather { kp_time: t("2026-12-16T12:00:00Z"), sfi_time: t("2026-12-16T08:00:00Z"), ..sw };
-        assert_eq!(label(&old, now, true), "K 3 · SFI 145 · nieaktualne");
-        crate::i18n::set_lang(crate::i18n::Lang::En);
-        assert_eq!(label(&old, now, false), "K 3 · SFI 145 · stale");
+        // K nieważny o 15:31: zostają A i SFI, bez oznaczenia „nieaktualne”.
+        assert_eq!(label(&sw, t("2026-12-21T15:31:00Z")).as_deref(), Some("A 6 · SFI 145"));
+        // Dane sprzed dwóch dni: brak napisu.
+        assert_eq!(label(&sw, now + 2 * DAY), None);
     }
 }

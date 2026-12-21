@@ -15,7 +15,7 @@ Menu Log SHALL zawierać polecenia „Importuj ADIF…” i „Eksportuj ADIF…
 - **THEN** polecenia „Importuj ADIF…” i „Eksportuj ADIF…” są nieaktywne
 
 ### Requirement: Import pliku ADIF
-Import SHALL dodawać do otwartego logu QSO z rekordów wybranego pliku `.adi`. Przed importem użytkownik MUST wybrać Profil QSO; każde zaimportowane QSO należy do tego Profilu, a pola stacji obecne w rekordzie MUST być w tym QSO nadpisaniami wartości Profilu. Operatorem QSO MUST być wartość pola `OPERATOR` rekordu, a gdy go brak, QSO MUST być bez operatora. Czas QSO MUST pochodzić z `QSO_DATE` i `TIME_ON` (UTC).
+Import pliku `.adi` SHALL oferować Auto i wybór jednego profilu dla całego pliku. Przy wskazanym profilu jawnie podana, poprawna wartość różna od profilu MUST być nadpisaniem w QSO; wartość zgodna lub nieobecna dziedziczy z profilu. Brak STATION_CALLSIGN jest dopuszczalny w tym trybie. Operatorem jest OPERATOR z rekordu lub brak operatora. Czas pochodzi z QSO_DATE i TIME_ON (UTC).
 
 #### Scenario: Import z danymi stacji
 - **GIVEN** Profil QSO „Dom” z lokatorem stacji JO82
@@ -27,8 +27,12 @@ Import SHALL dodawać do otwartego logu QSO z rekordów wybranego pliku `.adi`. 
 - **WHEN** użytkownik importuje plik
 - **THEN** QSO ma operatora SP9ABC niezależnie od operatora bieżącej sesji
 
+#### Scenario: Ostrzeżenie o zachowanej różnicy
+- **WHEN** wskazany profil ma JO82, a zapisany rekord zawiera MY_GRIDSQUARE JO90
+- **THEN** konsola i Dziennik zawierają WARN, np. `ADIF import: record 1, profile Dom, MY_GRIDSQUARE: profile JO82, imported JO90`; inne pole zgodne lub nieobecne nie generuje ostrzeżenia
+
 ### Requirement: Odwzorowanie pól ADIF
-Import SHALL przyjmować pola ADIF odpowiadające polom QSO: znak, czas, częstotliwość (`FREQ` w MHz), pasmo, emisję, raporty, lokator korespondenta, referencje SOTA, POTA, WWFF, IOTA, operatora, pola stacji, potwierdzenia oraz stany wysłania do LoTW, eQSL i Club Log. Emisję MUST wyznaczać `SUBMODE`, gdy jest podany (np. `MODE` MFSK z `SUBMODE` FT4 to FT4), a `USB` i `LSB` MUST być zapisywane jako SSB. Gdy rekord nie ma pasma, pasmo MUST wynikać z częstotliwości.
+Import SHALL przyjmować pola QSO: znak, czas, częstotliwość (FREQ w MHz), pasmo, emisję, raporty, lokator korespondenta, referencje SOTA, POTA, WWFF i IOTA, operatora, dane stacji, potwierdzenia oraz stany wysłania do LoTW, eQSL i Club Log. Brakujące pasmo MUST wynikać z częstotliwości. Emisję MUST wyznaczać niepuste SUBMODE lub, gdy go brak, MODE. Import MUST zachować USB, LSB i ogólne SSB.
 
 #### Scenario: Emisja z SUBMODE
 - **WHEN** użytkownik importuje rekord z `MODE` MFSK i `SUBMODE` FT4
@@ -127,3 +131,59 @@ Eksport SHALL zapisywać stan wysłania każdego serwisu w polach ADIF ze stanó
 - **GIVEN** zaimportowany rekord z `LOTW_QSL_SENT` Q
 - **WHEN** użytkownik eksportuje log
 - **THEN** rekord ma `LOTW_QSL_SENT` Q
+
+### Requirement: Dopasowanie profilu w trybie Auto
+Auto SHALL dopasować osobno dla każdego przyjmowanego QSO profil w otwartym logu według dokładnej zgodności wszystkich 13 chronionych pól własnej stacji z wymagania „Nadpisanie danych stacji w pojedynczym QSO”. Brak pola MUST być porównywany jak pusta wartość. Gdy nie ma dopasowania, program MUST utworzyć profil z tym zestawem i używać go ponownie dla tego samego zestawu. Pozostałe pola nie uczestniczą w porównaniu.
+
+#### Scenario: Brak referencji ma znaczenie
+- **GIVEN** istnieje profil z referencją MY_POTA_REF, a w pliku dwa różne QSO bez tej referencji i z pozostałymi 12 polami zgodnymi z profilem
+- **WHEN** operator wybiera Auto i nie ma innego dopasowania
+- **THEN** powstaje jeden profil z pustą referencją, oba QSO dziedziczą jego dane, a istniejący profil zachowuje swoją referencję
+
+#### Scenario: Zgodny profil mimo różnej mocy
+- **GIVEN** profil pasuje we wszystkich 13 polach, a moc nadana w rekordzie różni się od mocy profilu
+- **WHEN** operator importuje rekord w Auto
+- **THEN** QSO korzysta z istniejącego profilu i zachowuje moc z rekordu
+
+### Requirement: Brak znaku stacji w Auto odrzuca cały plik
+Przed przyjęciem pliku Auto MUST sprawdzić STATION_CALLSIGN we wszystkich rekordach, również pomijanych później jako duplikaty. Brak lub pusty znak w dowolnym rekordzie MUST odrzucić cały import z informacją o polu i numerze rekordu. Odmowa i błąd zapisu MUST pozostawić liczbę QSO i profili bez zmian.
+
+#### Scenario: Ostatni rekord bez znaku stacji
+- **GIVEN** pierwszy rekord wymaga nowego profilu, a ostatni zawiera CALL i OPERATOR, lecz nie STATION_CALLSIGN
+- **WHEN** operator rozpoczyna Auto
+- **THEN** program zgłasza brak STATION_CALLSIGN w ostatnim rekordzie, zapisuje błąd ERROR i nie zapisuje żadnego profilu ani QSO
+
+#### Scenario: Ponowienie ze wskazaniem profilu
+- **WHEN** operator ponawia import tego samego poprawnego poza brakiem STATION_CALLSIGN pliku, wskazując profil
+- **THEN** import przyjmuje rekordy zgodnie ze zwykłymi regułami walidacji i duplikatów, a brakujący znak stacji pochodzi ze wskazanego profilu
+
+### Requirement: Wstęga SSB w eksporcie ADIF
+Eksport USB, LSB i SSB SHALL zapisywać MODE=SSB. Dla USB i LSB MUST podawać zapisaną wstęgę w SUBMODE. Dla ogólnego SSB MUST pomijać SUBMODE.
+
+#### Scenario: USB na 40 m i LSB na 20 m
+- **WHEN** operator importuje SSB/USB na 7,1 MHz i SSB/LSB na 14,2 MHz, a następnie eksportuje oba QSO
+- **THEN** log przechowuje odpowiednio USB i LSB, a eksport zachowuje obie wejściowe pary MODE i SUBMODE
+
+#### Scenario: Ogólne SSB
+- **WHEN** operator importuje MODE=SSB na 7,1 MHz bez SUBMODE i eksportuje zapisane QSO
+- **THEN** log zawiera SSB, a rekord wyjściowy zawiera MODE=SSB bez SUBMODE
+
+#### Scenario: Dziennik wymiany ADIF
+- **WHEN** poprawnie kończy się import lub eksport rekordów z USB, LSB albo ogólnym SSB
+- **THEN** zwykłe podsumowanie operacji trafia do Dziennika jako INFO, a brak wstęgi przy SSB nie powoduje ostrzeżenia
+
+### Requirement: Pogoda kosmiczna w ADIF
+Import SHALL zapisywać poprawne `SFI`, `K_INDEX` i `A_INDEX` w polach QSO, a wartość spoza zakresu ADIF albo nieczytelną MUST zachować jako pole dodatkowe. Import MUST NOT dopisywać wartości, których nie ma w pliku. Eksport MUST zapisywać te pola, gdy QSO je ma.
+
+#### Scenario: Import i eksport
+- **WHEN** operator importuje rekord z `SFI` 145, `K_INDEX` 3 i `A_INDEX` 12, a potem eksportuje log
+- **THEN** QSO ma te wartości w swoich polach, raport nie wymienia ich jako dodatkowych, a rekord wyjściowy zawiera `SFI` 145, `K_INDEX` 3 i `A_INDEX` 12
+
+#### Scenario: Wartość spoza zakresu
+- **WHEN** operator importuje rekord z `K_INDEX` 12
+- **THEN** QSO nie ma indeksu K, a `K_INDEX` 12 zostaje polem dodatkowym i wraca przy eksporcie
+
+#### Scenario: Import bez pogody kosmicznej
+- **GIVEN** ważne bieżące K, A i SFI
+- **WHEN** operator importuje rekord bez tych pól
+- **THEN** zaimportowane QSO nie ma SFI, K ani A

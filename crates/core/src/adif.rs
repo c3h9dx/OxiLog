@@ -36,6 +36,13 @@ pub struct ImportSummary {
     pub rejected: Vec<(usize, Reject)>,
     /// Pola zachowane jako dodatkowe w zaimportowanych QSO, z liczbą wystąpień.
     pub extra_fields: std::collections::BTreeMap<String, u64>,
+    /// Import w trybie Auto (bez wskazanego profilu).
+    pub auto: bool,
+    /// Profile utworzone przez import Auto.
+    pub profiles_created: u64,
+    /// Zapisane różnice danych stacji od wskazanego profilu (wpisy WARN Dziennika, po
+    /// angielsku), np. `ADIF import: record 1, profile Dom, MY_GRIDSQUARE: profile JO82, imported JO90`.
+    pub warnings: Vec<String>,
 }
 
 /// Błąd odczytu pliku ADIF.

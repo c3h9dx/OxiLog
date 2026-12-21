@@ -15,7 +15,7 @@ async fn z_profilem(pairs: &[(&str, &str)]) -> (Logbook, QsoProfile) {
 }
 
 async fn import(lb: &Logbook, p: &QsoProfile, text: &str) -> oxilog_core::adif::ImportSummary {
-    lb.import_adif(&parse(text.as_bytes()).unwrap(), p.id, None).await.unwrap()
+    lb.import_adif(&parse(text.as_bytes()).unwrap(), oxilog_core::ImportProfile::Profile(p.id), None).await.unwrap()
 }
 
 async fn export(lb: &Logbook, ids: Option<&[uuid::Uuid]>) -> oxilog_core::adif::Adif {
@@ -139,7 +139,7 @@ async fn niepoprawny_lokator_z_pliku() {
 #[tokio::test]
 async fn import_do_nieistniejacego_profilu() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
-    let err = lb.import_adif(&parse(REKORD.as_bytes()).unwrap(), uuid::Uuid::now_v7(), None).await.unwrap_err();
+    let err = lb.import_adif(&parse(REKORD.as_bytes()).unwrap(), oxilog_core::ImportProfile::Profile(uuid::Uuid::now_v7()), None).await.unwrap_err();
     assert!(matches!(err, Error::ProfileNotFound), "{err:?}");
 }
 
@@ -330,7 +330,7 @@ async fn pomiar_importu_i_eksportu_100000_qso() {
     let adif = parse(text.as_bytes()).unwrap();
     let parsed = t.elapsed();
     let t = Instant::now();
-    let r = lb.import_adif(&adif, p.id, None).await.unwrap();
+    let r = lb.import_adif(&adif, oxilog_core::ImportProfile::Profile(p.id), None).await.unwrap();
     let imported = t.elapsed();
     let path = std::env::temp_dir().join(format!("oxilog-test-{}.adi", uuid::Uuid::now_v7()));
     let t = Instant::now();
@@ -346,4 +346,38 @@ async fn pomiar_importu_i_eksportu_100000_qso() {
         size as f64 / 1e6
     );
     lb.close().await;
+}
+
+/// add-qso-space-weather 2.1: `SFI`, `K_INDEX` i `A_INDEX` w polach QSO, wartość spoza zakresu
+/// jako pole dodatkowe, import bez pól bez wartości, Edycja QSO zachowuje wartości.
+#[tokio::test]
+async fn pogoda_kosmiczna_w_imporcie_eksporcie_i_edycji() {
+    use oxilog_core::model::SolarIndices;
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let text = "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<SFI:3>145<K_INDEX:1>3<A_INDEX:2>12<EOR>\n\
+                <CALL:6>DL2ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<K_INDEX:2>12<EOR>\n\
+                <CALL:6>DL3ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<EOR>";
+    let r = import(&lb, &p, text).await;
+    assert_eq!(r.imported, 3);
+    assert_eq!(r.extra_fields.into_iter().collect::<Vec<_>>(), vec![("K_INDEX".into(), 1)], "tylko wartość spoza zakresu");
+    let qso = |qsos: &[oxilog_core::model::Qso], call: &str| qsos.iter().find(|q| q.call == call).unwrap().clone();
+    let qsos = lb.qsos().await.unwrap();
+    assert_eq!(qso(&qsos, "DL1ABC").solar, SolarIndices { sfi: Some(145), k_index: Some(3), a_index: Some(12) });
+    assert_eq!(qso(&qsos, "DL2ABC").solar, SolarIndices::default());
+    assert_eq!(qso(&qsos, "DL3ABC").solar, SolarIndices::default(), "import nie dopisuje wartości");
+
+    let adif = export(&lb, None).await;
+    let rec = |call: &str| adif.records.iter().find(|r| get(r, "CALL") == Some(call)).unwrap().clone();
+    let first = rec("DL1ABC");
+    assert_eq!((get(&first, "SFI"), get(&first, "K_INDEX"), get(&first, "A_INDEX")), (Some("145"), Some("3"), Some("12")));
+    assert_eq!(get(&rec("DL2ABC"), "K_INDEX"), Some("12"), "pole dodatkowe wraca w eksporcie");
+    let third = rec("DL3ABC");
+    assert_eq!((get(&third, "SFI"), get(&third, "K_INDEX"), get(&third, "A_INDEX")), (None, None, None));
+
+    let q = qso(&qsos, "DL1ABC");
+    let mut e = q.to_edit();
+    e.name = Some("Hans".into());
+    let q = lb.edit_qso(q.id, e).await.unwrap();
+    assert_eq!(q.name.as_deref(), Some("Hans"));
+    assert_eq!(q.solar, SolarIndices { sfi: Some(145), k_index: Some(3), a_index: Some(12) }, "Edycja QSO zachowuje wartości");
 }

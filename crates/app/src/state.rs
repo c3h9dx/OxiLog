@@ -57,6 +57,7 @@ pub enum Command {
     ImportAdif,
     /// Eksport logu albo QSO widocznych w oknie Log do pliku ADIF.
     ExportAdif,
+    ExportCabrillo,
     CloseLog,
     ChangeOperator,
     Settings,
@@ -93,6 +94,7 @@ impl Command {
             | Command::RecalcDxcc
             | Command::ImportConfirmations
             | Command::ImportAdif
+            | Command::ExportCabrillo
             | Command::ExportAdif
             | Command::CloseLog
             | Command::ChangeOperator
@@ -108,6 +110,7 @@ impl Command {
 /// Co zrobić z wynikiem danego polecenia.
 #[derive(Debug, Clone)]
 pub enum Kind {
+    CabrilloRows(Uuid),
     Open,
     Close,
     Load,
@@ -412,6 +415,11 @@ impl EditQso {
         self.qso = Some(q);
     }
 
+    /// Edytowane QSO jest powiązane z Profilem QSO (pola chronione tylko do odczytu).
+    pub fn has_profile(&self) -> bool {
+        self.qso.as_ref().is_some_and(|q| q.profile_id.is_some())
+    }
+
     /// Potwierdzenia do zapisu (data w formacie ADIF).
     pub fn confirmations(&self) -> oxilog_core::model::Confirmations {
         let c = |f: &QslField| oxilog_core::model::Confirmation {
@@ -627,8 +635,13 @@ pub struct OpenLog {
     pub contest_profile: Option<Uuid>,
     pub previous_filter: Option<Filter>,
     pub previous_sort: Option<Sort>,
+    /// Wartości składników własnej wymiany: z profilu, licznika i poprawek operatora
+    /// przeniesionych z grupy po zapisie (redesign-contest-qso-entry).
     pub contest_sent: BTreeMap<String, String>,
-    pub contest_rcvd: BTreeMap<String, String>,
+    /// Grupa nadawana wpisana przez operatora; `None` pokazuje propozycję z `contest_sent`.
+    pub contest_sent_text: Option<String>,
+    /// Grupa odebrana wpisana przez operatora; `None` pokazuje podpowiedź ze znaku.
+    pub contest_rcvd: Option<String>,
     pub contest_call: String,
     pub filter: Filter,
     pub sort: Sort,
@@ -655,6 +668,7 @@ pub struct OpenLog {
     /// Okno „Import ADIF” (add-adif-exchange D5).
     pub adif_import: Option<crate::adif_app::AdifImport>,
     /// Okno „Eksport ADIF”.
+    pub cabrillo: Option<crate::cabrillo_app::Dialog>,
     pub adif_export: Option<crate::adif_app::AdifExport>,
     /// Stan „zrobione/potwierdzone” logu (add-dxcc D4).
     pub dxcc: crate::dxcc_state::DxccState,
@@ -676,7 +690,8 @@ impl OpenLog {
             previous_filter: None,
             previous_sort: None,
             contest_sent: BTreeMap::new(),
-            contest_rcvd: BTreeMap::new(),
+            contest_sent_text: None,
+            contest_rcvd: None,
             contest_call: String::new(),
             filter: Filter::default(),
             sort: Sort::default(),
@@ -698,6 +713,7 @@ impl OpenLog {
             import_dialog: false,
             adif_import: None,
             adif_export: None,
+            cabrillo: None,
             dxcc: Default::default(),
             awards: Default::default(),
         }
@@ -790,6 +806,8 @@ pub struct Effects {
     pub contest_profile_created: Option<Uuid>,
     pub contest_profile_selected: bool,
     pub contest_error: bool,
+    /// Zapisano QSO: poprawki własnej grupy przechodzą na następne QSO.
+    pub contest_saved: bool,
     /// Zmienił się stan DXCC logu (zestawienie albo zapis QSO): oznaczenia spotów do przeliczenia.
     pub dxcc_changed: bool,
     /// Wyniki kroków działań serwisów, obsługiwane w `App` (add-online-services D8).
@@ -922,7 +940,13 @@ impl Core {
                     log.profiles_loaded = true;
                 }
             }
-            Reply::Qsos(_) => {}
+            Reply::Qsos(rows) => {
+                if let Some(Kind::CabrilloRows(token)) = kind
+                    && let Some(dialog) = self.log.as_mut().and_then(|l| l.cabrillo.as_mut())
+                    && dialog.token == token {
+                    dialog.rows = Some(rows);
+                }
+            }
             Reply::Rows(rows) => {
                 if let Some(log) = &mut self.log {
                     log.rows = rows;
@@ -940,12 +964,13 @@ impl Core {
                     log.sync_operator_highlight();
                 }
             }
-            Reply::LoggedAdif(Some(q)) => {
+            Reply::LoggedAdif(Some(saved)) => {
+                let q = saved.qso;
                 self.info(tr!("msg-wsjtx-saved", call = q.call.as_str()));
                 // Pola stacji z WSJT-X różne od profilu: ostrzeżenie w dzienniku, nie na pasku
-                // stanu (wsjtx-inherit-profile-fields D5).
+                // stanu (wsjtx-inherit-profile-fields D5, enforce-qso-profile-fields).
                 let profile = self.log.as_ref().and_then(|l| l.profiles.iter().find(|p| Some(p.id) == q.profile_id));
-                if let Some(text) = crate::wsjtx::override_warning(&q, profile) {
+                if let Some(text) = crate::wsjtx::override_warning(&q, profile, &saved.kept_profile) {
                     crate::applog::warn("wsjtx", text);
                 }
                 if let Some(log) = &mut self.log {
@@ -991,7 +1016,11 @@ impl Core {
                 }
             }
             Reply::AdifImported(r) => {
+                crate::adif_app::log_import(&r);
                 self.info(tr!("msg-adif-imported", count = r.imported));
+                if r.profiles_created > 0 {
+                    self.send(Request::ListProfiles, Kind::LoadProfiles);
+                }
                 if r.imported > 0 {
                     self.send(Request::ListQsoRows, Kind::Load);
                     self.send(Request::WorkedSummary, Kind::Load);
@@ -1141,8 +1170,9 @@ impl Core {
                 log.awards.add_qso(&q);
                 fx.dxcc_changed = true;
                 log.entry.clear_contact();
-                log.contest_rcvd.clear();
+                log.contest_rcvd = None;
                 log.contest_sent.remove("serial");
+                fx.contest_saved = true;
                 log.selected = Some(id);
                 self.send(Request::QsoRow { id }, Kind::Row);
             }
@@ -1224,6 +1254,11 @@ impl Core {
                 Some(Kind::AdifImport) => {
                     if let Some(import) = &mut log.adif_import {
                         import.stage = crate::adif_app::ImportStage::Failed(tr!("adif-import-failed", error = msg.as_str()));
+                    }
+                }
+                Some(Kind::CabrilloRows(token)) => {
+                    if let Some(dialog) = &mut log.cabrillo && dialog.token == token {
+                        dialog.error = Some(msg.clone());
                     }
                 }
                 Some(Kind::AdifExport) => log.adif_export = None,
@@ -1371,10 +1406,15 @@ mod tests {
         // Następna zmiana w radiu go nadpisuje.
         rig(&mut e, st(7_013_000, "CW"));
         assert_eq!(e.freq_khz, "7013");
-        // USB → SSB; zmiana emisji nie rusza częstotliwości wpisanej ręcznie.
+        // USB → LSB → SSB na tej samej częstotliwości; zmiana emisji nie rusza częstotliwości
+        // wpisanej ręcznie.
         e.set_freq("7020".into());
         rig(&mut e, st(7_013_000, "USB"));
-        assert_eq!((e.freq_khz.as_str(), e.mode.as_str()), ("7020", "SSB"));
+        assert_eq!((e.freq_khz.as_str(), e.mode.as_str()), ("7020", "USB"));
+        rig(&mut e, st(7_013_000, "LSB"));
+        assert_eq!(e.mode, "LSB");
+        rig(&mut e, st(7_013_000, "SSB"));
+        assert_eq!(e.mode, "SSB");
         // Emisja cyfrowa nie zmienia pola emisji (ręcznie FT8).
         e.mode = "FT8".into();
         rig(&mut e, st(7_013_000, "PKTUSB"));

@@ -71,11 +71,14 @@ pub fn mode_group(mode: &str) -> Option<ModeGroup> {
     }
 }
 
-/// Emisja w logu dla emisji radia z Hamlib; `None` dla emisji cyfrowych (PKTUSB, PKTLSB,
-/// PKTFM i podobnych) i nieznanych: wtedy pole emisji zostaje bez zmian.
+/// Emisja w logu dla emisji radia z Hamlib: wstęga USB/LSB i ogólne SSB bez zmian; `None` dla
+/// emisji cyfrowych (PKTUSB, PKTLSB, PKTFM i podobnych) i nieznanych: wtedy pole emisji
+/// zostaje bez zmian.
 pub fn log_mode_for_hamlib(mode: &str) -> Option<&'static str> {
     match mode.trim().to_ascii_uppercase().as_str() {
-        "USB" | "LSB" => Some("SSB"),
+        "USB" => Some("USB"),
+        "LSB" => Some("LSB"),
+        "SSB" => Some("SSB"),
         "CW" | "CWR" => Some("CW"),
         "RTTY" | "RTTYR" => Some("RTTY"),
         "AM" => Some("AM"),
@@ -84,11 +87,14 @@ pub fn log_mode_for_hamlib(mode: &str) -> Option<&'static str> {
     }
 }
 
-/// Emisja Hamlib do przestrojenia radia na emisję z logu: SSB jako USB od 10 MHz w górę
-/// i na 60M, poniżej jako LSB; emisje cyfrowe (FT8 i inne) jako PKTUSB.
+/// Emisja Hamlib do przestrojenia radia na emisję z logu: jawne USB i LSB bez zmian na każdym
+/// paśmie, ogólne SSB jako USB od 10 MHz w górę i na 60M, poniżej jako LSB; emisje cyfrowe
+/// (FT8 i inne) jako PKTUSB.
 pub fn hamlib_mode_for_log(mode: &str, hz: i64) -> &'static str {
     match mode.trim().to_ascii_uppercase().as_str() {
-        "SSB" | "USB" | "LSB" => {
+        "USB" => "USB",
+        "LSB" => "LSB",
+        "SSB" => {
             if hz >= 10_000_000 || band_for_freq(hz) == Some("60M") {
                 "USB"
             } else {
@@ -101,6 +107,60 @@ pub fn hamlib_mode_for_log(mode: &str, hz: i64) -> &'static str {
         "FM" => "FM",
         _ => "PKTUSB",
     }
+}
+
+/// Emisja ogólna ADIF (`MODE`) dla emisji zapisywanej w ADIF jako `SUBMODE`; `None`, gdy
+/// emisja jest sama emisją ogólną (CW, FT8, RTTY…).
+fn submode_parent(mode: &str) -> Option<&'static str> {
+    let m = mode.trim().to_ascii_uppercase();
+    let parent = match m.as_str() {
+        "FT4" | "FST4" | "FST4W" | "JS8" | "Q65" | "FSQCALL" | "JTMS" => "MFSK",
+        "C4FM" | "DMR" | "DSTAR" | "FREEDV" | "M17" => "DIGITALVOICE",
+        "DOMINOEX" | "DOMINOF" => "DOMINO",
+        "FMHELL" | "FSKHELL" | "HELL80" | "HELLX5" | "HELLX9" | "HFSK" | "PSKHELL" | "SLOWHELL" => "HELL",
+        "FSK31" | "SIM31" => "PSK",
+        "PCW" => "CW",
+        "USB" | "LSB" => "SSB",
+        "ASCI" => "RTTY",
+        "PAX2" => "PAX",
+        m if m.starts_with("MFSK") && m != "MFSK" => "MFSK",
+        m if (m.starts_with("PSK") || m.starts_with("QPSK") || m.starts_with("8PSK")) && m != "PSK" => "PSK",
+        m if m.starts_with("JT65") && m != "JT65" => "JT65",
+        m if m.starts_with("JT9") && m != "JT9" => "JT9",
+        m if m.starts_with("JT4") && m != "JT4" => "JT4",
+        m if m.starts_with("QRA64") && m != "QRA64" => "QRA64",
+        m if m.starts_with("OLIVIA") && m != "OLIVIA" => "OLIVIA",
+        m if m.starts_with("CONTESTI") && m != "CONTESTI" => "CONTESTI",
+        m if m.starts_with("THOR") && m != "THOR" => "THOR",
+        m if m.starts_with("THRBX") => "THRB",
+        m if m.starts_with("ISCAT-") => "ISCAT",
+        m if m.starts_with("ROS-") => "ROS",
+        m if m.starts_with("OPERA-") => "OPERA",
+        _ => return None,
+    };
+    Some(parent)
+}
+
+/// Para ADIF `MODE` i `SUBMODE` dla emisji z logu: podtryb (USB, LSB, FT4, PSK31…) pod swoją
+/// emisją ogólną, emisja ogólna (SSB, CW, FT8…) bez `SUBMODE`. Odwrotność [`log_mode`].
+pub fn adif_mode(mode: &str) -> (String, Option<String>) {
+    let mode = mode.trim().to_ascii_uppercase();
+    match submode_parent(&mode) {
+        Some(parent) => (parent.to_owned(), Some(mode)),
+        None => (mode, None),
+    }
+}
+
+/// Emisja w logu z pól ADIF: niepuste `SUBMODE`, a gdy go brak, `MODE`; `None` bez obu.
+pub fn log_mode(mode: Option<&str>, submode: Option<&str>) -> Option<String> {
+    [submode, mode].into_iter().flatten().map(str::trim).find(|m| !m.is_empty()).map(str::to_ascii_uppercase)
+}
+
+/// Czy emisja z logu spełnia emisję z listy (np. dozwolonych w zawodach): ta sama emisja albo
+/// jej emisja ogólna ADIF, więc USB i LSB spełniają SSB, a FT4 spełnia MFSK.
+pub fn mode_matches(allowed: &str, mode: &str) -> bool {
+    let allowed = allowed.trim();
+    allowed.eq_ignore_ascii_case(mode.trim()) || allowed.eq_ignore_ascii_case(&adif_mode(mode).0)
 }
 
 #[cfg(test)]
@@ -152,8 +212,9 @@ mod tests {
 
     #[test]
     fn emisja_z_radia() {
-        assert_eq!(log_mode_for_hamlib("USB"), Some("SSB"));
-        assert_eq!(log_mode_for_hamlib("LSB"), Some("SSB"));
+        assert_eq!(log_mode_for_hamlib("USB"), Some("USB"));
+        assert_eq!(log_mode_for_hamlib("lsb"), Some("LSB"));
+        assert_eq!(log_mode_for_hamlib("SSB"), Some("SSB"));
         assert_eq!(log_mode_for_hamlib("CWR"), Some("CW"));
         assert_eq!(log_mode_for_hamlib("CW"), Some("CW"));
         assert_eq!(log_mode_for_hamlib("RTTYR"), Some("RTTY"));
@@ -166,10 +227,36 @@ mod tests {
     }
 
     #[test]
+    fn emisja_i_podtryb_adif() {
+        let pair = |m: &str| adif_mode(m);
+        assert_eq!(pair("usb"), ("SSB".into(), Some("USB".into())));
+        assert_eq!(pair("LSB"), ("SSB".into(), Some("LSB".into())));
+        assert_eq!(pair("SSB"), ("SSB".into(), None));
+        assert_eq!(pair("FT4"), ("MFSK".into(), Some("FT4".into())));
+        assert_eq!(pair("PSK31"), ("PSK".into(), Some("PSK31".into())));
+        assert_eq!(pair("JT65B"), ("JT65".into(), Some("JT65B".into())));
+        assert_eq!(pair("PSK"), ("PSK".into(), None));
+        assert_eq!(pair("FT8"), ("FT8".into(), None));
+        assert_eq!(log_mode(Some("SSB"), Some("USB")).as_deref(), Some("USB"));
+        assert_eq!(log_mode(Some("SSB"), Some(" ")).as_deref(), Some("SSB"), "puste SUBMODE pomijane");
+        assert_eq!(log_mode(None, None), None);
+        for m in ["USB", "LSB", "FT4", "PSK31", "SSB", "FT8"] {
+            let (mode, sub) = adif_mode(m);
+            assert_eq!(log_mode(Some(&mode), sub.as_deref()).as_deref(), Some(m), "tam i z powrotem");
+        }
+        assert!(mode_matches("SSB", "USB") && mode_matches("ssb", "lsb") && mode_matches("SSB", "SSB"));
+        assert!(mode_matches("MFSK", "FT4") && mode_matches("FT4", "FT4"));
+        assert!(!mode_matches("SSB", "FT8") && !mode_matches("USB", "LSB") && !mode_matches("CW", "SSB"));
+    }
+
+    #[test]
     fn emisja_do_radia() {
         assert_eq!(hamlib_mode_for_log("SSB", 7_100_000), "LSB");
         assert_eq!(hamlib_mode_for_log("SSB", 14_200_000), "USB");
         assert_eq!(hamlib_mode_for_log("SSB", 5_357_000), "USB");
+        assert_eq!(hamlib_mode_for_log("USB", 7_100_000), "USB", "jawna wstęga wygrywa z pasmem");
+        assert_eq!(hamlib_mode_for_log("LSB", 14_200_000), "LSB");
+        assert_eq!(hamlib_mode_for_log("lsb", 5_357_000), "LSB");
         assert_eq!(hamlib_mode_for_log("CW", 14_025_000), "CW");
         assert_eq!(hamlib_mode_for_log("FT8", 14_074_000), "PKTUSB");
         assert_eq!(hamlib_mode_for_log("RTTY", 14_080_000), "RTTY");

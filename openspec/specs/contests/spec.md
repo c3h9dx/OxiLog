@@ -49,7 +49,7 @@ Definicja zawodów SHALL określać nazwę, wartość `CONTEST_ID` ADIF, dozwolo
 - **THEN** wymiana nadawana to RST i województwo, a odbierana to RST i numer
 
 ### Requirement: Tryb pracy Standard i Contest
-Program SHALL zapamiętywać tryb Standard/Contest wybierany z menu i stosować jego układ w New QSO. Wejście w tryb Contest MUST wymagać wyboru zawodów i aktywować wybrany lub utworzony w tym oknie Profil QSO. Dla nowego profilu program MUST wypełnić `CONTEST_ID` z definicji. Wyjście z trybu Contest MUST przywracać wcześniej aktywny profil.
+Program SHALL zapamiętywać tryb Standard/Contest wybierany poleceniem „Przełącz tryb Standard / Contest” w menu Contest i stosować jego układ w New QSO. Wejście w tryb Contest MUST wymagać wyboru zawodów i aktywować wybrany lub utworzony w tym oknie Profil QSO. Dla nowego profilu program MUST wypełnić `CONTEST_ID` z definicji. Wyjście z trybu Contest MUST przywracać wcześniej aktywny profil.
 
 #### Scenario: Wejście w zawody
 - **GIVEN** tryb Standard i aktywny profil „Dom”
@@ -153,3 +153,34 @@ Po wybraniu zawodów w oknie „Zawody” lista istniejących Profili QSO SHALL 
 - **GIVEN** żaden profil w logu nie ma identyfikatora wybranych zawodów
 - **WHEN** użytkownik rozwija listę profili
 - **THEN** może wybrać utworzenie nowego profilu, który otrzyma identyfikator tych zawodów
+
+### Requirement: Emisja ogólna w dozwolonych emisjach zawodów
+Emisja QSO SHALL spełniać listę dozwolonych emisji zawodów, gdy lista zawiera tę emisję albo jej emisję ogólną ADIF (`MODE`). USB i LSB MUST liczyć się jako SSB, a podtryby, np. FT4, jako ich emisja ogólna. Ta sama zasada MUST obowiązywać przy zapisie QSO w trybie Contest, w wyniku zawodów, przy wejściu w tryb Contest i w eksporcie Cabrillo.
+
+#### Scenario: USB w zawodach SSB
+- **GIVEN** tryb Contest z CQ WW DX SSB i radio na USB
+- **WHEN** operator zapisuje QSO z DL1ABC na 14,2 MHz
+- **THEN** QSO zapisuje się z emisją USB i liczy do wyniku zawodów
+
+#### Scenario: Wejście w zawody z wstęgą
+- **GIVEN** tryb Standard z emisją LSB w New QSO
+- **WHEN** operator wchodzi w zawody CQ WW DX SSB
+- **THEN** New QSO zachowuje emisję LSB
+
+#### Scenario: Emisja spoza zawodów
+- **GIVEN** tryb Contest z CQ WW DX SSB
+- **WHEN** operator zapisuje QSO z emisją FT8
+- **THEN** program odmawia zapisu, bo FT8 nie jest dozwolone w tych zawodach
+
+### Requirement: Polecenie przełączania trybu w menu Contest
+Polecenie „Przełącz tryb Standard / Contest” SHALL być w menu Contest ze skrótem Ctrl+L (Cmd+L na macOS) i MUST być aktywne tylko przy otwartym logu. Menu Okno MUST NOT zawierać tego polecenia.
+
+#### Scenario: Polecenie w menu Contest
+- **GIVEN** otwarty log
+- **WHEN** operator otwiera menu Contest
+- **THEN** menu zawiera aktywne polecenie „Przełącz tryb Standard / Contest” ze skrótem Ctrl+L (Cmd+L na macOS), a menu Okno go nie zawiera
+
+#### Scenario: Polecenie bez otwartego logu
+- **GIVEN** program bez otwartego logu
+- **WHEN** operator otwiera menu Contest
+- **THEN** polecenie „Przełącz tryb Standard / Contest” jest nieaktywne, a skrót Ctrl+L nie zmienia trybu

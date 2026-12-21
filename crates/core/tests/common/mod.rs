@@ -33,6 +33,28 @@ pub fn qso(call: &str) -> NewQso {
     }
 }
 
+/// QSO z wyjątkami w danych stacji, zapisane jak przy imporcie do aktywnego profilu: ręczny
+/// zapis pól chronionych jest odrzucany (enforce-qso-profile-fields).
+pub async fn save_imported(lb: &Logbook, q: NewQso) -> Qso {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // Kolejne sekundy, żeby kolejność QSO była taka jak kolejność zapisu.
+    static SECOND: AtomicU64 = AtomicU64::new(0);
+    let n = SECOND.fetch_add(1, Ordering::Relaxed);
+    let id = uuid::Uuid::now_v7();
+    let record = oxilog_core::model::QsoRecord {
+        id,
+        profile_id: lb.session().active_profile(),
+        qso_time: format!("2030-01-01T{:02}:{:02}:{:02}Z", n / 3600 % 24, n / 60 % 60, n % 60),
+        operator: lb.session().operator().map(str::to_owned),
+        qso: q,
+        qsl: Default::default(),
+        upload: Default::default(),
+        adif_extra: None,
+    };
+    lb.import_qsos(vec![record], None).await.unwrap();
+    lb.qso(id).await.unwrap()
+}
+
 pub async fn save(lb: &Logbook, call: &str) -> Qso {
     lb.save_qso(qso(call)).await.unwrap()
 }

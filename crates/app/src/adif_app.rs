@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use oxilog_core::ImportProfile;
 use oxilog_core::adif::{Adif, ImportSummary, Reject};
 use uuid::Uuid;
 
@@ -30,14 +31,16 @@ pub enum ImportStage {
 /// Okno „Import ADIF”.
 pub struct AdifImport {
     pub file: String,
-    pub profile: Option<Uuid>,
+    /// Auto albo wskazany Profil QSO całego pliku (enforce-qso-profile-fields).
+    pub profile: ImportProfile,
     pub stage: ImportStage,
 }
 
 impl AdifImport {
-    pub fn new(path: &Path, profile: Option<Uuid>) -> Self {
+    /// Okno importu z trybem Auto, dostępnym także w logu bez profili.
+    pub fn new(path: &Path) -> Self {
         let file = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        Self { file, profile, stage: ImportStage::Reading }
+        Self { file, profile: ImportProfile::Auto, stage: ImportStage::Reading }
     }
 
     /// Okno pracuje w tle i nie da się go zamknąć.
@@ -87,6 +90,12 @@ pub fn report_lines(r: &ImportSummary) -> Vec<String> {
         tr!("adif-report-duplicates", count = r.duplicates),
         tr!("adif-report-rejected", count = r.rejected.len()),
     ];
+    if r.profiles_created > 0 {
+        lines.push(tr!("adif-report-profiles-created", count = r.profiles_created));
+    }
+    if !r.warnings.is_empty() {
+        lines.push(tr!("adif-report-overrides", count = r.warnings.len()));
+    }
     lines.extend(r.rejected.iter().take(REJECTED_SHOWN).map(|(n, why)| format!("  {}", tr!("adif-report-rejected-line", number = *n, reason = reject_reason(*why)))));
     if r.rejected.len() > REJECTED_SHOWN {
         lines.push(tr!("report-qsl-more", count = r.rejected.len() - REJECTED_SHOWN));
@@ -98,6 +107,19 @@ pub fn report_lines(r: &ImportSummary) -> Vec<String> {
         lines.extend(r.extra_fields.iter().map(|(name, n)| format!("  {name}: {n}")));
     }
     lines
+}
+
+/// Wpisy Dziennika po udanym imporcie (po zatwierdzeniu transakcji): WARN dla każdej
+/// zapisanej różnicy od wskazanego profilu i podsumowanie INFO z trybem.
+pub fn log_import(r: &ImportSummary) {
+    for warning in &r.warnings {
+        crate::applog::warn("adif", warning.clone());
+    }
+    let mode = if r.auto { "auto" } else { "profile" };
+    crate::applog::info(
+        "adif",
+        format!("ADIF import completed: mode={mode}, imported={}, profiles_created={}", r.imported, r.profiles_created),
+    );
 }
 
 /// Identyfikatory QSO widocznych w oknie Log, od najstarszego (kolejność pliku).

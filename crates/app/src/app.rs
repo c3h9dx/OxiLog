@@ -13,6 +13,7 @@ use iced::{Event, Point, Size, Subscription, Task, event, window};
 
 use oxilog_core::entry_messages::OperatingMode;
 use oxilog_core::station_fields::STATION_FIELDS;
+use oxilog_core::model::SolarIndices;
 use oxilog_core::{Backend, Confirm, DeleteMode, NewQso, QsoEdit, Request, Service};
 use uuid::Uuid;
 
@@ -31,7 +32,15 @@ pub(crate) mod contest_app;
 pub const STATUS_H: f32 = 30.0;
 /// Identyfikator pola znaku w New QSO (fokus po zapisie).
 pub const CALL_ID: &str = "entry-call";
+/// Pole własnej stacji chronione przy powiązanym profilu (enforce-qso-profile-fields).
+fn is_protected(column: &str) -> bool {
+    oxilog_core::station_fields::by_column(column).is_some_and(|f| f.protected)
+}
+
 pub const RECEIVED_RST_ID: &str = "contest-received-rst";
+pub const SENT_RST_ID: &str = "contest-sent-rst";
+pub const SENT_GROUP_ID: &str = "contest-sent-group";
+pub const RECEIVED_GROUP_ID: &str = "contest-received-group";
 pub const OPERATOR_ID: &str = "operator-new";
 /// Opóźnienie zapisu ustawień po zmianie (D5): przeciąganie granic nie zapisuje przy każdym ruchu.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -140,9 +149,12 @@ pub enum ServerField {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Cabrillo(crate::cabrillo_app::Action),
     Wake,
     /// Odświeżenie terminatora co minutę przy otwartej Mapie (D6).
     MapTick,
+    /// Sprawdzenie ważności pogody kosmicznej (co minutę, także bez otwartej Mapy).
+    SpaceWeatherCheck,
     /// Nowe wartości indeksu K i SFI z internetu albo z kopii (add-space-weather D3).
     SpaceWeather(crate::online::Cached<crate::space_weather::SpaceWeather>),
     /// Lista krajów DXCC z usługi `online` (add-dxcc D1).
@@ -187,7 +199,10 @@ pub enum Message {
     ContestStationCall(String),
     ContestAccept,
     ContestCancel,
-    ContestExchange { sent: bool, name: String, value: String },
+    /// Tekst grupy wymiany nadawanej (`sent`) albo odebranej (redesign-contest-qso-entry).
+    ContestGroup { sent: bool, value: String },
+    /// Run albo S&P wybrane przyciskiem radiowym.
+    SetRunMode(oxilog_core::entry_messages::OperatingMode),
     EditCwTemplate(OperatingMode, usize, bool, String),
     PickProfile(Uuid),
     ShowProfiles,
@@ -311,7 +326,7 @@ pub enum Message {
     AdifImportFile(Option<std::path::PathBuf>),
     /// Plik ADIF odczytany w tle albo błąd odczytu.
     AdifParsed(Result<std::sync::Arc<oxilog_core::adif::Adif>, String>),
-    AdifProfile(Uuid),
+    AdifProfile(oxilog_core::ImportProfile),
     AdifImportStart,
     AdifImportClose,
     AdifExportScope(crate::adif_app::ExportScope),
@@ -434,6 +449,8 @@ pub struct App {
     marks_log_open: bool,
     /// Ostatnie wartości indeksu K i SFI; w stanie aplikacji, więc gotowe przy otwarciu Mapy (D5).
     pub space_weather: Option<crate::space_weather::SpaceWeather>,
+    /// Wartości pogody kosmicznej, których utrata ważności jest już w Dzienniku.
+    space_weather_expired: Vec<crate::space_weather::Field>,
     /// Lista CTY (tryb Contest i funkcje zawodów); `None`: lista niedostępna (brak kopii i
     /// brak pobrania). Bieżące rozpoznania używają [`App::dxcc_list`].
     pub cty: Option<std::sync::Arc<oxilog_core::dxcc::CtyList>>,
@@ -633,6 +650,7 @@ impl App {
             dxcc_source_changes: 0,
             rig_fail_logged: false,
             space_weather: crate::space_weather::load_cached(),
+            space_weather_expired: Vec::new(),
             console: Default::default(),
             cluster_input: String::new(),
             cluster_error: None,
@@ -699,6 +717,14 @@ impl App {
         }
     }
 
+    /// Okno, w którym jest formularz New QSO: osobne okno New QSO albo główne okno z ramką.
+    fn entry_window(&self, id: window::Id) -> bool {
+        match self.os_kind(id) {
+            Some(kind) => kind == WindowKind::NewQso,
+            None => id == self.main_id,
+        }
+    }
+
     /// Rodzaj okna systemowego o danym identyfikatorze (tryb wielookienkowy).
     pub fn os_kind(&self, id: window::Id) -> Option<WindowKind> {
         self.os_windows.iter().find(|(_, w)| **w == id).map(|(k, _)| *k)
@@ -730,6 +756,9 @@ impl App {
         if self.core.log.is_some() && self.ws.is_open(WindowKind::Map) {
             // Terminator przesuwa się z czasem: przerysowanie co minutę, tylko przy otwartej Mapie (D6).
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::MapTick));
+        }
+        if self.space_weather.is_some() && self.space_weather_expired.len() < crate::space_weather::Field::ALL.len() {
+            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::SpaceWeatherCheck));
         }
         if self.settings.rig.enabled {
             // Nowe ustawienia radia to nowe zadanie (D2); wyłączenie kończy zadanie.
@@ -784,7 +813,11 @@ impl App {
                 }
             }
             Message::MapTick => {}
-            Message::SpaceWeather(c) => self.space_weather = Some(c.data),
+            Message::SpaceWeather(c) => {
+                self.space_weather = Some(c.data);
+                self.check_space_weather(crate::online::now());
+            }
+            Message::SpaceWeatherCheck => self.check_space_weather(crate::online::now()),
             Message::Cty(c) => {
                 if let Some(l) = crate::cty::list(&c) {
                     self.cty = Some(l);
@@ -823,6 +856,7 @@ impl App {
             }
             Message::Event(id, e, captured) => return self.on_event(id, e, captured),
             Message::Monitor(m) => self.monitor = m,
+            Message::Cabrillo(action) => return self.cabrillo_action(action),
             Message::Cmd(cmd) => {
                 self.menu_bar_open = None;
                 return self.run(cmd);
@@ -883,13 +917,13 @@ impl App {
                         && matches!(f, EntryField::Call | EntryField::RstRcvd)
                         && inserted_space(slot, &v)
                     {
+                        // Spacja w znaku: do grupy odebranej (albo RST, gdy zawody nie mają innych
+                        // składników); w RST odebranym: do grupy odebranej.
                         return if f == EntryField::Call {
                             operation::focus(self.received_focus())
                         } else {
-                            let next = self.contest_fields(false).iter()
-                                .skip_while(|field| field.name() != "rst").nth(1)
-                                .map(|field| format!("contest-{}", field.name()));
-                            operation::focus(next.unwrap_or_else(|| CALL_ID.to_owned()))
+                            let has_group = !crate::contest_entry::components(self.contest_fields(false)).is_empty();
+                            operation::focus(if has_group { RECEIVED_GROUP_ID } else { CALL_ID })
                         };
                     }
                     // Znak: najwyżej 15 znaków; zmiana znaku to nowa generacja formularza.
@@ -909,7 +943,10 @@ impl App {
             Message::EntryOverride(col, v) => {
                 self.entry_active = true;
                 if let Some(log) = &mut self.core.log {
-                    log.entry.overrides.insert(col, v);
+                    // Pole chronione przy aktywnym profilu jest tylko do odczytu.
+                    if !(log.session.active_profile().is_some() && is_protected(col)) {
+                        log.entry.overrides.insert(col, v);
+                    }
                 }
             }
             Message::EntrySubmit => {
@@ -929,18 +966,14 @@ impl App {
             }
             Message::ContestAccept => self.accept_contest(),
             Message::ContestCancel => self.cancel_contest(),
-            Message::ContestExchange { sent, name, value } => {
-                let previous = self.exchange_values(sent).remove(&name).unwrap_or_default();
-                if !sent && inserted_space(&previous, &value) {
-                    let target = self.contest_fields(false).iter().filter(|field| field.name() != "rst")
-                        .skip_while(|field| field.name() != name).nth(1).map(|field| format!("contest-{}", field.name()));
-                    return operation::focus(target.unwrap_or_else(|| CALL_ID.to_owned()));
-                }
+            Message::ContestGroup { sent, value } => {
+                // Spacja w grupie to odstęp między składnikami (bez zmiany fokusu).
+                self.entry_active = true;
                 if let Some(log) = self.core.log.as_mut() {
-                    let fields = if sent { &mut log.contest_sent } else { &mut log.contest_rcvd };
-                    fields.insert(name, value);
+                    *(if sent { &mut log.contest_sent_text } else { &mut log.contest_rcvd }) = Some(value);
                 }
             }
+            Message::SetRunMode(mode) => self.contest_mode = mode,
             Message::ContestEnter => {
                 if !self.operator_dialog_open() {
                     return self.contest_enter();
@@ -1207,7 +1240,9 @@ impl App {
             }
             Message::EditOverride(col, v) => {
                 self.entry_active = false;
-                if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) {
+                if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut())
+                    && !(e.has_profile() && is_protected(col))
+                {
                     e.overrides.insert(col, v);
                 }
             }
@@ -1287,8 +1322,7 @@ impl App {
             Message::AdifImportFile(path) => {
                 let Some(path) = path else { return Task::none() };
                 let Some(log) = &mut self.core.log else { return Task::none() };
-                let profile = log.session.active_profile().or_else(|| log.profiles.first().map(|p| p.id));
-                log.adif_import = Some(crate::adif_app::AdifImport::new(&path, profile));
+                log.adif_import = Some(crate::adif_app::AdifImport::new(&path));
                 return Task::perform(
                     async move { tokio::task::spawn_blocking(move || crate::adif_app::read(path)).await.unwrap_or_else(|e| Err(e.to_string())) },
                     Message::AdifParsed,
@@ -1307,13 +1341,13 @@ impl App {
             }
             Message::AdifProfile(id) => {
                 if let Some(import) = self.core.log.as_mut().and_then(|l| l.adif_import.as_mut()) {
-                    import.profile = Some(id);
+                    import.profile = id;
                 }
             }
             Message::AdifImportStart => {
                 use crate::adif_app::ImportStage;
                 let Some(import) = self.core.log.as_mut().and_then(|l| l.adif_import.as_mut()) else { return Task::none() };
-                let (ImportStage::Ready(adif), Some(profile)) = (&import.stage, import.profile) else { return Task::none() };
+                let (ImportStage::Ready(adif), profile) = (&import.stage, import.profile) else { return Task::none() };
                 let adif = adif.clone();
                 let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                 import.stage = ImportStage::Running { total: adif.records.len(), progress: progress.clone() };
@@ -1516,6 +1550,7 @@ impl App {
                 let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]).pick_file();
                 return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::AdifImportFile);
             }
+            Command::ExportCabrillo => return self.open_cabrillo(),
             Command::ExportAdif => {
                 if let Some(log) = &mut self.core.log
                     && log.adif_export.is_none()
@@ -1594,24 +1629,44 @@ impl App {
         self.raise(WindowKind::EditQso)
     }
 
-    fn received_focus(&self) -> String {
-        let values = self.exchange_values(false);
+    /// Pole odbieranej wymiany: grupa odebrana, a bez składników poza RST pole RST odebranego.
+    fn received_focus(&self) -> &'static str {
         let fields = self.contest_fields(false);
-        fields.iter().find(|field| values.get(field.name()).is_none_or(|value| value.trim().is_empty()))
-            .or_else(|| fields.iter().find(|field| field.name() != "rst"))
-            .map_or_else(|| CALL_ID.to_owned(), |field| {
-                if field.name() == "rst" { RECEIVED_RST_ID.to_owned() } else { format!("contest-{}", field.name()) }
-            })
+        if !crate::contest_entry::components(fields).is_empty() {
+            RECEIVED_GROUP_ID
+        } else if fields.iter().any(|field| matches!(field, oxilog_core::contest::Field::Rst)) {
+            RECEIVED_RST_ID
+        } else {
+            CALL_ID
+        }
+    }
+
+    /// Widoczne pola drugiego wiersza Contest w kolejności Tab: znak, RST nadany, grupa
+    /// nadawana, RST odebrany, grupa odebrana.
+    pub(crate) fn contest_tab_ids(&self) -> Vec<&'static str> {
+        use oxilog_core::contest::Field;
+        let has_rst = |sent| self.contest_fields(sent).iter().any(|f| matches!(f, Field::Rst));
+        let has_group = |sent| !crate::contest_entry::components(self.contest_fields(sent)).is_empty();
+        let mut ids = vec![CALL_ID];
+        for (sent, rst, group) in [(true, SENT_RST_ID, SENT_GROUP_ID), (false, RECEIVED_RST_ID, RECEIVED_GROUP_ID)] {
+            if has_rst(sent) {
+                ids.push(rst);
+            }
+            if has_group(sent) {
+                ids.push(group);
+            }
+        }
+        ids
     }
 
     fn contest_enter(&mut self) -> Task<Message> {
         use oxilog_core::entry_messages::{AfterMessage, esm};
         let Some(log) = self.core.log.as_ref() else { return Task::none() };
-        let received = self.exchange_values(false);
-        let fields = self.contest_fields(false);
-        let missing = fields.iter().find(|field| received.get(field.name()).is_none_or(|value| value.trim().is_empty()));
+        // Brak składnika (a nie błędna wartość) to wymiana jeszcze nieodebrana; błędna
+        // wartość przechodzi do zapisu, który wskazuje składnik.
+        let missing = self.exchange_missing(false);
         let target = self.received_focus();
-        let step = esm(self.contest_mode, log.entry.call.trim().is_empty(), missing.is_some());
+        let step = esm(self.contest_mode, log.entry.call.trim().is_empty(), missing);
         match step.after {
             AfterMessage::Save => {
                 if self.submit_qso() {
@@ -1678,6 +1733,39 @@ impl App {
         }
     }
 
+    /// Jeden wpis INFO, gdy wartość pogody kosmicznej traci ważność bez nowszych danych;
+    /// wartość znów ważna (nowe dane) może zgłosić utratę ponownie.
+    pub(crate) fn check_space_weather(&mut self, now: i64) {
+        let Some(sw) = self.space_weather else { return };
+        self.space_weather_expired.retain(|f| now > sw.valid_until(*f));
+        for f in crate::space_weather::Field::ALL {
+            if now > sw.valid_until(f) && !self.space_weather_expired.contains(&f) {
+                crate::applog::info(crate::online::SOURCE, format!("Space weather {} expired ({})", f.adif(), sw.period_text(f)));
+                self.space_weather_expired.push(f);
+            }
+        }
+    }
+
+    /// Pogoda kosmiczna dla QSO z `call` o czasie `time` (UTC): wartości z rekordu (`given`)
+    /// mają pierwszeństwo, brakujące uzupełniają wartości ważne w chwili QSO. Wpis DEBUG
+    /// podaje pod nazwami ADIF wartości dopisane i pominięte (add-qso-space-weather).
+    pub(crate) fn qso_solar(&self, call: &str, time: &str, given: SolarIndices) -> SolarIndices {
+        let current = self
+            .space_weather
+            .zip(oxilog_core::time::parse_utc(time))
+            .map(|(sw, t)| sw.for_qso(t))
+            .unwrap_or_default();
+        let out = SolarIndices {
+            sfi: given.sfi.or(current.sfi),
+            k_index: given.k_index.or(current.k_index),
+            a_index: given.a_index.or(current.a_index),
+        };
+        if crate::applog::debug_enabled() {
+            crate::applog::debug("app", solar_debug_text(call, time, given, out));
+        }
+        out
+    }
+
     fn submit_qso(&mut self) -> bool {
         if self.active_contest.is_some() && self.core.qso_save_pending() {
             return false;
@@ -1685,7 +1773,9 @@ impl App {
         let Some(log) = &self.core.log else { return false };
         let e = &log.entry;
         let result = (|| {
-            let overrides = parse_station(STATION_FIELDS.iter().map(|f| (f, &e.overrides[f.column])))?;
+            // Pola chronione pochodzą z aktywnego profilu (enforce-qso-profile-fields).
+            let inherit = log.session.active_profile().is_some();
+            let overrides = parse_station(STATION_FIELDS.iter().filter(|f| !(inherit && f.protected)).map(|f| (f, &e.overrides[f.column])))?;
             let mut qso = NewQso {
                 call: e.call.clone(),
                 freq_hz: parse_khz(&e.freq_khz)?,
@@ -1701,6 +1791,7 @@ impl App {
                 grid: Some(e.grid.clone()),
                 name: Some(e.name.clone()),
                 qth: Some(e.qth.clone()),
+                solar: self.qso_solar(e.call.trim(), &oxilog_core::time::now_utc(), SolarIndices::default()),
                 refs: e.refs.to_refs(),
                 // Kraj ze znaku według listy w chwili zapisu; bez listy QSO zapisuje się bez DXCC.
                 dxcc: self
@@ -1717,10 +1808,8 @@ impl App {
                 if !active.definition.allows(self.contest_station_country(), qso.dxcc.dxcc, qso.band.as_deref(), &qso.mode) {
                     return Err(tr!("contest-ineligible"));
                 }
-                let record = |sent| oxilog_core::contest::to_record(self.contest_fields(sent), &self.exchange_values(sent))
-                    .map_err(|field| tr!("contest-invalid-field", field = field.as_str()));
-                let sent = record(true)?;
-                let received = record(false)?;
+                let sent = self.exchange_record(true)?;
+                let received = self.exchange_record(false)?;
                 qso.rst_sent = sent.rst.clone();
                 qso.rst_rcvd = received.rst.clone();
                 qso.stx_string = sent.text_value();
@@ -1779,7 +1868,8 @@ impl App {
             let mut ops = Vec::new();
             for f in STATION_FIELDS {
                 let text = &edit.overrides[f.column];
-                if text.trim() == edit.saved_override(f.column).trim() {
+                // Wyjątek importu w polu chronionym zostaje bez zmian.
+                if (edit.has_profile() && f.protected) || text.trim() == edit.saved_override(f.column).trim() {
                     continue;
                 }
                 let column = f.column.to_owned();
@@ -1853,6 +1943,8 @@ impl App {
             Message::ImportQsl(None)
         } else if log.adif_import.is_some() {
             Message::AdifImportClose
+        } else if log.cabrillo.is_some() {
+            Message::Cabrillo(crate::cabrillo_app::Action::Close)
         } else if log.adif_export.is_some() {
             Message::AdifExportClose
         } else if log.report.is_some() {
@@ -1941,6 +2033,14 @@ impl App {
                     let allows = self.core.log.as_ref().is_some_and(|log| log.session.allows_no_operator());
                     return if allows { self.handle(Message::OpChoose(None)) } else { Task::none() };
                 }
+                _ if id == self.main_id && self.core.log.as_ref().is_some_and(|l| l.cabrillo.is_some()) => {
+                    return match key.as_ref() {
+                        keyboard::Key::Named(Named::Escape) => self.close_top_dialog(),
+                        keyboard::Key::Named(Named::Tab) if !captured && modifiers.shift() => operation::focus_previous(),
+                        keyboard::Key::Named(Named::Tab) if !captured => operation::focus_next(),
+                        _ => Task::none(),
+                    };
+                }
                 keyboard::Key::Character("l") if cfg!(not(target_os = "macos")) && modifiers.command() => {
                     return self.run(Command::ToggleWorkMode);
                 }
@@ -1948,6 +2048,20 @@ impl App {
                     && self.settings.work_mode == WorkMode::Contest =>
                 {
                     return self.handle(Message::ToggleRun);
+                }
+                // Contest: Tab i Shift+Tab krążą po polach drugiego wiersza (znak, raporty, grupy).
+                keyboard::Key::Named(Named::Tab) if !captured && self.active_contest.is_some() && self.entry_window(id) => {
+                    let ids = self.contest_tab_ids();
+                    let back = modifiers.shift();
+                    return crate::contest_entry::focused_id().then(move |focused| {
+                        let next = focused.and_then(|f| ids.iter().find(|id| iced::widget::Id::new(id) == f).copied())
+                            .and_then(|current| crate::contest_entry::cycle(&ids, current, back));
+                        match next {
+                            Some(next) => operation::focus(next),
+                            None if back => operation::focus_previous(),
+                            None => operation::focus_next(),
+                        }
+                    });
                 }
                 keyboard::Key::Named(Named::Tab) if !captured => {
                     // Przed przejściem dalej: czy fokus opuszcza pole znaku (sprawdzenie w callbooku).
@@ -1984,7 +2098,7 @@ impl App {
                     // Esc w polu New QSO czyści łączność (qso-entry, D9).
                     if let Some(log) = &mut self.core.log {
                         log.entry.clear_contact();
-                        log.contest_rcvd.clear();
+                        log.contest_rcvd = None;
                     }
                 }
                 keyboard::Key::Named(Named::Escape) if !captured => return self.close_top_dialog(),
@@ -2186,7 +2300,15 @@ impl App {
                 Some(log) => {
                     let (log_id, profile) = (log.info.log_id, log.session.active_profile());
                     let cty = self.dxcc_list().cloned();
-                    self.core.send(Request::SaveLoggedAdif { log_id, profile, adif, cty }, crate::state::Kind::WsjtxSaved);
+                    // Pogoda kosmiczna w chwili QSO z rekordu; pola podane przez WSJT-X zostają.
+                    let record = oxilog_core::adif::parse(adif.as_bytes())
+                        .ok()
+                        .and_then(|a| a.records.into_iter().next())
+                        .and_then(|r| oxilog_core::adif::to_qso(&r).ok());
+                    let solar = record
+                        .map(|r| self.qso_solar(&r.qso.call, &r.qso_time, r.qso.solar))
+                        .unwrap_or_default();
+                    self.core.send(Request::SaveLoggedAdif { log_id, profile, adif, cty, solar }, crate::state::Kind::WsjtxSaved);
                 }
             },
         }
@@ -2242,7 +2364,7 @@ impl App {
         self.spot_armed = false;
         let Some(log) = &mut self.core.log else { return Task::none() };
         log.entry.apply_spot(&spot);
-        log.contest_rcvd.clear();
+        log.contest_rcvd = None;
         self.entry_active = true;
         self.tune(spot.freq_hz, spot.mode);
         match self.ws.mode() {
@@ -2949,6 +3071,25 @@ fn split_ratio(node: &pane_grid::Node, split: pane_grid::Split) -> Option<f32> {
     }
 }
 
+/// Wpis DEBUG o pogodzie kosmicznej dopisanej do QSO, po angielsku, z nazwami pól ADIF:
+/// wartości (z rekordu oznaczone „(record)”) i pola pominięte.
+fn solar_debug_text(call: &str, time: &str, given: SolarIndices, out: SolarIndices) -> String {
+    let (mut values, mut skipped) = (Vec::new(), Vec::new());
+    for ((_, name, value, _), (.., from_record, _)) in out.fields().into_iter().zip(given.fields()) {
+        match (value, from_record) {
+            (Some(v), Some(_)) => values.push(format!("{name}={v} (record)")),
+            (Some(v), None) => values.push(format!("{name}={v}")),
+            (None, _) => skipped.push(name),
+        }
+    }
+    let mut text = format!("Space weather for QSO with {call} {time}: ");
+    text.push_str(&if values.is_empty() { "none".to_owned() } else { values.join(", ") });
+    if !skipped.is_empty() {
+        text.push_str(&format!("; skipped {}", skipped.join(", ")));
+    }
+    text
+}
+
 #[cfg(test)]
 mod integration {
     use super::*;
@@ -2985,13 +3126,18 @@ mod integration {
         let mut ids = Vec::new();
         for (call, minute, eqsl, station) in qsos {
             let id = Uuid::now_v7();
+            // Inny znak stacji to wyjątek z importu (ręcznie pola chronionego nie da się zmienić).
+            let mut overrides = oxilog_core::StationValues::new();
+            if let Some(station) = station {
+                overrides.set("station_call", *station).unwrap();
+            }
             book.import_qsos(
                 vec![QsoRecord {
                     id,
                     profile_id: Some(profile),
                     qso_time: format!("2026-12-01T12:{minute:02}:00Z"),
                     operator: None,
-                    qso: oxilog_core::NewQso { call: (*call).into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() },
+                    qso: oxilog_core::NewQso { call: (*call).into(), band: Some("20M".into()), mode: "CW".into(), overrides, ..Default::default() },
                     qsl: Default::default(),
                     upload: UploadStatus { eqsl: SentState { code: *eqsl, date: None }, ..Default::default() },
                     adif_extra: None,
@@ -3000,9 +3146,6 @@ mod integration {
             )
             .await
             .unwrap();
-            if let Some(station) = station {
-                book.set_qso_override(id, "station_call", *station).await.unwrap();
-            }
             ids.push(id);
         }
         if let Some(at) = last_download {
@@ -3118,12 +3261,15 @@ mod integration {
         {
             let id = Uuid::now_v7();
             let upload = UploadStatus { clublog: SentState { code, date: None }, ..Default::default() };
-            let qso = oxilog_core::NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() };
+            let mut qso = oxilog_core::NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() };
+            if i == 4 {
+                // Wyjątek z importu: inny znak stacji.
+                qso.overrides.set("station_call", "SP9ABC/P").unwrap();
+            }
             let record = QsoRecord { id, profile_id: Some(profile), qso_time: format!("2026-12-01T12:{i:02}:00Z"), operator: None, qso, qsl: Default::default(), upload, adif_extra: None };
             book.import_qsos(vec![record], None).await.unwrap();
             ids.push(id);
         }
-        book.set_qso_override(ids[4], "station_call", "SP9ABC/P").await.unwrap();
         book.close().await;
         let mut settings = Settings::default().upgraded(Lang::Pl);
         settings.services.clublog =
@@ -3278,7 +3424,7 @@ mod integration {
     async fn polecenia_serwisow_w_menu() {
         use crate::services::{ServiceId, test_service};
         let (app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
-        let log_menu = |app: &App| crate::menubar::entries(app, 0);
+        let log_menu = |app: &App| crate::menubar::entries(app, "menu-log");
         let none = log_menu(&app);
         assert!(none.iter().any(|e| e.label.contains("Brak włączonych serwisów") && !e.enabled));
         assert!(app.service_menu().is_empty());
@@ -3490,8 +3636,10 @@ mod integration {
         let before = log_count(Info, "app", &["Import ADIF zakończony: zaimportowane QSO: 1."]);
         let adif = std::sync::Arc::new(oxilog_core::adif::parse(b"<EOH><CALL:5>DL1AB<QSO_DATE:8>20261201<TIME_ON:4>1200<BAND:3>20M<MODE:2>CW<EOR>").unwrap());
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        app.core.send(Request::ImportAdif { adif, profile, progress }, Kind::AdifImport);
+        let summary = log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=1, profiles_created=0"]);
+        app.core.send(Request::ImportAdif { adif, profile: oxilog_core::ImportProfile::Profile(profile), progress }, Kind::AdifImport);
         until(&mut app, |_| log_count(Info, "app", &["Import ADIF zakończony: zaimportowane QSO: 1."]) > before).await;
+        assert!(log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=1, profiles_created=0"]) > summary, "podsumowanie INFO z trybem");
 
         // Zamknięcie logu.
         let before = log_count(Info, "app", &["Zamknięto log."]);
@@ -3562,6 +3710,120 @@ mod integration {
         drop(app);
         std::fs::remove_file(a).unwrap();
         std::fs::remove_file(b).unwrap();
+    }
+
+    /// preserve-ssb-sideband 2.1: emisja z radia trafia do New QSO i zapisanego QSO bez
+    /// sprowadzania wstęgi do SSB; tryb cyfrowy radia nie rusza ręcznie wybranego FT8.
+    #[tokio::test]
+    async fn emisja_z_radia_w_zapisanym_qso() {
+        use crate::rig::{RigEvent, RigState};
+        let (path, _, profile) = log_with_profile("Radio").await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| !log.restore_profile)).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        let rig = |app: &mut App, mode: &str| {
+            let _ = app.handle(Message::Rig(RigEvent::State(RigState { freq_hz: 7_100_000, mode: mode.into() })));
+            app.core.log.as_ref().unwrap().entry.mode.clone()
+        };
+        assert_eq!(rig(&mut app, "USB"), "USB");
+        assert_eq!(rig(&mut app, "LSB"), "LSB");
+        assert_eq!(rig(&mut app, "SSB"), "SSB");
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        assert!(app.submit_qso());
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|r| r.call == "DL1ABC")).await;
+        assert_eq!(app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == "DL1ABC").unwrap().mode, "SSB");
+        assert_eq!(rig(&mut app, "USB"), "USB");
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL2ABC".into()));
+        assert!(app.submit_qso());
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|r| r.call == "DL2ABC")).await;
+        assert_eq!(app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == "DL2ABC").unwrap().mode, "USB");
+        let _task = app.handle(Message::Entry(EntryField::Mode, "FT8".into()));
+        assert_eq!(rig(&mut app, "PKTUSB"), "FT8", "tryb cyfrowy radia nie zmienia emisji");
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Kolumny pogody kosmicznej zapisanego QSO odczytane prosto z SQLite.
+    async fn solar_columns(path: &Path, call: &str) -> (Option<i64>, Option<i64>, Option<i64>) {
+        use sqlx::Row;
+        let url = format!("sqlite://{}?mode=ro", path.display());
+        let mut db = <sqlx::SqliteConnection as sqlx::Connection>::connect(&url).await.unwrap();
+        let row = sqlx::query("SELECT sfi, k_index, a_index FROM qso WHERE call = ?").bind(call).fetch_one(&mut db).await.unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    }
+
+    /// add-qso-space-weather 2.2: ważne w chwili QSO wartości w New QSO (zaokrąglone) i z WSJT-X
+    /// (pole z rekordu ma pierwszeństwo), QSO z WSJT-X sprzed trzech dni bez wartości, wpis
+    /// DEBUG z polami dopisanymi i pominiętymi.
+    #[tokio::test]
+    async fn pogoda_kosmiczna_w_zapisanym_qso() {
+        use crate::wsjtx::WsjtxEvent;
+        let (path, _, profile) = log_with_profile("Pogoda").await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| !log.restore_profile)).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        let now = crate::online::now();
+        let day = 24 * 3600;
+        let sw = crate::space_weather::SpaceWeather {
+            kp: 2.67,
+            kp_time: now - 600,
+            ap: 6,
+            ap_day: now - now.rem_euclid(day) - day,
+            sfi: 145.4,
+            sfi_time: now - 3600,
+        };
+        app.space_weather = Some(sw);
+        let save = |app: &mut App, call: &str| {
+            let _task = app.handle(Message::Entry(EntryField::Call, call.into()));
+            let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+            assert!(app.submit_qso());
+        };
+        let saved = |app: &App, call: &str| app.core.log.as_ref().unwrap().rows.iter().any(|r| r.call == call);
+        save(&mut app, "SP1SWA");
+        until(&mut app, |app| saved(app, "SP1SWA")).await;
+        assert_eq!(solar_columns(&path, "SP1SWA").await, (Some(145), Some(3), Some(6)), "Kp 2.67 → 3, SFI 145.4 → 145");
+
+        // Nieważny K: pominięty, a wpis DEBUG podaje dopisane i pominięte pola.
+        app.space_weather = Some(crate::space_weather::SpaceWeather { kp_time: now - 4 * 3600, ..sw });
+        save(&mut app, "SP2SWA");
+        until(&mut app, |app| saved(app, "SP2SWA")).await;
+        assert_eq!(solar_columns(&path, "SP2SWA").await, (Some(145), None, Some(6)));
+
+        // WSJT-X: SFI z rekordu zostaje, K i A dopisane; QSO sprzed trzech dni bez wartości.
+        app.space_weather = Some(sw);
+        let adif = |call: &str, t: i64, extra: &str| {
+            let time = oxilog_core::time::format_utc(t);
+            let (date, hms) = (time[..10].replace('-', ""), time[11..19].replace(':', ""));
+            format!(
+                "<adif_ver:5>3.1.0<EOH><call:{}>{call}<mode:3>FT8<qso_date:8>{date}<time_on:6>{hms}<band:3>20m<freq:9>14.075250{extra}<EOR>",
+                call.len()
+            )
+        };
+        let _ = app.handle(Message::Wsjtx(WsjtxEvent::LoggedAdif { adif: adif("SP3SWA", now - 60, "<SFI:3>150") }));
+        until(&mut app, |app| saved(app, "SP3SWA")).await;
+        assert_eq!(solar_columns(&path, "SP3SWA").await, (Some(150), Some(3), Some(6)));
+        let _ = app.handle(Message::Wsjtx(WsjtxEvent::LoggedAdif { adif: adif("SP4SWA", now - 3 * day, "") }));
+        until(&mut app, |app| saved(app, "SP4SWA")).await;
+        assert_eq!(solar_columns(&path, "SP4SWA").await, (None, None, None), "QSO sprzed trzech dni");
+        // Treść wpisu DEBUG (dodawanego tylko z `--debug`).
+        let t = "2026-12-21T13:05:00Z";
+        let none = SolarIndices::default();
+        let all = SolarIndices { sfi: Some(145), k_index: Some(2), a_index: Some(6) };
+        assert_eq!(super::solar_debug_text("DL1ABC", t, none, all), "Space weather for QSO with DL1ABC 2026-12-21T13:05:00Z: SFI=145, K_INDEX=2, A_INDEX=6");
+        assert_eq!(
+            super::solar_debug_text("DL1ABC", t, none, SolarIndices { k_index: None, ..all }),
+            "Space weather for QSO with DL1ABC 2026-12-21T13:05:00Z: SFI=145, A_INDEX=6; skipped K_INDEX"
+        );
+        let record = SolarIndices { sfi: Some(150), ..none };
+        assert_eq!(
+            super::solar_debug_text("DL1ABC", t, record, SolarIndices { sfi: Some(150), ..all }),
+            "Space weather for QSO with DL1ABC 2026-12-21T13:05:00Z: SFI=150 (record), K_INDEX=2, A_INDEX=6"
+        );
+        assert_eq!(super::solar_debug_text("DL1ABC", t, none, none), "Space weather for QSO with DL1ABC 2026-12-21T13:05:00Z: none; skipped SFI, K_INDEX, A_INDEX");
+        drop(app);
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
@@ -3658,6 +3920,301 @@ mod integration {
         assert_eq!(app.core.log.as_ref().unwrap().session.operator(), Some("SP9GHI"));
         drop(app);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// enforce-qso-profile-fields 1.2: w New QSO z aktywnym profilem i w Edycji QSO powiązanego
+    /// QSO pola chronione są tylko do odczytu; moc można nadpisać, a wyjątek z importu zostaje
+    /// po edycji raportu.
+    #[tokio::test]
+    async fn pola_chronione_w_formularzach() {
+        use oxilog_core::model::QsoRecord;
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let imported = Uuid::now_v7();
+        let overrides = oxilog_core::StationValues::new().with("my_grid", "JO90").unwrap();
+        let qso = oxilog_core::NewQso { call: "DL1ABC".into(), band: Some("20M".into()), mode: "CW".into(), overrides, ..Default::default() };
+        let record = QsoRecord { id: imported, profile_id: Some(profile), qso_time: "2026-12-01T12:34:00Z".into(), operator: None, qso, qsl: Default::default(), upload: Default::default(), adif_extra: None };
+        book.import_qsos(vec![record], None).await.unwrap();
+        book.close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 1 && !log.profiles.is_empty())).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+
+        // New QSO: znak i lokator stacji ignorowane, moc przyjęta; zapis bez wyjątku lokatora.
+        let _task = app.handle(Message::ToggleStation);
+        let _task = app.handle(Message::EntryOverride("my_grid", "KO00".into()));
+        let _task = app.handle(Message::EntryOverride("station_call", "SP9ABC/P".into()));
+        let _task = app.handle(Message::EntryOverride("tx_pwr", "5".into()));
+        let entry = &app.core.log.as_ref().unwrap().entry;
+        assert_eq!((entry.overrides["my_grid"].as_str(), entry.overrides["station_call"].as_str(), entry.overrides["tx_pwr"].as_str()), ("", "", "5"));
+        drop(app.view(app.main_id));
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL2ABC".into()));
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        let _task = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2).await;
+        let new_id = app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == "DL2ABC").unwrap().id;
+        let edit_loaded = |app: &App| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some());
+        let _task = app.open_edit(new_id);
+        until(&mut app, edit_loaded).await;
+        let saved = app.core.log.as_ref().unwrap().edit.as_ref().unwrap().qso.clone().unwrap();
+        assert!(saved.is_overridden("tx_pwr") && !saved.is_overridden("my_grid") && !saved.is_overridden("station_call"));
+        let _task = app.handle(Message::Close(WindowKind::EditQso));
+        app.core.log.as_mut().unwrap().edit = None;
+
+        // Edycja QSO z wyjątkiem z importu: pole chronione ignorowane, raport zapisany.
+        let _task = app.open_edit(imported);
+        until(&mut app, edit_loaded).await;
+        assert!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().has_profile());
+        let _task = app.handle(Message::EditOverride("my_grid", String::new()));
+        assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().overrides["my_grid"], "JO90");
+        drop(app.view(app.main_id));
+        let _task = app.handle(Message::Edit(EditField::RstRcvd, "559".into()));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.is_none()).await;
+        let book = &app.core.log.as_ref().unwrap().rows;
+        let row = book.iter().find(|r| r.id == imported).unwrap();
+        assert_eq!((row.my_grid.as_deref(), row.is_overridden("my_grid")), (Some("JO90"), true));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// enforce-qso-profile-fields 3.1, 3.3, 3.4: Auto w pustym logu tworzy profil; plik
+    /// z rekordem bez STATION_CALLSIGN jest odrzucany z ERROR w Dzienniku (PL i EN), a import
+    /// do wskazanego profilu zapisuje WARN i podsumowanie INFO.
+    #[tokio::test]
+    async fn cabrillo_profile_filtr_anulowanie_i_dziennik() {
+        use crate::cabrillo_app::Action;
+        use crate::applog::Level::{Info,Warn,Error};
+        let (path, _, _) = log_with_profile("Dom").await;
+        let mut book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let mut ids=Vec::new();
+        for name in ["A","B"] {
+            let station=oxilog_core::StationValues::new().with("station_call","SP9ABC").unwrap().with("contest_id","CQ-WW-CW").unwrap();
+            let p=book.create_profile(name,station).await.unwrap();
+            book.set_active_profile(p.id).await.unwrap();
+            book.save_qso(oxilog_core::NewQso{call:format!("DL1{name}"),mode:"CW".into(),freq_hz:Some(14_030_000),
+                rst_sent:Some("599".into()),rst_rcvd:Some("599".into()),stx_string:Some("15".into()),srx_string:Some("14".into()),..Default::default()}).await.unwrap();
+            ids.push(p.id);
+        }
+        book.close().await;
+        let (mut app, _task)=App::boot_with(Settings::default().upgraded(Lang::Pl),Some(path.clone()));
+        until(&mut app,|a|a.core.log.as_ref().is_some_and(|l|l.profiles.len()==3)).await;
+        app.contest_catalog=oxilog_core::contest::Catalog::read(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
+        app.core.log.as_mut().unwrap().filter.search="NO-MATCH".into();
+        let _task=app.handle(Message::Cmd(Command::ExportCabrillo));
+        let send=|a:&mut App,m|{let _task=a.handle(Message::Cabrillo(m));};
+        send(&mut app,Action::Profile(ids[0]));
+        send(&mut app,Action::Profile(ids[1]));
+        until(&mut app,|a|a.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap().rows.is_some()).await;
+        let dialog=app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap();
+        assert_eq!(dialog.rows.as_ref().unwrap().len(),1);
+        assert_eq!(dialog.rows.as_ref().unwrap()[0].call,"DL1B");
+        let token=dialog.token;
+        send(&mut app,Action::Category("CHECKLOG".into()));
+        drop(app.view(app.main_id));
+        send(&mut app,Action::Save);
+        assert!(log_count(Warn,"cabrillo",&["LOCATION"])>0 || log_count(Warn,"cabrillo",&["NAME"])>0);
+        let private="Private Contact Cabrillo Test";
+        for (key,val) in [("NAME",private),("LOCATION","DX"),("ADDRESS-COUNTRY","POLAND")]{
+            send(&mut app,Action::Value(key.into(),val.into()));
+        }
+        send(&mut app,Action::Save);
+        assert!(app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap().busy);
+        send(&mut app,Action::Finished(token,None,"CQ-WW-CW".into(),1));
+        assert!(!app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap().busy);
+        send(&mut app,Action::Save);
+        send(&mut app,Action::Finished(token,Some(Err("write-failure".into())),"CQ-WW-CW".into(),1));
+        assert!(log_count(Error,"cabrillo",&["write-failure"])>0);
+        send(&mut app,Action::Save);
+        send(&mut app,Action::Finished(token,Some(Ok(())),"CQ-WW-CW".into(),1));
+        assert!(app.core.log.as_ref().unwrap().cabrillo.is_none());
+        assert!(log_count(Info,"app",&["CQ-WW-CW","1"])>0);
+        for level in [Info,Warn,Error] {
+            for source in ["app","cabrillo"] {assert_eq!(log_count(level,source,&[private]),0);}
+        }
+        drop(app);
+        let _=std::fs::remove_file(path);
+    }
+
+    /// preserve-ssb-sideband 1.2: wstęga z pliku przetrwa import do bazy i ponowny eksport,
+    /// ogólne SSB nie dostaje SUBMODE, a obie operacje kończą się wpisem INFO bez ostrzeżeń.
+    #[tokio::test]
+    async fn wstega_ssb_w_imporcie_i_eksporcie() {
+        use crate::adif_app::ImportStage;
+        use crate::applog::Level::{Info, Warn};
+        use oxilog_core::ImportProfile;
+        let path = std::env::temp_dir().join(format!("oxilog-ssb-{}.oxilog", Uuid::now_v7()));
+        oxilog_core::Log::create_sqlite(&path).await.unwrap().close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        let rec = |call: &str, freq: &str, mode: &str, sub: Option<&str>| {
+            let sub = sub.map(|s| format!("<SUBMODE:{}>{s}", s.len())).unwrap_or_default();
+            format!(
+                "<CALL:{}>{call}<QSO_DATE:8>20240501<TIME_ON:4>1830<FREQ:{}>{freq}<MODE:{}>{mode}{sub}<STATION_CALLSIGN:6>SP9SSB<EOR>\n",
+                call.len(), freq.len(), mode.len()
+            )
+        };
+        let text = [
+            rec("DL1ABC", "7.1", "SSB", Some("USB")),
+            rec("DL2ABC", "14.2", "SSB", Some("LSB")),
+            rec("DL3ABC", "14.2", "USB", None),
+            rec("DL4ABC", "7.1", "LSB", None),
+            rec("DL5ABC", "7.1", "SSB", None),
+        ]
+        .concat();
+        let file = std::env::temp_dir().join(format!("oxilog-ssb-{}.adi", Uuid::now_v7()));
+        std::fs::write(&file, text).unwrap();
+        // Dziennik jest wspólny dla równoległych testów: liczone tylko wpisy tego pliku.
+        let ssb_warns = || ["SP9SSB", "SUBMODE", "DL5ABC"].iter().map(|p| log_count(Warn, "adif", &[p])).sum::<usize>();
+        let warns = ssb_warns();
+        let imported = log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=5, profiles_created=1"]);
+        let _task = app.handle(Message::AdifImportFile(Some(file.clone())));
+        let _task = app.handle(Message::AdifParsed(crate::adif_app::read(file.clone())));
+        let _task = app.handle(Message::AdifProfile(ImportProfile::Auto));
+        let _task = app.handle(Message::AdifImportStart);
+        until(&mut app, |app| {
+            app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done(_)))
+                && app.core.log.as_ref().unwrap().rows.len() == 5
+        })
+        .await;
+        assert!(log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=5, profiles_created=1"]) > imported);
+        assert_eq!(ssb_warns(), warns, "brak wstęgi przy SSB nie jest ostrzeżeniem");
+        let stored = |app: &App, call: &str| {
+            app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == call).unwrap().mode.clone()
+        };
+        let modes: Vec<String> = ["DL1ABC", "DL2ABC", "DL3ABC", "DL4ABC", "DL5ABC"].iter().map(|c| stored(&app, c)).collect();
+        assert_eq!(modes, ["USB", "LSB", "USB", "LSB", "SSB"]);
+        let _task = app.handle(Message::AdifImportClose);
+
+        let out = std::env::temp_dir().join(format!("oxilog-ssb-out-{}.adi", Uuid::now_v7()));
+        let _task = app.run(Command::ExportAdif);
+        let _task = app.handle(Message::AdifExportFile(Some(out.clone())));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().adif_export.is_none()).await;
+        let exported = tr!("msg-adif-exported", count = 5, path = out.display().to_string());
+        assert!(log_count(Info, "app", &[&exported]) > 0, "INFO po eksporcie");
+        let adif = oxilog_core::adif::parse(&std::fs::read(&out).unwrap()).unwrap();
+        let pair = |call: &str| {
+            let r = adif.records.iter().find(|r| oxilog_core::adif::get(r, "CALL") == Some(call)).unwrap();
+            (oxilog_core::adif::get(r, "MODE").map(str::to_owned), oxilog_core::adif::get(r, "SUBMODE").map(str::to_owned))
+        };
+        let s = |v: &str| Some(v.to_owned());
+        assert_eq!(pair("DL1ABC"), (s("SSB"), s("USB")), "USB na 40 m");
+        assert_eq!(pair("DL2ABC"), (s("SSB"), s("LSB")), "LSB na 20 m");
+        assert_eq!(pair("DL3ABC"), (s("SSB"), s("USB")));
+        assert_eq!(pair("DL4ABC"), (s("SSB"), s("LSB")));
+        assert_eq!(pair("DL5ABC"), (s("SSB"), None), "ogólne SSB bez SUBMODE");
+        assert_eq!(ssb_warns(), warns);
+        drop(app);
+        for f in [path, file, out] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    /// add-qso-space-weather 1.4: jeden wpis INFO o utracie ważności K przy kolejnych
+    /// sprawdzeniach i ponowny po nowych danych i kolejnej utracie.
+    #[test]
+    fn utrata_waznosci_pogody_kosmicznej() {
+        use crate::applog::Level::Info;
+        use oxilog_core::time::parse_utc;
+        let t = |s: &str| parse_utc(s).unwrap();
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        // Okres unikalny dla testu, bo Dziennik jest wspólny.
+        let sw = crate::space_weather::SpaceWeather {
+            kp: 2.0,
+            kp_time: t("2031-03-04T18:00:00Z"),
+            ap: 6,
+            ap_day: t("2031-03-04T00:00:00Z"),
+            sfi: 140.0,
+            sfi_time: t("2031-03-04T20:00:00Z"),
+        };
+        app.space_weather = Some(sw);
+        app.space_weather_expired.clear();
+        let text = "Space weather K_INDEX expired (period ended 2031-03-04T18:00:00Z)";
+        let count = || log_count(Info, "online", &[text]);
+        let before = count();
+        app.check_space_weather(t("2031-03-04T21:30:00Z"));
+        assert_eq!(count(), before, "jeszcze ważny");
+        app.check_space_weather(t("2031-03-04T21:31:00Z"));
+        app.check_space_weather(t("2031-03-04T21:32:00Z"));
+        app.check_space_weather(t("2031-03-04T21:40:00Z"));
+        assert_eq!(count(), before + 1, "jeden wpis");
+        assert_eq!(log_count(Info, "online", &["Space weather A_INDEX expired (day 2031-03-04)"]), 0, "A jeszcze ważne");
+        // Nowe dane: K znów ważny, a po kolejnej utracie nowy wpis.
+        app.space_weather = Some(crate::space_weather::SpaceWeather { kp_time: t("2031-03-04T21:00:00Z"), ..sw });
+        app.check_space_weather(t("2031-03-04T21:45:00Z"));
+        app.check_space_weather(t("2031-03-05T00:31:00Z"));
+        assert_eq!(log_count(Info, "online", &["Space weather K_INDEX expired (period ended 2031-03-04T21:00:00Z)"]), 1);
+        assert_eq!(count(), before + 1);
+    }
+
+    #[tokio::test]
+    async fn import_adif_auto_i_do_profilu() {
+        use crate::adif_app::ImportStage;
+        use crate::applog::Level::{Error, Info, Warn};
+        use oxilog_core::ImportProfile;
+        let path = std::env::temp_dir().join(format!("oxilog-auto-{}.oxilog", Uuid::now_v7()));
+        oxilog_core::Log::create_sqlite(&path).await.unwrap().close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        assert!(app.core.log.as_ref().unwrap().profiles.is_empty());
+        let file = |name: &str, text: &str| {
+            let file = std::env::temp_dir().join(format!("oxilog-{name}-{}.adi", Uuid::now_v7()));
+            std::fs::write(&file, text).unwrap();
+            file
+        };
+        let first = "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<STATION_CALLSIGN:6>SP9NEW<MY_GRIDSQUARE:4>JO90<EOR>\n";
+        let without = "<CALL:6>DL2ABC<QSO_DATE:8>20240501<TIME_ON:4>1831<BAND:3>20m<MODE:2>CW<OPERATOR:5>SP9OP<EOR>\n";
+        let run = |app: &mut App, path: std::path::PathBuf, profile: ImportProfile| {
+            let _task = app.handle(Message::AdifImportFile(Some(path.clone())));
+            let parsed = crate::adif_app::read(path);
+            let _task = app.handle(Message::AdifParsed(parsed));
+            let import = app.core.log.as_ref().unwrap().adif_import.as_ref().unwrap();
+            assert_eq!(import.profile, ImportProfile::Auto, "Auto domyślnie, także bez profili");
+            let _task = app.handle(Message::AdifProfile(profile));
+            drop(app.view(app.main_id));
+            let _task = app.handle(Message::AdifImportStart);
+        };
+        let done = |app: &App| app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done(_) | ImportStage::Failed(_)));
+
+        // Rekord bez znaku stacji: cały plik odrzucony, ERROR z treścią z paska stanu.
+        let bad = file("bad", &format!("{first}{without}"));
+        run(&mut app, bad.clone(), ImportProfile::Auto);
+        until(&mut app, done).await;
+        let (message, error) = app.core.status.clone().unwrap();
+        assert!(error && message.contains("Rekord 2") && message.contains("STATION_CALLSIGN"), "{message}");
+        assert!(log_count(Error, "app", &[&message]) > 0);
+        crate::i18n::set_lang(Lang::En);
+        let en = crate::i18n::core_error(&oxilog_core::Error::MissingStationCall { record: 2 });
+        assert!(en.contains("Record 2") && en.contains("STATION_CALLSIGN") && en.contains("QSO Profile"), "{en}");
+        crate::i18n::set_lang(Lang::Pl);
+        assert!(app.core.log.as_ref().unwrap().rows.is_empty());
+        let _task = app.handle(Message::AdifImportClose);
+
+        // Auto w pustym logu: nowy profil.
+        let summary = log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=1, profiles_created=1"]);
+        run(&mut app, file("auto", first), ImportProfile::Auto);
+        until(&mut app, done).await;
+        until(&mut app, |app| app.core.log.as_ref().unwrap().profiles.len() == 1).await;
+        assert!(log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=1, profiles_created=1"]) > summary);
+        let created = app.core.log.as_ref().unwrap().profiles[0].clone();
+        assert_eq!(created.name, "SP9NEW JO90");
+        let _task = app.handle(Message::AdifImportClose);
+
+        // Ten sam plik z rekordem bez znaku ze wskazanym profilem: WARN dla różnicy lokatora.
+        let mut station = created.station.clone();
+        station.set("my_grid", "JO82").unwrap();
+        let req = Request::EditProfile { id: created.id, name: created.name.clone(), station, confirm: oxilog_core::Confirm::Yes { affected: 1 } };
+        app.core.send(req.clone(), Kind::Confirmable(Box::new(req)));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().profiles[0].station.text("my_grid") == Some("JO82")).await;
+        let warn = log_count(Warn, "adif", &["ADIF import: record 1, profile SP9NEW JO90, MY_GRIDSQUARE: profile JO82, imported JO90"]);
+        let more = first.replace("DL1ABC", "DL3ABC");
+        run(&mut app, file("chosen", &format!("{more}{without}")), ImportProfile::Profile(created.id));
+        until(&mut app, |app| done(app) && app.core.log.as_ref().unwrap().rows.len() == 3).await;
+        assert!(log_count(Warn, "adif", &["ADIF import: record 1, profile SP9NEW JO90, MY_GRIDSQUARE: profile JO82, imported JO90"]) > warn);
+        assert!(log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=2, profiles_created=0"]) > 0);
+        drop(app);
+        let _ = std::fs::remove_file(path);
     }
 
     /// add-online-services 3.1, 3.2: stany wysłania w Edycji QSO (zapis i ponowny odczyt każdego
@@ -3974,7 +4531,7 @@ mod integration {
 
         let _task = app.handle(Message::Entry(EntryField::Call, "JA1ABC".into()));
         let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
-        let _task = app.handle(Message::ContestExchange { sent: true, name: "zone".into(), value: "15".into() });
+        let _task = app.handle(Message::ContestGroup { sent: true, value: "15".into() });
         assert_eq!(app.exchange_values(false).get("zone").map(String::as_str), Some("25"));
         let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
         app.rig_cmd = Some(sender);
@@ -3994,11 +4551,11 @@ mod integration {
         app.cw_until = None;
         let multiplier = (SpotMarks { row: Some(Mark::New), ..Default::default() }, true);
         assert_eq!(app.cluster_spot_marks(&spot), multiplier);
-        let _task = app.handle(Message::ContestExchange { sent: false, name: "zone".into(), value: "41".into() });
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "41".into() });
         let _task = app.contest_enter();
-        assert!(app.core.status.as_ref().is_some_and(|(message, error)| *error && message.contains("zone")));
+        assert!(app.core.status.as_ref().is_some_and(|(message, error)| *error && message.contains(&tr!("contest-zone"))));
         assert!(app.cw_error.is_none());
-        let _task = app.handle(Message::ContestExchange { sent: false, name: "zone".into(), value: "25".into() });
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "25".into() });
         let _task = app.contest_enter();
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|row| row.profile_id == Some(profile))).await;
         let log = app.core.log.as_ref().unwrap();
@@ -4110,7 +4667,7 @@ mod integration {
         use crate::settings::ThemePref;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
         app.settings.theme = ThemePref::Dark;
-        let items: Vec<_> = crate::menubar::entries(&app, 3).into_iter().filter(|e| matches!(e.command, Command::SetTheme(_))).collect();
+        let items: Vec<_> = crate::menubar::entries(&app, "menu-window").into_iter().filter(|e| matches!(e.command, Command::SetTheme(_))).collect();
         assert_eq!(items.len(), 3);
         assert!(app.core.log.is_none() && items.iter().all(|e| e.enabled));
         let checked: Vec<_> = items.iter().filter(|e| e.label.starts_with('✓')).map(|e| e.command).collect();
@@ -4124,9 +4681,8 @@ mod integration {
             let settings = Settings { window_mode: mode, ..Settings::default().upgraded(Lang::Pl) };
             let (mut app, _task) = App::boot_with(settings, None);
             assert!(app.core.log.is_none());
-            let help = crate::menubar::MENUS.iter().position(|m| m.title == "menu-help").unwrap();
-            let entries = crate::menubar::entries(&app, help);
-            assert_eq!(entries.len(), 1);
+            let entries = crate::menubar::entries(&app, "menu-help");
+            assert_eq!(entries.len(), 2, "O programie i Dziennik");
             let about = &entries[0];
             assert!(about.enabled);
             assert_eq!(about.label, tr!("menu-about"));
@@ -4226,6 +4782,33 @@ mod integration {
         assert!(app.service_menu().is_empty(), "callbooki nie mają poleceń w menu Log");
     }
 
+    /// reorganize-help-contest-menus 1.1: kolejność menu paska, przełącznik trybu w menu
+    /// Contest (nieaktywny bez logu, Ctrl+L bez logu nie zmienia trybu), Dziennik w menu Pomoc
+    /// i brak obu pozycji w menu Okno.
+    #[tokio::test]
+    async fn menu_contest_i_pomoc() {
+        let titles: Vec<&str> = crate::menubar::MENUS.iter().map(|m| m.title).collect();
+        assert_eq!(titles, ["menu-log", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-settings", "menu-help"]);
+        let en = crate::i18n::Localizer::new(Lang::En);
+        let names: Vec<String> = titles.iter().map(|t| en.format(t, None)).collect();
+        assert_eq!(names, ["Log", "Operator", "Contest", "Awards", "Window", "Settings", "Help"]);
+        let pl = crate::i18n::Localizer::new(Lang::Pl);
+        assert_eq!(pl.format("menu-contest", None), "Contest", "ta sama nazwa po polsku");
+
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let has = |app: &App, menu: &str, cmd: Command| crate::menubar::entries(app, menu).into_iter().find(|e| e.command == cmd);
+        let window = crate::menubar::entries(&app, "menu-window");
+        assert!(!window.iter().any(|e| e.command == Command::ToggleWorkMode || e.command == Command::ToggleWindow(WindowKind::AppLog)), "menu Okno bez obu pozycji");
+        let toggle = has(&app, "menu-contest", Command::ToggleWorkMode).expect("przełącznik w menu Contest");
+        assert_eq!(toggle.shortcut.as_deref(), Some("Ctrl+L"));
+        assert!(!toggle.enabled, "bez logu nieaktywny");
+        assert_eq!(crate::menubar::entries(&app, "menu-contest")[0].command, Command::ToggleWorkMode, "przed eksportem Cabrillo");
+        assert!(has(&app, "menu-help", Command::ToggleWindow(WindowKind::AppLog)).unwrap().enabled, "Dziennik bez logu");
+        let _task = app.run(Command::ToggleWorkMode);
+        assert_eq!(app.settings.work_mode, WorkMode::Standard, "Ctrl+L bez logu nie zmienia trybu");
+        assert!(app.contest_pending.is_none());
+    }
+
     #[tokio::test]
     async fn okno_dziennika_zawsze_osobne_i_bez_logu() {
         use crate::applog::Level;
@@ -4234,8 +4817,8 @@ mod integration {
             app.set_mode(mode);
             let _task = app.after_update();
             assert!(app.core.log.is_none());
-            // Pozycja w menu Okno dostępna bez logu.
-            let item = crate::menubar::entries(&app, 3)
+            // Pozycja w menu Pomoc dostępna bez logu (reorganize-help-contest-menus).
+            let item = crate::menubar::entries(&app, "menu-help")
                 .into_iter()
                 .find(|e| matches!(e.command, Command::ToggleWindow(WindowKind::AppLog)))
                 .expect("pozycja Dziennik");
@@ -4245,7 +4828,7 @@ mod integration {
             assert!(app.ws.is_open(WindowKind::AppLog), "{mode:?}");
             assert!(app.os_windows.contains_key(&WindowKind::AppLog), "okno systemowe w trybie {mode:?}");
             assert!(!app.ws.dock().panes().contains(&WindowKind::AppLog), "nie jest ramką");
-            assert!(crate::menubar::entries(&app, 3).iter().any(|e| matches!(e.command, Command::ToggleWindow(WindowKind::AppLog)) && e.label.starts_with('✓')));
+            assert!(crate::menubar::entries(&app, "menu-help").iter().any(|e| matches!(e.command, Command::ToggleWindow(WindowKind::AppLog)) && e.label.starts_with('✓')));
             // Filtr progu.
             assert_eq!(app.app_log_level, Level::Info);
             let _task = app.update(Message::AppLogLevel(Level::Warn));
@@ -4571,8 +5154,8 @@ mod integration {
         // Zapis w Contest z danymi CTY.
         let _task = app.handle(Message::Entry(EntryField::Call, "OR4TN".into()));
         let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
-        let _task = app.handle(Message::ContestExchange { sent: true, name: "zone".into(), value: "15".into() });
-        let _task = app.handle(Message::ContestExchange { sent: false, name: "zone".into(), value: "14".into() });
+        let _task = app.handle(Message::ContestGroup { sent: true, value: "15".into() });
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "14".into() });
         let _task = app.contest_enter();
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2).await;
 
@@ -4649,10 +5232,10 @@ mod integration {
         use crate::awards::{Award, Group, RefAward};
         use crate::ui::awards_view::AwardsMsg;
         for mode in [WindowMode::Single, WindowMode::Multi] {
-            // Bez logu: jedyna pozycja menu Dyplomy (między Operator a Okno) nieaktywna, bez znacznika.
+            // Bez logu: jedyna pozycja menu Dyplomy (między Contest a Okno) nieaktywna, bez znacznika.
             let (app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
-            assert_eq!(crate::menubar::MENUS[2].title, "menu-awards");
-            let items = crate::menubar::entries(&app, 2);
+            assert_eq!(crate::menubar::MENUS[3].title, "menu-awards");
+            let items = crate::menubar::entries(&app, "menu-awards");
             assert_eq!(items.len(), 1);
             assert!(matches!(items[0].command, Command::ShowWindow(WindowKind::Awards)));
             assert!(!items[0].enabled && items[0].label == tr!("window-awards"));
@@ -4668,8 +5251,8 @@ mod integration {
             assert!(app.ws.is_open(WindowKind::Awards), "{mode:?}");
             assert!(app.os_windows.contains_key(&WindowKind::Awards), "okno systemowe w trybie {mode:?}");
             assert!(!app.ws.dock().panes().contains(&WindowKind::Awards), "nie jest ramką");
-            assert!(!crate::menubar::entries(&app, 3).iter().any(|e| matches!(e.command, Command::ToggleWindow(WindowKind::Awards))), "nie ma go w menu Okno");
-            assert!(crate::menubar::entries(&app, 2)[0].enabled);
+            assert!(!crate::menubar::entries(&app, "menu-window").iter().any(|e| matches!(e.command, Command::ToggleWindow(WindowKind::Awards))), "nie ma go w menu Okno");
+            assert!(crate::menubar::entries(&app, "menu-awards")[0].enabled);
             // Ponowne kliknięcie nie zamyka okna.
             let _task = app.update(Message::Cmd(Command::ShowWindow(WindowKind::Awards)));
             let _task = app.after_update();
@@ -4987,6 +5570,237 @@ mod integration {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Testowe definicje zawodów: region i numer w obu kierunkach oraz numer nadany ze strefą
+    /// odebraną (redesign-contest-qso-entry 1.4).
+    fn test_contests() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oxilog-test-contests-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let region = r#"Text(name: "region", from_profile: Some("my_state"), check: Some(OneOf(["MA", "CA"])))"#;
+        let zone = r#"Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))"#;
+        for (id, modes, sent, rcvd) in [
+            ("test-region", "CW", format!("[Rst, {region}, Serial]"), format!("[Rst, {region}, Serial]")),
+            ("test-serial-zone", "CW", "[Rst, Serial]".to_owned(), format!("[Rst, {zone}]")),
+            ("test-ssb", "SSB", "[Rst, Serial]".to_owned(), "[Rst, Serial]".to_owned()),
+        ] {
+            let ron = format!(
+                r#"(name: "{id}", contest_id: "{id}", modes: ["{modes}"], dupe: PerBandMode,
+                    exchange: [(when: Any, sent: {sent}, rcvd: {rcvd})], multipliers: [], scoring: [(points: 1)])"#
+            );
+            std::fs::write(dir.join(format!("{id}.ron")), ron).unwrap();
+        }
+        dir
+    }
+
+    /// Aplikacja w trybie Contest z testową definicją `id` i profilem z regionem MA i lokatorem JO90.
+    async fn app_in_test_contest(id: &str) -> (App, PathBuf, PathBuf) {
+        app_in_test_contest_with(id, None).await
+    }
+
+    /// Jak [`app_in_test_contest`], z emisją `mode` wpisaną w New QSO przed wejściem w zawody.
+    async fn app_in_test_contest_with(id: &str, mode: Option<&str>) -> (App, PathBuf, PathBuf) {
+        let path = std::env::temp_dir().join(format!("oxilog-groups-{}.oxilog", Uuid::now_v7()));
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap().with("my_state", "MA").unwrap().with("my_grid", "JO90").unwrap();
+        let home = book.create_profile("Dom", station).await.unwrap();
+        book.close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        let _task = app.handle(Message::PickProfile(home.id));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
+        if let Some(mode) = mode {
+            let _task = app.handle(Message::Entry(EntryField::Mode, mode.into()));
+        }
+        let catalog = test_contests();
+        app.toggle_contest();
+        app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog);
+        app.choose_contest(id.into());
+        app.accept_contest();
+        until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        (app, path, catalog)
+    }
+
+    /// Kolumny wymiany zapisanego QSO odczytane prosto z SQLite.
+    async fn exchange_columns(path: &Path, call: &str) -> (Option<i64>, Option<String>, Option<i64>, Option<String>) {
+        use sqlx::Row;
+        let url = format!("sqlite://{}?mode=ro", path.display());
+        let mut db = <sqlx::SqliteConnection as sqlx::Connection>::connect(&url).await.unwrap();
+        let id: String = sqlx::query("SELECT id FROM qso WHERE call = ?").bind(call).fetch_one(&mut db).await.unwrap().get(0);
+        let row = sqlx::query("SELECT stx, stx_string, srx, srx_string FROM qso WHERE id = ?").bind(id).fetch_one(&mut db).await.unwrap();
+        (row.get(0), row.get(1), row.get(2), row.get(3))
+    }
+
+    /// redesign-contest-qso-entry 1.2–1.4, 2.3: grupy z profilu i licznika, Spacja i Tab,
+    /// błędny składnik, makro {EXCH}, zapis do kolumn QSO i kolejny numer.
+    #[tokio::test]
+    async fn grupy_wymiany_region_i_numer() {
+        use oxilog_core::entry_messages::OperatingMode;
+        let (mut app, path, catalog) = app_in_test_contest("test-region").await;
+        // Propozycja z profilu i licznika; odebrana bez podpowiedzi.
+        assert_eq!(app.contest_group_text(true), "MA 1");
+        assert_eq!(app.contest_tab_ids(), [CALL_ID, SENT_RST_ID, SENT_GROUP_ID, RECEIVED_RST_ID, RECEIVED_GROUP_ID]);
+        assert_eq!(crate::contest_entry::cycle(&app.contest_tab_ids(), RECEIVED_GROUP_ID, false), Some(CALL_ID));
+
+        // Spacja ze znaku do grupy odebranej, „MA 001” w jednym polu, Tab bez zapisu i bez CW.
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        app.rig_cmd = Some(sender);
+        app.settings.rig.enabled = true;
+        app.rig_state = Some(crate::rig::RigState { freq_hz: 14_025_000, mode: "CW".into() });
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC ".into()));
+        assert_eq!(app.core.log.as_ref().unwrap().entry.call, "DL1ABC", "spacja nie trafia do znaku");
+        for typed in ["M", "MA", "MA ", "MA 0", "MA 001"] {
+            let _task = app.handle(Message::ContestGroup { sent: false, value: typed.into() });
+        }
+        assert_eq!(app.contest_group_text(false), "MA 001");
+        let main = app.main_id;
+        for shift in [false, true] {
+            let modifiers = if shift { keyboard::Modifiers::SHIFT } else { keyboard::Modifiers::empty() };
+            let _task = app.update(Message::Event(main, operator_key(Named::Tab, modifiers), false));
+        }
+        assert!(!app.core.qso_save_pending() && app.core.log.as_ref().unwrap().rows.is_empty());
+        assert!(commands.try_recv().is_err(), "bez nadania CW");
+
+        // Błędny drugi składnik: wpis zostaje, komunikat wskazuje grupę i numer, numer niezużyty.
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "MA XYZ".into() });
+        assert!(!app.submit_qso());
+        let (message, error) = app.core.status.clone().unwrap();
+        assert!(error && message.contains(&tr!("contest-group-rcvd")) && message.contains(&tr!("contest-serial")), "{message}");
+        let logged = crate::applog::with(|l| l.shown(crate::applog::Level::Error).any(|e| e.source == "app" && e.text == message));
+        assert!(logged, "wpis ERROR w Dzienniku z treścią z paska stanu");
+        assert_eq!(app.contest_group_text(false), "MA XYZ");
+        assert_eq!(app.contest_group_text(true), "MA 1");
+
+        // Ręczna poprawka własnej grupy i makro {EXCH} z numerem w kolejności z definicji.
+        let _task = app.handle(Message::ContestGroup { sent: true, value: "MA 015".into() });
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "CA 007".into() });
+        let _task = app.handle(Message::SetRunMode(OperatingMode::SearchAndPounce));
+        let _task = app.handle(Message::SetRunMode(OperatingMode::SearchAndPounce));
+        assert_eq!(app.contest_mode, OperatingMode::SearchAndPounce, "ponowne kliknięcie zostawia S&P");
+        app.settings.messages.search[1].text = "{CALL} {RST} {EXCH}".into();
+        let _task = app.handle(Message::SendCwMacro(2));
+        assert_eq!(commands.try_recv().unwrap(), crate::rig::RigCommand::SendMorse(crate::rig::MorseText::parse("DL1ABC 599 MA 015").unwrap()));
+        assert_eq!(app.contest_multiplier(), Vec::<String>::new(), "definicja bez mnożników");
+        app.rig_cmd = None;
+
+        // Zapis: numer do stx/srx, reszta do stx_string/srx_string; następne QSO dostaje MA 16.
+        assert!(app.submit_qso());
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1 && app.active_contest.as_ref().unwrap().state.is_some()).await;
+        assert_eq!(exchange_columns(&path, "DL1ABC").await, (Some(15), Some("MA".into()), Some(7), Some("CA".into())));
+        until(&mut app, |app| app.contest_group_text(true) == "MA 16").await;
+        assert_eq!(app.contest_group_text(false), "", "grupa odebrana czyszczona po zapisie");
+
+        // Ręczny region przechodzi na kolejne QSO, a numer dalej z licznika.
+        let _task = app.handle(Message::ContestGroup { sent: true, value: "CA 16".into() });
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL2ABC".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "MA 1".into() });
+        assert!(app.submit_qso());
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2 && app.contest_group_text(true) == "CA 17").await;
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
+    /// redesign-contest-qso-entry 1.4: sam numer nadany i sama strefa odebrana (NULL w
+    /// niewykorzystanych kolumnach), podpowiedź strefy ze znaku i jej zmiana po zmianie znaku.
+    #[tokio::test]
+    async fn grupy_wymiany_numer_i_strefa() {
+        let (mut app, path, catalog) = app_in_test_contest("test-serial-zone").await;
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        assert_eq!(app.contest_group_text(true), "1");
+        let _task = app.handle(Message::Entry(EntryField::Call, "JA1ABC".into()));
+        assert_eq!(app.contest_group_text(false), "25", "podpowiedź strefy CQ ze znaku");
+        let _task = app.handle(Message::Entry(EntryField::Call, "W1AW".into()));
+        assert_eq!(app.contest_group_text(false), "5", "zmiana znaku zmienia podpowiedź");
+        let _task = app.handle(Message::Entry(EntryField::Call, "JA1ABC".into()));
+        let _task = app.handle(Message::ContestGroup { sent: true, value: "015".into() });
+        assert!(app.submit_qso());
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        assert_eq!(exchange_columns(&path, "JA1ABC").await, (Some(15), None, None, Some("25".into())));
+        until(&mut app, |app| app.contest_group_text(true) == "16").await;
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
+    /// preserve-ssb-sideband 3.1: w zawodach SSB New QSO zachowuje LSB przy wejściu, QSO na
+    /// USB z radia zapisuje się i liczy do wyniku, a FT8 jest odrzucane.
+    #[tokio::test]
+    async fn wstegi_w_zawodach_ssb() {
+        use crate::rig::{RigEvent, RigState};
+        let (mut app, path, catalog) = app_in_test_contest_with("test-ssb", Some("LSB")).await;
+        assert_eq!(app.core.log.as_ref().unwrap().entry.mode, "LSB", "wejście w zawody zachowuje wstęgę");
+        let _ = app.handle(Message::Rig(RigEvent::State(RigState { freq_hz: 14_200_000, mode: "USB".into() })));
+        assert_eq!(app.core.log.as_ref().unwrap().entry.mode, "USB");
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "7".into() });
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        assert_eq!(app.core.log.as_ref().unwrap().rows[0].mode, "USB");
+        until(&mut app, |app| {
+            app.active_contest.as_ref().and_then(|a| a.state.as_ref()).is_some_and(|s| s.summary.qsos == 1)
+        })
+        .await;
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL2ABC".into()));
+        let _task = app.handle(Message::Entry(EntryField::Mode, "FT8".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "8".into() });
+        assert!(!app.submit_qso(), "FT8 poza zawodami SSB");
+        assert_eq!(app.core.status.as_ref().map(|(m, e)| (m.clone(), *e)), Some((tr!("contest-ineligible"), true)));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
+    /// redesign-contest-qso-entry 2.1, 2.2: trasa w nagłówku (JO90 → JO62, przybliżony środek
+    /// kraju, brak pozycji), Run/S&P z przycisków i Ctrl+R oraz widok w ramce i w osobnym oknie.
+    #[tokio::test]
+    async fn naglowek_trasy_i_run_sp() {
+        use oxilog_core::entry_messages::OperatingMode;
+        let (mut app, path, catalog) = app_in_test_contest("test-region").await;
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        assert_eq!(app.contest_route(), None, "bez korespondenta bez trasy");
+        let _task = app.handle(Message::Entry(EntryField::Grid, "JO62".into()));
+        let route = app.contest_route().unwrap();
+        let sp: u16 = route.split_whitespace().nth(1).unwrap().trim_end_matches('°').parse().unwrap();
+        assert!((295..=305).contains(&sp) && route.contains(&format!("LP {}°", (sp + 180) % 360)) && route.ends_with(" km"), "{route}");
+        assert!(!route.starts_with('≈'));
+        // Bez lokatora: przybliżony środek kraju DXCC ze znaku.
+        let _task = app.handle(Message::Entry(EntryField::Grid, String::new()));
+        let _task = app.handle(Message::Entry(EntryField::Call, "JA1ABC".into()));
+        assert!(app.contest_route().is_some_and(|r| r.starts_with("≈ SP ")), "{:?}", app.contest_route());
+        // Utrata pozycji korespondenta czyści trasę.
+        let _task = app.handle(Message::Entry(EntryField::Call, String::new()));
+        assert_eq!(app.contest_route(), None);
+
+        // Run/S&P: przyciski, Ctrl+R i etykiety.
+        assert_eq!((tr!("contest-run"), tr!("contest-sp")), ("Run".to_owned(), "S&P".to_owned()));
+        let _task = app.handle(Message::SetRunMode(OperatingMode::Run));
+        let _task = app.handle(Message::SetRunMode(OperatingMode::Run));
+        assert_eq!(app.contest_mode, OperatingMode::Run);
+        app.entry_active = true;
+        let ctrl_r = Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: keyboard::Key::Character("r".into()),
+            key: keyboard::Key::Character("r".into()),
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::CTRL,
+            text: None,
+            repeat: false,
+        });
+        let _task = app.update(Message::Event(app.main_id, ctrl_r, false));
+        assert_eq!(app.contest_mode, OperatingMode::SearchAndPounce);
+        // Widok formularza w ramce i w osobnym oknie.
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            app.set_mode(mode);
+            let _task = app.after_update();
+            let id = app.os_windows.get(&WindowKind::NewQso).copied().unwrap_or(app.main_id);
+            drop(app.view(id));
+        }
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
     #[tokio::test]
     async fn wymiana_sp_dx_i_iaru_w_formularzu() {
         let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
@@ -5023,9 +5837,10 @@ mod integration {
                 let _task = app.update(Message::Entry(EntryField::Call, call.clone()));
                 if number == 1 {
                     assert!(!app.submit_qso());
-                    assert!(app.core.status.as_ref().is_some_and(|(message, error)| *error && message.contains(received_field)));
+                    let label = crate::ui::contest_field_label(received_field);
+                    assert!(app.core.status.as_ref().is_some_and(|(message, error)| *error && message.contains(&label) && message.contains(&tr!("contest-group-rcvd"))));
                 }
-                let _task = app.handle(Message::ContestExchange { sent: false, name: received_field.into(), value: exchange.into() });
+                let _task = app.handle(Message::ContestGroup { sent: false, value: exchange.into() });
                 let _task = app.contest_enter();
                 let _task = app.contest_enter();
                 until(&mut app, |app| {
@@ -5058,7 +5873,7 @@ mod integration {
                 until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
                 let _task = app.update(Message::Entry(EntryField::Call, "DL1HQ".into()));
                 assert_eq!(app.exchange_values(false).get("itu_or_hq").map(String::as_str), Some("28"));
-                let _task = app.handle(Message::ContestExchange { sent: false, name: "itu_or_hq".into(), value: "DARC".into() });
+                let _task = app.handle(Message::ContestGroup { sent: false, value: "DARC".into() });
                 assert_eq!(app.contest_multiplier(), ["HQ:DARC"]);
                 let _task = app.contest_enter();
                 until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|row| {

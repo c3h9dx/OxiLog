@@ -41,6 +41,7 @@ pub enum Request {
     SetActiveProfile { id: Uuid },
     ClearActiveProfile,
     ListQsos,
+    ProfileQsos(Uuid),
     ContestQsos { profile: Uuid },
     CheckDuplicate { call: String, band: String, mode: String },
     /// Lekkie wiersze wszystkich QSO (okna Log i Last QSO).
@@ -77,12 +78,13 @@ pub enum Request {
     WorkedSummary,
     /// Import odczytanego pliku ADIF do Profilu QSO (add-adif-exchange D4); `progress`
     /// dostaje liczbę zapisanych dotąd QSO.
-    ImportAdif { adif: Arc<Adif>, profile: Uuid, progress: Arc<AtomicU64> },
+    ImportAdif { adif: Arc<Adif>, profile: crate::ImportProfile, progress: Arc<AtomicU64> },
     /// Eksport do pliku ADIF całego logu (`ids` = `None`) albo podanych QSO (D6).
     ExportAdif { ids: Option<Vec<Uuid>>, path: PathBuf, progress: Arc<AtomicU64> },
     /// Zapis QSO z `LoggedADIF` WSJT-X (add-wsjt-x-udp D5) w logu `log_id` i Profilu QSO
     /// z chwili odbioru; inny otwarty log daje [`Error::LogChanged`].
-    SaveLoggedAdif { log_id: Uuid, profile: Option<Uuid>, adif: String, cty: Option<Arc<crate::dxcc::CtyList>> },
+    /// `solar`: pogoda kosmiczna dla pól, których rekord nie podaje (add-qso-space-weather).
+    SaveLoggedAdif { log_id: Uuid, profile: Option<Uuid>, adif: String, cty: Option<Arc<crate::dxcc::CtyList>>, solar: crate::model::SolarIndices },
 }
 
 /// Wynik polecenia. Pełny rekord QSO (z DXCC i potwierdzeniami) jest największym wariantem;
@@ -120,7 +122,7 @@ pub enum Reply {
     /// Eksport ADIF zakończony: plik i liczba QSO.
     AdifExported { path: PathBuf, count: u64 },
     /// QSO z WSJT-X zapisane albo `None`, gdy to samo QSO już było w logu.
-    LoggedAdif(Option<Qso>),
+    LoggedAdif(Option<crate::model::LoggedAdifSaved>),
     /// QSO do wysłania do serwisu `key`.
     PendingUploads { key: String, pending: crate::logbook::PendingUploads },
     /// Data ostatniego pobrania potwierdzeń z serwisu `key`.
@@ -231,6 +233,7 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                     b.clear_active_profile();
                     Ok(Reply::Session(b.session().clone()))
                 }
+                R::ProfileQsos(id) => Ok(Reply::Qsos(b.profile_qsos(id).await?)),
                 R::ListQsos => Ok(Reply::Qsos(b.qsos().await?)),
                 R::ListQsoRows => Ok(Reply::Rows(b.qso_rows().await?)),
                 R::QsoRow { id } => Ok(Reply::Row(b.qso_row(id).await?)),
@@ -273,11 +276,11 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                     Ok(Reply::AdifExported { path, count })
                 }
                 R::RecalcDxcc(list) => Ok(Reply::DxccRecalc(b.recalc_dxcc(&list).await?)),
-                R::SaveLoggedAdif { log_id, profile, adif, cty } => {
+                R::SaveLoggedAdif { log_id, profile, adif, cty, solar } => {
                     if b.info().log_id != log_id {
                         return Err(Error::LogChanged);
                     }
-                    Ok(Reply::LoggedAdif(b.save_logged_adif(&adif, profile, cty.as_deref()).await?))
+                    Ok(Reply::LoggedAdif(b.save_logged_adif_with(&adif, profile, cty.as_deref(), solar).await?))
                 }
                 R::CreateLog { .. } | R::OpenLog { .. } | R::CloseLog => unreachable!("obsłużone wyżej"),
             }

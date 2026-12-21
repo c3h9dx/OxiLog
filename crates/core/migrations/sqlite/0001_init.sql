@@ -66,6 +66,10 @@ CREATE TABLE qso (
     -- Imię i QTH korespondenta (ADIF NAME, QTH; add-callbook-lookup D1). NULL = brak.
     name       TEXT,
     qth        TEXT,
+    -- Pogoda kosmiczna w chwili QSO (ADIF SFI, K_INDEX, A_INDEX; add-qso-space-weather). NULL = brak.
+    sfi        INTEGER CHECK (sfi BETWEEN 0 AND 300),
+    k_index    INTEGER CHECK (k_index BETWEEN 0 AND 9),
+    a_index    INTEGER CHECK (a_index BETWEEN 0 AND 400),
     -- Stany wysłania do serwisów (add-online-services D5): surowa litera ADIF i data YYYYMMDD;
     -- NULL = brak pola („do wysłania”). Bez migracji: przed wydaniem 1.0.0 schemat zmienia się w miejscu.
     lotw_qsl_sent             TEXT,

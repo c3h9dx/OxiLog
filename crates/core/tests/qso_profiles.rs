@@ -52,8 +52,10 @@ async fn profil_z_30_qso(lb: &mut oxilog_core::Logbook) -> oxilog_core::QsoProfi
         let mut q = qso(&format!("DL{i}ABC"));
         if i < 2 {
             q.overrides.set("my_grid", "JO90AA").unwrap();
+            save_imported(lb, q).await;
+        } else {
+            lb.save_qso(q).await.unwrap();
         }
-        lb.save_qso(q).await.unwrap();
     }
     p
 }
@@ -119,7 +121,7 @@ async fn usuniecie_nadpisan() {
     lb.set_active_profile(p.id).await.unwrap();
     let mut q = qso("DL1ABC");
     q.overrides.set("my_sota_ref", "SP/BZ-002").unwrap();
-    let q = lb.save_qso(q).await.unwrap();
+    let q = save_imported(&lb, q).await;
     save(&lb, "DL2ABC").await;
 
     assert!(matches!(
@@ -202,7 +204,7 @@ async fn qso_zachowuja_dane_usunietego_profilu() {
     lb.set_active_profile(p.id).await.unwrap();
     let mut q = qso("DL1ABC");
     q.overrides.set("my_grid", "KN09AC").unwrap();
-    let q = lb.save_qso(q).await.unwrap();
+    let q = save_imported(&lb, q).await;
 
     assert_eq!(lb.delete_profile(p.id, DeleteMode::KeepQsos, Confirm::No).await.unwrap(), 1);
     let q = lb.qso(q.id).await.unwrap();

@@ -1,6 +1,19 @@
 (
     name: "IARU HF World Championship",
     contest_id: "IARU-HF",
+    cabrillo: Some((
+        contest: "IARU-HF",
+        serial_digits: 0, zone_digits: 0, exchange_width: 6,
+        required: ["NAME", "LOCATION", "ADDRESS-COUNTRY"],
+        categories: [
+            (name: "SINGLE-OP NON-ASSISTED", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-ASSISTED": ["NON-ASSISTED"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW", "SSB", "MIXED"], "CATEGORY-POWER": ["HIGH", "LOW", "QRP"], "CATEGORY-OVERLAY": ["", "YOUTH"]}),
+            (name: "SINGLE-OP ASSISTED", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-ASSISTED": ["ASSISTED"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW", "SSB", "MIXED"], "CATEGORY-POWER": ["HIGH", "LOW", "QRP"], "CATEGORY-OVERLAY": ["", "YOUTH"]}),
+            (name: "MULTI-OP ONE", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-ASSISTED": ["ASSISTED"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["MIXED"], "CATEGORY-POWER": ["HIGH"]}),
+            (name: "MULTI-OP TWO", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-ASSISTED": ["NON-ASSISTED"], "CATEGORY-TRANSMITTER": ["TWO"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["MIXED"], "CATEGORY-POWER": ["LOW"]}, tx_id: true),
+            (name: "MULTI-OP HQ", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-ASSISTED": ["ASSISTED"], "CATEGORY-TRANSMITTER": ["UNLIMITED"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["MIXED"], "CATEGORY-POWER": ["HIGH"], "CATEGORY-STATION": ["HQ"]}),
+            (name: "CHECKLOG", headers: {"CATEGORY-OPERATOR": ["CHECKLOG"]}),
+        ],
+    )),
     modes: ["CW", "SSB"],
     bands: ["160M", "80M", "40M", "20M", "15M", "10M"],
     dupe: PerBandMode,

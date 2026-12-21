@@ -14,12 +14,21 @@ use crate::dxcc::CtyList;
 use crate::qsl::{ImportReport, QslSource};
 use crate::error::{Error, Invalid, Result, field};
 use crate::log::{Log, LogInfo};
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentChange, SentState, SentView, UploadEdit, UploadService, UploadStatus, new_id};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso, QsoEdit, ImportItem, QsoProfile, QsoRecord, QsoRow, SentChange, SentState, SentView, UploadEdit, UploadService, UploadStatus, new_id};
 use crate::session::Session;
 use crate::station_fields::by_column;
 use crate::store::{OperatorRepository, ProfileRepository, QsoRepository};
 use crate::time::{is_utc, now_utc};
 use crate::values::{StationValues, Value};
+
+/// Profil importowanych QSO (enforce-qso-profile-fields).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportProfile {
+    /// Profil dopasowany albo utworzony osobno dla każdego QSO po polach chronionych.
+    Auto,
+    /// Jeden wskazany profil dla całego pliku.
+    Profile(Uuid),
+}
 
 /// Potwierdzenie operacji, która zmienia powiązane QSO.
 ///
@@ -249,10 +258,18 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         grid: validate_grid(q.grid.as_deref())?,
         name: optional(q.name.as_deref(), false),
         qth: optional(q.qth.as_deref(), false),
+        solar: validate_solar(q.solar)?,
         refs: validate_refs(&q.refs)?,
         dxcc: validate_dxcc(&q.dxcc)?,
         overrides: q.overrides,
     })
+}
+
+fn validate_solar(s: crate::model::SolarIndices) -> Result<crate::model::SolarIndices> {
+    match s.out_of_range() {
+        Some(field) => Err(Error::Validation { field, kind: Invalid::OutOfRange }),
+        None => Ok(s),
+    }
 }
 
 fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
@@ -278,6 +295,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         grid: e.grid,
         name: e.name,
         qth: e.qth,
+        solar: crate::model::SolarIndices::default(),
         refs: e.refs,
         dxcc: e.dxcc,
         overrides: StationValues::new(),
@@ -326,6 +344,11 @@ impl Logbook {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// Zapis gotowych rekordów importu w jednej transakcji, z rozstrzyganiem profili Auto.
+    pub async fn import_items(&self, items: Vec<ImportItem>, progress: Option<&AtomicU64>) -> Result<crate::model::ImportWrite> {
+        self.log.store().insert_import(&items, progress).await
     }
 
     /// Zamyka log.
@@ -433,12 +456,18 @@ impl Logbook {
             return Err(Error::OperatorNotChosen);
         }
         let profile_id = self.session.active_profile().ok_or(Error::NoActiveProfile)?;
+        let qso = validate_qso(qso)?;
+        // Dane własnej stacji pochodzą z profilu (enforce-qso-profile-fields): ręczne
+        // nadpisanie chronionego pola jest odrzucane także z pominięciem formularza.
+        if let Some(field) = crate::station_fields::protected().find(|f| qso.overrides.get(f.column).is_some()) {
+            return Err(Error::Validation { field: field.column, kind: Invalid::ProtectedByProfile });
+        }
         let record = QsoRecord {
             id: new_id(),
             profile_id: Some(profile_id),
             qso_time: now_utc(),
             operator: self.session.operator().map(str::to_owned),
-            qso: validate_qso(qso)?,
+            qso,
             qsl: Confirmations::default(),
             upload: UploadStatus::default(),
             adif_extra: None,
@@ -451,8 +480,22 @@ impl Logbook {
     /// rekord ADIF, czas z `QSO_DATE` i `TIME_ON`, Profil QSO z chwili odbioru komunikatu
     /// (`None`: bez profilu), operator z rekordu albo sesji. Pola stacji z rekordu są
     /// wartościami QSO. Kraj DXCC bez pola `DXCC` w rekordzie pochodzi z listy krajów `cty`.
+    /// Przy profilu 13 pól chronionych dziedziczy jego wartości (także puste), a jawnie
+    /// otrzymane różne wartości wraca w `kept_profile` (enforce-qso-profile-fields).
     /// `Ok(None)`: to samo QSO jest już w logu.
-    pub async fn save_logged_adif(&self, adif: &str, profile: Option<Uuid>, cty: Option<&CtyList>) -> Result<Option<Qso>> {
+    pub async fn save_logged_adif(&self, adif: &str, profile: Option<Uuid>, cty: Option<&CtyList>) -> Result<Option<crate::model::LoggedAdifSaved>> {
+        self.save_logged_adif_with(adif, profile, cty, crate::model::SolarIndices::default()).await
+    }
+
+    /// Jak [`Logbook::save_logged_adif`], z pogodą kosmiczną `solar` dla pól, których rekord nie
+    /// podaje (add-qso-space-weather): wartość z rekordu ma pierwszeństwo.
+    pub async fn save_logged_adif_with(
+        &self,
+        adif: &str,
+        profile: Option<Uuid>,
+        cty: Option<&CtyList>,
+        solar: crate::model::SolarIndices,
+    ) -> Result<Option<crate::model::LoggedAdifSaved>> {
         let parsed = crate::adif::parse(adif.as_bytes()).map_err(|_| Error::NotAdif)?;
         let [rec] = parsed.records.as_slice() else { return Err(Error::NotAdif) };
         let q = crate::adif::to_qso(rec).map_err(|r| {
@@ -466,16 +509,29 @@ impl Logbook {
             Error::Validation { field, kind }
         })?;
         let mut qso = validate_qso(q.qso)?;
+        qso.solar = crate::model::SolarIndices {
+            sfi: qso.solar.sfi.or(solar.sfi),
+            k_index: qso.solar.k_index.or(solar.k_index),
+            a_index: qso.solar.a_index.or(solar.a_index),
+        };
         if qso.dxcc.dxcc.is_none()
             && let Some(info) = cty.and_then(|c| c.lookup(&qso.call))
         {
             qso.dxcc = DxccFields::from_info(&info);
         }
+        let mut kept_profile = Vec::new();
         if let Some(p) = profile {
             // Pola stacji równe profilowi są dziedziczone; nadpisaniem zostaje tylko różnica
-            // (wsjtx-inherit-profile-fields D1–D4).
+            // (wsjtx-inherit-profile-fields D1–D4). Pola chronione zawsze dziedziczą, a
+            // różnica przed ich odrzuceniem trafia do ostrzeżenia.
             let profile = self.profile(p).await?;
             qso.overrides.retain_different(&profile.station);
+            for f in crate::station_fields::protected() {
+                if let Some(received) = qso.overrides.get(f.column) {
+                    kept_profile.push(crate::model::StationDiff { column: f.column, profile: profile.station.get(f.column).cloned(), received: received.clone() });
+                }
+            }
+            qso.overrides.remove_protected();
         }
         let record = QsoRecord {
             id: new_id(),
@@ -491,7 +547,7 @@ impl Logbook {
         if !self.log.store().insert_qso_if_new(&record).await? {
             return Ok(None);
         }
-        self.qso(record.id).await.map(Some)
+        Ok(Some(crate::model::LoggedAdifSaved { qso: self.qso(record.id).await?, kept_profile }))
     }
 
     /// Uzupełnia kraj DXCC w QSO, które go nie mają (add-dxcc D3), paczkami po 1000 QSO
@@ -589,11 +645,25 @@ impl Logbook {
         self.log.store().insert_qsos(&records, progress).await
     }
 
-    /// Import rekordów pliku ADIF do Profilu QSO `profile` (add-adif-exchange D2, D4):
+    /// Import rekordów pliku ADIF (add-adif-exchange D2, D4; enforce-qso-profile-fields):
     /// odwzorowanie pól, pominięcie rekordów niekompletnych i duplikatów, zapis w jednej
-    /// transakcji. `progress` dostaje liczbę zapisanych dotąd QSO.
-    pub async fn import_adif(&self, adif: &Adif, profile: Uuid, progress: Option<&AtomicU64>) -> Result<ImportSummary> {
-        self.profile(profile).await?;
+    /// transakcji. Auto dopasowuje albo tworzy profil każdego QSO po 13 polach chronionych
+    /// i odrzuca cały plik z rekordem bez STATION_CALLSIGN. Przy wskazanym profilu różne,
+    /// podane dane stacji zostają nadpisaniami w QSO, a różnice w polach chronionych trafiają
+    /// do `warnings`. `progress` dostaje liczbę zapisanych dotąd QSO.
+    pub async fn import_adif(&self, adif: &Adif, target: ImportProfile, progress: Option<&AtomicU64>) -> Result<ImportSummary> {
+        let chosen = match target {
+            ImportProfile::Profile(id) => Some(self.profile(id).await?),
+            ImportProfile::Auto => None,
+        };
+        if chosen.is_none() {
+            // Przed walidacją i deduplikacją: także rekordy pomijane później blokują plik.
+            for (i, rec) in adif.records.iter().enumerate() {
+                if crate::adif::get(rec, "STATION_CALLSIGN").is_none_or(|v| v.trim().is_empty()) {
+                    return Err(Error::MissingStationCall { record: i + 1 });
+                }
+            }
+        }
         let mut index: HashMap<(String, Option<String>, String), Vec<i64>> = HashMap::new();
         for (call, band, mode, time) in self.log.store().dup_keys().await? {
             if let Some(t) = crate::time::parse_utc(&time) {
@@ -603,7 +673,7 @@ impl Logbook {
         for times in index.values_mut() {
             times.sort_unstable();
         }
-        let mut out = ImportSummary { records: adif.records.len(), ..Default::default() };
+        let mut out = ImportSummary { records: adif.records.len(), auto: chosen.is_none(), ..Default::default() };
         let mut records = Vec::new();
         for (i, rec) in adif.records.iter().enumerate() {
             let q = match crate::adif::to_qso(rec) {
@@ -613,7 +683,7 @@ impl Logbook {
                     continue;
                 }
             };
-            let qso = match validate_qso(q.qso) {
+            let mut qso = match validate_qso(q.qso) {
                 Ok(v) => v,
                 Err(Error::Validation { field, .. }) => {
                     out.rejected.push((i + 1, Reject::Invalid(field)));
@@ -633,18 +703,29 @@ impl Logbook {
             for f in &q.extra {
                 *out.extra_fields.entry(f.name.clone()).or_default() += 1;
             }
-            records.push(QsoRecord {
+            if let Some(p) = &chosen {
+                qso.overrides.retain_different(&p.station);
+                for f in crate::station_fields::protected() {
+                    if let Some(v) = qso.overrides.get(f.column) {
+                        let profile_value = p.station.get(f.column).map_or_else(|| "none".to_owned(), Value::to_string);
+                        out.warnings.push(format!("ADIF import: record {}, profile {}, {}: profile {profile_value}, imported {v}", i + 1, p.name, f.adif));
+                    }
+                }
+            }
+            records.push(ImportItem { auto: chosen.is_none(), record: QsoRecord {
                 id: new_id(),
-                profile_id: Some(profile),
+                profile_id: chosen.as_ref().map(|p| p.id),
                 qso_time: q.qso_time,
                 operator: q.operator,
                 qso,
                 qsl: q.qsl,
                 upload: q.upload,
                 adif_extra: crate::adif::encode_fields(&q.extra),
-            });
+            } });
         }
-        out.imported = self.log.store().insert_qsos(&records, progress).await?;
+        let written = self.log.store().insert_import(&records, progress).await?;
+        out.imported = written.imported;
+        out.profiles_created = written.profiles_created;
         Ok(out)
     }
 
@@ -698,6 +779,10 @@ impl Logbook {
     }
 
     /// Wszystkie QSO logu, od najstarszego.
+    pub async fn profile_qsos(&self, profile: Uuid) -> Result<Vec<Qso>> {
+        self.log.store().profile_qsos(profile).await
+    }
+
     pub async fn qsos(&self) -> Result<Vec<Qso>> {
         self.log.store().list_qsos().await
     }
@@ -779,11 +864,13 @@ impl Logbook {
         self.log.store().get_qso_row(id).await?.ok_or(Error::QsoNotFound)
     }
 
-    /// Nadpisuje pole stacji w jednym QSO. Pusta wartość tekstowa cofa nadpisanie.
+    /// Nadpisuje pole stacji w jednym QSO. Pusta wartość tekstowa cofa nadpisanie. W QSO
+    /// powiązanym z profilem pól chronionych nie można zmienić ani cofnąć ich wyjątku.
     pub async fn set_qso_override(&self, id: Uuid, column: &str, value: impl Into<Value>) -> Result<Qso> {
         let mut v = StationValues::new();
         v.set(column, value)?;
         let field = by_column(column).ok_or_else(|| Error::UnknownField(column.to_owned()))?;
+        self.check_not_protected(id, field).await?;
         match v.get(field.column).cloned() {
             Some(value) => self.write_override(id, field.column, Some(value)).await,
             None => self.clear_qso_override(id, column).await,
@@ -793,11 +880,19 @@ impl Logbook {
     /// Cofa nadpisanie pola w jednym QSO, tak że pole znów dziedziczy wartość z profilu.
     pub async fn clear_qso_override(&self, id: Uuid, column: &str) -> Result<Qso> {
         let field = by_column(column).ok_or_else(|| Error::UnknownField(column.to_owned()))?;
+        self.check_not_protected(id, field).await?;
         if self.qso(id).await?.profile_id.is_none() {
             // Bez profilu pole straciłoby wartość zamiast ją odziedziczyć.
             return Err(Error::Validation { field: field.column, kind: Invalid::NoProfileToInherit });
         }
         self.write_override(id, field.column, None).await
+    }
+
+    async fn check_not_protected(&self, id: Uuid, field: &'static crate::station_fields::StationField) -> Result<()> {
+        if field.protected && self.qso(id).await?.profile_id.is_some() {
+            return Err(Error::Validation { field: field.column, kind: Invalid::ProtectedByProfile });
+        }
+        Ok(())
     }
 
     async fn write_override(&self, id: Uuid, column: &'static str, value: Option<Value>) -> Result<Qso> {

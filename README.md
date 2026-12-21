@@ -13,7 +13,7 @@ Plan prac i specyfikacje są w `openspec/` (zmiana `openspec/changes/add-log-cor
 
 ## Układ Contest w New QSO
 
-W menu **Okno** wybierz **Przełącz tryb Standard / Contest** albo użyj Ctrl+L (Cmd+L na macOS). Program zapamiętuje tryb i profil zawodów dla aktywnego logu. W układzie Contest wpisujesz znak, raporty i wymianę w jednej linii. Spacja przenosi fokus między znakiem a polem odbieranej wymiany. Ctrl+R przełącza Run i S&P. Oznaczenie duplikatu uwzględnia aktywny profil, pasmo i grupę emisji.
+W menu **Contest** wybierz **Przełącz tryb Standard / Contest** albo użyj Ctrl+L (Cmd+L na macOS). Program zapamiętuje tryb i profil zawodów dla aktywnego logu. Formularz Contest ma cztery wiersze. W pierwszym jest Profil QSO, a po prawej azymuty krótkiej (SP) i długiej drogi (LP) oraz odległość w km; znak „≈” oznacza pozycję przybliżoną środkiem kraju DXCC. Drugi wiersz to znak, RST nadany, **Grupa nad.**, RST odebrany i **Grupa odb.**. Każda grupa jest jednym polem z wartościami w kolejności z definicji zawodów, oddzielonymi spacją, np. „MA 015”. Grupę nadaną program proponuje z Profilu QSO i kolejnego numeru; poprawka poza numerem przechodzi na następne QSO. Przy zapisie numer trafia do kolumny `stx` albo `srx`, a pozostałe wartości do `stx_string` albo `srx_string`. Spacja w polu znaku przenosi fokus do grupy odebranej, a w polach grup wpisuje odstęp. Tab i Shift+Tab krążą po polach drugiego wiersza; z grupy odebranej Tab wraca do znaku. Trzeci wiersz to częstotliwość, pasmo, emisja, przyciski Run i S&P, szybkość CW i Zapisz, a czwarty przyciski F1–F8. Ctrl+R przełącza Run i S&P. Oznaczenie duplikatu uwzględnia aktywny profil, pasmo i grupę emisji.
 
 Karta **Komunikaty** w Ustawieniach zawiera osobne zestawy F1–F8 dla Run i S&P. Enter korzysta z tych komunikatów i zapisuje QSO po odebraniu wymiany. Przycisk **Zapisz** zapisuje QSO bez uruchamiania komunikatu.
 
@@ -51,7 +51,7 @@ Get-ChildItem contests -Filter *.ron | ForEach-Object {
 
 Jeśli aktywny Profil QSO ma identyfikator zawodów (`CONTEST_ID`) i pasuje do niego dokładnie jedna definicja, przełączenie na tryb Contest od razu wchodzi w te zawody z tym profilem. Wielkość liter nie ma znaczenia. Okno **Zawody** pojawia się, gdy profil nie ma identyfikatora, żadna definicja do niego nie pasuje albo pasuje kilka. Po powrocie do trybu Standard aktywny pozostaje ten sam profil, a Log wraca do wcześniejszego filtra. W trybie Contest okno Log pokazuje tylko QSO profilu zawodów, a filtr profilu jest zablokowany. **Wyczyść filtry** czyści wtedy pozostałe filtry i wyszukiwanie, ale profil zostawia.
 
-Wybierz zawody i profil w oknie **Zawody**. Lista profili pokazuje tylko profile z identyfikatorem wybranych zawodów. Zawsze można też utworzyć nowy profil. Domyślne pola wymiany, numer i wskazania mnożnika wynikają z tego wyboru. W definicji CQ WW pole strefy odbieranej ma postać `Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))`. Pole liczbowe `Serial` trafia do `stx` albo `srx`. Pozostała wymiana trafia do `stx_string` albo `srx_string`, a identyfikator zawodów (`contest_id`) QSO dziedziczy z profilu. Przy tworzeniu profilu w oknie **Zawody** pole wypełnia się z definicji. W Edycji QSO można je nadpisać w sekcji danych profilu. Szczegóły formatu i źródła reguł są w katalogu `contests/` oraz w projekcie OpenSpec.
+Wybierz zawody i profil w oknie **Zawody**. Lista profili pokazuje tylko profile z identyfikatorem wybranych zawodów. Zawsze można też utworzyć nowy profil. Domyślne pola wymiany, numer i wskazania mnożnika wynikają z tego wyboru. W definicji CQ WW pole strefy odbieranej ma postać `Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))`. Pole liczbowe `Serial` trafia do `stx` albo `srx`. Pozostała wymiana trafia do `stx_string` albo `srx_string`, a identyfikator zawodów (`contest_id`) QSO dziedziczy z profilu. Przy tworzeniu profilu w oknie **Zawody** pole wypełnia się z definicji. W QSO powiązanym z profilem jest tylko do odczytu; zmienia się je w profilu. Szczegóły formatu i źródła reguł są w katalogu `contests/` oraz w projekcie OpenSpec.
 
 
 Tryb Standard i tryb Contest mają osobne układy okien, w każdym z trybów okien: które okna są otwarte, ułożenie ramek oraz położenie i rozmiar okien. Przy przejściu w zawody i powrocie program odtwarza układ zapisany dla danego trybu, a zmiany w jednym trybie nie zmieniają drugiego. Przy pierwszym wejściu w tryb Contest jego układ jest kopią bieżącego układu Standard. Ustawienia, Edycja QSO i okno Dziennik zachowują przy przełączeniu swój stan. Układy Contest są w `settings.ron` w polach `contest_single_layout` i `contest_multi_layout`.
@@ -112,8 +112,8 @@ Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapami�
 Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrzeżenia (WARN), informacje (INFO) i, po uruchomieniu z `--debug`, komunikaty diagnostyczne (DEBUG), np. czasy odczytu stanu radia. Każdy komunikat z paska stanu trafia też do dziennika, a pasek nadal pokazuje ostatni komunikat.
 
 - Każdy wpis jest wypisywany na konsolę (standardowe wyjście błędów), np. `2026-12-19T12:34:56Z WARN  wsjtx: …`.
-- **Okno → Dziennik** otwiera okno dziennika. Zawsze jest to osobne okno systemowe, także w trybie jednookienkowym, i działa bez otwartego logu. Lista **Pokaż od poziomu** ukrywa wpisy poniżej wybranego poziomu, np. WARN pokazuje WARN i ERROR.
-- Pobieranie danych z internetu (CTY, Big CTY, indeks K i SFI) ma wpisy ze źródłem `online`: INFO przy każdej próbie i po aktualizacji, WARN po błędzie (z przyczyną i czasem następnej próby) albo nieudanym zapisie kopii. Przy starcie każdy zbiór dostaje jeden wpis o wczytanej kopii, jej braku albo uszkodzeniu. Szczegóły w sekcji „Dane z internetu”.
+- **Pomoc → Dziennik** otwiera okno dziennika. Zawsze jest to osobne okno systemowe, także w trybie jednookienkowym, i działa bez otwartego logu. Lista **Pokaż od poziomu** ukrywa wpisy poniżej wybranego poziomu, np. WARN pokazuje WARN i ERROR.
+- Pobieranie danych z internetu (CTY, Big CTY, indeksy K i A, SFI) ma wpisy ze źródłem `online`: INFO przy każdej próbie i po aktualizacji, WARN po błędzie (z przyczyną i czasem następnej próby) albo nieudanym zapisie kopii. Przy starcie każdy zbiór dostaje jeden wpis o wczytanej kopii, jej braku albo uszkodzeniu. Szczegóły w sekcji „Dane z internetu”.
 - Połączenia mają wpisy przy zmianie stanu, nie przy każdej próbie:
   - DX Cluster (źródło `cluster`): łączenie, połączenie, rozłączenie przez operatora (INFO); utrata połączenia, nieudane łączenie i brak znaku do logowania (WARN);
   - radio przez rigctld (`rig`): włączenie i wyłączenie sterowania, połączenie (INFO); utrata, nieudane łączenie i odrzucone nadawanie CW (WARN);
@@ -135,14 +135,25 @@ Przykład:
 
 - Dziennik trzyma do 5000 ostatnich wpisów tylko w pamięci. Nie jest zapisywany w żadnym pliku i znika po zamknięciu programu.
 
-## Dane z internetu (indeks K i SFI)
+## Dane z internetu (indeks K, A i SFI)
 
-Okno Mapa pokazuje w prawym dolnym rogu planetarny indeks K (Kp) i strumień słoneczny 10,7 cm (SFI), np. „K 3 · SFI 145”. Dane pochodzą z NOAA Space Weather Prediction Center (domena publiczna, bez klucza ani rejestracji):
+Okno Mapa pokazuje w prawym dolnym rogu planetarny indeks K (Kp), dobowy planetarny indeks A (Ap) i strumień słoneczny 10,7 cm (SFI), np. „K 2.3 · A 6 · SFI 145”. Liczby zawsze mają kropkę dziesiętną, niezależnie od języka i ustawień regionalnych systemu. Dane pochodzą z NOAA Space Weather Prediction Center (domena publiczna, bez klucza ani rejestracji):
 
 - Kp: `https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json`
 - SFI: `https://services.swpc.noaa.gov/json/f107_cm_flux.json`
+- Ap: `https://services.swpc.noaa.gov/text/daily-geomagnetic-indices.txt` (ostatnia pełna doba UT; wiersz bieżącej doby jest jeszcze niepełny)
 
-Program pobiera je w tle co 3 godziny. Po nieudanej próbie ponawia ją po 5, 15, 30 i 60 minutach, potem rzadziej, nie rzadziej niż co 3 godziny, bez okien z błędami. Ostatnie dane zapisuje w katalogu `cache` obok `settings.ron` (np. `~/Library/Application Support/oxilog/cache/space-weather.json`). Bez sieci pokazuje ostatnią kopię. Dopisek „nieaktualne” oznacza, że Kp ma ponad 12 godzin albo SFI ponad 48 godzin (SFI mierzy się raz dziennie).
+Program pobiera je w tle co 15 minut, żeby nowy K był widoczny tuż po końcu 3-godzinnego okresu. Po nieudanej próbie ponawia ją po 5 i 15 minutach, bez okien z błędami. Ostatnie dane zapisuje w katalogu `cache` obok `settings.ron` (np. `~/Library/Application Support/oxilog/cache/space-weather.json`). Bez sieci korzysta z ostatniej kopii.
+
+Każda wartość jest ważna tylko przez określony czas. Po nim znika z mapy (bez dopisku „nieaktualne”), a gdy nieważne są wszystkie trzy, napisu nie ma:
+
+| Wartość | Ważna od | Ważna do |
+|---|---|---|
+| K | początku 3-godzinnego okresu | 3 h 30 min po jego końcu |
+| A | początku doby UT | 27 h po końcu tej doby |
+| SFI | pomiaru | 26 h po pomiarze (pomiary są tylko około 17–22 UTC) |
+
+**Pogoda kosmiczna w QSO.** Przy zapisie w New QSO i z WSJT-X program dopisuje do łączności wartości ważne w chwili QSO jako `SFI`, `K_INDEX` i `A_INDEX`. ADIF wymaga liczb całkowitych, więc Kp 2.67 zapisuje się jako 3, a SFI 145.4 jako 145. QSO z WSJT-X z czasem sprzed ważności bieżących danych dostaje tylko te wartości, które podał WSJT-X; pole z rekordu WSJT-X ma zawsze pierwszeństwo. Import ADIF przenosi te pola z pliku, ale niczego nie dopisuje. Edycja QSO je zachowuje. Z `--debug` Dziennik podaje przy każdym zapisie dopisane i pominięte pola, np. `Space weather for QSO with DL1ABC 2026-12-21T13:05:00Z: SFI=145, A_INDEX=6; skipped K_INDEX`.
 
 Zapytania zawierają tylko adres i nagłówek `User-Agent: OxiLog/<wersja>`. Nie ma w nich znaku, lokatora, nazwy stanowiska ani innych danych z logu i Ustawień.
 
@@ -151,9 +162,10 @@ Pobieranie wyłącza się w Ustawieniach, na karcie Ogólne, polem „Pobieraj d
 Każdą próbę pobrania i jej wynik widać w Dzienniku programu (źródło `online`), np.:
 
 ```
-2026-12-20T09:00:00Z INFO  online: Pobieranie: pogoda kosmiczna (K, SFI)
-2026-12-20T09:00:01Z INFO  online: Zaktualizowano pogoda kosmiczna (K, SFI): K 1 (2026-12-18T18:00:00Z), SFI 86 (2026-12-17T22:00:00Z); kopia zapisana
-2026-12-20T09:00:01Z WARN  online: Pobieranie CTY nie powiodło się: <przyczyna>. Następna próba: 2026-12-20T09:05:01Z
+2026-12-21T09:00:00Z INFO  online: Downloading: space weather (K, A, SFI)
+2026-12-21T09:00:01Z INFO  online: Updated space weather (K, A, SFI): K 1 (2026-12-18T18:00:00Z), A 6 (2026-12-20), SFI 86 (2026-12-17T22:00:00Z); copy saved
+2026-12-21T12:31:00Z INFO  online: Space weather K_INDEX expired (period ended 2026-12-21T09:00:00Z)
+2026-12-21T09:00:01Z WARN  online: Downloading CTY failed: <przyczyna>. Next attempt: 2026-12-21T09:05:01Z
 ```
 
 Przy starcie Dziennik ma wpis o kopii każdego zbioru, np. `Wczytano kopię CTY z 2026-12-18T10:00:00Z`, `Brak lokalnej kopii Big CTY` albo WARN `Lokalna kopia CTY jest nieczytelna`. Po wyłączeniu pobierania wpisów o próbach nie ma. Pośrednie kroki pobierania Big CTY (strona wydania, archiwum) są widoczne tylko z `--debug`.
@@ -204,7 +216,12 @@ W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i dat
 
 ## Import i eksport ADIF
 
-**Log → Importuj ADIF…** dodaje do otwartego logu QSO z pliku `.adi` (`.adif`). Po wyborze pliku okno „Import ADIF” podaje liczbę rekordów i prosi o Profil QSO (domyślnie aktywny). Dane stacji z pliku (`STATION_CALLSIGN`, `MY_GRIDSQUARE`, `TX_PWR`…) zastępują w danym QSO wartości z Profilu. Operator pochodzi z pola `OPERATOR`; bez niego QSO jest bez operatora. Emisja to `SUBMODE`, gdy jest (`MFSK`/`FT4` → FT4), `USB` i `LSB` to SSB, a pasmo bez pola `BAND` wynika z `FREQ`.
+**Log → Importuj ADIF…** dodaje do otwartego logu QSO z pliku `.adi` (`.adif`). Po wyborze pliku okno „Import ADIF” podaje liczbę rekordów i pozwala wybrać **Auto** (domyślnie) albo jeden Profil QSO dla całego pliku.
+
+- **Auto** przypisuje każde QSO do profilu o dokładnie tych samych 13 danych własnej stacji: `STATION_CALLSIGN`, `CONTEST_ID`, `MY_GRIDSQUARE`, `MY_CITY`, `MY_DXCC`, `MY_CQ_ZONE`, `MY_ITU_ZONE`, `MY_STATE`, `MY_CNTY`, `MY_SOTA_REF`, `MY_POTA_REF`, `MY_WWFF_REF` i `MY_IOTA`. Brak pola liczy się jak pusta wartość, więc QSO bez referencji POTA nie trafi do profilu z referencją. Gdy pasującego profilu nie ma, import go tworzy (nazwa: znak i lokator, np. „SP9XYZ JO90”, z numerem przy powtórzeniu nazwy). Pozostałe dane, np. `TX_PWR`, nie wpływają na wybór i zostają w QSO. Auto działa też w logu bez profili, więc pierwszy import do pustego logu sam zakłada profile. Każdy rekord musi mieć `STATION_CALLSIGN`; jeden rekord bez niego odrzuca cały plik bez zmian w logu, z numerem rekordu w komunikacie i w Dzienniku. Taki plik można zaimportować, wybierając profil.
+- **Wskazany profil**: QSO dziedziczą dane z tego profilu. Podana w pliku wartość różna od profilu zostaje wyjątkiem w QSO, a dla pól własnej stacji Dziennik dostaje ostrzeżenie WARN, np. `ADIF import: record 1, profile Dom, MY_GRIDSQUARE: profile JO82, imported JO90`. Brak pola w rekordzie oznacza wartość z profilu (także znak stacji).
+
+Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje podsumowanie, np. `ADIF import completed: mode=auto, imported=2, profiles_created=1`. Dane własnej stacji (13 pól wyżej) w QSO powiązanym z profilem są w New QSO i Edycji QSO tylko do odczytu; wyjątek z importu oznaczony jest kropką i zostaje po edycji innych pól. Pozostałe dane stacji, np. moc, można zmienić w pojedynczym QSO. Operator pochodzi z pola `OPERATOR`; bez niego QSO jest bez operatora. Emisja to `SUBMODE`, gdy jest (`MFSK`/`FT4` → FT4, `SSB`/`USB` → USB), w przeciwnym razie `MODE`. Wstęga zostaje taka, jak w pliku: `USB` i `LSB` (także samo `MODE=USB`) dają USB i LSB, a `MODE=SSB` bez `SUBMODE` daje ogólne SSB. Pasmo bez pola `BAND` wynika z `FREQ`.
 
 - Rekord bez znaku, daty i czasu, emisji albo bez pasma i częstotliwości jest pomijany.
 - Duplikat jest pomijany: ten sam znak, pasmo i emisja z czasem różnym najwyżej o 5 minut, w logu albo wcześniej w tym samym pliku.
@@ -214,7 +231,7 @@ W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i dat
 
 **Pola dodatkowe.** Pola ADIF, których OxiLog nie obsługuje (np. `NAME`, `QTH`, `COMMENT`, `QSL_SENT`), są zapisywane w QSO bez zmian. Tak samo wartość znanego pola, której nie da się przyjąć (np. lokator `JO9`). Pól dodatkowych nie edytuje się w programie, a Edycja QSO ich nie zmienia. Wracają przy eksporcie; pole poprawione później w Edycji QSO (np. lokator) zastępuje wartość z pliku.
 
-**Log → Eksportuj ADIF…** zapisuje plik `.adi` (ADIF 3.1.5) z całego logu albo z QSO widocznych w oknie Log po bieżących filtrach. Domyślna nazwa to `<nazwa logu>-RRRR-MM-DD.adi`. Rekord zawiera pola QSO, operatora, wartości efektywne pól stacji i pola dodatkowe; emisje zapisywane w ADIF jako `SUBMODE` mają `MODE` ogólny (FT4 → `MFSK` + `FT4`, SSB → `SSB` + `USB`/`LSB`).
+**Log → Eksportuj ADIF…** zapisuje plik `.adi` (ADIF 3.1.5) z całego logu albo z QSO widocznych w oknie Log po bieżących filtrach. Domyślna nazwa to `<nazwa logu>-RRRR-MM-DD.adi`. Rekord zawiera pola QSO, operatora, wartości efektywne pól stacji i pola dodatkowe; emisje zapisywane w ADIF jako `SUBMODE` mają `MODE` ogólny (FT4 → `MFSK` + `FT4`, USB → `SSB` + `USB`, LSB → `SSB` + `LSB`). Ogólne SSB ma samo `MODE=SSB`: program nie zgaduje wstęgi z pasma.
 
 ## Sterowanie radiem (Hamlib rigctld)
 
@@ -231,6 +248,8 @@ OxiLog odczytuje częstotliwość i emisję radia przez `rigctld` z pakietu Haml
    ```
    Bez radia można sprawdzić działanie na radiu udawanym: `rigctld -m 1`.
 4. W OxiLog: Ustawienia → Radio → „Sterowanie radiem”. Domyślny adres to `localhost`, port 4532 (domyślny port `rigctld`).
+
+Emisja radia trafia do New QSO: USB i LSB jako USB i LSB, ogólne SSB jako SSB, CW, RTTY, AM i FM bez zmian. Tryby cyfrowe radia (PKTUSB, PKTLSB, PKTFM) nie zmieniają emisji, bo właściwą (np. FT8) zna program cyfrowy. Przestrojenie z innego okna ustawia zapisaną wstęgę USB albo LSB na każdym paśmie, a dla ogólnego SSB wybiera USB od 10 MHz w górę i na 60 m, poniżej LSB. W zawodach SSB łączności na USB i LSB liczą się jak SSB.
 
 Pasek stanu pokazuje częstotliwość radia albo brak połączenia. Po zatrzymaniu `rigctld` program sam łączy się ponownie co kilka sekund.
 
@@ -260,7 +279,7 @@ OxiLog może odbierać komunikaty UDP z WSJT-X uruchomionego na tym samym komput
 
 **Wyróżnianie.** Gdy wiarygodny dekod na żywo pochodzi od stacji z kraju DXCC bez żadnego QSO w otwartym logu, OxiLog odsyła do tej instancji `HighlightCallsign` (czerwone tło, raz na okres). Wymaga to listy krajów i wczytanego zestawienia DXCC logu. Po zapisaniu QSO z tym krajem kolejne dekody nie są już wyróżniane.
 
-**Zapis QSO.** OxiLog zapisuje rekord z `LoggedADIF` w logu otwartym w chwili odbioru, z Profilem QSO aktywnym w tej chwili (albo bez profilu, gdy żaden nie jest wybrany), z czasem z ADIF. Dane stacji z rekordu (`STATION_CALLSIGN`, `MY_GRIDSQUARE`…) równe danym profilu nie są zapisywane w QSO, tylko dziedziczone z profilu. Wartością QSO staje się tylko pole różne od profilu albo nieobecne w profilu, a bez profilu wszystkie pola z rekordu. Gdy QSO z profilem nadpisuje jego dane, w [dzienniku programu](#dziennik-programu) (konsola i okno Dziennik) pojawia się ostrzeżenie WARN ze znakiem, czasem QSO, nazwą profilu i każdym nadpisanym polem, np. `QSO z JA1ABC 2026-12-18T12:34:45Z, profil "Dom": MY_GRIDSQUARE=JO90AB (profil: JO90)`. Kraj DXCC uzupełnia lista krajów. Ponownie wysłany ten sam rekord (ten sam znak, czas, pasmo i emisja) nie tworzy drugiego QSO; komunikat `QSOLogged` jest pomijany. Gdy żaden log nie jest otwarty, OxiLog pokazuje komunikat, a QSO nie jest zapisywane później.
+**Zapis QSO.** OxiLog zapisuje rekord z `LoggedADIF` w logu otwartym w chwili odbioru, z Profilem QSO aktywnym w tej chwili (albo bez profilu, gdy żaden nie jest wybrany), z czasem z ADIF. Przy profilu 13 danych własnej stacji (lista w [Import i eksport ADIF](#import-i-eksport-adif)) QSO zawsze dziedziczy z profilu, także pustą wartość. Pozostałe pola stacji z rekordu (np. `TX_PWR`, `MY_RIG`) zapisują się w QSO tylko wtedy, gdy różnią się od profilu, a bez profilu QSO dostaje wszystkie dane stacji z rekordu. Gdy WSJT-X podał dane różne od profilu, w [dzienniku programu](#dziennik-programu) (konsola i okno Dziennik) pojawia się ostrzeżenie WARN ze znakiem, czasem QSO i profilem, osobno dla pól z zachowaną wartością profilu i dla zastosowanych nadpisań, np. `WSJT-X station data differs from profile "Dom" for QSO with JA1ABC 2026-12-18T12:34:45Z; kept profile MY_GRIDSQUARE=JO90 (received JO90AB)`. Kraj DXCC uzupełnia lista krajów. Ponownie wysłany ten sam rekord (ten sam znak, czas, pasmo i emisja) nie tworzy drugiego QSO; komunikat `QSOLogged` jest pomijany. Gdy żaden log nie jest otwarty, OxiLog pokazuje komunikat, a QSO nie jest zapisywane później.
 
 OxiLog obsługuje schematy 1–3 protokołu WSJT-X (WSJT-X 2.x i 3.x; sprawdzone z WSJT-X 3.0.2). Kilka instancji WSJT-X (np. z opcją `--rig-name`) może wysyłać na ten sam port; każda ma osobny stan.
 
@@ -344,3 +363,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 Te same polecenia wykonuje CI (`.github/workflows/ci.yml`).
+
+### Eksport Cabrillo
+
+W otwartym logu wybierz **Contest → Eksportuj Cabrillo…**. Wskaż profil danej edycji zawodów i kategorię (także CHECKLOG). Eksport obejmuje wszystkie własne QSO profilu, łącznie z duplikatami i łącznościami na innych pasmach niż deklarowane do klasyfikacji. Filtry okna Log nie wpływają na plik.
+
+Uzupełnij pola oznaczone gwiazdką. W kategoriach wymagających rozróżnienia nadajników wybierz 0 lub 1 przy każdej łączności. **Zapisz .log…** sprawdza nagłówek i wymianę obu stron przed wyborem ścieżki. Jeśli komunikat wskazuje błędne QSO, popraw je w logu i otwórz eksport ponownie. Plik możesz następnie przesłać organizatorowi. Jeżeli profil nie ma dostępnego formatu, sprawdź jego CONTEST_ID i zaktualizuj plik RON w katalogu definicji zawodów.

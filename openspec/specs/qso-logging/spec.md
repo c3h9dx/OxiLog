@@ -26,12 +26,12 @@ Pola danych stacji w QSO (znak stacji i wszystkie pola stacji Profilu QSO, w tym
 - **THEN** QSO ma referencję SOTA SP/BZ-001 pochodzącą z profilu
 
 ### Requirement: Nadpisanie danych stacji w pojedynczym QSO
-Program SHALL pozwalać nadpisać w pojedynczym QSO dowolne pole danych stacji. Nadpisana wartość MUST zostać zapisana w QSO i MUST NOT zmieniać się przy edycji Profilu QSO.
+Przy powiązanym profilu New QSO i Edycja QSO MUST pokazywać tylko do odczytu pola własnej stacji: STATION_CALLSIGN, CONTEST_ID, MY_GRIDSQUARE, MY_CITY, MY_DXCC, MY_CQ_ZONE, MY_ITU_ZONE, MY_STATE, MY_CNTY, MY_SOTA_REF, MY_POTA_REF, MY_WWFF_REF i MY_IOTA. Pozostałe pola stacji MAY być nadpisane. Ręczny zapis MUST zachować istniejące wyjątki importu. W QSO bez profilu pola własnej stacji pozostają edytowalne.
 
 #### Scenario: Nadpisanie lokatora
 - **GIVEN** aktywny Profil QSO z lokatorem KN09ab
-- **WHEN** użytkownik zmienia w QSO lokator na KN09ac i zapisuje je
-- **THEN** QSO ma lokator KN09ac, a Profil QSO nadal ma lokator KN09ab
+- **WHEN** użytkownik otwiera dane stacji w New QSO lub Edycji QSO
+- **THEN** własny lokator KN09ab jest tylko do odczytu, a lokator korespondenta pozostaje edytowalny
 
 #### Scenario: Nadpisanie mocy
 - **GIVEN** aktywny Profil QSO z mocą 100 W
@@ -39,12 +39,12 @@ Program SHALL pozwalać nadpisać w pojedynczym QSO dowolne pole danych stacji. 
 - **THEN** QSO ma moc 10 W, a kolejne QSO bez zmiany mocy mają moc 100 W z profilu
 
 ### Requirement: Wartość efektywna pola
-Wartością efektywną pola danych stacji SHALL być wartość nadpisana w QSO, a gdy jej brak — wartość z powiązanego Profilu QSO. Program MUST pokazywać wartości efektywne i odróżniać wizualnie pola nadpisane od dziedziczonych.
+Wartością efektywną SHALL być nadpisanie QSO, a przy jego braku wartość profilu. Program MUST odróżniać pochodzenie wartości także dla chronionych pól tylko do odczytu.
 
 #### Scenario: Rozróżnienie pól w podglądzie QSO
 - **GIVEN** QSO z nadpisanym lokatorem i dziedziczonym znakiem stacji
 - **WHEN** użytkownik otwiera to QSO w oknie Edycja QSO
-- **THEN** program pokazuje lokator jako nadpisany, a znak stacji jako pusty z podpowiedzią wartości dziedziczonej z profilu
+- **THEN** program pokazuje lokator z importu jako nadpisany i znak stacji jako dziedziczony, oba tylko do odczytu
 
 #### Scenario: Wyróżnienie nadpisań na liście QSO
 - **GIVEN** QSO z nadpisanym lokatorem i dziedziczonym znakiem stacji
@@ -52,12 +52,12 @@ Wartością efektywną pola danych stacji SHALL być wartość nadpisana w QSO, 
 - **THEN** lista pokazuje wartości efektywne obu pól i wyróżnia lokator jako nadpisany
 
 ### Requirement: Cofnięcie nadpisania w pojedynczym QSO
-Program SHALL pozwalać usunąć nadpisanie wybranego pola w pojedynczym QSO, tak że pole znów dziedziczy wartość z Profilu QSO.
+Program SHALL umożliwiać cofnięcie nadpisania pojedynczego edytowalnego pola. W powiązanym QSO indywidualna edycja MUST zachować także chronione nadpisanie po imporcie do wskazanego profilu.
 
 #### Scenario: Powrót do wartości z profilu
-- **GIVEN** QSO z lokatorem nadpisanym na KN09ac i Profil QSO z lokatorem KN09ab
-- **WHEN** użytkownik usuwa nadpisanie lokatora w tym QSO
-- **THEN** QSO ma lokator KN09ab dziedziczony z profilu
+- **GIVEN** QSO z mocą nadpisaną na 5 W i Profil QSO z mocą 50 W
+- **WHEN** użytkownik usuwa nadpisanie mocy w tym QSO
+- **THEN** QSO ma moc 50 W dziedziczoną z profilu
 
 ### Requirement: Lokator korespondenta
 QSO SHALL móc zawierać lokator korespondenta (odpowiednik pola `GRIDSQUARE` w ADIF). Pole MAY być puste. Wartość niepusta MUST być lokatorem Maidenhead o długości 2, 4, 6 albo 8 znaków i MUST być zapisywana wielkimi literami.
@@ -163,7 +163,7 @@ Edycja QSO SHALL pozwalać usunąć otwartą łączność po potwierdzeniu. Prog
 - **THEN** QSO pozostaje w logu, a okno edycji pozostaje otwarte
 
 ### Requirement: Zapis QSO z LoggedADIF
-OxiLog SHALL zapisać poprawny rekord z `LoggedADIF` w logu otwartym przy przyjęciu komunikatu, z czasem z ADIF i z profilem aktywnym w tej chwili albo `NULL`. Pole stacji z ADIF równe wartości profilu MUST pozostać w QSO puste i dziedziczone. Pole różne od profilu, nieobecne w profilu albo zapisane bez profilu MUST być wartością QSO.
+OxiLog SHALL zapisać poprawne LoggedADIF z czasem ADIF w logu i z profilem aktywnymi w chwili odbioru. Przy profilu 13 chronionych pól MUST dziedziczyć jego wartości, również puste. Pozostałe obecne pola stacji różne od profilu zapisuje się jako nadpisania. Bez profilu program MUST zapisać dane stacji z rekordu i puste powiązanie.
 
 #### Scenario: Zapis z aktywnym profilem
 - **GIVEN** otwarty log i aktywny Profil QSO „Dom”
@@ -178,7 +178,7 @@ OxiLog SHALL zapisać poprawny rekord z `LoggedADIF` w logu otwartym przy przyj�
 #### Scenario: Dane stacji różne od profilu
 - **GIVEN** aktywny Profil QSO „Dom” ze znakiem SP9XYZ i lokatorem JO90
 - **WHEN** WSJT-X przesyła `LoggedADIF` ze `STATION_CALLSIGN` SP9XYZ i `MY_GRIDSQUARE` JO90AB
-- **THEN** QSO ma nadpisany tylko lokator JO90AB, a znak stacji dziedziczy z profilu
+- **THEN** QSO dziedziczy lokator JO90 oraz znak stacji z profilu
 
 #### Scenario: Zapis bez aktywnego profilu
 - **GIVEN** otwarty log bez aktywnego profilu
@@ -198,7 +198,7 @@ Program MUST zapisać co najwyżej jedno QSO po retransmisji tego samego rekordu
 - **THEN** pokazuje informację o braku logu, a późniejsze otwarcie logu nie zapisuje tego QSO
 
 ### Requirement: Ostrzeżenie o nadpisaniu profilu przez WSJT-X
-Gdy QSO zapisane z `LoggedADIF` z powiązanym Profilem QSO ma nadpisane pola stacji, program SHALL zapisać ostrzeżenie w dzienniku programu na poziomie WARN. Ostrzeżenie MUST podawać znak korespondenta, czas QSO, nazwę profilu oraz każde nadpisane pole z wartością z WSJT-X i wartością profilu.
+Po zapisie program SHALL zgłosić WARN dla jawnej różnicy między danymi stacji WSJT-X a profilem. Wpis MUST podać znak korespondenta, czas, profil, pola i obie wartości oraz rozróżnić pominięte dane chronione od zastosowanych nadpisań. Przykład treści: `WSJT-X station data differs from profile …; kept profile MY_GRIDSQUARE=JO90 (received JO90AB)`.
 
 #### Scenario: Lokator różny od profilu
 - **GIVEN** aktywny Profil QSO „Dom” z lokatorem JO90
@@ -206,7 +206,7 @@ Gdy QSO zapisane z `LoggedADIF` z powiązanym Profilem QSO ma nadpisane pola sta
 - **THEN** program zapisuje QSO i wypisuje ostrzeżenie WARN z JA1ABC, czasem QSO, profilem „Dom” i polem `MY_GRIDSQUARE` z wartościami JO90AB i JO90
 
 #### Scenario: Dane zgodne albo brak profilu
-- **WHEN** QSO z WSJT-X nie ma nadpisanych pól stacji albo nie ma powiązanego profilu
+- **WHEN** QSO z WSJT-X nie zawiera wartości różniących się od profilu albo nie ma powiązanego profilu
 - **THEN** program nie wypisuje ostrzeżenia
 
 ### Requirement: Imię i QTH korespondenta
@@ -216,3 +216,29 @@ QSO SHALL móc zawierać imię korespondenta (odpowiednik pola `NAME` w ADIF) i 
 - **GIVEN** zapisane QSO z imieniem „Jon”
 - **WHEN** użytkownik zmienia w Edycji QSO imię na „John” i zapisuje QSO
 - **THEN** QSO ma imię „John”, a Log pokazuje nową wartość
+
+### Requirement: Pogoda kosmiczna w QSO
+QSO SHALL móc zawierać SFI (liczba całkowita 0–300), indeks K (0–9) i indeks A (0–400), odpowiedniki pól ADIF `SFI`, `K_INDEX` i `A_INDEX`. Edycja QSO MUST zachować te wartości.
+
+#### Scenario: Edycja innego pola
+- **GIVEN** zapisane QSO z SFI 145, K 3 i A 6
+- **WHEN** użytkownik zmienia w Edycji QSO imię korespondenta i zapisuje QSO
+- **THEN** QSO nadal ma SFI 145, K 3 i A 6
+
+### Requirement: Dopisywanie pogody kosmicznej przy zapisie
+Przy zapisie w New QSO i z `LoggedADIF` program SHALL dopisać każdą z wartości SFI, K i A, która jest ważna w chwili QSO według wymagania „Ważność pogody kosmicznej”. Kp i SFI MUST być zaokrąglone do najbliższej liczby całkowitej. Wartość nieważna albo nieznana MUST zostać pusta. Wartość podana w rekordzie `LoggedADIF` MUST mieć pierwszeństwo.
+
+#### Scenario: Zapis z ważnymi wartościami
+- **GIVEN** ważne Kp 2,67, Ap 6 i SFI 145,4
+- **WHEN** operator zapisuje QSO z DL1ABC w New QSO
+- **THEN** QSO ma SFI 145, K 3 i A 6
+
+#### Scenario: QSO z czasem z przeszłości
+- **GIVEN** ważne tylko wartości z dzisiejszego dnia
+- **WHEN** WSJT-X przesyła `LoggedADIF` z QSO sprzed trzech dni
+- **THEN** QSO nie ma SFI, K ani A
+
+#### Scenario: WSJT-X z własnym SFI
+- **GIVEN** ważne K, A i SFI 145
+- **WHEN** WSJT-X przesyła `LoggedADIF` z polem `SFI` 150
+- **THEN** QSO ma SFI 150 z rekordu oraz K i A dopisane przez program

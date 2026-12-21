@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::qsl::{MatchRow, QslSource};
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, UploadService, UploadStatus, WorkedRow};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, UploadService, UploadStatus, WorkedRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
 
@@ -54,6 +54,10 @@ pub trait QsoRepository {
     /// Wstawia paczkę QSO w jednej transakcji (wszystkie albo żadne). `progress` dostaje
     /// liczbę wstawionych dotąd QSO.
     fn insert_qsos(&self, records: &[QsoRecord], progress: Option<&AtomicU64>) -> impl Future<Output = Result<u64>> + Send;
+    /// Zapis importu w jednej transakcji z blokadą zapisu (enforce-qso-profile-fields):
+    /// rekordy Auto dostają pierwszy w kolejności identyfikatora profil o tych samych polach
+    /// chronionych albo nowy profil z tymi polami; błąd wycofuje profile i QSO.
+    fn insert_import(&self, items: &[ImportItem], progress: Option<&AtomicU64>) -> impl Future<Output = Result<ImportWrite>> + Send;
     /// Wstawia QSO, jeśli w logu nie ma QSO z tym samym znakiem, czasem, pasmem i emisją
     /// (wielkość liter bez znaczenia); sprawdzenie i wstawienie w jednej transakcji
     /// (add-wsjt-x-udp D6). Zwraca, czy QSO zostało wstawione.
@@ -65,6 +69,7 @@ pub trait QsoRepository {
     fn dup_keys(&self) -> impl Future<Output = Result<Vec<DupKey>>> + Send;
     fn get_qso(&self, id: Uuid) -> impl Future<Output = Result<Option<Qso>>> + Send;
     /// Wszystkie QSO, od najstarszego.
+    fn profile_qsos(&self, profile: Uuid) -> impl Future<Output = Result<Vec<Qso>>> + Send;
     fn list_qsos(&self) -> impl Future<Output = Result<Vec<Qso>>> + Send;
     /// Zapisuje pola łączności QSO (bez operatora, profilu i pól stacji), stany wysłania
     /// i, gdy podano `Some`, nową wartość pól dodatkowych. `false`, gdy QSO nie istnieje.
@@ -238,6 +243,7 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
         grid: row.try_get("grid")?,
         name: row.try_get("name")?,
         qth: row.try_get("qth")?,
+        solar: crate::model::SolarIndices { sfi: row.try_get("sfi")?, k_index: row.try_get("k_index")?, a_index: row.try_get("a_index")? },
         refs: ContactedRefs {
             sota_ref: row.try_get("sota_ref")?,
             pota_ref: row.try_get("pota_ref")?,
@@ -327,14 +333,35 @@ fn read_row(row: &SqliteRow) -> Result<QsoRow> {
 }
 
 /// Zapytanie wstawiające QSO ze wszystkimi kolumnami zapisu.
+fn profile_insert_query(p: &QsoProfile) -> Q<'_> {
+    let sql = format!(
+        "INSERT INTO qso_profile (id, name, locked, {}) VALUES (?, ?, ?{})",
+        cols(""),
+        ", ?".repeat(STATION_FIELDS.len())
+    );
+    let q = sqlx::query(AssertSqlSafe(sql)).bind(p.id.to_string()).bind(p.name.clone()).bind(i64::from(p.locked));
+    bind_station(q, &p.station)
+}
+
+/// Nazwa profilu tworzonego przez import Auto: znak i lokator, z kolejnym wolnym
+/// sufiksem liczbowym przy kolizji nazw.
+fn auto_profile_name(station: &StationValues, taken: &[QsoProfile]) -> String {
+    let base = [station.text("station_call"), station.text("my_grid")].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let free = |name: &str| !taken.iter().any(|p| p.name == name);
+    if free(&base) {
+        return base;
+    }
+    (2..).map(|n| format!("{base} {n}")).find(|name| free(name)).expect("wolna nazwa")
+}
+
 fn insert_query(r: &QsoRecord) -> Q<'_> {
     let sql = format!(
-        "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth,
+        "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth, sfi, k_index, a_index,
              sota_ref, pota_ref, wwff_ref, iota, dxcc, country, cont, cqz, ituz, stx_string, srx_string, stx, srx, state, operator,
              lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate,
              lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date,
              adif_extra, {})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
         cols(""),
         ", ?".repeat(STATION_FIELDS.len())
     );
@@ -351,6 +378,9 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.qso.grid.clone())
         .bind(r.qso.name.clone())
         .bind(r.qso.qth.clone())
+        .bind(r.qso.solar.sfi)
+        .bind(r.qso.solar.k_index)
+        .bind(r.qso.solar.a_index)
         .bind(r.qso.refs.sota_ref.clone())
         .bind(r.qso.refs.pota_ref.clone())
         .bind(r.qso.refs.wwff_ref.clone())
@@ -394,14 +424,7 @@ impl SqliteStore {
 
 impl ProfileRepository for SqliteStore {
     async fn insert_profile(&self, p: &QsoProfile) -> Result<()> {
-        let n = STATION_FIELDS.len();
-        let sql = format!(
-            "INSERT INTO qso_profile (id, name, locked, {}) VALUES (?, ?, ?{})",
-            cols(""),
-            ", ?".repeat(n)
-        );
-        let q = sqlx::query(AssertSqlSafe(sql)).bind(p.id.to_string()).bind(p.name.clone()).bind(i64::from(p.locked));
-        bind_station(q, &p.station).execute(&self.pool).await?;
+        profile_insert_query(p).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -763,6 +786,47 @@ impl QsoRepository for SqliteStore {
         Ok(records.len() as u64)
     }
 
+    async fn insert_import(&self, items: &[ImportItem], progress: Option<&AtomicU64>) -> Result<ImportWrite> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // Profile czytane w transakcji: równoległy import czeka na blokadę i widzi profile
+        // utworzone tutaj.
+        let mut profiles: Vec<QsoProfile> = if items.iter().any(|i| i.auto) {
+            let rows = sqlx::query("SELECT * FROM qso_profile ORDER BY id").fetch_all(&mut *tx).await?;
+            rows.iter().map(read_profile).collect::<Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        let mut out = ImportWrite::default();
+        for (i, item) in items.iter().enumerate() {
+            if item.auto {
+                let mut r = item.record.clone();
+                let key = r.qso.overrides.protected_part();
+                let profile = match profiles.iter().find(|p| p.station.same_protected(&key)) {
+                    Some(p) => p.clone(),
+                    None => {
+                        let p = QsoProfile { id: crate::model::new_id(), name: auto_profile_name(&key, &profiles), locked: false, station: key };
+                        profile_insert_query(&p).execute(&mut *tx).await?;
+                        out.profiles_created += 1;
+                        profiles.push(p.clone());
+                        p
+                    }
+                };
+                r.profile_id = Some(profile.id);
+                r.qso.overrides.remove_protected();
+                r.qso.overrides.retain_different(&profile.station);
+                insert_query(&r).execute(&mut *tx).await?;
+            } else {
+                insert_query(&item.record).execute(&mut *tx).await?;
+            }
+            out.imported += 1;
+            if let Some(p) = progress {
+                p.store(i as u64 + 1, Ordering::Relaxed);
+            }
+        }
+        tx.commit().await?;
+        Ok(out)
+    }
+
     async fn insert_qso_if_new(&self, r: &QsoRecord) -> Result<bool> {
         // IMMEDIATE: blokada zapisu od początku, więc równoczesne zapisy tego samego QSO
         // sprawdzają duplikat po kolei.
@@ -807,6 +871,11 @@ impl QsoRepository for SqliteStore {
             .fetch_optional(&self.pool)
             .await?;
         row.as_ref().map(read_qso).transpose()
+    }
+
+    async fn profile_qsos(&self, profile: Uuid) -> Result<Vec<Qso>> {
+        let sql = qso_select("WHERE e.profile_id = ? ORDER BY e.qso_time, e.id");
+        sqlx::query(AssertSqlSafe(sql)).bind(profile.to_string()).fetch_all(&self.pool).await?.iter().map(read_qso).collect()
     }
 
     async fn list_qsos(&self) -> Result<Vec<Qso>> {

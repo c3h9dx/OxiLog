@@ -21,7 +21,7 @@ async fn aktywny_profil_czas_z_adif_i_ponowienie() {
     let lb = logbook().await;
     let dom = profile(&lb, "Dom", &[("station_call", "SP9XYZ"), ("my_grid", "JO90")]).await;
     let adif = wsjtx_adif("JA1ABC", "123445", "");
-    let q = lb.save_logged_adif(&adif, Some(dom.id), None).await.unwrap().expect("zapisane");
+    let q = lb.save_logged_adif(&adif, Some(dom.id), None).await.unwrap().expect("zapisane").qso;
     assert_eq!(q.profile_id, Some(dom.id));
     assert_eq!(q.qso_time, "2026-12-18T12:34:45Z", "czas z ADIF, nie z chwili zapisu");
     assert_eq!((q.call.as_str(), q.band.as_deref(), q.mode.as_str(), q.freq_hz), ("JA1ABC", Some("20M"), "FT8", Some(14_075_250)));
@@ -42,10 +42,10 @@ async fn aktywny_profil_czas_z_adif_i_ponowienie() {
 async fn kraj_dxcc_z_listy_krajow() {
     let lb = logbook().await;
     let cty = oxilog_core::dxcc::CtyList::parse(include_str!("../testdata/cty.csv")).unwrap();
-    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "123445", ""), None, Some(&cty)).await.unwrap().unwrap();
+    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "123445", ""), None, Some(&cty)).await.unwrap().unwrap().qso;
     assert_eq!((q.dxcc.dxcc, q.dxcc.cont.as_deref()), (Some(339), Some("AS")));
     // Kraj z rekordu ma pierwszeństwo.
-    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "130000", "<dxcc:3>291 "), None, Some(&cty)).await.unwrap().unwrap();
+    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "130000", "<dxcc:3>291 "), None, Some(&cty)).await.unwrap().unwrap().qso;
     assert_eq!(q.dxcc.dxcc, Some(291));
 }
 
@@ -53,17 +53,25 @@ async fn kraj_dxcc_z_listy_krajow() {
 async fn bez_profilu_i_nadpisanie_danych_stacji() {
     let lb = logbook().await;
     let adif = wsjtx_adif("JA1ABC", "123445", "<station_callsign:6>SP9XYZ <my_gridsquare:6>JO90AB <operator:5>sp9op ");
-    let q = lb.save_logged_adif(&adif, None, None).await.unwrap().unwrap();
+    let q = lb.save_logged_adif(&adif, None, None).await.unwrap().unwrap().qso;
     assert_eq!(q.profile_id, None);
     assert_eq!(q.station.text("station_call"), Some("SP9XYZ"));
     assert_eq!(q.station.text("my_grid"), Some("JO90AB"));
     assert_eq!(q.operator.as_deref(), Some("SP9OP"), "operator z ADIF");
 
-    // Z profilem: pola stacji różne od profilu wygrywają z profilem, pominięte są dziedziczone.
+    // Z profilem: pola chronione zawsze dziedziczą z profilu, a różnice wracają do ostrzeżenia
+    // (enforce-qso-profile-fields).
     let dom = profile(&lb, "Dom", &[("station_call", "SP9AAA"), ("my_grid", "JO90"), ("my_city", "Kraków")]).await;
-    let q = lb.save_logged_adif(&adif.replace("123445", "130000"), Some(dom.id), None).await.unwrap().unwrap();
-    assert_eq!((q.station.text("station_call"), q.station.text("my_grid"), q.station.text("my_city")), (Some("SP9XYZ"), Some("JO90AB"), Some("Kraków")));
-    assert!(q.is_overridden("station_call") && q.is_overridden("my_grid") && !q.is_overridden("my_city"));
+    let saved = lb.save_logged_adif(&adif.replace("123445", "130000"), Some(dom.id), None).await.unwrap().unwrap();
+    let q = &saved.qso;
+    assert_eq!((q.station.text("station_call"), q.station.text("my_grid"), q.station.text("my_city")), (Some("SP9AAA"), Some("JO90"), Some("Kraków")));
+    assert!(q.overridden.is_empty());
+    let kept: Vec<_> = saved.kept_profile.iter().map(|d| (d.column, d.profile.as_ref().map(ToString::to_string), d.received.to_string())).collect();
+    assert_eq!(kept, [("station_call", Some("SP9AAA".into()), "SP9XYZ".into()), ("my_grid", Some("JO90".into()), "JO90AB".into())]);
+    // Dziedziczony lokator odczytany z bazy.
+    let stored = lb.qso(q.id).await.unwrap();
+    assert_eq!(stored.station.text("my_grid"), Some("JO90"));
+    assert!(!stored.is_overridden("my_grid"));
 }
 
 #[tokio::test]
@@ -77,20 +85,40 @@ async fn pola_zgodne_z_profilem_dziedziczone() {
     let dom = lb.create_profile("Dom", station).await.unwrap();
     // Wszystkie pola zgodne, znak małymi literami, współrzędne w formacie ADIF.
     let same = "<station_callsign:6>sp9xyz <my_gridsquare:4>JO90 <my_city:7>Kraków <my_lat:11>N050 03.600 <my_lon:11>E019 56.400 ";
-    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "123445", same), Some(dom.id), None).await.unwrap().unwrap();
+    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "123445", same), Some(dom.id), None).await.unwrap().unwrap().qso;
     assert!(q.overridden.is_empty(), "brak nadpisań: {:?}", q.overridden);
     assert_eq!((q.station.text("station_call"), q.station.text("my_grid")), (Some("SP9XYZ"), Some("JO90")));
 
-    // Jedno pole różne: tylko ono jest nadpisaniem.
+    // Lokator różny od profilu: QSO dziedziczy lokator profilu, różnica w ostrzeżeniu.
     let diff = "<station_callsign:6>SP9XYZ <my_gridsquare:6>JO90AB ";
-    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "130000", diff), Some(dom.id), None).await.unwrap().unwrap();
-    assert_eq!(q.overridden.iter().copied().collect::<Vec<_>>(), vec!["my_grid"]);
-    assert_eq!(q.station.text("my_grid"), Some("JO90AB"));
+    let saved = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "130000", diff), Some(dom.id), None).await.unwrap().unwrap();
+    assert!(saved.qso.overridden.is_empty());
+    assert_eq!(saved.qso.station.text("my_grid"), Some("JO90"));
+    assert_eq!(saved.kept_profile.iter().map(|d| d.column).collect::<Vec<_>>(), ["my_grid"]);
 
-    // Pole nieobecne w profilu zostaje nadpisaniem; tekst z inną wielkością liter jest różny.
+    // Pole niechronione nieobecne w profilu zostaje nadpisaniem; chronione QTH z inną
+    // wielkością liter jest różnicą, ale dziedziczy z profilu.
     let extra = "<my_rig:6>IC7300 <my_city:7>KRAKÓW ";
-    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "131500", extra), Some(dom.id), None).await.unwrap().unwrap();
-    assert_eq!(q.overridden.iter().copied().collect::<Vec<_>>(), vec!["my_city", "my_rig"]);
+    let saved = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "131500", extra), Some(dom.id), None).await.unwrap().unwrap();
+    assert_eq!(saved.qso.overridden.iter().copied().collect::<Vec<_>>(), vec!["my_rig"]);
+    assert_eq!(saved.kept_profile.iter().map(|d| d.column).collect::<Vec<_>>(), ["my_city"]);
+    // Brak pól stacji w komunikacie: bez różnic.
+    let none = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "133000", ""), Some(dom.id), None).await.unwrap().unwrap();
+    assert!(none.kept_profile.is_empty() && none.qso.overridden.is_empty());
+}
+
+/// enforce-qso-profile-fields 2.1: jawna wartość przy pustym polu profilu jest różnicą, a QSO
+/// dziedziczy pustą wartość; retransmisja nie daje drugiego zapisu.
+#[tokio::test]
+async fn pusta_wartosc_profilu_i_retransmisja() {
+    let lb = logbook().await;
+    let dom = profile(&lb, "Dom", &[("station_call", "SP9XYZ")]).await;
+    let adif = wsjtx_adif("JA1ABC", "123445", "<my_gridsquare:4>JO90 ");
+    let saved = lb.save_logged_adif(&adif, Some(dom.id), None).await.unwrap().unwrap();
+    assert_eq!(saved.qso.station.text("my_grid"), None, "pusta wartość z profilu");
+    let diff = &saved.kept_profile[0];
+    assert_eq!((diff.column, diff.profile.clone(), diff.received.to_string()), ("my_grid", None, "JO90".to_owned()));
+    assert!(lb.save_logged_adif(&adif, Some(dom.id), None).await.unwrap().is_none(), "duplikat bez drugiego zapisu");
 }
 
 #[tokio::test]
@@ -130,7 +158,7 @@ fn zmiana_logu_lub_profilu_i_brak_logu() {
         svc.recv_timeout(Duration::from_secs(10)).expect("brak wyniku").1
     };
     let adif = wsjtx_adif("JA1ABC", "123445", "");
-    let r = call(Request::SaveLoggedAdif { log_id: uuid::Uuid::max(), profile: None, adif: adif.clone(), cty: None });
+    let r = call(Request::SaveLoggedAdif { log_id: uuid::Uuid::max(), profile: None, adif: adif.clone(), cty: None, solar: Default::default() });
     assert!(matches!(r, Err(Error::NoLogOpen)), "brak otwartego logu");
 
     let Ok(Reply::Opened { info, .. }) = call(Request::CreateLog { path: first.0.clone(), multi_op: false }) else { panic!() };
@@ -138,13 +166,13 @@ fn zmiana_logu_lub_profilu_i_brak_logu() {
     let Ok(Reply::Profile(cw)) = call(Request::CreateProfile { name: "CW".into(), station: station(&[("station_call", "SP9CW")]) }) else { panic!() };
     // Profil z chwili odbioru, choć przed zapisem aktywny jest już inny.
     call(Request::SetActiveProfile { id: cw.id }).unwrap();
-    let Ok(Reply::LoggedAdif(Some(q))) = call(Request::SaveLoggedAdif { log_id: info.log_id, profile: Some(dom.id), adif: adif.clone(), cty: None }) else { panic!() };
-    assert_eq!(q.profile_id, Some(dom.id));
-    assert!(matches!(call(Request::SaveLoggedAdif { log_id: info.log_id, profile: Some(dom.id), adif: adif.clone(), cty: None }), Ok(Reply::LoggedAdif(None))));
+    let Ok(Reply::LoggedAdif(Some(q))) = call(Request::SaveLoggedAdif { log_id: info.log_id, profile: Some(dom.id), adif: adif.clone(), cty: None, solar: Default::default() }) else { panic!() };
+    assert_eq!(q.qso.profile_id, Some(dom.id));
+    assert!(matches!(call(Request::SaveLoggedAdif { log_id: info.log_id, profile: Some(dom.id), adif: adif.clone(), cty: None, solar: Default::default() }), Ok(Reply::LoggedAdif(None))));
 
     // Komunikat przyjęty przy pierwszym logu, a przed zapisem otwarto drugi.
     call(Request::CreateLog { path: second.0.clone(), multi_op: false }).unwrap();
-    let r = call(Request::SaveLoggedAdif { log_id: info.log_id, profile: Some(dom.id), adif: wsjtx_adif("K1ABC", "130000", ""), cty: None });
+    let r = call(Request::SaveLoggedAdif { log_id: info.log_id, profile: Some(dom.id), adif: wsjtx_adif("K1ABC", "130000", ""), cty: None, solar: Default::default() });
     assert!(matches!(r, Err(Error::LogChanged)));
     let Ok(Reply::Qsos(qsos)) = call(Request::ListQsos) else { panic!() };
     assert!(qsos.is_empty(), "nic nie trafiło do drugiego logu");

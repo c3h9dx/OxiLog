@@ -134,7 +134,7 @@ struct MapCanvas<'a> {
     /// Napis z azymutem i odległością (lewy dolny róg), gdy znane są obie pozycje.
     path: Option<String>,
     /// Indeks K i SFI (prawy dolny róg); drugi element: tekst stonowany (dane nieaktualne).
-    weather: Option<(String, bool)>,
+    weather: Option<String>,
 }
 
 /// Napis w dolnym rogu mapy na półprzezroczystym tle (D2): lewym albo prawym (`right`).
@@ -236,8 +236,8 @@ impl canvas::Program<Message> for MapCanvas<'_> {
         if let Some(label) = self.path.as_deref() {
             draw_label(&mut f, rect, false, label, false, p);
         }
-        if let Some((label, muted)) = &self.weather {
-            draw_label(&mut f, rect, true, label, *muted, p);
+        if let Some(label) = &self.weather {
+            draw_label(&mut f, rect, true, label, false, p);
         }
         f.stroke_rectangle(rect.position(), rect.size(), Stroke::default().with_width(0.7).with_color(colors.border));
         vec![base, f.into_geometry()]
@@ -252,11 +252,7 @@ pub fn map_window(app: &App) -> Element<'_, Message> {
         let (az, km) = geo::bearing_distance(a, b);
         approx_label(dx_pos, tr!("map-path", azimuth = format!("{:.0}", az.round() % 360.0), distance = format!("{km:.0}")))
     });
-    let weather = app.space_weather.as_ref().map(|sw| {
-        let now = unix_now();
-        let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
-        (crate::space_weather::label(sw, now, lang_pl), sw.is_stale(now))
-    });
+    let weather = app.space_weather.as_ref().and_then(|sw| crate::space_weather::label(sw, unix_now()));
     canvas::Canvas::new(MapCanvas { cache: &app.map_cache, me, dx, path, weather }).width(Fill).height(Fill).into()
 }
 

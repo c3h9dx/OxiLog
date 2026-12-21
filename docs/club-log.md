@@ -115,7 +115,7 @@ Pola rekordu (pole trafia do rekordu tylko wtedy, gdy QSO ma wartość):
 | `CALL` | znak korespondenta |
 | `QSO_DATE`, `TIME_ON` | data i czas UTC |
 | `BAND`, `FREQ` | pasmo i częstotliwość w MHz |
-| `MODE`, `SUBMODE` | emisja, jak w eksporcie ADIF: np. SSB jako `SSB` + `USB`/`LSB`, FT4 jako `MFSK` + `FT4` |
+| `MODE`, `SUBMODE` | emisja, jak w eksporcie ADIF: USB i LSB jako `SSB` + `USB`/`LSB`, ogólne SSB jako samo `SSB`, FT4 jako `MFSK` + `FT4` |
 | `RST_SENT`, `RST_RCVD` | raporty |
 | `GRIDSQUARE` | lokator korespondenta |
 | `QSL_RCVD`, `QSLRDATE` | otrzymana karta QSL i jej data |
