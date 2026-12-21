@@ -223,6 +223,18 @@ pub struct ServicesSettings {
     pub hamqth: ServiceLogin,
     pub clublog: ClubLogSettings,
     pub eqsl: EqslSettings,
+    pub lotw: LotwSettings,
+}
+
+/// Konto LoTW (add-lotw-sync): login i hasło do raportu potwierdzeń, opcjonalne hasło klucza
+/// prywatnego i katalog instalacji TQSL (D1; pusty: typowe miejsca). Lokalizację stacji do
+/// każdego QSO dobiera wysyłka (D8), więc ustawienia jej nie mają.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LotwSettings {
+    pub login: ServiceLogin,
+    pub key_password: crate::secret::Secret,
+    pub tqsl_dir: Option<std::path::PathBuf>,
 }
 
 /// Konto eQSL (add-eqsl-sync D4): login (znak konta), hasło zaszyfrowane i opcjonalny QTH

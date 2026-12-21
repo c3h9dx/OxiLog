@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/app", "crates/mapdata"]
+members = ["crates/core", "crates/app", "crates/mapdata", "crates/tqsl"]
 
 [workspace.package]
 edition = "2024"
@@ -12,6 +12,7 @@ repository = "https://github.com/c3h9dx/OxiLog"
 # aktualizujemy razem i świadomie, bo zmieniają API między wersjami 0.x.
 [workspace.dependencies]
 oxilog-core = { path = "crates/core" }
+oxilog-tqsl = { path = "crates/tqsl" }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "macros", "time", "net", "io-util"] }
 uuid = { version = "1.29", features = ["v7", "serde"] }
@@ -46,3 +47,7 @@ getrandom = "0.4"
 base64 = "0.22"
 # Już w drzewie zależności; ładowanie libhamlib w czasie działania (add-hamlib-direct D1).
 libloading = "0.8"
+# Lokalizacje stacji z pliku station_data TQSL (add-lotw-sync D7).
+roxmltree = "0.21"
+# Okres QSO i znak z certyfikatów LoTW w certs/user TQSL (add-lotw-sync D7).
+x509-parser = "0.18"

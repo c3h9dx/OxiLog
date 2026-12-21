@@ -118,6 +118,7 @@ Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrze�
   - DX Cluster (źródło `cluster`): łączenie, połączenie, rozłączenie przez operatora (INFO); utrata połączenia, nieudane łączenie i brak znaku do logowania (WARN);
   - radio (`rig`, z opisem `rigctld host:port` albo `Hamlib <producent> <model> (<numer>) <urządzenie>`): włączenie i wyłączenie sterowania, połączenie, załadowanie biblioteki Hamlib i wyłączenie pamięci podręcznej `rigctld` (INFO); utrata, nieudane łączenie, brak biblioteki Hamlib przy połączeniu bezpośrednim, odrzucone `\set_cache 0` i odrzucone nadawanie CW (WARN);
   - WSJT-X (`wsjtx`): nasłuch na porcie i wyłączenie (INFO), nieudane otwarcie portu (ERROR z przyczyną).
+- LoTW (źródło `services`): stan TQSL przy pierwszym sprawdzeniu w sesji i przy każdej zmianie (INFO z wersją, sposobem użycia i liczbą lokalizacji albo ERROR z przyczyną, gdy TQSL nie da się użyć), liczba podpisanych QSO dla każdej lokalizacji (INFO), brakujący zestaw danych stacji z liczbą QSO i każde inne QSO odrzucone przed podpisem (WARN); na Windows kod wyjścia `tqsl` z jego znaczeniem.
 - Praca programu: start z wersją, katalogiem danych i trybem pracy, zamknięcie (`app`); przejście do trybu Contest z nazwą zawodów i profilu, powrót do Standard i nieudane przywrócenie sesji zawodów jako WARN (`mode`); zmiana aktywnego Profilu QSO i operatora sesji (`session`).
 - Nieoczekiwany błąd programu (panika wątku) daje wpis ERROR ze źródłem `panic` z opisem, nazwą wątku i miejscem błędu.
 - Wpisy nie zawierają haseł ani loginów do clustera.
@@ -244,6 +245,29 @@ W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i dat
 - **Log → Serwisy → Wyślij oczekujące do eQSL** wysyła QSO ze stanem eQSL „do wysłania” i znakiem stacji równym loginowi, w paczkach po 250. Rekord zawiera tylko znak, datę i czas, pasmo, częstotliwość, emisję i RST nadany. Przyjęte QSO i duplikaty dostają stan „wysłane”, a odrzucone zostają z przyczyną z eQSL w raporcie. eQSL podaje w ostrzeżeniu datę, znak, pasmo i emisję bez godziny, więc dwa QSO z tym samym znakiem tego samego dnia program wysyła wtedy drugi raz, każde osobno.
 - **Log → Serwisy → Pobierz potwierdzenia z eQSL** pobiera skrzynkę odbiorczą od dnia ostatniego pobrania (za pierwszym razem całą) i stosuje ją jak import potwierdzeń eQSL, z datą potwierdzenia z eQSL (`EQSL_QSLRDATE`).
 - eQSL przyjmuje hasło do pobrania skrzynki tylko w adresie zapytania (HTTPS). We wpisach Dziennika program zastępuje je `***` albo `<hidden>`. Z `--debug` Dziennik pokazuje liczby rekordów wysłanych, dodanych i z ostrzeżeniem oraz liczbę rekordów w pliku skrzynki, np. `eQSL: batch 1/1: sent 2, added 1, duplicate 1, rejected 0`.
+
+**LoTW (ARRL Logbook of the World)** (szczegóły techniczne: [docs/lotw-tqsllib.md](docs/lotw-tqsllib.md)). Do wysyłki potrzebny jest zainstalowany program TQSL (ARRL TrustedQSL), który podpisuje QSO certyfikatem LoTW. OxiLog go nie zawiera. Pobieranie potwierdzeń działa bez TQSL.
+
+- **Jak OxiLog używa TQSL:** na macOS i Linuksie ładuje bibliotekę tqsllib z instalacji TQSL. Na Windows uruchamia `tqsl.exe` z wiersza poleceń, bo biblioteka TQSL na Windows jest 32-bitowa.
+- **Sprawdzone wersje:** TQSL 2.8.8 na macOS (`/Applications/TrustedQSL/tqsl.app`) i TQSL 2.5.9 z pakietu `trustedqsl` w Ubuntu 22.04 (`/usr/lib/trustedqsl/libtqsllib.so`). Na Windows OxiLog nie był jeszcze sprawdzony z prawdziwym TQSL.
+- **Przygotowanie w TQSL:** certyfikat znaku z kluczem prywatnym na tym komputerze i lokalizacja stacji (Station Location) dla każdego zestawu danych stacji, z którego pracujesz. Lokalizacja to znak, lokator, DXCC, strefy CQ i ITU, IOTA, a w USA, Kanadzie, Rosji, Chinach, Australii, Japonii i Finlandii także stan i powiat. OxiLog nie zmienia danych TQSL; czyta lokalizacje i certyfikaty z katalogu danych TQSL (`~/.tqsl`, na Windows `%APPDATA%\TrustedQSL`, albo katalog ze zmiennej `TQSLDIR`).
+- **Ustawienia → Serwisy → LoTW:**
+  - włącz LoTW i wpisz login i hasło do strony LoTW (służą do pobierania potwierdzeń);
+  - hasło klucza prywatnego podaj tylko wtedy, gdy klucz w TQSL jest chroniony hasłem; to jedno hasło program stosuje do wszystkich kluczy;
+  - „Katalog TQSL” wskazuje instalację TQSL. Puste pole oznacza typowe miejsca: `/Applications/TrustedQSL` (także w `~/Applications`) na macOS, `/usr/lib/trustedqsl`, `/usr/lib64/trustedqsl` i `/usr/local/lib` na Linuksie oraz `Program Files\TrustedQSL` i `Program Files (x86)\TrustedQSL` na Windows. Zmienne `OXILOG_TQSLLIB` (biblioteka) i `OXILOG_TQSL` (program `tqsl`) wskazują jedyną ścieżkę.
+
+  Sekcja pokazuje znaleziony TQSL, listę lokalizacji stacji z TQSL z ich danymi i stanem certyfikatu oraz przyczynę, gdy wysyłka nie jest możliwa (brak TQSL, lokalizacji albo certyfikatu).
+- **Dobór lokalizacji do QSO:** lokalizacji się nie wybiera. Program dobiera ją do każdego QSO według efektywnych danych stacji z logu, według reguł TQSL:
+  - znak stacji QSO musi być równy znakowi lokalizacji;
+  - pole ustawione w lokalizacji (lokator, DXCC, strefa CQ lub ITU, IOTA, stan, powiat) musi mieć w QSO tę samą wartość; puste pole w QSO też jest niezgodne (tu OxiLog jest ostrzejszy niż TQSL);
+  - pole puste w lokalizacji pasuje do każdej wartości z QSO;
+  - lokalizacja z lokatorem 6-znakowym pasuje do QSO z lokatorem 4-znakowym o tych samych pierwszych czterech znakach (np. FT8), a lokalizacja 4-znakowa nie pasuje do QSO z lokatorem 6-znakowym;
+  - kody stanów porównywane są jak w TQSL, z zamianami QC→PQ i NL→NF (Kanada) oraz YR→JA i YN→JN (Rosja); pełne nazwy stanów zamiast kodów nie pasują.
+
+  Dane stacji w Profilu QSO muszą więc odpowiadać lokalizacjom w TQSL. Dla QSO bez pasującej lokalizacji raport wysyłki podaje brakujący zestaw danych w zapisie pól TQSL, np. `CALL SP9ABC, GRIDSQUARE JO90AA, DXCC 269, CQZ 15, ITUZ 28, IOTA —`, z liczbą QSO; wystarczy dodać taką lokalizację w TQSL albo poprawić profil. QSO pasujące do kilku lokalizacji jest odrzucane z ich nazwami.
+- **Log → Serwisy → Wyślij oczekujące do LoTW** bierze QSO ze stanem LoTW „do wysłania” wszystkich znaków stacji. QSO bez znaku stacji pomija. Dla każdej lokalizacji podpisuje jeden plik i wysyła go do LoTW. TQSL sprawdza zgodność QSO z lokalizacją drugi raz (tryb „zgłaszaj”). QSO, które TQSL ma już w swojej bazie wysłanych, dostają stan „wysłane” jako już obecne. QSO spoza okresu certyfikatu są odrzucane z przyczyną. Gdy wysyłka kolejnego pliku się nie uda, QSO z plików już przyjętych zostają „wysłane”, a reszta „do wysłania”.
+- **Log → Serwisy → Pobierz potwierdzenia z LoTW** pobiera raport potwierdzeń (`lotwreport.adi`) dla wszystkich znaków konta LoTW od dnia ostatniego pobrania (za pierwszym razem wszystkie) i stosuje go jak import potwierdzeń LoTW. Błędny login lub hasło blokuje LoTW do czasu zmiany danych logowania.
+- **Hasła:** LoTW przyjmuje hasło do raportu tylko w adresie zapytania (HTTPS); we wpisach Dziennika program zastępuje je `***`. Na Windows hasło klucza trafia do `tqsl.exe` w argumencie `-p` i przez czas podpisu jest widoczne na liście procesów; Dziennik pokazuje polecenie z `-p ***`.
 
 ## Import i eksport ADIF
 

@@ -29,6 +29,7 @@ mod space_weather;
 mod callbook;
 mod clublog;
 mod eqsl;
+mod lotw;
 mod contest_entry;
 mod cty;
 mod dxcc_state;

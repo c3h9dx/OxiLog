@@ -78,10 +78,34 @@ Wnioski dla implementacji:
 - przed podpisem odrzuca QSO spoza okresu certyfikatu i z innym lokatorem, tak żeby konwerter nie stanął w połowie;
 - liczba podpisanych QSO to liczba rekordów `tCONTACT`, a nie wszystkich rekordów GABBI.
 
-### Linux i Windows
+### Linux (Ubuntu 22.04, tqsllib 2.5.4)
 
-- Linux: podpis nie sprawdzony; wymaga klucza na komputerze z Linuksem, na co nie było zgody.
-- Windows: odłożone.
+Ta sama próba z kopią klucza SQ8KFH na 192.168.33.29, za zgodą użytkownika. Plik nie został wysłany, a kopię klucza i podpisane pliki usunięto po próbie. Baza duplikatów jest tu w formacie LMDB (`data.mdb`).
+
+| Próba | Wynik |
+|---|---|
+| Pierwszy podpis na katalogu bez bazy duplikatów i commit | 4 rekordy GABBI, bez błędu 47 (ta wersja tworzy bazę bez ponawiania) |
+| Ten sam plik po commit | duplikat |
+| Podpis, rollback, ponowny podpis | ponowny podpis bez duplikatu — wycofanie działa |
+| QSO sprzed certyfikatu | `QSO date is not within the date range specified on your Callsign Certificate` i koniec konwersji, jak na macOS |
+
+Spike odczytywał kod błędu po `tqsl_getErrorString()`, która zeruje `tQSL_Error`, więc wypisał `[0]`. Poprawione w `spikes/tqsl/main.c`: kod trzeba zapamiętać przed pobraniem opisu. To samo dotyczy implementacji.
+
+### Windows
+
+Biblioteki nie da się użyć (32-bitowa). Ścieżkę z `tqsl.exe` sprawdza zadanie 1.5.
+
+## 1.5 `tqsl.exe` na Windows (pierwsze uruchomienie, 2026-12-21)
+
+Skrypt `spikes/tqsl/windows/tqsl-cli-test.ps1` pracował na kopii `%APPDATA%\TrustedQSL`.
+
+- `tqsl.exe` z `C:\Program Files (x86)\TrustedQSL` jest 32-bitowy (PE `14C`). Jako osobny proces nie przeszkadza to 64-bitowemu OxiLog.
+- `tqsl.exe -v` wypisuje na stderr `TQSL Version 2.8.8 [v2.8.8]` i kończy się kodem -1.
+- Program okienkowy pisze na stderr także w trybie `-x`: wersję, komunikat błędu i wiersz `Final Status: <opis>(<kod>)`. OxiLog może czytać przyczynę z stderr; plik `-t` jest szczegółowym śladem diagnostycznym.
+- `TQSLDIR` jest respektowany: katalog roboczy TQSL to kopia.
+- W `%APPDATA%\TrustedQSL` na tym komputerze nie było `station_data` ani `certs\user`, więc TQSL nie znalazł lokalizacji. Nieistniejąca lokalizacja daje kod 10 (`Command Syntax Error`), a nie osobny kod. OxiLog sprawdza więc lokalizację w `station_data` przed uruchomieniem `tqsl.exe` (D7).
+- Podpisu, duplikatu i QSO sprzed certyfikatu nie sprawdzono, bo brakowało certyfikatu i lokalizacji. Do powtórzenia po skonfigurowaniu TQSL na Windows.
+- Przy wypisie w PowerShell 5 polskie znaki z pliku UTF-8 bez BOM wyświetlają się błędnie (sprawa samego skryptu, nie TQSL).
 
 ## 1.4 Protokół LoTW: zgodność z dokumentacją
 
@@ -112,3 +136,28 @@ Odczyt z 2026-12-21.
 - **Próbki** w `crates/app/tests/data/lotw/` (opis w `README.md` tego katalogu):
   - prawdziwe: `bad-login.html` i `upload-rejected.html`, z komunikatem `File does not appear to be a TrustedQSL file`;
   - syntetyczne według dokumentacji: `upload-accepted.html` i `report-confirmations.adi`, do zastąpienia prawdziwymi przy zadaniu 7.3.
+
+## Grupa 2: crate `crates/tqsl` z prawdziwą tqsllib
+
+Testy `cargo test -p oxilog-tqsl --test real -- --ignored` (kopia katalogu TQSL z kluczem SQ8KFH, usuwana po próbie; nic nie wysłano):
+
+| System | tqsllib | Lokalizacje i certyfikaty z plików | Podpis, duplikat, wycofanie, błąd przy QSO, zła lokalizacja |
+|---|---|---|---|
+| macOS (Apple Silicon) | 2.8.8 z TQSL 2.8.8 | 4 lokalizacje, certyfikaty z okresem QSO | przechodzi; pierwszy podpis ponowiony po `TQSL_NEW_UPLOAD_DB` |
+| Ubuntu 22.04 x86_64 | 2.5 z pakietu `trustedqsl` 2.5.9 (trzecia część wersji to 0) | te same | przechodzi |
+
+Ustalenia z implementacji:
+- `tqsl_getConverterLine` i `tqsl_getErrorString` zerują `tQSL_Error`, więc kod trzeba odczytać jako pierwszy.
+- Numer wiersza z `tqsl_getConverterLine` przy błędzie wskazuje właściwe QSO (jedno QSO w wierszu, dwa wiersze nagłówka).
+- Na Linuksie drugie załadowanie tqsllib w tym samym procesie daje `OpenSSL error: … oid exists` z `tqsl_init`. Biblioteka jest więc ładowana raz na proces i nie jest zwalniana (design D1).
+- Hasło klucza sprawdzone tylko na atrapie: klucz SQ8KFH nie ma hasła.
+
+
+## Tryb „zgłaszaj” (zadanie 4.4)
+
+Test `niezgodny_lokator_w_trybie_zglaszaj` (`crates/tqsl/tests/real.rs`) na TQSL 2.8.8 (macOS), na kopii katalogu danych z kluczem, bez wysyłki do LoTW:
+
+- rekord z `STATION_CALLSIGN` i `MY_GRIDSQUARE` równym lokatorowi lokalizacji podpisuje się;
+- rekord z innym `MY_GRIDSQUARE` po `tqsl_setConverterQTHDetails(conv, TQSL_LOC_REPORT)` kończy konwersję błędem 46 (`TQSL_LOCATION_MISMATCH`): „The Station Location 'Gridsquare' has value '…' while QSO has '…'”.
+
+Testy z prawdziwym TQSL używają jednego wątku TQSL w procesie, więc idą po kolei (blokada w teście): nowy podpis wycofuje niezatwierdzony podpis innego testu. Na Linuksie (TQSL 2.5) biblioteka ma symbol `tqsl_setConverterQTHDetails`; tego testu tam nie uruchomiono.

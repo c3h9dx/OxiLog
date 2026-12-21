@@ -39,7 +39,7 @@ Użytkownik może wskazać katalog instalacji TQSL w sekcji LoTW (pole „Katalo
 - macOS: `tqsl.app/Contents/MacOS/libtqsllib.dylib` w katalogu albo `Contents/MacOS/libtqsllib.dylib`, gdy wskazano sam `tqsl.app`.
 - Linux: `libtqsllib.so` w katalogu albo w jego podkatalogu `lib/trustedqsl`.
 
-Zmiana pola ładuje bibliotekę od nowa w wątku roboczym tqsllib. Poprzednia zostaje w pamięci do końca sesji, bo tqsllib nie ma funkcji zamykającej, a stan globalny nie pozwala jej bezpiecznie zwolnić. Ma to znaczenie tylko przy zmianie katalogu w trakcie pracy.
+Każdą bibliotekę program ładuje raz na cały czas działania i nigdy jej nie zwalnia. Ponowne `Tqsl::open` z tą samą ścieżką zwraca ten sam wątek roboczy. Powód: `tqsl_init` rejestruje własne OID w OpenSSL. Na Linuksie, gdzie tqsllib używa systemowego OpenSSL, druga rejestracja w tym samym procesie kończy się błędem `oid exists` (sprawdzone na Ubuntu 22.04). Zmiana pola „Katalog TQSL” na katalog z tą samą biblioteką działa od razu. Przełączenie na inną instalację TQSL w trakcie pracy może na Linuksie zawieść z tym błędem; sekcja LoTW pokazuje wtedy, że trzeba ponownie uruchomić program.
 
 Ścieżki szukania, gdy pole jest puste, w kolejności:
 
@@ -69,11 +69,13 @@ Bezpieczne opakowanie z dwoma sposobami podpisu za wspólnym interfejsem:
 
 - `Tqsl::find(dir: Option<&Path>)` → zainstalowany TQSL: wersja, ścieżka, sposób (`Library` na macOS i Linuksie, `Cli` na Windows);
 - `locations()` i `certificates()` z plików TQSL (D7), takie same na każdym systemie;
-- `sign_and_upload(location, key_password, qsos)`:
+- `sign_and_upload(location, key_password, qsos)`, wywoływane osobno dla każdej lokalizacji dobranej do QSO (D8):
   - `Library`: podpis przez tqsllib, a wysyłkę robi OxiLog (D3, D4); wynik dla każdego QSO: podpisane, już wysłane albo błąd tqsllib z treścią;
   - `Cli`: `tqsl.exe` podpisuje i wysyła sam (D6); wynik: liczba wysłanych, liczba pominiętych jako już wysłane albo błąd z kodem wyjścia.
 
-Sprawdzenie okresu ważności i lokatora (spec „QSO, których nie da się podpisać”) robimy w OxiLog przed podpisem, na obu ścieżkach, żeby przyczyny w raporcie były przetłumaczone i spójne. Spike pokazał, że jest to konieczne: tqsllib przepuszcza inny lokator, a QSO spoza okresu certyfikatu przerywa całą konwersję.
+Dobór lokalizacji (D8) i sprawdzenie okresu certyfikatu (spec „QSO, których nie da się podpisać”) robimy w OxiLog przed podpisem, na obu ścieżkach, żeby przyczyny w raporcie były przetłumaczone i spójne. QSO spoza okresu certyfikatu przerywa w tqsllib całą konwersję, więc nie może do niej trafić.
+
+TQSL sprawdza zgodność QSO z lokalizacją drugi raz. OxiLog przekazuje w rekordach pola `STATION_CALLSIGN`, `MY_GRIDSQUARE`, `MY_DXCC`, `MY_CQ_ZONE`, `MY_ITU_ZONE`, `MY_IOTA`, `MY_STATE` i `MY_CNTY` i ustawia tryb „zgłaszaj” (`TQSL_LOC_REPORT`): w bibliotece przez `tqsl_setConverterQTHDetails`, w programie `tqsl` przez `-f report`. Bez tego ustawienia tqsllib działa w trybie „aktualizuj” (`TQSL_LOC_UPDATE`, domyślnym w konwerterze): po podaniu pól `MY_…` zmieniłaby dane lokalizacji na wartości z QSO i podpisała bez ostrzeżenia. W spike'u inny lokator przeszedł bez błędu, bo rekordy nie miały pól `MY_…`. Niezgodność wykryta przez TQSL (`TQSL_LOCATION_MISMATCH`, `TQSL_CERT_MISMATCH`) oznacza błąd w D8, więc kończy wysyłkę danej lokalizacji błędem z opisem TQSL.
 
 Hasło klucza przy `Library` idzie przez wywołanie zwrotne `tqsl_beginSigning` z `Secret`. Przy `Cli` idzie przez argument `-p`, bo TQSL nie ma innej drogi (ryzyko w Risks). Nie zapisujemy go nigdzie poza ustawieniami.
 
@@ -92,24 +94,27 @@ tqsllib zapisuje QSO do bazy duplikatów w chwili podpisu. Gdy LoTW odrzuci plik
 `GET https://lotw.arrl.org/lotwuser/lotwreport.adi` z parametrami:
 - `login`, `password`,
 - `qso_query=1`, `qso_qsl=yes`, `qso_qsldetail=yes`,
-- `qso_owncall=<znak konta>`,
+- bez `qso_owncall`: raport obejmuje wszystkie znaki konta LoTW, tak jak wysyłka bierze QSO wszystkich znaków stacji (D8),
 - `qso_qslsince=YYYY-MM-DD` z `service_sync`; przy pierwszym pobraniu `1900-01-01`. Pominięcie parametru nie daje wszystkich potwierdzeń: serwer bierze wtedy `APP_LoTW_LASTQSL` z poprzedniego pobrania zapamiętany po swojej stronie (dokumentacja LoTW, sprawdzone 2026-12-21, `docs/lotw-tqsllib.md`).
 
-Odpowiedź ze znacznikiem końca nagłówka ADIF (`<eoh>`) trafia do `qsl::plan`. Odpowiedź bez `<eoh>` to nieudane zapytanie: strona z formularzem logowania i tekstem `Username/password incorrect` (próbka `crates/app/tests/data/lotw/bad-login.html`) to `AuthRejected`, a inna strona to `Protocol` bez zmian w logu. Hasło jest w adresie, bo tak działa LoTW. Funkcja czyszcząca adresy usuwa `password` z wpisów.
+Odpowiedź ze znacznikiem końca nagłówka ADIF (`<eoh>`) trafia do `qsl::plan`. Odpowiedź bez `<eoh>` to nieudane zapytanie: strona z formularzem logowania i tekstem `Username/password incorrect` (próbka `crates/app/tests/data/lotw/bad-login.html`) to `AuthRejected`, a inna strona to `Protocol` bez zmian w logu. Zapytanie ma własny limit czasu 10 minut zamiast wspólnych 30 s: LoTW składa cały raport przed wysłaniem odpowiedzi, a pełny raport (pierwsze pobranie) dużego konta trwał w próbie ponad 30 s. Hasło jest w adresie, bo tak działa LoTW. Funkcja czyszcząca adresy usuwa `password` z wpisów.
 
 ### D6. Windows: `tqsl.exe` z wiersza poleceń
 
 Na Windows OxiLog zapisuje oczekujące QSO (już po sprawdzeniu dat i lokatora) do tymczasowego pliku ADIF i uruchamia:
 
 ```
-tqsl.exe -x -d -u -a compliant -l "<lokalizacja>" [-p <hasło klucza>] -t <plik diagnostyczny> <plik.adi>
+tqsl.exe -x -d -u -a compliant -f report -l "<lokalizacja>" [-p <hasło klucza>] -t <plik diagnostyczny> <plik.adi>
 ```
+
+Program uruchamia `tqsl.exe` osobno dla każdej lokalizacji dobranej do QSO (D8), z plikiem zawierającym tylko jej QSO.
 
 Opcje według `tqsl -h` w TQSL 2.8.8:
 - `-x`: koniec po przetworzeniu pliku;
 - `-d`: bez okna zakresu dat;
 - `-u`: wysyłka po podpisie;
 - `-a compliant`: bez pytań, podpisuje tylko poprawne QSO;
+- `-f report`: QSO z polami `MY_…` niezgodnymi z lokalizacją jest błędem, a nie zmianą lokalizacji (D2);
 - `-l`: lokalizacja stacji;
 - `-p`: hasło klucza;
 - `-t`: plik diagnostyczny.
@@ -140,15 +145,41 @@ Do sprawdzenia na Windows (zadanie 1.5): czy `-x` działa bez okien i bez konsol
 Lista lokalizacji i okres certyfikatu pochodzą z plików w katalogu danych TQSL, na każdym systemie tak samo. Na Windows nie ma do nich innej drogi, a wspólny kod daje identyczne sprawdzenie przed podpisem.
 
 - Katalog danych: zmienna `TQSLDIR`, a bez niej `~/.tqsl` (macOS, Linux) albo `%APPDATA%\TrustedQSL` (Windows).
-- `station_data` to XML `<StationDataFile><StationData name="…">` z polami `CALL`, `GRIDSQUARE`, `DXCC` i innymi.
+- `station_data` to XML `<StationDataFile><StationData name="…">` z polami `CALL`, `GRIDSQUARE`, `DXCC`, `CQZ`, `ITUZ`, `IOTA` oraz polami stanu i powiatu (`US_STATE`, `US_COUNTY`, `CA_PROVINCE`, `RU_OBLAST`, `CN_PROVINCE`, `AU_STATE`, `JA_PREFECTURE`, `JA_CITY_GUN_KU`, `FI_KUNTA`). OxiLog czyta te pola; wartość `0` w `CQZ` i `ITUZ` oznacza brak, tak jak w TQSL.
 - `certs/user` to ciąg certyfikatów PEM. Rozszerzenia TQSL (sprawdzone na certyfikacie użytkownika):
   - znak w podmiocie pod OID `1.3.6.1.4.1.12348.1.1`;
   - okres QSO pod `1.3.6.1.4.1.12348.1.2` i `.1.3` (tekst `YYYY-MM-DD`);
   - DXCC pod `.1.4`.
 
   Odczyt przez crate `x509-parser`.
-- Certyfikat dla lokalizacji to certyfikat z tym samym znakiem i DXCC, ważny dziś. Gdy jest ich kilka, bierzemy ten z najpóźniejszym końcem ważności.
+- Certyfikat dla QSO to certyfikat ze znakiem i DXCC dobranej lokalizacji, ważny dziś, którego okres QSO obejmuje datę QSO. Gdy jest ich kilka, bierzemy ten z najpóźniejszym końcem ważności. Lista lokalizacji w sekcji LoTW oznacza lokalizację jako „z ważnym certyfikatem”, gdy ma choć jeden certyfikat ważny dziś.
 - Certyfikat bez klucza prywatnego w `keys` (sam wniosek albo klucz na innym komputerze) daje komunikat „brak certyfikatu” dla lokalizacji.
+
+### D8. Dobór lokalizacji stacji do QSO
+
+Program dobiera lokalizację dla każdego QSO osobno, według reguł zgodności, które TQSL 2.8.8 stosuje w trybie „zgłaszaj” (`src/tqslconvert.cpp`, `check_station` i obsługa lokatora), z jedną różnicą: pole ustawione w lokalizacji musi być ustawione także w QSO (decyzje użytkownika). TQSL takiego pola w QSO nie sprawdza, więc podpisałby np. QSO bez IOTA lokalizacją z IOTA i wysłał IOTA, którego operator nie zalogował.
+
+| Dane QSO (wartości efektywne) | Pole lokalizacji | Zgodność |
+|---|---|---|
+| `station_call` | `CALL` | równe, bez względu na wielkość liter; znak jest zawsze wymagany |
+| `my_dxcc` | `DXCC` | równe |
+| `my_grid` | `GRIDSQUARE` | równe bez względu na wielkość liter; lokalizacja 6-znakowa i QSO 4-znakowe: porównanie pierwszych 4 znaków (przypadek FT8 w TQSL); lokalizacja 4-znakowa i QSO 6-znakowe: niezgodne |
+| `my_cq_zone`, `my_itu_zone` | `CQZ`, `ITUZ` | równe |
+| `my_iota` | `IOTA` | równe, bez względu na wielkość liter |
+| `my_state`, `my_cnty` | pole stanu i powiatu według DXCC lokalizacji (USA 6, 110, 291: `US_STATE`, `US_COUNTY`; Kanada 1: `CA_PROVINCE`; Rosja 15, 54, 61, 125, 151: `RU_OBLAST`; Chiny 318: `CN_PROVINCE`; Australia 150: `AU_STATE`; Japonia 339: `JA_PREFECTURE`, `JA_CITY_GUN_KU`; Finlandia 5, 224: `FI_KUNTA`) | równe; zamiany kodów jak w TQSL: QC→PQ, NL→NF, YR→JA, YN→JN |
+
+Pole ustawione w lokalizacji, a puste w QSO, jest niezgodne (różnica wobec TQSL, który go nie porównuje). Pole puste w lokalizacji przy wartości w QSO jest zgodne, tak jak w TQSL; TQSL wpisuje wtedy do podpisanego rekordu wartość z QSO. Wyjątek lokatora (lokalizacja 6-znakowa, QSO 4-znakowe) dotyczy tylko QSO z lokatorem; QSO bez lokatora nie pasuje do lokalizacji z lokatorem. TQSL porównuje też nazwy z listy (np. pełną nazwę stanu zamiast kodu); OxiLog porównuje tylko kody, więc QSO z nazwą zamiast kodu nie znajdzie lokalizacji, a raport pokaże tę kombinację.
+
+Wynik dla QSO:
+- jedna pasująca lokalizacja: podpis certyfikatem tej lokalizacji (D7), gdy jego okres QSO obejmuje datę QSO, inaczej odrzucenie z przyczyną „data poza okresem certyfikatu”;
+- kilka pasujących: odrzucenie z nazwami pasujących lokalizacji (decyzja użytkownika); TQSL nie ma takiej sytuacji, bo w nim lokalizację wybiera operator;
+- żadna: odrzucenie. Raport grupuje takie QSO według kombinacji danych stacji (pola z tabeli, puste oznaczone „—”) z liczbą QSO, a Dziennik ma jeden wpis WARN na kombinację.
+
+QSO dobrane do jednej lokalizacji tworzą jeden plik i jeden podpis. Pliki są wysyłane po kolei. Przerwanie po części plików korzysta z `UploadOutcome::interrupted` (jak w Club Log): wyniki przyjętych plików zostają, reszta QSO jest „niewysłana”.
+
+Konto LoTW nie ma jednego znaku stacji (`station_call: None`, jak w Club Log): wysyłka bierze oczekujące QSO wszystkich znaków, a QSO bez znaku stacji są pomijane.
+
+Jedno hasło klucza z sekcji LoTW jest używane dla wszystkich kluczy. Gdy klucze mają różne hasła, podpis lokalizacji z innym hasłem kończy się błędem hasła klucza; obsługa kilku haseł to możliwa przyszła zmiana.
 
 ## Risks / Trade-offs
 
@@ -159,7 +190,10 @@ Lista lokalizacji i okres certyfikatu pochodzą z plików w katalogu danych TQSL
 - [TQSL nie jest zainstalowany albo jego biblioteki nie da się załadować] → Sekcja LoTW pokazuje, że potrzebny jest zainstalowany TQSL, i podaje ścieżki, które program sprawdził. Wpis ERROR w Dzienniku podaje przyczynę. Pobieranie potwierdzeń działa bez TQSL, bo nie wymaga podpisu.
 - [Zmiana ABI tqsllib w nowej wersji TQSL] → `Tqsl::load()` sprawdza wersję. Nieobsługiwana wersja to ERROR i sekcja LoTW z informacją. Wersje sprawdzone w spike'u zapisujemy w README.
 - [Baza duplikatów niezgodna ze stanem OxiLog, np. QSO podpisane w TQSL poza OxiLog] → Wynik „już obecne” daje stan „wysłane”, więc OxiLog dogania stan TQSL.
-- [Porównanie 4 znaków lokatora może odrzucić poprawne QSO z granicy pól] → Komunikat podaje oba lokatory. Operator może poprawić lokator albo wysłać przez TQSL. Złagodzenie reguły to możliwa przyszła zmiana.
+- [Lokalizacja w TQSL z 4-znakowym lokatorem nie pasuje do QSO z 6-znakowym (reguła TQSL)] → Raport pokazuje brakującą kombinację z pełnym lokatorem; operator dodaje w TQSL lokalizację z dokładniejszym lokatorem albo skraca lokator w profilu.
+- [Kilka lokalizacji o tych samych danych blokuje QSO] → Przyczyna w raporcie wymienia lokalizacje; operator usuwa w TQSL zbędną. Puste pole w lokalizacji pasuje do każdej wartości, więc lokalizacje różniące się tylko polem pustym w jednej z nich mogą pasować razem.
+- [Profil bez pola ustawionego w lokalizacji TQSL (np. bez stref CQ i ITU) nie pasuje do żadnej lokalizacji] → Raport i Dziennik pokazują brakującą kombinację z pustym polem („—”); operator uzupełnia profil albo usuwa pole z lokalizacji w TQSL.
+- [Reguły zgodności TQSL mogą się zmienić w nowej wersji] → TQSL sprawdza QSO drugi raz w trybie „zgłaszaj” (D2), więc rozbieżność kończy się błędem z opisem TQSL, a nie błędnym podpisem.
 
 ## Migration Plan
 

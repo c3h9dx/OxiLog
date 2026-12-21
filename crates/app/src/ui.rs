@@ -839,8 +839,53 @@ impl App {
                     ))
                     .push(weak(tr!("settings-eqsl-note")));
             }
+            if id == ServiceId::Lotw {
+                col = col.push(self.lotw_section());
+            }
         }
         col.push(rule::horizontal(1)).push(self.clublog_section()).into()
+    }
+
+    /// Dalsza część sekcji LoTW (add-lotw-sync 3.1): katalog TQSL, stan TQSL, lokalizacja
+    /// stacji z TQSL i hasło klucza prywatnego.
+    fn lotw_section(&self) -> El<'_> {
+        use crate::state::LotwEdit;
+        let l = &self.settings.services.lotw;
+        let dir = l.tqsl_dir.as_ref().map_or_else(|| tr!("settings-lotw-tqsl-dir-auto"), |d| d.display().to_string());
+        let mut dir_row = row![label(tr!("settings-lotw-tqsl-dir")), text(dir).size(SIZE), btn(tr!("settings-lotw-tqsl-dir-pick"), Some(Message::LotwEdit(LotwEdit::PickTqslDir)))]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        if l.tqsl_dir.is_some() {
+            dir_row = dir_row.push(btn(tr!("settings-lotw-tqsl-dir-clear"), Some(Message::LotwEdit(LotwEdit::TqslDir(None)))));
+        }
+        let mut col = column![weak(tr!("settings-lotw-login-note")), dir_row].spacing(6);
+        let Some(probe) = &self.tqsl else {
+            return col.push(weak(tr!("settings-lotw-checking"))).into();
+        };
+        if let Ok(t) = &probe.tqsl {
+            col = col.push(weak(tr!("settings-lotw-tqsl-found", version = t.version().to_owned(), path = t.path().display().to_string())));
+        }
+        // Lista tylko do odczytu: lokalizację do QSO program dobiera sam (add-lotw-sync D8).
+        if !probe.locations.is_empty() && probe.tqsl.is_ok() {
+            col = col.push(strong(tr!("settings-lotw-locations")));
+            for x in &probe.locations {
+                let (name, data) = (x.location.name.clone(), crate::lotw::StationData::of_location(&x.location).describe());
+                col = col.push(text(match x.has_certificate() {
+                    true => tr!("settings-lotw-location-item", name = name, data = data),
+                    false => tr!("settings-lotw-location-item-nocert", name = name, data = data),
+                }).size(SIZE));
+            }
+            col = col.push(weak(tr!("settings-lotw-locations-note")));
+        }
+        if let Some(why) = probe.status().describe() {
+            col = col.push(error(why));
+        }
+        if let Some(e) = &probe.data_error {
+            col = col.push(error(tr!("settings-lotw-data-error", error = e.clone())));
+        }
+        col.push(secret_field(tr!("settings-lotw-key-password"), &l.key_password, |v| Message::LotwEdit(LotwEdit::KeyPassword(crate::secret::Secret::new(v)))))
+            .push(weak(tr!("settings-lotw-key-password-note")))
+            .into()
     }
 
     /// Sekcja Club Log (add-clublog-upload 1.1): przełącznik i token API, ze wskazaniem braku

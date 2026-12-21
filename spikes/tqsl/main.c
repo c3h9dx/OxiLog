@@ -77,7 +77,8 @@ static void load(void) {
 }
 
 static void die(const char *what) {
-    fprintf(stderr, "%s: [%d] %s\n", what, *tQSL_Error, tqsl_getErrorString());
+    int err = *tQSL_Error;
+    fprintf(stderr, "%s: [%d] %s\n", what, err, tqsl_getErrorString());
     exit(1);
 }
 
@@ -148,7 +149,8 @@ static int sign(const char *locname, const char *adif, const char *out, const ch
             tQSL_Cert cert;
             if (tqsl_getConverterCert(conv, &cert)) die("getConverterCert");
             if (tqsl_beginSigning(cert, NULL, pw_cb, getenv("TQSL_PW"))) {
-                fprintf(stderr, "beginSigning: [%d] %s\n", *tQSL_Error, tqsl_getErrorString());
+                int err = *tQSL_Error;
+                fprintf(stderr, "beginSigning: [%d] %s\n", err, tqsl_getErrorString());
                 tqsl_converterRollBack(conv);
                 return 1;
             }
@@ -158,8 +160,9 @@ static int sign(const char *locname, const char *adif, const char *out, const ch
         break;
     }
     fclose(f);
-    if (*tQSL_Error) {
-        fprintf(stderr, "konwersja: [%d] %s\n", *tQSL_Error, tqsl_getErrorString());
+    int err = *tQSL_Error; /* tqsl_getErrorString zeruje tQSL_Error */
+    if (err) {
+        fprintf(stderr, "konwersja: [%d] %s\n", err, tqsl_getErrorString());
     }
     /* GABBI zawiera też rekordy nagłówka (certyfikat, lokalizacja), więc signed_n to rekordy pliku. */
     printf("rekordy GABBI: %d, duplikaty: %d\n", signed_n, dupes);

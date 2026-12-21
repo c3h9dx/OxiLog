@@ -165,6 +165,29 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// add-lotw-sync 3.1: konto LoTW w pliku ustawień: hasło konta i hasło klucza zaszyfrowane,
+    /// lokalizacja i katalog TQSL jawne i zapamiętane po ponownym uruchomieniu.
+    #[test]
+    fn konto_lotw_w_ustawieniach() {
+        use crate::settings::{LotwSettings, ServiceLogin};
+        let d = tmp("lotw");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), "()").unwrap();
+        let mut s = load_from(&d);
+        assert_eq!(s.services.lotw, LotwSettings::default());
+        s.services.lotw = LotwSettings {
+            login: ServiceLogin { enabled: true, login: "sp9abc".into(), password: Secret::new("lotw-tajne") },
+            key_password: Secret::new("klucz-tajne"),
+            tqsl_dir: Some("D:/Radio/TrustedQSL".into()),
+        };
+        save_to(&d, &s).unwrap();
+        let text = fs::read_to_string(d.join(FILE)).unwrap();
+        assert!(!text.contains("lotw-tajne") && !text.contains("klucz-tajne"), "{text}");
+        assert!(text.contains("D:/Radio/TrustedQSL"), "{text}");
+        assert_eq!(load_from(&d).services.lotw, s.services.lotw);
+        let _ = fs::remove_dir_all(&d);
+    }
+
     /// add-callbook-lookup 2.1: konta callbooków w ustawieniach programu: login jawny, hasło
     /// zaszyfrowane, a brak sekcji `services` w pliku daje wyłączone serwisy.
     #[test]

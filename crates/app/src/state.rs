@@ -27,6 +27,16 @@ pub enum SettingsTab {
     Services,
 }
 
+/// Zmiana pól LoTW na karcie Serwisy (poza loginem i hasłem, które idą przez [`LoginEdit`]).
+#[derive(Debug, Clone)]
+pub enum LotwEdit {
+    KeyPassword(crate::secret::Secret),
+    /// Okno wyboru katalogu TQSL.
+    PickTqslDir,
+    /// Wybrany katalog TQSL; `None`: typowe miejsca.
+    TqslDir(Option<std::path::PathBuf>),
+}
+
 /// Zmiana konta Club Log na karcie Serwisy; token od razu jako `Secret`.
 #[derive(Debug, Clone)]
 pub enum ClubLogEdit {

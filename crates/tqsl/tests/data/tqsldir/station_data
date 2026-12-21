@@ -1,0 +1,29 @@
+<StationDataFile>
+  <StationData name="Dom">
+    <CALL>SP9ABC</CALL>
+    <CQZ>15</CQZ>
+    <DXCC>269</DXCC>
+    <GRIDSQUARE>KN09ab</GRIDSQUARE>
+    <ITUZ>28</ITUZ>
+  </StationData>
+  <StationData name="Działka">
+    <CALL>SP9ABC/P</CALL>
+    <CQZ>15</CQZ>
+    <DXCC>269</DXCC>
+    <GRIDSQUARE>KO00cd</GRIDSQUARE>
+    <ITUZ>28</ITUZ>
+  </StationData>
+  <StationData name="Bez certyfikatu">
+    <CALL>SP9ZZZ</CALL>
+    <DXCC>269</DXCC>
+    <GRIDSQUARE>KO10aa</GRIDSQUARE>
+  </StationData>
+  <StationData name="Wyspa">
+    <CALL>SP9ABC</CALL>
+    <CQZ>15</CQZ>
+    <DXCC>269</DXCC>
+    <GRIDSQUARE>JO94</GRIDSQUARE>
+    <IOTA>EU-024</IOTA>
+    <ITUZ>28</ITUZ>
+  </StationData>
+</StationDataFile>

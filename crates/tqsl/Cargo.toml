@@ -1,0 +1,18 @@
+[package]
+name = "oxilog-tqsl"
+description = "Podpis QSO dla LoTW przez zainstalowany TQSL: biblioteka tqsllib albo program tqsl"
+edition.workspace = true
+version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libloading.workspace = true
+thiserror.workspace = true
+flate2.workspace = true
+dirs.workspace = true
+roxmltree.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

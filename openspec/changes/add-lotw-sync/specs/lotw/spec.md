@@ -6,13 +6,57 @@ Określa współpracę OxiLog z ARRL Logbook of the World: wybór lokalizacji st
 
 ## ADDED Requirements
 
-### Requirement: Konto i lokalizacja stacji LoTW
-Karta Serwisy w Ustawieniach SHALL mieć sekcję LoTW z przełącznikiem, loginem, hasłem, wyborem lokalizacji stacji z listy lokalizacji TQSL i opcjonalnym hasłem klucza prywatnego. Znakiem stacji konta MUST być znak certyfikatu wybranej lokalizacji.
+### Requirement: Konto LoTW i lokalizacje stacji
+Karta Serwisy w Ustawieniach SHALL mieć sekcję LoTW z przełącznikiem, loginem, hasłem i opcjonalnym hasłem klucza prywatnego (jednym dla wszystkich kluczy) oraz listą lokalizacji stacji z TQSL, tylko do odczytu. Lista MUST podawać dla każdej lokalizacji nazwę, znak, lokator, DXCC, strefy CQ i ITU, IOTA oraz to, czy lokalizacja ma ważny certyfikat z kluczem. Sekcja MUST NOT mieć wyboru lokalizacji: lokalizację dobiera program dla każdego QSO.
 
-#### Scenario: Wybór lokalizacji
-- **GIVEN** TQSL z lokalizacjami „Dom” (SP9ABC) i „Działka” (SP9ABC/P)
-- **WHEN** użytkownik wybiera w sekcji LoTW lokalizację „Działka”
-- **THEN** znakiem stacji konta LoTW jest SP9ABC/P
+#### Scenario: Lista lokalizacji
+- **GIVEN** TQSL z lokalizacjami „Dom” (SP9ABC, KN09ab, DXCC 269, CQ 15, ITU 28) i „Działka” (SP9ABC/P, KO00cd) z ważnymi certyfikatami
+- **WHEN** użytkownik otwiera sekcję LoTW
+- **THEN** sekcja pokazuje obie lokalizacje z ich danymi i oznaczeniem ważnego certyfikatu, bez pola wyboru lokalizacji
+
+### Requirement: Dobór lokalizacji stacji do QSO
+Przy wysyłce program SHALL dobrać dla każdego QSO lokalizację stacji TQSL zgodną z efektywnymi danymi stacji QSO. Znak stacji QSO MUST być równy znakowi lokalizacji. Gdy lokalizacja ma ustawiony lokator, DXCC, strefę CQ lub ITU, IOTA albo stan lub powiat (w podmiotach DXCC, w których sprawdza je TQSL), QSO MUST mieć to pole z tą samą wartością; puste pole w QSO jest wtedy niezgodne. Pole puste w lokalizacji jest zgodne z każdą wartością z QSO, a do LoTW trafia wartość z QSO.
+
+#### Scenario: Dwie lokalizacje
+- **GIVEN** lokalizacje „Dom” (SP9ABC, KN09ab) i „Działka” (SP9ABC/P, KO00cd) z ważnymi certyfikatami oraz oczekujące QSO stacji SP9ABC z lokatorem KN09ab i stacji SP9ABC/P z lokatorem KO00cd
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** QSO stacji SP9ABC są podpisane lokalizacją „Dom”, a QSO stacji SP9ABC/P lokalizacją „Działka”
+
+#### Scenario: Pole lokalizacji puste w QSO
+- **GIVEN** jedyna lokalizacja znaku SP9ABC to „Wyspa” (JO94, IOTA EU-024), a QSO stacji SP9ABC ma lokator JO94 bez IOTA
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** QSO nie jest podpisane, a raport podaje brakującą kombinację (SP9ABC, JO94, bez IOTA)
+
+#### Scenario: Pole puste w lokalizacji
+- **GIVEN** lokalizacja „Dom” (SP9ABC, KN09ab) bez IOTA i stref oraz QSO stacji SP9ABC z lokatorem KN09ab, strefą CQ 15 i strefą ITU 28
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** QSO jest podpisane lokalizacją „Dom”, a do LoTW trafiają strefy z QSO
+
+### Requirement: Lokator przy doborze lokalizacji
+Lokalizacja z lokatorem 6-znakowym SHALL pasować do QSO z lokatorem 4-znakowym, gdy zgadzają się pierwsze cztery znaki. Lokalizacja z lokatorem 4-znakowym MUST NOT pasować do QSO z lokatorem 6-znakowym.
+
+#### Scenario: Lokator 4-znakowy w QSO
+- **GIVEN** lokalizacja „Dom” z lokatorem KN09ab i QSO z FT8 z własnym lokatorem KN09
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** QSO jest podpisane lokalizacją „Dom”
+
+#### Scenario: Lokator 6-znakowy w QSO przy 4-znakowym w lokalizacji
+- **GIVEN** jedyna lokalizacja znaku SP9ABC ma lokator KN09, a QSO ma własny lokator KN09ab
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** QSO nie jest podpisane, a raport podaje brakującą kombinację z lokatorem KN09ab
+
+### Requirement: Brak albo kilka pasujących lokalizacji
+Gdy do QSO pasuje kilka lokalizacji stacji, program SHALL odrzucić QSO z przyczyną wymieniającą nazwy pasujących lokalizacji. Gdy nie pasuje żadna, QSO MUST zostać odrzucone, a raport MUST grupować takie QSO według kombinacji danych stacji, dla której brakuje lokalizacji w TQSL, z liczbą QSO.
+
+#### Scenario: Brak pasującej lokalizacji
+- **GIVEN** 7 oczekujących QSO stacji SP9ABC z lokatorem JO90aa i brak lokalizacji TQSL z tym znakiem i lokatorem
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** 7 QSO ma nadal stan „do wysłania”, a raport podaje jedną brakującą kombinację (SP9ABC, JO90aa i pozostałe dane stacji) z liczbą 7 QSO
+
+#### Scenario: Kilka pasujących lokalizacji
+- **GIVEN** lokalizacje „Dom” i „Dom 2” z tym samym znakiem SP9ABC i lokatorem KN09ab i QSO stacji SP9ABC z lokatorem KN09ab
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** QSO nie jest podpisane, a przyczyna w raporcie wymienia lokalizacje „Dom” i „Dom 2”
 
 ### Requirement: Zainstalowany TQSL
 Do podpisu i wysyłki program SHALL używać zainstalowanego w systemie programu TQSL: na macOS i Linuksie jego biblioteki, a na Windows programu `tqsl` uruchamianego z wiersza poleceń. Program MUST NOT zawierać własnej kopii biblioteki TQSL. Gdy TQSL nie jest zainstalowany albo nie da się go użyć, sekcja LoTW MUST pokazywać, że do wysyłki do LoTW potrzebny jest zainstalowany TQSL, a polecenie wysyłki do LoTW MUST być niedostępne. Pobieranie potwierdzeń MAY działać bez TQSL.
@@ -44,25 +88,28 @@ Gdy TQSL jest zainstalowany, ale nie ma żadnej lokalizacji stacji z ważnym cer
 - **THEN** sekcja informuje, że trzeba utworzyć lokalizację stacji w TQSL, a polecenie wysyłki do LoTW jest niedostępne
 
 ### Requirement: Podpis i wysyłka do LoTW
-Polecenie „Wyślij oczekujące do LoTW” SHALL podpisać oczekujące QSO certyfikatem wybranej lokalizacji i wysłać podpisany plik do LoTW. Gdy LoTW przyjmie plik, podpisane QSO MUST dostać stan „wysłane”. Gdy go odrzuci, żadne QSO nie zmienia stanu, a raport podaje komunikat LoTW.
+Polecenie „Wyślij oczekujące do LoTW” SHALL wziąć oczekujące QSO wszystkich znaków stacji, podpisać każde certyfikatem dobranej dla niego lokalizacji i wysłać do LoTW jeden podpisany plik na lokalizację. QSO bez znaku stacji MUST zostać pominięte z liczbą w raporcie. Gdy LoTW przyjmie plik, jego QSO MUST dostać stan „wysłane”. Gdy go odrzuci, jego QSO nie zmieniają stanu, a raport podaje komunikat LoTW.
 
 #### Scenario: Przyjęty plik
 - **GIVEN** 12 QSO do wysłania ze znakiem stacji SP9ABC i lokalizacja „Dom” z ważnym certyfikatem SP9ABC
 - **WHEN** użytkownik wysyła oczekujące QSO do LoTW, a LoTW przyjmuje plik
 - **THEN** 12 QSO ma stan LoTW „wysłane” z dzisiejszą datą
 
+### Requirement: Przerwana wysyłka do LoTW
+Gdy wysyłka kolejnego pliku do LoTW się nie uda, QSO z plików już przyjętych SHALL zachować stan „wysłane”, a pozostałe QSO MUST zostać „do wysłania”.
+
+#### Scenario: Błąd sieci przy drugim pliku
+- **GIVEN** oczekujące QSO dobrane do lokalizacji „Dom” i „Działka”
+- **WHEN** LoTW przyjmuje plik lokalizacji „Dom”, a wysyłka pliku lokalizacji „Działka” kończy się błędem sieci
+- **THEN** QSO lokalizacji „Dom” mają stan „wysłane”, a QSO lokalizacji „Działka” nadal „do wysłania”
+
 ### Requirement: QSO, których nie da się podpisać
-Program SHALL odrzucić z przyczyną, bez podpisu, QSO z datą spoza okresu ważności certyfikatu oraz QSO, którego efektywny własny lokator różni się w pierwszych czterech znakach od lokatora lokalizacji stacji. QSO, które TQSL rozpoznaje jako już wysłane, MUST mieć wynik „już obecne”. Na Windows, gdzie TQSL podaje tylko liczbę pominiętych QSO, raport MUST podawać tę liczbę, a wszystkie wysłane QSO dostają stan „wysłane”.
+Program SHALL odrzucić z przyczyną, bez podpisu, QSO, dla którego dobrana lokalizacja nie ma certyfikatu z okresem QSO obejmującym datę QSO. QSO, które TQSL rozpoznaje jako już wysłane, MUST mieć wynik „już obecne”. Na Windows, gdzie TQSL podaje tylko liczbę pominiętych QSO, raport MUST podawać tę liczbę, a wszystkie wysłane QSO dostają stan „wysłane”.
 
 #### Scenario: QSO sprzed certyfikatu
 - **GIVEN** certyfikat ważny od 2020-01-01 i QSO do wysłania z 2019-06-01
 - **WHEN** użytkownik wysyła oczekujące QSO do LoTW
 - **THEN** QSO ma nadal stan „do wysłania”, a raport podaje, że data jest poza okresem ważności certyfikatu
-
-#### Scenario: Inny lokator
-- **GIVEN** lokalizacja stacji z lokatorem KN09 i QSO z efektywnym własnym lokatorem JO90
-- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
-- **THEN** QSO nie jest podpisane, a raport podaje różnicę lokatorów
 
 #### Scenario: Część QSO już wysłana przez TQSL na Windows
 - **GIVEN** Windows, 10 QSO do wysłania, z których 3 TQSL wysłał już wcześniej
@@ -78,7 +125,7 @@ Gdy klucz prywatny certyfikatu jest chroniony hasłem, program SHALL użyć has�
 - **THEN** program nic nie wysyła i informuje o błędnym haśle klucza prywatnego
 
 ### Requirement: Pobieranie raportu LoTW
-Polecenie „Pobierz potwierdzenia z LoTW” SHALL pobrać z LoTW raport potwierdzeń dla znaku stacji konta, otrzymanych od dnia ostatniego udanego pobrania (przy pierwszym: wszystkich), ze szczegółami QSL, i zastosować go jako import potwierdzeń LoTW. Odpowiedź, która nie jest raportem ADIF, MUST NOT zmienić żadnego QSO.
+Polecenie „Pobierz potwierdzenia z LoTW” SHALL pobrać z LoTW raport potwierdzeń dla wszystkich znaków konta LoTW, otrzymanych od dnia ostatniego udanego pobrania (przy pierwszym: wszystkich), ze szczegółami QSL, i zastosować go jako import potwierdzeń LoTW. Odpowiedź, która nie jest raportem ADIF, MUST NOT zmienić żadnego QSO.
 
 #### Scenario: Nowe potwierdzenia
 - **GIVEN** niepotwierdzone QSO z J61SY na 160M w FT8 i raport LoTW z potwierdzeniem tego QSO
@@ -91,8 +138,17 @@ Polecenie „Pobierz potwierdzenia z LoTW” SHALL pobrać z LoTW raport potwier
 - **THEN** program pokazuje, że dane logowania zostały odrzucone, a log się nie zmienia
 
 ### Requirement: Wpisy LoTW w Dzienniku
-OxiLog SHALL dodawać wpisy: INFO z wersją TQSL, sposobem użycia (biblioteka albo program `tqsl`) i liczbą lokalizacji przy pierwszym użyciu w sesji, INFO z liczbą podpisanych QSO przed wysyłką, WARN dla każdego QSO odrzuconego przed podpisem (znak, czas, przyczyna) i ERROR, gdy TQSL nie da się użyć albo podpis lub wysyłka się nie powiodły; na Windows wpis ERROR podaje kod wyjścia `tqsl` i jego znaczenie. Wpisy MUST NOT zawierać haseł, także hasła klucza przekazywanego programowi `tqsl`.
+OxiLog SHALL dodawać wpisy: INFO z wersją TQSL, sposobem użycia (biblioteka albo program `tqsl`) i liczbą lokalizacji przy pierwszym użyciu w sesji, INFO z liczbą podpisanych QSO dla każdej lokalizacji przed wysyłką i ERROR, gdy TQSL nie da się użyć albo podpis lub wysyłka się nie powiodły; na Windows wpis ERROR podaje kod wyjścia `tqsl` i jego znaczenie. Wpisy MUST NOT zawierać haseł, także hasła klucza przekazywanego programowi `tqsl`.
 
 #### Scenario: Brak TQSL
 - **WHEN** program nie może użyć zainstalowanego TQSL
 - **THEN** Dziennik ma wpis ERROR z przyczyną, a sekcja LoTW wskazuje brak TQSL
+
+### Requirement: Ostrzeżenia LoTW w Dzienniku
+Program SHALL dodawać wpis WARN dla każdej brakującej kombinacji danych stacji z liczbą QSO oraz wpis WARN dla każdego innego QSO odrzuconego przed podpisem (znak, czas, przyczyna).
+
+#### Scenario: Brakująca kombinacja w Dzienniku
+- **GIVEN** 7 oczekujących QSO stacji SP9ABC z lokatorem JO90aa bez pasującej lokalizacji w TQSL
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** Dziennik ma jeden wpis WARN z tą kombinacją danych stacji i liczbą 7 QSO
+

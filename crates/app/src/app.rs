@@ -1,5 +1,6 @@
 //! Aplikacja iced (design.md D1): wiadomości, aktualizacja stanu, okna (ramki albo okna systemowe).
 
+use std::sync::Arc;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, mpsc};
@@ -240,6 +241,10 @@ pub enum Message {
     ClubLogEdit(crate::state::ClubLogEdit),
     /// QTH Nickname konta eQSL na karcie Serwisy (add-eqsl-sync).
     EqslNickname(String),
+    /// Karta Serwisy: pole sekcji LoTW (add-lotw-sync).
+    LotwEdit(crate::state::LotwEdit),
+    /// Wynik sprawdzenia TQSL w tle.
+    TqslProbed(Arc<crate::lotw::TqslProbe>),
     /// Odpowiedź protokołu serwisu na wysyłkę (add-online-services D8).
     ServiceUploaded(crate::services::ServiceId, Result<crate::services::UploadOutcome, crate::services::ServiceError>),
     /// Odpowiedź protokołu serwisu na pobranie potwierdzeń (ADIF).
@@ -500,6 +505,12 @@ pub struct App {
     /// Ostatnio kliknięto spot: Enter przenosi go do New QSO.
     spot_armed: bool,
     cluster_autostart_done: bool,
+    /// Ostatnie sprawdzenie TQSL (add-lotw-sync D1); `None`: jeszcze nie sprawdzono.
+    pub tqsl: Option<Arc<crate::lotw::TqslProbe>>,
+    /// Skąd brać TQSL; w testach atrapa.
+    pub tqsl_env: crate::lotw::TqslEnv,
+    /// Ostatnie wpisy Dziennika o stanie TQSL: ten sam stan nie jest logowany ponownie.
+    tqsl_logged: Vec<String>,
 }
 
 static WAKE_TX: OnceLock<fmpsc::UnboundedSender<()>> = OnceLock::new();
@@ -692,14 +703,18 @@ impl App {
             cluster_autostart_done: false,
             services: crate::services::Runtime::default(),
             callbook: crate::callbook::Runtime::default(),
+            tqsl: None,
+            tqsl_env: crate::lotw::TqslEnv::default(),
+            tqsl_logged: Vec::new(),
         };
         app.open_at_start(start_path);
+        let tqsl = if app.settings.services.lotw.login.enabled { app.refresh_tqsl() } else { Task::none() };
         let monitor = window::monitor_size(main_id).map(Message::Monitor);
         // Po otwarciu okna, bo iced podaje kartę dopiero, gdy rysowanie już działa; wcześniej
         // zapytanie przepada bez odpowiedzi (log-graphics-adapter D2). Tylko raz, przy starcie.
         let graphics = iced::system::information()
             .map(|i| Message::GraphicsInfo { backend: i.graphics_backend, adapter: i.graphics_adapter });
-        (app, open.discard().chain(monitor).chain(graphics))
+        (app, Task::batch([open.discard().chain(monitor).chain(graphics), tqsl]))
     }
 
     fn open_at_start(&mut self, arg: Option<PathBuf>) {
@@ -1083,7 +1098,11 @@ impl App {
                 if t == SettingsTab::Radio && self.settings_tab != t {
                     self.rig_ports = crate::hamlib::serial_ports();
                 }
+                let refresh = t == SettingsTab::Services && self.settings_tab != t;
                 self.settings_tab = t;
+                if refresh {
+                    return self.refresh_tqsl();
+                }
             }
             Message::Lang(l) => self.set_language(l),
             Message::Mode(m) => self.set_mode(m),
@@ -1138,7 +1157,7 @@ impl App {
             Message::ServiceUploaded(id, result) => self.service_uploaded(id, result),
             Message::ServiceDownloaded(id, result) => match result {
                 Ok(data) => {
-                    let source = id.account(&self.settings).confirmations.map(|c| c.source());
+                    let source = self.account(id).confirmations.map(|c| c.source());
                     match (source, self.core.log.is_some()) {
                         (Some(source), true) => {
                             let at = oxilog_core::time::today_adif();
@@ -1149,7 +1168,15 @@ impl App {
                 }
                 Err(e) => self.service_done(id, Err(e)),
             },
-            Message::ServiceLogin(id, edit) => self.edit_service_login(id, edit),
+            Message::ServiceLogin(id, edit) => {
+                let enable = matches!(edit, crate::state::LoginEdit::Enabled(true));
+                self.edit_service_login(id, edit);
+                if id == crate::services::ServiceId::Lotw && enable {
+                    return self.refresh_tqsl();
+                }
+            }
+            Message::LotwEdit(edit) => return self.edit_lotw(edit),
+            Message::TqslProbed(probe) => self.tqsl_probed(probe),
             Message::ClubLogEdit(edit) => self.edit_clublog(edit),
             Message::EqslNickname(v) => self.settings.services.eqsl.qth_nickname = v,
             Message::CallBlur => return self.call_blur(),
@@ -2774,7 +2801,7 @@ impl App {
     /// bez zmiany stanu serwisu; zgoda ustawia stan „w toku”.
     fn service_start(&mut self, id: crate::services::ServiceId) -> Option<crate::services::Account> {
         use crate::services::{ServiceState, guard};
-        let account = id.account(&self.settings);
+        let account = self.account(id);
         let state = self.services.state(id, &account.config);
         if let Err(e) = guard(self.settings.internet, &account.config, state) {
             let text = tr!("service-failed", service = id.name(), reason = e.reason());
@@ -2789,7 +2816,7 @@ impl App {
     /// Log → Serwisy → Wyślij oczekujące: najpierw wybór QSO w rdzeniu (spec „Wysyłka
     /// oczekujących QSO”); bez protokołu wysyłki polecenie nic nie robi.
     fn service_upload(&mut self, id: crate::services::ServiceId) {
-        if id.account(&self.settings).upload.is_none() {
+        if self.account(id).upload.is_none() {
             return;
         }
         let Some(account) = self.service_start(id) else { return };
@@ -2802,7 +2829,7 @@ impl App {
 
     /// Log → Serwisy → Pobierz potwierdzenia: najpierw data ostatniego pobrania z logu.
     fn service_download(&mut self, id: crate::services::ServiceId) {
-        if id.account(&self.settings).confirmations.is_none() || self.service_start(id).is_none() {
+        if self.account(id).confirmations.is_none() || self.service_start(id).is_none() {
             return;
         }
         self.core.send(Request::LastDownload { key: id.key().to_owned() }, Kind::Service(id));
@@ -2822,7 +2849,7 @@ impl App {
         use crate::services::{Action, ServiceEvent, ServiceState, start_entry};
         match event {
             ServiceEvent::Pending(id, pending) => {
-                let uploader = id.account(&self.settings).upload.map(|(_, u)| u);
+                let uploader = self.account(id).upload.map(|(_, u)| u);
                 let Some(uploader) = uploader else {
                     self.services.set(id, ServiceState::Ready);
                     return Task::none();
@@ -2839,7 +2866,7 @@ impl App {
                 Task::perform(uploader.upload(qsos), move |r| Message::ServiceUploaded(id, r))
             }
             ServiceEvent::LastDownload(id, since) => {
-                let Some(source) = id.account(&self.settings).confirmations else {
+                let Some(source) = self.account(id).confirmations else {
                     self.services.set(id, ServiceState::Ready);
                     return Task::none();
                 };
@@ -2870,7 +2897,7 @@ impl App {
             Err(e) => return self.service_done(id, Err(e)),
         };
         let (report, uploaded) = crate::services::upload_report(&pending, &outcome);
-        if let Some((service, _)) = id.account(&self.settings).upload
+        if let Some((service, _)) = self.account(id).upload
             && !uploaded.is_empty()
         {
             self.core.send(Request::MarkUploaded { service, ids: uploaded, date: oxilog_core::time::today_adif() }, Kind::Load);
@@ -2889,7 +2916,7 @@ impl App {
 
     /// Polecenia podmenu Log → Serwisy dla bieżącego stanu (menu w oknie i menu macOS).
     pub(crate) fn service_menu(&self) -> Vec<crate::services::MenuCommand> {
-        crate::services::menu_commands(&crate::services::accounts(&self.settings), &self.services, self.core.log.is_some())
+        crate::services::menu_commands(&crate::services::accounts(&self.settings, self.tqsl.as_deref()), &self.services, self.core.log.is_some())
     }
 
     fn after_update(&mut self) -> Task<Message> {
@@ -3040,7 +3067,7 @@ impl App {
             .iter()
             .filter(|id| id.is_callbook())
             .filter_map(|&id| {
-                let cfg = id.account(&self.settings).config;
+                let cfg = self.account(id).config;
                 if let Err(why) = guard(self.settings.internet, &cfg, self.services.state(id, &cfg)) {
                     if cfg.enabled {
                         crate::services::log(&[crate::callbook::skipped_entry(id, &why)]);
@@ -3120,6 +3147,73 @@ impl App {
         }
     }
 
+    /// Konto serwisu z ustawień i ostatniego sprawdzenia TQSL.
+    pub fn account(&self, id: crate::services::ServiceId) -> crate::services::Account {
+        id.account_with(&self.settings, self.tqsl.as_deref())
+    }
+
+    /// Zadanie sprawdzenia TQSL dla bieżącego pola „Katalog TQSL” (blokujące).
+    pub fn tqsl_job(&self) -> impl FnOnce() -> crate::lotw::TqslProbe + Send + 'static {
+        let env = self.tqsl_env.clone();
+        let dir = self.settings.services.lotw.tqsl_dir.clone();
+        move || crate::lotw::probe(&env, dir)
+    }
+
+    /// Sprawdza TQSL w tle (ładowanie biblioteki albo `tqsl -v` może chwilę trwać).
+    fn refresh_tqsl(&self) -> Task<Message> {
+        let job = self.tqsl_job();
+        let dir = self.settings.services.lotw.tqsl_dir.clone();
+        Task::perform(async move { tokio::task::spawn_blocking(job).await }, move |r| match r {
+            Ok(probe) => Message::TqslProbed(Arc::new(probe)),
+            Err(e) => Message::TqslProbed(Arc::new(crate::lotw::TqslProbe::failed(dir.clone(), format!("TQSL check failed: {e}")))),
+        })
+    }
+
+    /// Wynik sprawdzenia TQSL; starszy wynik (dla innego katalogu) jest pomijany. Znak stacji
+    /// konta idzie za certyfikatem wybranej lokalizacji.
+    fn tqsl_probed(&mut self, probe: Arc<crate::lotw::TqslProbe>) {
+        if probe.dir != self.settings.services.lotw.tqsl_dir {
+            return;
+        }
+        // Stan TQSL do Dziennika przy pierwszym sprawdzeniu w sesji i przy każdej zmianie.
+        let entries = probe.log_entries();
+        let texts: Vec<String> = entries.iter().map(|e| e.text.clone()).collect();
+        if texts != self.tqsl_logged {
+            crate::services::log(&entries);
+            self.tqsl_logged = texts;
+        }
+        self.tqsl = Some(probe);
+    }
+
+    /// Zmiana pola sekcji LoTW działa od razu; zmiana katalogu TQSL sprawdza TQSL od nowa.
+    fn edit_lotw(&mut self, edit: crate::state::LotwEdit) -> Task<Message> {
+        use crate::state::LotwEdit;
+        let lotw = &mut self.settings.services.lotw;
+        match edit {
+            LotwEdit::KeyPassword(v) => lotw.key_password = v,
+            LotwEdit::PickTqslDir => {
+                let mut dialog = rfd::AsyncFileDialog::new();
+                if let Some(d) = &lotw.tqsl_dir {
+                    dialog = dialog.set_directory(d);
+                }
+                let dialog = dialog.pick_folder();
+                return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, |dir| match dir {
+                    Some(d) => Message::LotwEdit(LotwEdit::TqslDir(Some(d))),
+                    None => Message::Wake,
+                });
+            }
+            LotwEdit::TqslDir(dir) => {
+                if lotw.tqsl_dir == dir {
+                    return Task::none();
+                }
+                lotw.tqsl_dir = dir;
+                self.tqsl = None;
+                return self.refresh_tqsl();
+            }
+        }
+        Task::none()
+    }
+
     /// Zmiana konta Club Log działa od razu, tak jak u callbooków; włączenie i wyłączenie
     /// trafia do Dziennika (wpis tylko do Dziennika, po angielsku).
     fn edit_clublog(&mut self, edit: crate::state::ClubLogEdit) {
@@ -3136,7 +3230,7 @@ impl App {
             ClubLogEdit::Token(v) => c.token = v,
         }
         let id = crate::services::ServiceId::ClubLog;
-        let cfg = id.account(&self.settings).config;
+        let cfg = self.account(id).config;
         let state = crate::services::settings_changed(self.services.state(id, &cfg), cfg.enabled);
         self.services.set(id, state);
     }
@@ -3162,7 +3256,7 @@ impl App {
         if id.is_callbook() {
             self.callbook.reset();
         }
-        let cfg = id.account(&self.settings).config;
+        let cfg = self.account(id).config;
         let state = crate::services::settings_changed(self.services.state(id, &cfg), enabled);
         self.services.set(id, state);
     }
@@ -6264,5 +6358,199 @@ mod integration {
             drop(app);
             std::fs::remove_file(path).unwrap();
         }
+    }
+
+    /// add-lotw-sync 3.1, 3.2: sekcja LoTW na atrapie TQSL. Scenariusze „Brak TQSL w systemie”,
+    /// „Lista lokalizacji”, „TQSL w nietypowym katalogu”, „Katalog bez TQSL” i „TQSL bez
+    /// lokalizacji”. Sprawdzenie TQSL idzie tą samą drogą co w programie (`tqsl_job`), tylko
+    /// bez wątku w tle.
+    #[tokio::test]
+    async fn sekcja_lotw_z_atrapa_tqsl() {
+        use crate::lotw::LotwStatus;
+        use crate::lotw::tests::{fake_env, sample_data};
+        use crate::services::ServiceId;
+        use crate::state::{LoginEdit, LotwEdit};
+        crate::i18n::set_lang(Lang::Pl);
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let probe = |app: &mut App| {
+            let p = (app.tqsl_job())();
+            let _task = app.handle(Message::TqslProbed(Arc::new(p)));
+        };
+        let status = |app: &App| app.tqsl.as_ref().unwrap().status();
+        // Polecenie wysyłki wymaga TQSL; pobieranie potwierdzeń działa bez niego.
+        let lotw_menu = |app: &App| app.service_menu().into_iter().filter(|c| c.command == Command::ServiceUpload(ServiceId::Lotw)).count();
+
+        // Brak TQSL w systemie: komunikat i brak polecenia wysyłki.
+        app.tqsl_env = fake_env(Some("/gdzie-indziej".into()), sample_data());
+        let _task = app.handle(Message::ServiceLogin(ServiceId::Lotw, LoginEdit::Enabled(true)));
+        probe(&mut app);
+        assert_eq!(status(&app), LotwStatus::NoTqsl);
+        assert!(status(&app).describe().unwrap().contains("TQSL"));
+        assert!(app.account(ServiceId::Lotw).upload.is_none());
+        assert_eq!(lotw_menu(&app), 0);
+        assert!(app.service_menu().iter().any(|c| c.command == Command::ServiceDownload(ServiceId::Lotw)), "pobieranie bez TQSL");
+        let tqsl_lines = || -> Vec<String> {
+            crate::applog::with(|l| l.shown(crate::applog::Level::Debug).map(|e| e.line()).filter(|t| t.contains("LoTW: ") && t.contains("TQSL")).collect())
+        };
+        let missing = tqsl_lines().into_iter().filter(|t| t.contains("ERROR") && t.contains("TQSL is not installed")).count();
+        assert!(missing >= 1, "{:?}", tqsl_lines());
+        probe(&mut app);
+        let again = tqsl_lines().into_iter().filter(|t| t.contains("ERROR") && t.contains("TQSL is not installed")).count();
+        assert_eq!(again, missing, "ten sam stan TQSL nie jest logowany ponownie");
+
+        // Lista lokalizacji: wszystkie lokalizacje TQSL ze stanem certyfikatu, bez wyboru; konto
+        // wysyła QSO wszystkich znaków stacji.
+        app.tqsl_env = fake_env(None, sample_data());
+        probe(&mut app);
+        assert_eq!(status(&app), LotwStatus::Ready);
+        let p = app.tqsl.as_ref().unwrap();
+        let list: Vec<_> = p.locations.iter().map(|l| (l.location.name.as_str(), l.location.call.as_str(), l.has_certificate())).collect();
+        assert_eq!(list, [("Dom", "SP9ABC", true), ("Działka", "SP9ABC/P", true), ("Bez certyfikatu", "SP9ZZZ", false), ("Wyspa", "SP9ABC", true)]);
+        assert_eq!(app.account(ServiceId::Lotw).station_call, None);
+        assert!(app.account(ServiceId::Lotw).upload.is_some());
+        assert_eq!(lotw_menu(&app), 1);
+
+        // TQSL w nietypowym katalogu: zmiana pola sprawdza TQSL od nowa, bez restartu.
+        let custom = PathBuf::from("D:/Radio/TrustedQSL");
+        app.tqsl_env = fake_env(Some(custom.clone()), sample_data());
+        let _task = app.handle(Message::LotwEdit(LotwEdit::TqslDir(Some(custom.clone()))));
+        assert!(app.tqsl.is_none(), "do nowego wyniku sekcja pokazuje sprawdzanie");
+        let old = crate::lotw::probe(&app.tqsl_env, None);
+        let _task = app.handle(Message::TqslProbed(Arc::new(old)));
+        assert!(app.tqsl.is_none(), "wynik dla poprzedniego katalogu jest pomijany");
+        probe(&mut app);
+        let found = app.tqsl.as_ref().unwrap();
+        assert_eq!(found.tqsl.as_ref().unwrap().version(), "2.8.8");
+        assert!(found.tqsl.as_ref().unwrap().path().starts_with(&custom));
+        assert_eq!(found.locations.len(), 4);
+        assert_eq!(status(&app), LotwStatus::Ready);
+
+        // Katalog bez TQSL.
+        let base = std::env::temp_dir().join(format!("oxilog-lotw-test-{}", std::process::id()));
+        let (empty, data) = (base.join("pusty"), base.join("dane"));
+        std::fs::create_dir_all(&empty).unwrap();
+        let _task = app.handle(Message::LotwEdit(LotwEdit::TqslDir(Some(empty.clone()))));
+        probe(&mut app);
+        assert_eq!(status(&app), LotwStatus::NotInDir);
+        assert_eq!(status(&app).describe().unwrap(), tr!("lotw-tqsl-not-in-dir"));
+        assert_eq!(lotw_menu(&app), 0);
+
+        // TQSL bez lokalizacji: certyfikat jest, `station_data` nie ma.
+        std::fs::create_dir_all(data.join("certs")).unwrap();
+        std::fs::copy(sample_data().join("certs/user"), data.join("certs/user")).unwrap();
+        app.tqsl_env = fake_env(None, data);
+        let _task = app.handle(Message::LotwEdit(LotwEdit::TqslDir(None)));
+        probe(&mut app);
+        assert_eq!(status(&app), LotwStatus::NoLocations);
+        assert_eq!(status(&app).describe().unwrap(), tr!("lotw-no-locations"));
+        assert!(app.tqsl.as_ref().unwrap().data_error.is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// add-lotw-sync 5.1 w programie: scenariusze „Nowe potwierdzenia” i „Błędny login do LoTW”.
+    /// Pobieranie działa bez TQSL.
+    #[tokio::test]
+    async fn pobieranie_z_lotw() {
+        use crate::lotw::upload_tests::{install, sample};
+        use crate::services::{ServiceError, ServiceId, ServiceState};
+        use oxilog_core::model::QsoRecord;
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let book = open_book(&path).await;
+        let id = Uuid::now_v7();
+        let qso = oxilog_core::NewQso { call: "J61SY".into(), band: Some("160M".into()), mode: "FT8".into(), ..Default::default() };
+        let record = QsoRecord { id, profile_id: Some(profile), qso_time: "2026-11-10T22:15:00Z".into(), operator: None, qso, qsl: Default::default(), upload: Default::default(), adif_extra: None };
+        book.import_qsos(vec![record], None).await.unwrap();
+        book.close().await;
+
+        let mut settings = Settings::default().upgraded(Lang::Pl);
+        settings.services.lotw.login =
+            crate::settings::ServiceLogin { enabled: true, login: "sp9abc".into(), password: crate::secret::Secret::new("lotw-tajne") };
+        let fake = install(vec![Ok(sample("bad-login.html")), Ok(sample("report-confirmations.adi"))]);
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 1)).await;
+        assert!(app.account(ServiceId::Lotw).upload.is_none(), "bez TQSL");
+        let source = app.account(ServiceId::Lotw).confirmations.unwrap();
+        let state = |app: &App| app.services.state(ServiceId::Lotw, &fake_config());
+
+        // Błędny login: dane logowania odrzucone, log bez zmian.
+        let _ = app.run(Command::ServiceDownload(ServiceId::Lotw));
+        until(&mut app, |app| state(app) != ServiceState::Ready).await;
+        let data = source.download(None).await;
+        assert_eq!(data, Err(ServiceError::AuthRejected));
+        let _ = app.handle(Message::ServiceDownloaded(ServiceId::Lotw, data));
+        assert!(matches!(state(&app), ServiceState::AuthRejected { .. }), "{:?}", state(&app));
+        assert!(app.core.status.as_ref().is_some_and(|(t, err)| *err && t.contains("LoTW")), "{:?}", app.core.status);
+        let book = open_book(&path).await;
+        assert!(!book.qso(id).await.unwrap().qsl.lotw.rcvd);
+        assert_eq!(book.last_download("lotw").await.unwrap(), None);
+        book.close().await;
+
+        // Nowe potwierdzenia: po poprawieniu hasła raport potwierdza QSO z datą z raportu.
+        let _ = app.handle(Message::ServiceLogin(ServiceId::Lotw, crate::state::LoginEdit::Password(crate::secret::Secret::new("dobre"))));
+        assert_eq!(state(&app), ServiceState::Ready, "zmiana hasła odblokowuje serwis");
+        let source = app.account(ServiceId::Lotw).confirmations.unwrap();
+        let _ = app.run(Command::ServiceDownload(ServiceId::Lotw));
+        until(&mut app, |app| state(app) != ServiceState::Ready).await;
+        let data = source.download(None).await;
+        let _ = app.handle(Message::ServiceDownloaded(ServiceId::Lotw, data));
+        until(&mut app, |app| state(app) == ServiceState::Ready && app.core.pending_count() == 0).await;
+        let gets = fake.gets.lock().unwrap().clone();
+        assert!(gets.iter().all(|u| u.contains("qso_qslsince=1900-01-01")), "{gets:?}");
+        assert!(gets[1].contains("password=dobre"), "nowe hasło");
+        let lines: Vec<String> = crate::applog::with(|l| l.shown(crate::applog::Level::Debug).map(|e| e.line()).collect());
+        assert!(lines.iter().any(|t| t.contains("LoTW: downloading confirmations")), "{lines:?}");
+        assert!(lines.iter().all(|t| !t.contains("lotw-tajne") && !t.contains("password=dobre")), "hasło w Dzienniku");
+        drop(app);
+        let book = open_book(&path).await;
+        let q = book.qso(id).await.unwrap();
+        assert!(q.qsl.lotw.rcvd);
+        assert_eq!(q.qsl.lotw.date.as_deref(), Some("20261220"), "data z raportu");
+        assert_eq!(book.last_download("lotw").await.unwrap(), Some(oxilog_core::time::today_adif()));
+        book.close().await;
+    }
+
+    /// add-lotw-sync 4.2, 4.4 w programie: polecenie wysyłki do LoTW jest dostępne dopiero przy
+    /// lokalizacji z ważnym certyfikatem, bierze QSO wszystkich znaków stacji, a przyjęty plik
+    /// daje stan LoTW „wysłane” z dzisiejszą datą. QSO bez pasującej lokalizacji zostaje
+    /// „do wysłania”, a raport podaje jego kombinację danych stacji.
+    #[tokio::test]
+    async fn wysylka_do_lotw() {
+        use crate::lotw::tests::{fake_env, sample_data};
+        use crate::services::{ServiceId, ServiceState};
+        let (path, ids) = log_for_services(&[("DL1LTA", 0, None, None), ("DL2LTB", 1, None, Some("SP9XYZ"))], None).await;
+        let mut settings = Settings::default().upgraded(Lang::Pl);
+        settings.services.lotw.login =
+            crate::settings::ServiceLogin { enabled: true, login: "sp9abc".into(), password: crate::secret::Secret::new("lotw-tajne") };
+        let fake = crate::lotw::upload_tests::install(vec![Ok(crate::lotw::upload_tests::sample("upload-accepted.html"))]);
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 2)).await;
+        let upload_menu = |app: &App| app.service_menu().into_iter().find(|c| c.command == Command::ServiceUpload(ServiceId::Lotw));
+        assert!(upload_menu(&app).is_none(), "bez sprawdzonego TQSL nie ma wysyłki");
+
+        // Lokalizacja z samym znakiem: pasuje do QSO profilu „Dom” (tylko znak stacji SP9ABC).
+        let data = sample_data();
+        std::fs::write(data.join("station_data"), "<StationDataFile><StationData name=\"Profil\"><CALL>SP9ABC</CALL></StationData></StationDataFile>").unwrap();
+        app.tqsl_env = fake_env(None, data);
+        let probe = (app.tqsl_job())();
+        let _ = app.handle(Message::TqslProbed(Arc::new(probe)));
+        assert!(upload_menu(&app).unwrap().enabled);
+
+        let _ = app.run(Command::ServiceUpload(ServiceId::Lotw));
+        until(&mut app, |app| app.services.uploading.contains_key(&ServiceId::Lotw)).await;
+        let qsos = app.services.uploading[&ServiceId::Lotw].qsos.clone();
+        assert_eq!(qsos.iter().map(|q| q.id).collect::<Vec<_>>(), ids, "QSO wszystkich znaków stacji");
+        let (_, uploader) = app.account(ServiceId::Lotw).upload.unwrap();
+        let outcome = uploader.upload(qsos).await;
+        assert_eq!(fake.sent.lock().unwrap().len(), 1);
+        let _ = app.handle(Message::ServiceUploaded(ServiceId::Lotw, outcome));
+        let (_, report) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        assert!(report.iter().any(|l| l.contains("CALL SP9XYZ") && l.ends_with("1 QSO")), "{report:?}");
+        let ready = |app: &App| app.services.state(ServiceId::Lotw, &fake_config()) == ServiceState::Ready;
+        until(&mut app, |app| ready(app) && app.core.pending_count() == 0).await;
+        let book = open_book(&path).await;
+        let today = oxilog_core::time::today_adif();
+        let q = book.qso(ids[0]).await.unwrap();
+        assert_eq!((q.upload.lotw.code, q.upload.lotw.date.as_deref()), (Some('Y'), Some(today.as_str())));
+        assert_eq!(book.qso(ids[1]).await.unwrap().upload.lotw.code, None, "brak lokalizacji dla SP9XYZ");
     }
 }

@@ -59,6 +59,10 @@ pub enum ServiceError {
     Protocol(String),
     /// Serwis odmówił z powodu limitu zapytań; czas oczekiwania w sekundach, gdy go podał.
     RateLimited(Option<u64>),
+    /// Brak albo błąd hasła klucza prywatnego certyfikatu (LoTW, add-lotw-sync).
+    KeyPassword,
+    /// Błąd podpisu w TQSL (LoTW), z opisem TQSL po angielsku.
+    Signing(String),
 }
 
 impl ServiceError {
@@ -77,6 +81,8 @@ impl ServiceError {
             ServiceError::Protocol(e) => tr!("service-protocol", error = e.as_str()),
             ServiceError::RateLimited(Some(s)) => tr!("service-rate-limited", seconds = *s as i64),
             ServiceError::RateLimited(None) => tr!("service-rate-limited-later"),
+            ServiceError::KeyPassword => tr!("service-key-password"),
+            ServiceError::Signing(e) => tr!("service-signing", error = e.as_str()),
         }
     }
 }
@@ -99,6 +105,8 @@ impl std::fmt::Display for ServiceError {
             ServiceError::Protocol(e) => write!(f, "unreadable response: {e}"),
             ServiceError::RateLimited(Some(s)) => write!(f, "rate limit reached; retry after {s} s"),
             ServiceError::RateLimited(None) => f.write_str("rate limit reached"),
+            ServiceError::KeyPassword => f.write_str("the private key password is missing or wrong"),
+            ServiceError::Signing(e) => write!(f, "TQSL signing failed: {e}"),
         }
     }
 }
@@ -305,6 +313,9 @@ pub enum QsoResult {
     Present,
     /// Przyczyna podana przez serwis.
     Rejected(String),
+    /// Brak pasującego profilu stacji w serwisie dla tej kombinacji danych stacji (opis
+    /// kombinacji); raport grupuje takie QSO z liczbą (add-lotw-sync D8).
+    Unmatched(String),
 }
 
 /// Odpowiedź serwisu na wysyłkę: wynik dla każdego QSO.
@@ -362,11 +373,18 @@ pub struct UploadReport {
     pub no_station: usize,
     /// Niewysłane, bo wysyłka została przerwana (add-clublog-upload D4).
     pub not_sent: usize,
+    /// Kombinacje danych stacji bez pasującego profilu w serwisie, z liczbą QSO.
+    pub unmatched: BTreeMap<String, usize>,
 }
 
 impl UploadReport {
     pub fn outcome(&self) -> Outcome {
-        Outcome::Uploaded { sent: self.sent, present: self.present, rejected: self.rejected.len(), skipped: self.skipped }
+        Outcome::Uploaded { sent: self.sent, present: self.present, rejected: self.rejected_count(), skipped: self.skipped }
+    }
+
+    /// Odrzucone z przyczyną i bez pasującego profilu stacji.
+    pub fn rejected_count(&self) -> usize {
+        self.rejected.len() + self.unmatched.values().sum::<usize>()
     }
 
     /// Wiersze okna raportu.
@@ -374,9 +392,13 @@ impl UploadReport {
         let mut lines = vec![
             tr!("report-upload-sent", count = self.sent),
             tr!("report-upload-present", count = self.present),
-            tr!("report-upload-rejected", count = self.rejected.len()),
+            tr!("report-upload-rejected", count = self.rejected_count()),
         ];
         lines.extend(self.rejected.iter().map(|r| format!("  {} {} UTC: {}", r.call, r.time, r.reason)));
+        if !self.unmatched.is_empty() {
+            lines.push(tr!("report-upload-unmatched"));
+            lines.extend(self.unmatched.iter().map(|(c, n)| tr!("report-upload-unmatched-item", combination = c.clone(), count = *n)));
+        }
         lines.push(tr!("report-upload-skipped", count = self.skipped));
         if self.no_station > 0 {
             lines.push(tr!("report-upload-no-station", count = self.no_station));
@@ -388,13 +410,15 @@ impl UploadReport {
     }
 
     /// Wpisy WARN dla odrzuconych QSO (spec „Wpisy wysyłki i pobierania w Dzienniku”).
+    /// Dla QSO bez pasującego profilu jeden wpis na kombinację danych stacji (add-lotw-sync D8).
     pub fn warnings(&self, service: ServiceId) -> Vec<LogEntry> {
-        self.rejected
-            .iter()
-            .map(|r| {
-                LogEntry::new(Level::Warn, format!("{}: rejected QSO with {} at {} UTC: {}", service.name(), r.call, r.time, r.reason))
-            })
-            .collect()
+        let rejected = self.rejected.iter().map(|r| {
+            LogEntry::new(Level::Warn, format!("{}: rejected QSO with {} at {} UTC: {}", service.name(), r.call, r.time, r.reason))
+        });
+        let unmatched = self.unmatched.iter().map(|(c, n)| {
+            LogEntry::new(Level::Warn, format!("{}: no station location for {c}: {n} QSO(s) not uploaded", service.name()))
+        });
+        rejected.chain(unmatched).collect()
     }
 }
 
@@ -422,6 +446,7 @@ pub fn upload_report(pending: &PendingUploads, outcome: &UploadOutcome) -> (Uplo
             Some(QsoResult::Rejected(reason)) => {
                 report.rejected.push(Rejected { call: q.call.clone(), time: qso_time(q), reason: reason.clone() })
             }
+            Some(QsoResult::Unmatched(combination)) => *report.unmatched.entry(combination.clone()).or_default() += 1,
             None if outcome.interrupted.is_some() => report.not_sent += 1,
             None => report.rejected.push(Rejected { call: q.call.clone(), time: qso_time(q), reason: tr!("service-no-result") }),
         }
@@ -503,6 +528,8 @@ pub enum ServiceId {
     ClubLog,
     /// Wysyłka QSO i pobieranie potwierdzeń eQSL (add-eqsl-sync).
     Eqsl,
+    /// Podpis przez TQSL, wysyłka QSO i raport potwierdzeń LoTW (add-lotw-sync).
+    Lotw,
     /// Atrapa serwisu do testów szkieletu.
     #[cfg(test)]
     Test,
@@ -515,6 +542,7 @@ impl ServiceId {
         ServiceId::HamQth,
         ServiceId::ClubLog,
         ServiceId::Eqsl,
+        ServiceId::Lotw,
         #[cfg(test)]
         ServiceId::Test,
     ];
@@ -526,6 +554,7 @@ impl ServiceId {
             ServiceId::HamQth => "HamQTH",
             ServiceId::ClubLog => "Club Log",
             ServiceId::Eqsl => "eQSL",
+            ServiceId::Lotw => "LoTW",
             #[cfg(test)]
             ServiceId::Test => "Serwis testowy",
         }
@@ -538,6 +567,7 @@ impl ServiceId {
             ServiceId::HamQth => "hamqth",
             ServiceId::ClubLog => "clublog",
             ServiceId::Eqsl => "eqsl",
+            ServiceId::Lotw => "lotw",
             #[cfg(test)]
             ServiceId::Test => "test",
         }
@@ -554,6 +584,7 @@ impl ServiceId {
             ServiceId::Qrz => Some(&settings.services.qrz),
             ServiceId::HamQth => Some(&settings.services.hamqth),
             ServiceId::Eqsl => Some(&settings.services.eqsl.login),
+            ServiceId::Lotw => Some(&settings.services.lotw.login),
             ServiceId::ClubLog => None,
             #[cfg(test)]
             ServiceId::Test => None,
@@ -565,6 +596,7 @@ impl ServiceId {
             ServiceId::Qrz => Some(&mut settings.services.qrz),
             ServiceId::HamQth => Some(&mut settings.services.hamqth),
             ServiceId::Eqsl => Some(&mut settings.services.eqsl.login),
+            ServiceId::Lotw => Some(&mut settings.services.lotw.login),
             ServiceId::ClubLog => None,
             #[cfg(test)]
             ServiceId::Test => None,
@@ -577,6 +609,11 @@ impl ServiceId {
     }
 
     pub fn account(self, settings: &crate::settings::Settings) -> Account {
+        self.account_with(settings, None)
+    }
+
+    /// Konto serwisu z ustawień i ostatniego sprawdzenia TQSL (LoTW).
+    pub fn account_with(self, settings: &crate::settings::Settings, tqsl: Option<&crate::lotw::TqslProbe>) -> Account {
         match self {
             ServiceId::Qrz | ServiceId::HamQth => {
                 let login = self.login(settings).expect("callbook ma dane logowania");
@@ -606,6 +643,21 @@ impl ServiceId {
                     confirmations: Some(Arc::new(crate::eqsl::EqslInbox::new(e))),
                 }
             }
+            ServiceId::Lotw => {
+                let l = &settings.services.lotw;
+                Account {
+                    config: ServiceConfig { enabled: l.login.enabled, has_credentials: l.login.has_credentials() },
+                    // QSO wszystkich znaków stacji; lokalizację dobiera wysyłka (add-lotw-sync D8).
+                    station_call: None,
+                    // Wysyłka tylko z TQSL i lokalizacją z ważnym certyfikatem (spec „Zainstalowany
+                    // TQSL”, „Brak certyfikatu albo lokalizacji”).
+                    upload: tqsl.and_then(|p| Some((p.ready()?, &p.locations))).map(|(t, locations)| {
+                        (UploadService::Lotw, Arc::new(crate::lotw::LotwUploader::new(t, locations, l)) as Arc<dyn Uploader>)
+                    }),
+                    // Raport potwierdzeń nie wymaga TQSL.
+                    confirmations: Some(Arc::new(crate::lotw::LotwReport::new(l))),
+                }
+            }
             #[cfg(test)]
             ServiceId::Test => test_service::account(),
         }
@@ -613,8 +665,8 @@ impl ServiceId {
 }
 
 /// Konta wszystkich serwisów z ustawień, w kolejności menu.
-pub fn accounts(settings: &crate::settings::Settings) -> Vec<(ServiceId, Account)> {
-    ServiceId::ALL.iter().map(|id| (*id, id.account(settings))).collect()
+pub fn accounts(settings: &crate::settings::Settings, tqsl: Option<&crate::lotw::TqslProbe>) -> Vec<(ServiceId, Account)> {
+    ServiceId::ALL.iter().map(|id| (*id, id.account_with(settings, tqsl))).collect()
 }
 
 /// Atrapa serwisu do testów: konto i odpowiedzi ustawiane przez test (w wątku testu).
@@ -708,6 +760,8 @@ mod tests {
             (ServiceError::Protocol("no <Session>".into()), "unreadable response: no <Session>"),
             (ServiceError::RateLimited(Some(300)), "rate limit reached; retry after 300 s"),
             (ServiceError::RateLimited(None), "rate limit reached"),
+            (ServiceError::KeyPassword, "the private key password is missing or wrong"),
+            (ServiceError::Signing("TQSL error 29".into()), "TQSL signing failed: TQSL error 29"),
         ];
         for (e, text) in cases {
             assert_eq!(e.to_string(), text);
