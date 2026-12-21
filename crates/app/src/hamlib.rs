@@ -586,12 +586,13 @@ mod tests {
         for f in ["ttyUSB0", "ttyS0", "ttyACM1", "cu.usbserial-1", "tty.usbserial-1", "serial/by-id/usb-Silicon_Labs_CP2102-if00-port0"] {
             std::fs::write(dev.join(f), "").unwrap();
         }
-        let d = dev.display();
+        // Porównanie jako `PathBuf`: test działa też na Windows, gdzie `join` wstawia `\`.
+        let ports = |os| dev_ports(&dev, os).into_iter().map(PathBuf::from).collect::<Vec<_>>();
         assert_eq!(
-            dev_ports(&dev, Os::Linux),
-            [format!("{d}/ttyACM1"), format!("{d}/ttyUSB0"), format!("{d}/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0")]
+            ports(Os::Linux),
+            ["ttyACM1", "ttyUSB0", "serial/by-id/usb-Silicon_Labs_CP2102-if00-port0"].map(|f| dev.join(f))
         );
-        assert_eq!(dev_ports(&dev, Os::Mac), [format!("{d}/cu.usbserial-1")]);
+        assert_eq!(ports(Os::Mac), [dev.join("cu.usbserial-1")]);
         let _ = std::fs::remove_dir_all(&dev);
     }
 
