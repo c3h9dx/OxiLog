@@ -1,0 +1,160 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">
+<HTML><HEAD><TITLE>ARRL's Logbook of The World</title>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/js/jquery-ui-1.11.4.custom/jquery-ui.min.css" type="text/css">
+<link rel="stylesheet" href="/js/jquery-ui-1.11.4.custom/jquery-ui.structure.min.css" type="text/css">
+<link rel="stylesheet" href="/js/jquery-ui-1.11.4.custom/jquery-ui.theme.min.css" type="text/css">
+
+<link rel="stylesheet" href="/css/lotw/lotw.password.checker_hash_fffdb1937b6a61b1cdc806b8677cfa91.css">
+<link rel="stylesheet" href="/css/lotw/lotw_hash_502375d1874c823a0e1b53615d169988.css" type="text/css">
+
+
+
+<script type="text/javascript" src="/js/jquery-1.11.3.min.js"></script>
+<script type="text/javascript" src="/js/jquery-migrate-1.2.1.min.js"></script>
+<script type="text/javascript" src="/js/jquery-ui-1.11.4.custom/jquery-ui.min.js"></script>
+<script type="text/javascript" src="/js/dialog-base_hash_89cac391425f337e6e0601403f8922dd.js"></script>
+<script type="text/javascript" src="/js/dialog-lotw_hash_94f5cf9e03bbb7e21d593854da291172.js"></script>
+<script type="text/javascript" src="/js/dialog-search-help_hash_04f171582537c36a2e51b8fb2f42caba.js"></script>
+<script type="text/javascript" src="/js/api-base_hash_2718cc5f29d7d6c221f8d1ca2f5530cb.js"></script>
+<script type="text/javascript" src="/js/site-search_hash_1177290a1a54d67f2377f5be7fa6049b.js"></script>
+<script type="text/javascript">
+   jQuery( document ).tooltip();
+</script>
+
+<!-- uncomment the following to enable Google Analytics on the production web server ONLY -->
+
+<script type="text/javascript" src="/js/ga_hash_03a7ed7fe99852ed1c21cc339fc39d91.js"></script>
+
+<script language="javascript" type="text/javascript">
+	jQuery(document).ready(function() {
+		dlgLOTW.ready();
+		if ('192.0.2.1' == '10.1.120.128') {
+			jQuery('img').first().after('<span class="ondxcc">DXCC Terminal</span>');
+		}
+	});	
+</script>
+</HEAD>
+<BODY LINK="#0000FF" VLINK="#0000FF" BGCOLOR="#FFFFFF">
+<table cellspacing=0 border=0 cellpadding=0 class='pagehead'>
+  <tr valign="top">
+    <td>
+      <TABLE BORDER=0 CELLPADDING=0 CELLSPACING=0>
+	<tr><td style='width:20%;'>
+	<img src="/lotw-logo2.jpg" width=286 border=0 alt="Logbook of the World">
+	
+	
+	</td>
+<td style='width:80%;text-align:center;'>
+<a href='https://america250.arrl.org' target='_blank'><img src="/America250_LoTW.jpg" width="286" border="0" alt="America250"></a>
+</td>
+</tr>
+</table>
+	</td>
+    <td width="100%">
+      <TABLE BORDER=0 CELLPADDING=3 CELLSPACING=0 WIDTH="100%" class='userhead'>
+        <TR>
+          <TD align="right">Today is Mon, 21 Dec 2026 UTC</TD>
+        </TR>
+        <TR>
+
+
+          <TD align="right"><A HREF="/lotw/login"><b>Log On</b></A></TD>
+
+        </TR>
+  <tr>
+      </TABLE>
+    </td>
+  </tr>
+    <td width='70%'></td>
+<!--<td>.</td>-->
+					<td align='right'><div style='padding-right:10px;'><label id='data_help_search_q_lbl' for='data_help_search_q'>Search Help: </label><input type='text' id='data_help_search_q' name='data_help_search_q' value='Search Help'/>
+						<button type='button' id="help_search_btn">Search</button></div>
+					</td>
+  </tr>
+</table>
+<table>
+<tr>
+<td style='padding-top:5px;'>
+	<A HREF="https://www.yaesu.com/" TARGET="ARRLWebAdWindow"><IMG SRC="/img/Yaesu-PS8.gif" ALT="Yaesu -- Choice of the World's top DX'ers -- Ad" WIDTH="468" HEIGHT="60" BORDER="0" style="border:solid #888 1px"></A>
+</td>
+<td style='padding-top:5px;padding-left:20px;'>
+<h2><font color=black><center>Yaesu | <ital>LoTW<sup>&reg;</sup> Principal Sponsor</center></b></color></ital></h2>
+</td>
+</tr>
+</table>
+<script>
+jQuery(function() {
+	jQuery('#clearact').click(function() {
+		jQuery('#actasinp').val('');
+		jQuery('#actasform').submit();
+	});
+});
+</script>
+
+<SCRIPT type="text/javascript">
+// This is needed for older browsers (like < IE 10) which 
+// don't gronk the autofocus attribute on the input element  
+window.onload = function() {
+  var input = document.getElementById("username").focus();
+}
+</SCRIPT>
+<H3>Log on to Logbook of The World -- LoTW</H3>
+<P>
+<I>Note:</I> You must have been issued a certificate before you can log on to the LoTW site.
+<P>
+<FORM ACTION="/lotwuser/lotwreport.adi" METHOD="post">
+<table cellspacing=0 border=0 cellpadding=3>
+  <tr>
+    <td align="right"><b>Username:</b></td>
+    <td><INPUT TYPE="text" id="username" name="login" size=12 autofocus></td>
+  </tr>
+  <tr>
+    <td align="right"><b>Password:</b></td>
+    <td><INPUT TYPE="password" name="password" size=12> Note: This is <b>not</b> the password
+	sent to US amateurs via postcard!</td>
+  </tr>
+  <tr>
+    <td></td>
+    <td><a href="/lotw/forgot">Forgot password?</a>
+  </tr>
+  <tr>
+    <td></td>
+    <td><INPUT TYPE="submit" VALUE="Log On"></td>
+  </tr>
+</table>
+<INPUT type="hidden" name="acct_sel" value="">
+<INPUT type="hidden" name="qso_query" value="1">
+
+<INPUT type="hidden" name="thisForm" value="login">
+</FORM>
+<P>
+<I>Username/password incorrect</I>
+
+<P>
+Your browser must support cookies and be set to accept cookies from
+lotw.arrl.org in order to log in.
+
+<p><b>About Logbook of The World<sup>&reg;</sup> -- LoTW<sup>&reg;</sup></b><br>
+Logbook of The World<sup>&reg;</sup> -- LoTW<sup>&reg;</sup> -- is a web-accessed database and repository that enables you to submit electronic logs for amateur radio contacts (QSOs) and for confirmation (QSLs). Users can view submitted QSOs and resulting QSLs online. Radio amateurs can use LoTW to track their progress toward achievements and awards such as The ARRL Worked All States Award, and amateur radio's premier award, DXCC<sup>&reg;</sup>, membership in which is achieved by confirming on the air contacts with 100 countries.</p>
+
+<p>Not a member of Logbook of The World? <a href="http://www.arrl.org/quick-start">Get started today!</a></p>
+<p>Return to <a href="http://www.arrl.org">ARRL website</a></p>
+<br clear="all">
+<table width="100%"> 
+<TR>
+<TD width="50%" align="left"> 
+<P style="font-size:80%">
+<P style="font-size:80%">Copyright &copy; 2026 The American Radio Relay League, Inc. All rights reserved. Reproduction of material from any ARRL web page without written permission is strictly prohibited.
+</p>
+</TD>
+<TD width="50%" align="right" valign="bottom"> 
+<P style="font-size:80%">
+<a href="http://www.arrl.org/privacy-policy" target="_blank">Terms of Use/Privacy Policy</a>
+</p>
+
+</TD>
+</TR>
+</table>
+
+</BODY></HTML>

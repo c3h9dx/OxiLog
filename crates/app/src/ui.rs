@@ -868,25 +868,97 @@ impl App {
         col.push(weak(tr!("settings-clublog-changes-note"))).into()
     }
 
-    /// Karta Radio (add-rig-control D5): zmiany działają od razu.
+    /// Karta Radio (add-rig-control D5, add-hamlib-direct D5): zmiany działają od razu.
     fn radio_tab(&self) -> El<'_> {
+        use crate::rig::{RigConnection, RigSettings};
         let rig = &self.settings.rig;
+        let library = crate::hamlib::library();
         let mut col = column![
             weak(tr!("settings-local-note")),
             checkbox(rig.enabled).label(tr!("settings-rig-enabled")).on_toggle(Message::RigEnabled).style(style::check).size(14).text_size(SIZE),
-            weak(tr!("settings-rig-note")),
-            labelled(tr!("settings-rig-host"), input("localhost", &rig.host, 200.0, Message::RigHost)),
-            labelled(tr!("settings-rig-port"), input("4532", &self.rig_port_edit, 80.0, Message::RigPort)),
+            strong(tr!("settings-rig-connection")),
+            radio(tr!("settings-rig-via-rigctld"), RigConnection::Rigctld, Some(rig.connection), Message::RigConnection).size(14).text_size(SIZE),
         ]
         .spacing(6);
-        if self.rig_port_edit.trim().parse::<u16>().ok().filter(|p| *p > 0).is_none() {
-            col = col.push(error(tr!("settings-rig-port-invalid")));
+        // Bez biblioteki połączenia bezpośredniego nie da się wybrać; zostaje widoczne, gdy jest
+        // już zapisane, żeby dało się wrócić do `rigctld`.
+        match &library {
+            Ok(lib) => {
+                col = col.push(radio(tr!("settings-rig-direct"), RigConnection::Direct, Some(rig.connection), Message::RigConnection).size(14).text_size(SIZE));
+                col = col.push(weak(tr!("settings-rig-direct-note", version = lib.version.clone())));
+            }
+            Err(why) => {
+                if rig.connection == RigConnection::Direct {
+                    col = col.push(radio(tr!("settings-rig-direct"), RigConnection::Direct, Some(rig.connection), Message::RigConnection).size(14).text_size(SIZE));
+                } else {
+                    col = col.push(weak(tr!("settings-rig-direct")));
+                }
+                col = col.push(error(why.describe()));
+            }
         }
-        col = col.push(labelled(tr!("settings-rig-poll"), input("500", &self.rig_poll_edit, 80.0, Message::RigPoll)));
-        let range = crate::rig::RigSettings::POLL_MIN..=crate::rig::RigSettings::POLL_MAX;
-        if !self.rig_poll_edit.trim().parse::<u64>().is_ok_and(|ms| range.contains(&ms)) {
-            col = col.push(error(tr!("settings-rig-poll-invalid", min = *range.start(), max = *range.end())));
+        col = col.push(rule::horizontal(1));
+        match rig.connection {
+            RigConnection::Rigctld => {
+                col = col.push(weak(tr!("settings-rig-note")));
+                col = col.push(labelled(tr!("settings-rig-host"), input("localhost", &rig.host, 200.0, Message::RigHost)));
+                col = col.push(labelled(tr!("settings-rig-port"), input("4532", &self.rig_port_edit, 80.0, Message::RigPort)));
+                if self.rig_port_edit.trim().parse::<u16>().ok().filter(|p| *p > 0).is_none() {
+                    col = col.push(error(tr!("settings-rig-port-invalid")));
+                }
+                col = col.push(checkbox(rig.rigctld_no_cache).label(tr!("settings-rig-no-cache")).on_toggle(Message::RigNoCache).style(style::check).size(14).text_size(SIZE));
+                col = col.push(weak(tr!("settings-rig-no-cache-note")));
+            }
+            RigConnection::Direct => col = col.push(self.rig_direct_fields()),
         }
+        col = col.push(labelled(tr!("settings-rig-poll"), input("500", &self.rig_poll_edit, 80.0, Message::RigPoll).on_submit(Message::RigPollCommit)));
+        let range = RigSettings::POLL_MIN..=RigSettings::POLL_MAX;
+        match self.rig_poll_edit.trim().parse::<u64>() {
+            Ok(ms) if range.contains(&ms) => {}
+            Ok(ms) => col = col.push(warn(tr!("settings-rig-poll-clamped", value = ms.clamp(*range.start(), *range.end()), min = *range.start(), max = *range.end()))),
+            Err(_) => col = col.push(error(tr!("settings-rig-poll-invalid", min = *range.start(), max = *range.end()))),
+        }
+        col.into()
+    }
+
+    /// Pola połączenia bezpośredniego: model z wyszukiwaniem, urządzenie, prędkość (D5).
+    fn rig_direct_fields(&self) -> El<'_> {
+        use crate::rig::RigSettings;
+        /// Najwięcej modeli na liście wyników wyszukiwania.
+        const SHOWN: usize = 12;
+        let rig = &self.settings.rig;
+        let models = crate::hamlib::models().unwrap_or_default();
+        let current = rig.model.map(|n| models.iter().find(|m| m.number == n).map_or_else(|| format!("{n}"), crate::hamlib::Model::label));
+        let mut col = column![
+            weak(tr!("settings-rig-direct-busy-note")),
+            labelled(tr!("settings-rig-model"), text(current.unwrap_or_else(|| tr!("settings-rig-model-none"))).size(SIZE)),
+            labelled(tr!("settings-rig-model-search"), input(&tr!("settings-rig-model-search-hint"), &self.rig_model_query, 200.0, Message::RigModelQuery)),
+        ]
+        .spacing(6);
+        if !self.rig_model_query.trim().is_empty() {
+            let found = crate::hamlib::filter_models(models, &self.rig_model_query);
+            let mut list = column![].spacing(2);
+            for m in found.iter().take(SHOWN) {
+                list = list.push(radio(m.label(), m.number, rig.model, Message::RigModel).size(14).text_size(SIZE));
+            }
+            if found.is_empty() {
+                list = list.push(weak(tr!("settings-rig-model-nothing")));
+            } else if found.len() > SHOWN {
+                list = list.push(weak(tr!("settings-rig-model-more", count = found.len() - SHOWN)));
+            }
+            col = col.push(list);
+        }
+        col = col.push(labelled(tr!("settings-rig-device"), input("/dev/cu.usbserial-0001", &rig.device, 260.0, Message::RigDevice)));
+        col = col.push(weak(tr!("settings-rig-device-note")));
+        let mut ports = row![].spacing(4).align_y(Alignment::Center);
+        for p in &self.rig_ports {
+            ports = ports.push(btn(p.clone(), Some(Message::RigDevice(p.clone()))).style(rounded(button::secondary)));
+        }
+        ports = ports.push(btn(tr!("settings-rig-ports-refresh"), Some(Message::RigPorts)).style(rounded(button::secondary)));
+        col = col.push(ports.wrap());
+        let mut speeds = vec![pick(tr!("settings-rig-speed-default"), None)];
+        speeds.extend(RigSettings::SPEEDS.iter().map(|s| pick(s.to_string(), Some(*s))));
+        let selected = speeds.iter().find(|p| p.value == rig.speed).cloned();
+        col = col.push(labelled(tr!("settings-rig-speed"), pick_list(speeds, selected, |p: Pick<Option<u32>>| Message::RigSpeed(p.value)).style(style::pick).text_size(SIZE)));
         col.into()
     }
 

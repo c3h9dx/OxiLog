@@ -31,9 +31,12 @@ png.workspace = true
 chacha20poly1305.workspace = true
 getrandom.workspace = true
 base64.workspace = true
+libloading.workspace = true
 quick-xml = { version = "0.42.0", features = ["serialize"] }
 
 [dev-dependencies]
+# Czas wirtualny w teście kolejnych odstępów łączenia z radiem (add-hamlib-direct 2.1).
+tokio = { workspace = true, features = ["test-util"] }
 fluent-syntax.workspace = true
 # Odczyt zapisanego QSO prosto z SQLite w testach formularza Contest.
 sqlx.workspace = true
@@ -55,11 +58,20 @@ product-name = "OxiLog"
 identifier = "pl.oxilog.desktop"
 description = "Log łączności krótkofalarskich"
 category = "Utility"
-before-packaging-command = "cargo build --release -p oxilog-app"
+# Hamlib z zależnościami do Contents/Frameworks (add-hamlib-direct D6).
+before-packaging-command = "cargo build --release -p oxilog-app && ../../scripts/bundle-hamlib.sh"
 out-dir = "../../target/release"
 binaries = [{ path = "oxilog", main = true }]
 formats = ["app"]
 icons = ["../../assets/icon.icns", "../../assets/icon-256.png"]
 
 [package.metadata.packager.macos]
+# Podpis całej paczki (program, biblioteki z Frameworks, paczka): bez niego macOS nie daje
+# OxiLog.app dostępu do sieci lokalnej (radio sieciowe). „-” to podpis ad hoc; Developer ID
+# z konta Apple wpisuje się tu albo w zmiennej środowiska packagera (add-hamlib-direct D6).
+signing-identity = "-"
 minimum-system-version = "11.0"
+# Lista bibliotek z scripts/bundle-hamlib.sh (skrypt sprawdza, że się zgadza).
+# Dodatkowe klucze Info.plist: opis dostępu do sieci lokalnej (radio sieciowe).
+info-plist-path = "macos/Info.plist"
+frameworks = ["../../target/hamlib-bundle/libhamlib.4.dylib", "../../target/hamlib-bundle/libusb-1.0.0.dylib"]

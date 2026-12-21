@@ -17,7 +17,7 @@ W menu **Contest** wybierz **Przełącz tryb Standard / Contest** albo użyj Ctr
 
 Karta **Komunikaty** w Ustawieniach zawiera osobne zestawy F1–F8 dla Run i S&P. Enter korzysta z tych komunikatów i zapisuje QSO po odebraniu wymiany. Przycisk **Zapisz** zapisuje QSO bez uruchamiania komunikatu.
 
-Do nadawania CW potrzebne jest połączenie z `rigctld` i radio obsługujące nadawanie Morse’a przez CAT. PgUp i PgDn zmieniają szybkość o 2 WPM, a Esc przerywa komunikat. Aplikacja odrzuca komunikat zawierający niedozwolony znak i pokazuje przyczynę. Wymiana nadana i odebrana są zapisywane jako `stx_string` i `srx_string`.
+Do nadawania CW potrzebne jest sterowanie radiem (przez `rigctld` albo bezpośrednio) i radio obsługujące nadawanie Morse’a przez CAT. PgUp i PgDn zmieniają szybkość o 2 WPM, a Esc przerywa komunikat. Aplikacja odrzuca komunikat zawierający niedozwolony znak i pokazuje przyczynę. Wymiana nadana i odebrana są zapisywane jako `stx_string` i `srx_string`.
 
 ### Definicje zawodów
 
@@ -109,14 +109,14 @@ Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapami�
 
 ## Dziennik programu
 
-Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrzeżenia (WARN), informacje (INFO) i, po uruchomieniu z `--debug`, komunikaty diagnostyczne (DEBUG), np. czasy odczytu stanu radia. Każdy komunikat z paska stanu trafia też do dziennika, a pasek nadal pokazuje ostatni komunikat.
+Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrzeżenia (WARN), informacje (INFO) i, po uruchomieniu z `--debug`, komunikaty diagnostyczne (DEBUG), np. wyniki sprawdzania znaków w callbookach. Odczyty stanu radia nie mają wpisów. Każdy komunikat z paska stanu trafia też do dziennika, a pasek nadal pokazuje ostatni komunikat.
 
 - Każdy wpis jest wypisywany na konsolę (standardowe wyjście błędów), np. `2026-12-19T12:34:56Z WARN  wsjtx: …`.
 - **Pomoc → Dziennik** otwiera okno dziennika. Zawsze jest to osobne okno systemowe, także w trybie jednookienkowym, i działa bez otwartego logu. Lista **Pokaż od poziomu** ukrywa wpisy poniżej wybranego poziomu, np. WARN pokazuje WARN i ERROR.
 - Pobieranie danych z internetu (CTY, Big CTY, indeksy K i A, SFI) ma wpisy ze źródłem `online`: INFO przy każdej próbie i po aktualizacji, WARN po błędzie (z przyczyną i czasem następnej próby) albo nieudanym zapisie kopii. Przy starcie każdy zbiór dostaje jeden wpis o wczytanej kopii, jej braku albo uszkodzeniu. Szczegóły w sekcji „Dane z internetu”.
 - Połączenia mają wpisy przy zmianie stanu, nie przy każdej próbie:
   - DX Cluster (źródło `cluster`): łączenie, połączenie, rozłączenie przez operatora (INFO); utrata połączenia, nieudane łączenie i brak znaku do logowania (WARN);
-  - radio przez rigctld (`rig`): włączenie i wyłączenie sterowania, połączenie (INFO); utrata, nieudane łączenie i odrzucone nadawanie CW (WARN);
+  - radio (`rig`, z opisem `rigctld host:port` albo `Hamlib <producent> <model> (<numer>) <urządzenie>`): włączenie i wyłączenie sterowania, połączenie, załadowanie biblioteki Hamlib i wyłączenie pamięci podręcznej `rigctld` (INFO); utrata, nieudane łączenie, brak biblioteki Hamlib przy połączeniu bezpośrednim, odrzucone `\set_cache 0` i odrzucone nadawanie CW (WARN);
   - WSJT-X (`wsjtx`): nasłuch na porcie i wyłączenie (INFO), nieudane otwarcie portu (ERROR z przyczyną).
 - Praca programu: start z wersją, katalogiem danych i trybem pracy, zamknięcie (`app`); przejście do trybu Contest z nazwą zawodów i profilu, powrót do Standard i nieudane przywrócenie sesji zawodów jako WARN (`mode`); zmiana aktywnego Profilu QSO i operatora sesji (`session`).
 - Nieoczekiwany błąd programu (panika wątku) daje wpis ERROR ze źródłem `panic` z opisem, nazwą wątku i miejscem błędu.
@@ -264,12 +264,27 @@ Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje
 
 **Log → Eksportuj ADIF…** zapisuje plik `.adi` (ADIF 3.1.5) z całego logu albo z QSO widocznych w oknie Log po bieżących filtrach. Domyślna nazwa to `<nazwa logu>-RRRR-MM-DD.adi`. Rekord zawiera pola QSO, operatora, wartości efektywne pól stacji i pola dodatkowe; emisje zapisywane w ADIF jako `SUBMODE` mają `MODE` ogólny (FT4 → `MFSK` + `FT4`, USB → `SSB` + `USB`, LSB → `SSB` + `LSB`). Ogólne SSB ma samo `MODE=SSB`: program nie zgaduje wstęgi z pasma.
 
-## Sterowanie radiem (Hamlib rigctld)
+## Sterowanie radiem (Hamlib)
 
-OxiLog odczytuje częstotliwość i emisję radia przez `rigctld` z pakietu Hamlib. Program sam nie uruchamia `rigctld` i nie łączy się bezpośrednio z portem szeregowym radia.
+OxiLog odczytuje częstotliwość i emisję radia, przestraja je i nadaje CW na jeden z dwóch sposobów, wybieranych w Ustawienia → Radio → „Sposób połączenia”:
+
+- **Przez rigctld** (domyślnie): program łączy się z uruchomionym `rigctld` z pakietu Hamlib. Sam go nie uruchamia. Ten sposób wybierz, gdy z radia korzystają też inne programy (np. WSJT-X).
+- **Bezpośrednio (biblioteka Hamlib):** OxiLog sam otwiera radio przez bibliotekę `libhamlib`, bez `rigctld`. Paczka `OxiLog.app` zawiera tę bibliotekę. Przy uruchamianiu z `cargo run` program szuka jej w `/opt/homebrew/lib`, `/opt/local/lib` (MacPorts) i `/usr/local/lib`, a na Linuksie i w Windows w bibliotekach systemowych. Zmienna `OXILOG_HAMLIB` wskazuje jedyną ścieżkę do biblioteki, np. `OXILOG_HAMLIB=/nie/ma` pozwala sprawdzić program bez Hamlib. Wymagana jest Hamlib 4.5 lub nowsza. Gdy biblioteki brak, karta Radio pokazuje przyczynę, a połączenie przez `rigctld` działa jak dotąd.
+
+Pozostałe działanie (podążanie New QSO za radiem, przestrajanie z innych okien, nadawanie CW, pasek stanu, ponowne łączenie co kilka sekund) jest takie samo przy obu sposobach.
+
+### Połączenie bezpośrednie
+
+1. Ustawienia → Radio: „Sterowanie radiem”, sposób „Bezpośrednio”.
+2. Model: wpisz fragment nazwy, producenta albo numeru (np. `7300`) i wybierz radio z listy.
+3. Port albo adres: port szeregowy radia (przyciski pod polem podpowiadają porty `/dev/cu.*`) z prędkością portu („Domyślna modelu” albo 4800–115 200), albo adres radia sieciowego w postaci `host:port`, np. `192.168.33.100:9200`.
+
+Każdy odczyt pyta radio (OxiLog wyłącza pamięć podręczną Hamlib i jej wewnętrzny wątek odpytujący radio co sekundę, `poll_interval`), więc zmiana częstotliwości gałką pojawia się w New QSO po jednym odstępie odczytu. Odstęp odczytu (Ustawienia → Radio, od 50 do 2000 ms, domyślnie 500 ms) decyduje o szybkości reakcji: Hamlib nie obsługuje zmian wysyłanych przez radio (np. Auto Info w K4), więc program pyta radio w stałym rytmie. Dla radia sieciowego wystarcza 50–100 ms. Wartość spoza zakresu program po zatwierdzeniu pola (Enter, inna karta albo zamknięcie Ustawień) ustawia na 50 albo 2000 ms. Radio otwarte przez OxiLog nie jest dostępne dla innych programów. Modele wymagające dodatkowej konfiguracji (np. innego adresu CI-V) obsłuż przez `rigctld` z pełną konfiguracją.
+
+### Połączenie przez rigctld
 
 1. Zainstaluj Hamlib:
-   - macOS: `brew install hamlib`
+   - macOS: `brew install hamlib` albo `sudo port install hamlib`
    - Linux (Debian, Ubuntu): `sudo apt install libhamlib-utils`
    - Windows: instalator z <https://github.com/Hamlib/Hamlib/releases> (programy są w katalogu `bin`)
 2. Znajdź numer modelu radia: `rigctl -l | grep -i <nazwa radia>` (np. IC-7300 to 3073).
@@ -278,13 +293,17 @@ OxiLog odczytuje częstotliwość i emisję radia przez `rigctld` z pakietu Haml
    rigctld -m 3073 -r /dev/cu.usbserial-1420 -s 115200
    ```
    Bez radia można sprawdzić działanie na radiu udawanym: `rigctld -m 1`.
-4. W OxiLog: Ustawienia → Radio → „Sterowanie radiem”. Domyślny adres to `localhost`, port 4532 (domyślny port `rigctld`).
+4. W OxiLog: Ustawienia → Radio → „Sterowanie radiem”, sposób „Przez rigctld”. Domyślny adres to `localhost`, port 4532 (domyślny port `rigctld`).
+
+**Pamięć podręczna rigctld.** `rigctld` odpowiada z pamięci podręcznej (zwykle do 1 s), więc przy kręceniu gałką pole częstotliwości może się spóźniać. Opcja „Wyłącz pamięć podręczną rigctld” wysyła po połączeniu `\set_cache 0`, więc każdy odczyt pyta radio. Ustawienie dotyczy wszystkich programów podłączonych do tego `rigctld` i trwa do jego ponownego uruchomienia; OxiLog nie przywraca poprzedniej wartości. Domyślnie opcja jest wyłączona i OxiLog nie zmienia ustawień `rigctld`.
+
+**Wspólne radio z programami cyfrowymi (np. WSJT-X):** do portu szeregowego radia może być podłączony tylko jeden program. Uruchom jeden `rigctld` i ustaw w obu programach połączenie przez niego: w WSJT-X jako radio wybierz „Hamlib NET rigctl” z adresem `localhost:4532`. Zalecana jest aktualna wersja Hamlib.
+
+### Emisja
 
 Emisja radia trafia do New QSO: USB i LSB jako USB i LSB, ogólne SSB jako SSB, CW, RTTY, AM i FM bez zmian. Tryby cyfrowe radia (PKTUSB, PKTLSB, PKTFM) nie zmieniają emisji, bo właściwą (np. FT8) zna program cyfrowy. Przestrojenie z innego okna ustawia zapisaną wstęgę USB albo LSB na każdym paśmie, a dla ogólnego SSB wybiera USB od 10 MHz w górę i na 60 m, poniżej LSB. W zawodach SSB łączności na USB i LSB liczą się jak SSB.
 
-Pasek stanu pokazuje częstotliwość radia albo brak połączenia. Po zatrzymaniu `rigctld` program sam łączy się ponownie co kilka sekund.
-
-**Wspólne radio z programami cyfrowymi (np. WSJT-X):** do portu szeregowego radia może być podłączony tylko jeden program. Uruchom jeden `rigctld` i ustaw w obu programach połączenie przez niego: w WSJT-X jako radio wybierz „Hamlib NET rigctl” z adresem `localhost:4532`. Zalecana jest aktualna wersja Hamlib.
+Pasek stanu pokazuje częstotliwość radia albo brak połączenia.
 
 ## DX Cluster
 
@@ -322,10 +341,18 @@ Wersja na iced nie obsługuje jeszcze czytników ekranu (VoiceOver, NVDA, Orca).
 
 ```bash
 cargo install cargo-packager --locked   # jednorazowo
-cargo packager --release -p oxilog-app  # tworzy target/release/OxiLog.app
+cargo packager --release -p oxilog-app  # tworzy i podpisuje target/release/OxiLog.app
 ```
 
 Konfiguracja paczki jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`). Tylko w paczce `.app` menu aplikacji ma nazwę programu (OxiLog).
+
+**Hamlib w paczce.** Przed pakowaniem `scripts/bundle-hamlib.sh` kopiuje `libhamlib.4.dylib` i jej zależność `libusb-1.0.0.dylib` z Homebrew albo MacPorts (pierwsza znaleziona; `HAMLIB_LIB=/ścieżka/libhamlib.4.dylib` wskazuje ją jawnie) do `target/hamlib-bundle`, zmienia ścieżki na `@loader_path` i podpisuje biblioteki (`CODESIGN_IDENTITY`, domyślnie podpis ad hoc). `cargo packager` umieszcza je w `OxiLog.app/Contents/Frameworks`. Do pakowania potrzebna jest więc Hamlib zainstalowana na komputerze budującym; do budowania i testów nie. Obecnie paczka zawiera Hamlib 4.7.2 (MacPorts). Komunikaty samej Hamlib (diagnostyka połączenia) włącza zmienna `OXILOG_HAMLIB_DEBUG` (0–5, 5 to TRACE), np. `open -W --env OXILOG_HAMLIB_DEBUG=4 --stderr hamlib.txt target/release/OxiLog.app`. Sprawdzenie, że paczka nie zależy od bibliotek z systemu budującego: `otool -L target/release/OxiLog.app/Contents/Frameworks/*.dylib`.
+
+**Podpis.** `cargo packager` podpisuje program, biblioteki z `Frameworks` i całą paczkę tożsamością `signing-identity` z `crates/app/Cargo.toml` (domyślnie `-`, podpis ad hoc, z hardened runtime). Notaryzację pomija, gdy nie ma danych konta Apple (`APPLE_ID` i pokrewne). Bez podpisu całej paczki macOS nie daje jej dostępu do sieci lokalnej, mimo zgody widocznej w Ustawieniach systemowych.
+
+**Sieć lokalna.** `crates/app/macos/Info.plist` dodaje do paczki opis `NSLocalNetworkUsageDescription`. Bez niego macOS bez pytania blokuje połączenia `OxiLog.app` z adresami w sieci lokalnej (radio sieciowe, `rigctld` na innym komputerze); program uruchomiony z Terminala korzysta z uprawnień Terminala, więc tam problemu nie widać. Przy pierwszym połączeniu system pyta o zgodę; zmienia się ją w Ustawienia systemowe → Prywatność i ochrona → Sieć lokalna.
+
+**Licencja Hamlib.** Biblioteka Hamlib jest objęta licencją GNU LGPL 2.1 lub nowszą (źródła: <https://github.com/Hamlib/Hamlib>), podobnie jak dołączona `libusb` (<https://github.com/libusb/libusb>). OxiLog ładuje ją dynamicznie w czasie działania, nie linkuje jej. Bibliotekę można podmienić na własną wersję: zastąp `OxiLog.app/Contents/Frameworks/libhamlib.4.dylib` (po zmianie podpisz paczkę ponownie, np. `codesign --force --deep -s - OxiLog.app`) albo uruchom program ze zmienną `OXILOG_HAMLIB=/ścieżka/libhamlib.4.dylib`.
 
 Przy ręcznej podmianie pliku programu w gotowej paczce najpierw usuń stary plik (`rm`), potem skopiuj nowy. Nadpisanie pliku w miejscu kończy się przy starcie zabiciem procesu przez macOS (`Killed: 9`), bo system pamięta podpis starego pliku.
 

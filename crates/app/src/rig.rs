@@ -1,10 +1,12 @@
-//! Sterowanie radiem przez Hamlib `rigctld` (zmiana `add-rig-control`, design.md D1, D2).
+//! Sterowanie radiem przez Hamlib: `rigctld` (zmiana `add-rig-control`, design.md D1, D2)
+//! albo bezpośrednio przez bibliotekę (zmiana `add-hamlib-direct`, D3, D4).
 //!
-//! Protokół tekstowy po TCP: `f` (częstotliwość w Hz), `m` (emisja i szerokość),
-//! `F <Hz>` i `M <emisja> 0` (przestrojenie). Zadanie odczytuje radio co `poll_ms`
-//! i wysyła do aplikacji zdarzenie tylko przy zmianie wartości, więc stały odczyt nie
-//! budzi pętli interfejsu.
+//! Protokół `rigctld` po TCP: `f` (częstotliwość w Hz), `m` (emisja i szerokość),
+//! `F <Hz>` i `M <emisja> 0` (przestrojenie). Połączenie bezpośrednie trzyma radio w osobnym
+//! wątku ([`crate::hamlib`]). Wspólna pętla odczytuje radio co `poll_ms` i wysyła do aplikacji
+//! zdarzenie tylko przy zmianie wartości, więc stały odczyt nie budzi pętli interfejsu.
 
+use std::future::Future;
 use std::time::Duration;
 
 use iced::futures::{SinkExt, Stream};
@@ -12,9 +14,17 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-/// Ustawienia karty Radio (D5).
+/// Sposób połączenia z radiem (add-hamlib-direct D5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RigConnection {
+    #[default]
+    Rigctld,
+    Direct,
+}
+
+/// Ustawienia karty Radio (add-rig-control D5, add-hamlib-direct D5).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RigSettings {
@@ -22,17 +32,46 @@ pub struct RigSettings {
     pub host: String,
     pub port: u16,
     pub poll_ms: u64,
+    pub connection: RigConnection,
+    /// Numer modelu Hamlib (połączenie bezpośrednie).
+    pub model: Option<u32>,
+    /// Port szeregowy albo `host:port` radia sieciowego (połączenie bezpośrednie).
+    pub device: String,
+    /// Prędkość portu szeregowego; `None`: domyślna prędkość modelu.
+    pub speed: Option<u32>,
+    /// `\set_cache 0` po połączeniu z `rigctld` (D4).
+    pub rigctld_no_cache: bool,
 }
 
 impl Default for RigSettings {
     fn default() -> Self {
-        Self { enabled: false, host: "localhost".into(), port: 4532, poll_ms: 500 }
+        Self {
+            enabled: false,
+            host: "localhost".into(),
+            port: 4532,
+            poll_ms: 500,
+            connection: RigConnection::Rigctld,
+            model: None,
+            device: String::new(),
+            speed: None,
+            rigctld_no_cache: false,
+        }
     }
 }
 
 impl RigSettings {
-    pub const POLL_MIN: u64 = 250;
+    /// Najkrótszy odstęp odczytu: radio sieciowe odpowiada w kilka ms, a Hamlib nie obsługuje
+    /// zmian wysyłanych przez radio (np. Auto Info Kenwood i Elecraft), więc o szybkości reakcji
+    /// na gałkę decyduje odpytywanie (add-hamlib-direct).
+    pub const POLL_MIN: u64 = 50;
     pub const POLL_MAX: u64 = 2000;
+    /// Prędkości portu szeregowego na karcie Radio (D5).
+    pub const SPEEDS: [u32; 6] = [4800, 9600, 19200, 38400, 57600, 115200];
+
+    /// Wartość wpisana w polu odstępu odczytu, przycięta do zakresu; `None`: to nie liczba.
+    pub fn poll_from_text(text: &str) -> Option<u64> {
+        text.trim().parse::<u64>().ok().map(|ms| ms.clamp(Self::POLL_MIN, Self::POLL_MAX))
+    }
 
     fn poll(&self) -> Duration {
         Duration::from_millis(self.poll_ms.clamp(Self::POLL_MIN, Self::POLL_MAX))
@@ -103,7 +142,12 @@ pub fn events(settings: &RigSettings) -> impl Stream<Item = RigEvent> + use<> {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
         let _ = out.send(RigEvent::Ready(cmd_tx)).await;
-        let worker = run(settings, &BACKOFF, cmd_rx, ev_tx);
+        let worker = async move {
+            match settings.connection {
+                RigConnection::Rigctld => run(settings, &BACKOFF, cmd_rx, ev_tx).await,
+                RigConnection::Direct => run_direct(settings, &BACKOFF, cmd_rx, ev_tx).await,
+            }
+        };
         let forward = async move {
             while let Some(ev) = ev_rx.recv().await {
                 if out.send(ev).await.is_err() {
@@ -138,7 +182,18 @@ impl Conn {
         let stream = tokio::time::timeout(REPLY_TIMEOUT, TcpStream::connect((s.host.as_str(), s.port))).await.map_err(|_| Lost)??;
         stream.set_nodelay(true)?;
         let (r, w) = stream.into_split();
-        Ok(Conn { reader: BufReader::new(r), writer: w })
+        let mut conn = Conn { reader: BufReader::new(r), writer: w };
+        // Pamięć podręczna `rigctld` tylko na prośbę użytkownika (D4): ustawienie dotyczy
+        // wszystkich klientów tego `rigctld` i trwa do jego restartu. Odrzucenie (np. starsza
+        // wersja bez polecenia) nie przerywa połączenia.
+        if s.rigctld_no_cache {
+            if conn.set("\\set_cache 0").await? {
+                crate::applog::info("rig", "rigctld cache disabled");
+            } else {
+                crate::applog::warn("rig", "rigctld rejected \\set_cache 0");
+            }
+        }
+        Ok(conn)
     }
 
     async fn line(&mut self) -> Result<String, Lost> {
@@ -170,6 +225,18 @@ impl Conn {
         self.line().await.map(|line| line == "RPRT 0")
     }
 
+}
+
+/// Łącze z radiem dla wspólnej pętli (D3): otwiera je funkcja przekazana do [`run_loop`],
+/// zamyka `Drop` (koniec połączenia albo nowe ustawienia).
+trait RigLink {
+    /// Odczyt częstotliwości i emisji; błąd to utrata połączenia.
+    fn read_state(&mut self) -> impl Future<Output = Result<RigState, Lost>> + Send;
+    /// Polecenie aplikacji; błąd radia (np. odrzucone przestrojenie) nie zrywa połączenia.
+    fn apply(&mut self, cmd: RigCommand, events: &mpsc::UnboundedSender<RigEvent>) -> impl Future<Output = Result<(), Lost>> + Send;
+}
+
+impl RigLink for Conn {
     /// Odczyt częstotliwości i emisji: oba polecenia w jednym zapisie, odpowiedzi po kolei
     /// (`rigctld` obsługuje polecenia jednego klienta w kolejności), czyli jedna podróż w obie
     /// strony zamiast dwóch.
@@ -193,7 +260,9 @@ impl Conn {
             RigCommand::KeySpeed(wpm) => self.morse_command(&format!("L KEYSPD {wpm}"), events).await,
         }
     }
+}
 
+impl Conn {
     async fn morse_command(&mut self, command: &str, events: &mpsc::UnboundedSender<RigEvent>) -> Result<(), Lost> {
         if !self.set(command).await? {
             let _ = events.send(RigEvent::MorseRejected);
@@ -202,34 +271,48 @@ impl Conn {
     }
 }
 
-/// Pętla połączenia: odczyt co `poll_ms`, polecenia przed kolejnym odczytem, ponowne
-/// łączenie z rosnącym odstępem (D2). Kończy się, gdy aplikacja przestaje odbierać zdarzenia.
+/// Połączenie przez `rigctld`.
 async fn run(
     settings: RigSettings,
     backoff: &[Duration],
-    mut cmds: mpsc::UnboundedReceiver<RigCommand>,
+    cmds: mpsc::UnboundedReceiver<RigCommand>,
     events: mpsc::UnboundedSender<RigEvent>,
 ) {
+    let s = &settings;
+    run_loop(|| Conn::connect(s), settings.poll(), backoff, cmds, events).await;
+}
+
+/// Wspólna pętla połączenia (D3): odczyt co `poll`, polecenia przed kolejnym odczytem,
+/// zdarzenie tylko przy zmianie, ponowne łączenie z rosnącym odstępem i jedno `Disconnected`
+/// na utratę. Kończy się, gdy aplikacja przestaje odbierać zdarzenia.
+async fn run_loop<L, F, Fut>(
+    mut open: F,
+    poll: Duration,
+    backoff: &[Duration],
+    mut cmds: mpsc::UnboundedReceiver<RigCommand>,
+    events: mpsc::UnboundedSender<RigEvent>,
+) where
+    L: RigLink,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<L, Lost>>,
+{
     let mut attempt = 0usize;
     let mut connected = false;
+    let mut cmds_open = true;
     loop {
-        if let Ok(mut conn) = Conn::connect(&settings).await {
+        if let Ok(mut link) = open().await {
             let mut last: Option<RigState> = None;
             // Stały rytm odczytu: okres to `poll_ms`, a nie `poll_ms` plus czas odpowiedzi radia;
             // gdy radio odpowiada wolniej niż rytm, kolejny odczyt idzie od razu (bez nadrabiania).
-            let mut tick = tokio::time::interval(settings.poll());
+            let mut tick = tokio::time::interval(poll);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let debug = crate::applog::debug_enabled();
             let result: Result<(), Lost> = async {
                 loop {
                     while let Ok(cmd) = cmds.try_recv() {
-                        conn.apply(cmd, &events).await?;
+                        link.apply(cmd, &events).await?;
                     }
-                    let started = tokio::time::Instant::now();
-                    let state = conn.read_state().await?;
-                    if debug {
-                        crate::applog::debug("rig", format!("read {} ms: {} Hz {}", started.elapsed().as_millis(), state.freq_hz, state.mode));
-                    }
+                    // Bez wpisu Dziennika przy odczycie: przy odstępie 50 ms to 20 wpisów na sekundę.
+                    let state = link.read_state().await?;
                     connected = true;
                     attempt = 0;
                     if last.as_ref() != Some(&state) {
@@ -240,7 +323,7 @@ async fn run(
                     }
                     tokio::select! {
                         _ = tick.tick() => {}
-                        Some(cmd) = cmds.recv() => conn.apply(cmd, &events).await?,
+                        Some(cmd) = cmds.recv() => link.apply(cmd, &events).await?,
                     }
                 }
             }
@@ -262,9 +345,102 @@ async fn run(
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(deadline) => break,
-                cmd = cmds.recv() => if cmd.is_none() && events.is_closed() { return },
+                () = events.closed() => return,
+                cmd = cmds.recv(), if cmds_open => cmds_open = cmd.is_some(),
             }
         }
+    }
+}
+
+/// Połączenie bezpośrednie przez Hamlib (add-hamlib-direct D3).
+async fn run_direct(
+    settings: RigSettings,
+    backoff: &[Duration],
+    cmds: mpsc::UnboundedReceiver<RigCommand>,
+    events: mpsc::UnboundedSender<RigEvent>,
+) {
+    let s = &settings;
+    run_loop(|| HamlibLink::open(s), settings.poll(), backoff, cmds, events).await;
+}
+
+/// Zlecenie dla wątku radia z kanałem odpowiedzi.
+enum Request {
+    Read(oneshot::Sender<Result<RigState, Lost>>),
+    /// Odpowiedź: `false`, gdy radio odrzuciło polecenie CW.
+    Apply(RigCommand, oneshot::Sender<bool>),
+}
+
+/// Łącze z wątkiem radia: wywołania Hamlib są blokujące, więc uchwyt radia żyje w osobnym
+/// wątku przez całe połączenie. Upuszczenie łącza zamyka kanał zleceń: wątek kończy bieżące
+/// wywołanie, zamyka radio i kończy się sam, bez czekania aplikacji.
+struct HamlibLink {
+    requests: std::sync::mpsc::Sender<Request>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl HamlibLink {
+    async fn open(s: &RigSettings) -> Result<HamlibLink, Lost> {
+        let lib = crate::hamlib::library().map_err(|_| Lost)?;
+        let model = s.model.ok_or(Lost)?;
+        let (device, speed) = (s.device.clone(), s.speed);
+        let (requests, rx) = std::sync::mpsc::channel::<Request>();
+        let (ready_tx, ready_rx) = oneshot::channel::<bool>();
+        let thread = std::thread::Builder::new()
+            .name("hamlib".into())
+            .spawn(move || {
+                let rig = crate::hamlib::Rig::open(lib, model, &device, speed);
+                let opened = rig.is_ok();
+                // Nikt nie czeka (nowe ustawienia w czasie otwierania): radio zamyka `Drop`.
+                if ready_tx.send(opened).is_err() {
+                    return;
+                }
+                let Ok(rig) = rig else { return };
+                while let Ok(req) = rx.recv() {
+                    match req {
+                        Request::Read(reply) => {
+                            let state = rig.state().map(|(freq_hz, mode)| RigState { freq_hz, mode }).map_err(|_| Lost);
+                            let _ = reply.send(state);
+                        }
+                        Request::Apply(cmd, reply) => {
+                            // Błąd przestrojenia ignorowany jak `RPRT -n` w `rigctld` (D2).
+                            let accepted = match cmd {
+                                RigCommand::Tune { freq_hz, mode } => {
+                                    let _ = rig.set_freq(freq_hz);
+                                    if let Some(m) = mode {
+                                        let _ = rig.set_mode(&m);
+                                    }
+                                    true
+                                }
+                                RigCommand::SendMorse(text) => rig.send_morse(&text.0).is_ok(),
+                                RigCommand::StopMorse => rig.stop_morse().is_ok(),
+                                RigCommand::KeySpeed(wpm) => rig.key_speed(wpm).is_ok(),
+                            };
+                            let _ = reply.send(accepted);
+                        }
+                    }
+                }
+            })
+            .map_err(|_| Lost)?;
+        if ready_rx.await.unwrap_or(false) { Ok(HamlibLink { requests, thread }) } else { Err(Lost) }
+    }
+}
+
+impl RigLink for HamlibLink {
+    async fn read_state(&mut self) -> Result<RigState, Lost> {
+        let (tx, rx) = oneshot::channel();
+        self.requests.send(Request::Read(tx)).map_err(|_| Lost)?;
+        rx.await.map_err(|_| Lost)?
+    }
+
+    async fn apply(&mut self, cmd: RigCommand, events: &mpsc::UnboundedSender<RigEvent>) -> Result<(), Lost> {
+        let morse = !matches!(cmd, RigCommand::Tune { .. });
+        let (tx, rx) = oneshot::channel();
+        self.requests.send(Request::Apply(cmd, tx)).map_err(|_| Lost)?;
+        if !rx.await.map_err(|_| Lost)? && morse {
+            let _ = events.send(RigEvent::MorseRejected);
+        }
+        Ok(())
     }
 }
 
@@ -297,6 +473,10 @@ mod tests {
         freq: i64,
         mode: String,
         sets: Vec<String>,
+        /// Wszystkie otrzymane linie (polecenia), w kolejności.
+        all: Vec<String>,
+        /// `\\set_cache 0` odrzucane (`RPRT -11`), jak w starszym `rigctld`.
+        reject_cache: bool,
         /// Zatrzymany `rigctld`: otwarte połączenia zamykają się przy następnym poleceniu.
         kill: bool,
     }
@@ -314,6 +494,7 @@ mod tests {
                         if f.kill {
                             return;
                         }
+                        f.all.push(l.clone());
                         match l.split_whitespace().collect::<Vec<_>>().as_slice() {
                             ["f"] => format!("{}\n", f.freq),
                             ["m"] => format!("{}\n2400\n", f.mode),
@@ -331,6 +512,7 @@ mod tests {
                                 f.sets.push(l.clone());
                                 "RPRT 0\n".into()
                             }
+                            ["\\set_cache", "0"] => if f.reject_cache { "RPRT -11\n".into() } else { "RPRT 0\n".into() },
                             ["\\stop_morse"] => {
                                 f.sets.push(l.clone());
                                 "RPRT -1\n".into()
@@ -353,7 +535,7 @@ mod tests {
     }
 
     fn settings(port: u16) -> RigSettings {
-        RigSettings { enabled: true, host: "127.0.0.1".into(), port, poll_ms: 250 }
+        RigSettings { enabled: true, host: "127.0.0.1".into(), port, poll_ms: 250, ..RigSettings::default() }
     }
 
     const FAST: [Duration; 1] = [Duration::from_millis(100)];
@@ -441,7 +623,7 @@ mod tests {
     async fn prawdziwy_rigctld() {
         let addr = std::env::var("OXILOG_RIGCTLD").expect("OXILOG_RIGCTLD=host:port");
         let (host, port) = addr.rsplit_once(':').expect("host:port");
-        let s = RigSettings { enabled: true, host: host.into(), port: port.parse().unwrap(), poll_ms: 250 };
+        let s = RigSettings { enabled: true, host: host.into(), port: port.parse().unwrap(), poll_ms: 250, ..RigSettings::default() };
         let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move { run(s, &FAST, cmd_rx, ev_tx).await });
@@ -454,6 +636,122 @@ mod tests {
             assert!(matches!(ev, RigEvent::State(_)), "nieoczekiwane zdarzenie {ev:?}");
         }
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn rigctld_bez_pamieci_podrecznej_na_prosbe() {
+        for reject in [false, true] {
+            let fake = Arc::new(Mutex::new(Fake { freq: 14_025_000, mode: "CW".into(), reject_cache: reject, ..Fake::default() }));
+            let (port, _srv) = start_fake(0, fake.clone()).await;
+            let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+            let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+            let s = RigSettings { rigctld_no_cache: true, ..settings(port) };
+            let task = tokio::spawn(async move { run(s, &FAST, cmd_rx, ev_tx).await });
+            assert!(matches!(next(&mut ev_rx).await, RigEvent::State(s) if s == state(14_025_000, "CW")), "odrzucenie nie zrywa połączenia");
+            assert_eq!(fake.lock().unwrap().all[0], "\\set_cache 0");
+            task.abort();
+        }
+        use crate::applog::Level::{Info, Warn};
+        let count = |level, text: &str| crate::applog::with(|l| l.shown(crate::applog::Level::Debug).filter(|e| e.level == level && e.source == "rig" && e.text == text).count());
+        assert!(count(Info, "rigctld cache disabled") >= 1);
+        assert!(count(Warn, "rigctld rejected \\set_cache 0") >= 1);
+    }
+
+    #[tokio::test]
+    async fn rigctld_domyslnie_bez_zmian() {
+        let fake = Arc::new(Mutex::new(Fake { freq: 14_025_000, mode: "CW".into(), ..Fake::default() }));
+        let (port, _srv) = start_fake(0, fake.clone()).await;
+        let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move { run(settings(port), &FAST, cmd_rx, ev_tx).await });
+        assert!(matches!(next(&mut ev_rx).await, RigEvent::State(_)));
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let all = fake.lock().unwrap().all.clone();
+        assert!(all.len() >= 4);
+        assert!(all.iter().all(|l| l == "f" || l == "m"), "tylko f i m: {all:?}");
+        task.abort();
+    }
+
+    /// Udawane łącze, którego nie da się otworzyć.
+    struct NoLink;
+
+    impl RigLink for NoLink {
+        async fn read_state(&mut self) -> Result<RigState, Lost> {
+            Err(Lost)
+        }
+        async fn apply(&mut self, _: RigCommand, _: &mpsc::UnboundedSender<RigEvent>) -> Result<(), Lost> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn petla_kolejne_odstepy_laczenia() {
+        let opens = Arc::new(Mutex::new(Vec::new()));
+        let o = opens.clone();
+        let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let open = move || {
+            o.lock().unwrap().push(tokio::time::Instant::now());
+            async { Err::<NoLink, Lost>(Lost) }
+        };
+        let task = tokio::spawn(async move { run_loop(open, Duration::from_millis(250), &BACKOFF, cmd_rx, ev_tx).await });
+        tokio::time::sleep(Duration::from_secs(35)).await;
+        let opens = opens.lock().unwrap().clone();
+        let gaps: Vec<u64> = opens.windows(2).map(|w| (w[1] - w[0]).as_secs()).collect();
+        assert_eq!(gaps, [2, 4, 8, 10, 10]);
+        assert!(matches!(ev_rx.try_recv(), Ok(RigEvent::Disconnected)));
+        assert!(ev_rx.try_recv().is_err(), "jedno Disconnected bez połączenia w międzyczasie");
+        task.abort();
+    }
+
+    fn dummy() -> Option<RigSettings> {
+        if let Err(e) = crate::hamlib::library() {
+            eprintln!("pominięte: brak biblioteki Hamlib ({e:?})");
+            return None;
+        }
+        Some(RigSettings { enabled: true, connection: RigConnection::Direct, model: Some(1), poll_ms: 250, ..RigSettings::default() })
+    }
+
+    #[tokio::test]
+    async fn hamlib_dummy_odczyt_przestrojenie_i_zamkniecie() {
+        let Some(s) = dummy() else { return };
+        let mut link = HamlibLink::open(&s).await.expect("model Dummy otwarty");
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        link.apply(RigCommand::Tune { freq_hz: 14_025_000, mode: Some("CW".into()) }, &ev_tx).await.unwrap();
+        assert_eq!(link.read_state().await.unwrap(), state(14_025_000, "CW"));
+        link.apply(RigCommand::Tune { freq_hz: 7_074_000, mode: Some("PKTUSB".into()) }, &ev_tx).await.unwrap();
+        assert_eq!(link.read_state().await.unwrap(), state(7_074_000, "PKTUSB"));
+        // Hamlib odrzuca nadawanie CW poza emisją CW: MorseRejected jak `RPRT -n` w `rigctld`.
+        link.apply(RigCommand::SendMorse(MorseText::parse("CQ TEST").unwrap()), &ev_tx).await.unwrap();
+        assert!(matches!(ev_rx.try_recv(), Ok(RigEvent::MorseRejected)));
+        link.apply(RigCommand::Tune { freq_hz: 14_025_000, mode: Some("CW".into()) }, &ev_tx).await.unwrap();
+        link.apply(RigCommand::KeySpeed(25), &ev_tx).await.unwrap();
+        link.apply(RigCommand::SendMorse(MorseText::parse("CQ TEST").unwrap()), &ev_tx).await.unwrap();
+        link.apply(RigCommand::StopMorse, &ev_tx).await.unwrap();
+        assert!(ev_rx.try_recv().is_err(), "Dummy w CW przyjmuje polecenia CW");
+        // Koniec łącza (nowe ustawienia): wątek zamyka radio i kończy się sam.
+        let HamlibLink { requests, thread } = link;
+        drop(requests);
+        let joined = tokio::time::timeout(Duration::from_secs(5), tokio::task::spawn_blocking(move || thread.join())).await;
+        assert!(matches!(joined, Ok(Ok(Ok(())))), "wątek radia zakończony");
+    }
+
+    #[tokio::test]
+    async fn hamlib_dummy_w_petli() {
+        let Some(s) = dummy() else { return };
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move { run_direct(s, &FAST, cmd_rx, ev_tx).await });
+        assert!(matches!(next(&mut ev_rx).await, RigEvent::State(_)));
+        cmd_tx.send(RigCommand::Tune { freq_hz: 21_074_000, mode: Some("PKTUSB".into()) }).unwrap();
+        assert!(matches!(next(&mut ev_rx).await, RigEvent::State(s) if s == state(21_074_000, "PKTUSB")));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn hamlib_bez_modelu_to_brak_polaczenia() {
+        let s = RigSettings { connection: RigConnection::Direct, model: None, ..RigSettings::default() };
+        assert!(HamlibLink::open(&s).await.is_err());
     }
 
     #[tokio::test]

@@ -44,3 +44,5 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 # Już w drzewie zależności; losowy klucz kopii programu i nonce (add-online-services D3).
 getrandom = "0.4"
 base64 = "0.22"
+# Już w drzewie zależności; ładowanie libhamlib w czasie działania (add-hamlib-direct D1).
+libloading = "0.8"

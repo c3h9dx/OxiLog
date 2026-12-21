@@ -1,0 +1,114 @@
+# tqsllib w OxiLog: notatka ze spike'u (add-lotw-sync, grupa 1)
+
+Spike: `spikes/tqsl/main.c`. To program w C, który ładuje tqsllib przez `dlopen` i ma dwa polecenia:
+- `list`: wersja, lokalizacje stacji i certyfikaty;
+- `sign`: podpis pliku ADIF z bazą duplikatów, zakończony `commit` albo `rollback`.
+
+Budowanie i uruchomienie (macOS):
+
+```sh
+cc -Wall -o tqsl-spike spikes/tqsl/main.c
+TQSLDIR=<kopia ~/.tqsl> TQSLLIB=/Applications/TrustedQSL/tqsl.app/Contents/MacOS/libtqsllib.dylib ./tqsl-spike list
+```
+
+`TQSLDIR` wskazuje katalog danych TQSL. Spike pracuje na kopii bez kluczy prywatnych i bez `uploaded.db`, żeby nie zmienić danych prawdziwego TQSL.
+
+## 1.1 Licencja
+
+tqsllib jest częścią TrustedQSL (© ARRL 2001–2015, © The TrustedQSL Developers 2003–2026). Licencja w `LICENSE.txt` w pakiecie TQSL i w `src/LICENSE` w źródłach to licencja typu BSD z dodatkowymi warunkami:
+
+1. Rozpowszechnianie źródeł wymaga zachowania noty o prawach autorskich i zastrzeżenia z punktu 5.
+2. Rozpowszechnianie w postaci binarnej wymaga umieszczenia tej noty i zastrzeżenia w dokumentacji albo innych materiałach dołączonych do programu.
+3. Produkty pochodne albo zawierające to oprogramowanie nie mogą używać „Logbook of the World”, „LoTW” ani innych znaków ARRL w swoich nazwach bez zgody ARRL.
+4. Użycie nie oznacza poparcia ARRL i nie wolno takiego poparcia sugerować.
+
+Wnioski:
+
+- **Wariant (a), ładowanie z zainstalowanego TQSL:** OxiLog nie rozpowszechnia tqsllib, tylko ładuje bibliotekę zainstalowaną przez użytkownika. Warunki 1–2 nas nie dotyczą. Nazwa „OxiLog” spełnia warunek 3. Nazwa LoTW w interfejsie opisuje serwis, a nie jest nazwą produktu. Nie wolno sugerować poparcia ARRL (warunek 4). README i okno O programie nie mogą mówić o „certyfikacji” ani „poparciu ARRL”.
+- **Wariant (b), dołączenie zbudowanej tqsllib:** odrzucony decyzją użytkownika (design D1); dla porządku: licencja na to pozwala. Trzeba dołączyć notę i zastrzeżenie TrustedQSL do paczki i dokumentacji, a także licencje zależności, gdy są linkowane statycznie lub dołączone:
+  - OpenSSL 3: Apache 2.0;
+  - LMDB: OpenLDAP Public License;
+  - expat: MIT;
+  - zlib.
+
+## 1.2 Ładowanie i lokalizacje
+
+| System | Wariant | Biblioteka | Wersja | Wynik |
+|---|---|---|---|---|
+| macOS 27 (Apple Silicon) | (a) | `/Applications/TrustedQSL/tqsl.app/Contents/MacOS/libtqsllib.dylib` (uniwersalna x86_64 + arm64) | tqsllib 2.8.8, konfiguracja 11.36 | `list`: 4 lokalizacje z znakiem, lokatorem i DXCC, 2 certyfikaty z okresem QSO |
+| Windows | biblioteki nie da się użyć: `tqsllib2.dll` jest 32-bitowa (PE `0x14C`, sprawdził użytkownik) | `C:\Program Files (x86)\TrustedQSL\tqsllib2.dll` | — | OxiLog używa `tqsl.exe` z wiersza poleceń (design D6, zadanie 1.5) |
+| Linux, Ubuntu 22.04 x86_64 | (a) | `/usr/lib/trustedqsl/libtqsllib.so` z pakietu `trustedqsl` 2.5.9-2 (katalog prywatny, poza ścieżką `ld.so`) | tqsllib 2.5.4, konfiguracja 11.36 | `list`: te same 4 lokalizacje i 2 certyfikaty; zależności `libssl3`, `liblmdb0`, `libexpat1` z systemu |
+
+Ustalenia z macOS:
+
+- Biblioteka z pakietu TQSL ma wszystkie potrzebne funkcje:
+  - `tqsl_init`, `tqsl_getVersion`;
+  - lokalizacje: `tqsl_initStationLocationCapture`, `tqsl_getNumStationLocations`, `tqsl_getStationLocationName`, `tqsl_getStationLocationCallSign`, `tqsl_getStationLocation`, `tqsl_getStationLocationField` (`GRIDSQUARE`, `DXCC`);
+  - certyfikaty: `tqsl_selectCertificates` i odczyt dat;
+  - konwerter: `tqsl_beginADIFConverter`, `tqsl_getConverterGABBI`, `tqsl_beginSigning`;
+  - baza duplikatów: `tqsl_converterCommit`, `tqsl_converterRollBack`;
+  - zmienna `tQSL_Error`.
+- Zależności biblioteki to tylko systemowe `libz`, `libc++`, CoreFoundation i Carbon. OpenSSL, LMDB i expat są wkompilowane, więc nie trzeba ich instalować.
+- Nazwa instalacyjna biblioteki to ścieżka z komputera budującego (`/Users/rmurphy/…`), więc trzeba ją ładować pełną ścieżką. `dlopen` z pełną ścieżką działa.
+- Biblioteka jest podpisana Developer ID TQSL (Team ID `9JWNW37KB5`). Program podpisany ad hoc z hardened runtime (tak jak `OxiLog.app`, D6 w `add-hamlib-direct`) ładuje ją bez błędu. Sprawdzone na skopiowanym spike'u podpisanym `codesign -s - --options runtime`.
+- Katalog danych: `TQSLDIR`, domyślnie `~/.tqsl`. Kopia z `station_data`, `certs`, `config.xml` i `config.tq6` wystarcza do listy lokalizacji i certyfikatów.
+- API konwertera czyta plik ADIF z dysku (`tqsl_beginADIFConverter` przyjmuje nazwę pliku). OxiLog zapisze więc oczekujące QSO do pliku tymczasowego i poda go konwerterowi.
+  - Konwerter zwraca kolejne rekordy GABBI, a plik `.tq8` to ich ciąg skompresowany gzipem.
+  - `TQSL_SIGNINIT_ERROR` oznacza, że trzeba wywołać `tqsl_beginSigning` z hasłem klucza; hasło idzie przez wywołanie zwrotne.
+  - `TQSL_DUPLICATE_QSO` oznacza QSO już wysłane.
+
+## 1.3 Podpis i wycofanie
+
+### macOS
+
+Sprawdzone na kopii katalogu TQSL z kluczem SQ8KFH (za zgodą użytkownika). Kopia jest bez `uploaded.db`, plik nie został wysłany, a kopię klucza usunięto po próbie. QSO testowe: SP9XX i SP9YY, 20M CW, 2024-01-15, lokalizacja „KO10cc”.
+
+| Próba | Wynik |
+|---|---|
+| Pierwszy podpis na katalogu bez `uploaded.db` | błąd 47 `TQSL_NEW_UPLOAD_DB` (biblioteka utworzyła bazę duplikatów; `tqsl_getErrorString` podaje tu mylący tekst o lokatorze) — trzeba zacząć konwersję od nowa |
+| Podpis i `tqsl_converterCommit` | 4 rekordy GABBI (`tCERT`, `tSTATION`, `tCONTACT` i nagłówek), plik `.tq8` z `TQSL_IDENT` |
+| Ten sam plik po commit | `TQSL_DUPLICATE_QSO` dla QSO (wynik „już wysłane”) |
+| Podpis, `tqsl_converterRollBack`, ponowny podpis | ponowny podpis bez duplikatu — wycofanie działa (D3 potwierdzone) |
+| QSO z `MY_GRIDSQUARE` JO90aa przy lokalizacji KO10cc | podpisane bez błędu — tqsllib domyślnie nie porównuje lokatora, więc sprawdzenie w OxiLog przed podpisem (D2) jest konieczne |
+| QSO z 2010-01-01 przy certyfikacie od 2011-07-01 | błąd 29 `TQSL_CERT_DATE_MISMATCH` i koniec konwersji (dalsze QSO nie są przetwarzane) — sprawdzenie dat w OxiLog przed podpisem jest konieczne, inaczej jedno QSO zatrzyma całą wysyłkę |
+| Hasło klucza | nie sprawdzone: klucz SQ8KFH nie ma hasła, wywołanie zwrotne nie jest wołane. Sprawdzić z kluczem z hasłem (zadanie 2.2) |
+
+Wnioski dla implementacji:
+- OxiLog obsługuje `TQSL_NEW_UPLOAD_DB`: rollback, `tqsl_endConverter` i jedna ponowna próba;
+- przed podpisem odrzuca QSO spoza okresu certyfikatu i z innym lokatorem, tak żeby konwerter nie stanął w połowie;
+- liczba podpisanych QSO to liczba rekordów `tCONTACT`, a nie wszystkich rekordów GABBI.
+
+### Linux i Windows
+
+- Linux: podpis nie sprawdzony; wymaga klucza na komputerze z Linuksem, na co nie było zgody.
+- Windows: odłożone.
+
+## 1.4 Protokół LoTW: zgodność z dokumentacją
+
+Źródła:
+- <https://lotw.arrl.org/lotw-help/developer-submit-qsos/>
+- <https://lotw.arrl.org/lotw-help/developer-query-qsos-qsls/>
+- źródła TQSL (`apps/tqsl_prefs.h`)
+
+Odczyt z 2026-12-21.
+
+- **Wysyłka:**
+  - adres `https://lotw.arrl.org/lotw/upload`, plik w `multipart/form-data` (RFC 1867), bez logowania;
+  - pole pliku `upfile`: dokumentacja go nie podaje, ale TQSL używa właśnie tej nazwy (`DEFAULT_UPL_FIELD`);
+  - wynik w `<!-- .UPL. accepted -->` albo `<!-- .UPL. rejected -->`, komunikat w `<!-- .UPLMESSAGE. … -->`, który może mieć kilka wierszy; TQSL czyta oba znaczniki wyrażeniami regularnymi.
+  - Dokumentacja wymaga, żeby program nie wysyłał ponownie QSO już wysłanych, i zaleca bazę duplikatów TQSL.
+- **Raport:**
+  - `GET https://lotw.arrl.org/lotwuser/lotwreport.adi` z `login`, `password` i `qso_query=1`;
+  - `qso_qsl=yes`: domyślnie tak, tylko potwierdzenia;
+  - `qso_qslsince`: `YYYY-MM-DD` albo `YYYY-MM-DD HH:MM:SS`;
+  - `qso_owncall`;
+  - `qso_qsldetail=yes`: lokalizacja drugiej stacji, tylko przy `QSL_RCVD=Y`;
+  - `qso_mydetail=yes`: własna lokalizacja.
+  - Nagłówek odpowiedzi ma `APP_LoTW_LASTQSL` (data i czas pierwszego rekordu) oraz `APP_LoTW_NUMREC`.
+- **Rozbieżność 1:** bez `qso_qslsince` serwer nie zwraca wszystkich potwierdzeń. Zwraca te od `APP_LoTW_LASTQSL` z poprzedniego pobrania, które zapamiętał po swojej stronie. Pierwsze pobranie musi więc podać jawną datę, np. `qso_qslsince=1900-01-01`.
+- **Rozbieżność 2:** nieudane zapytanie rozpoznaje się po braku znacznika końca nagłówka ADIF (`<eoh>`). Do tego wystarczy sprawdzić, czy jest `<eoh>`, bez szukania słów.
+  - Próbka błędnego loginu: `crates/app/tests/data/lotw/bad-login.html`, pobrana 2026-12-21 dla nieistniejącego konta. Ma HTTP 200, `text/html`, formularz logowania i tekst `Username/password incorrect`; adres IP zastąpiony adresem 192.0.2.1.
+  - Inna strona bez `<eoh>` to błąd protokołu.
+- **Próbki** w `crates/app/tests/data/lotw/` (opis w `README.md` tego katalogu):
+  - prawdziwe: `bad-login.html` i `upload-rejected.html`, z komunikatem `File does not appear to be a TrustedQSL file`;
+  - syntetyczne według dokumentacji: `upload-accepted.html` i `report-confirmations.adi`, do zastąpienia prawdziwymi przy zadaniu 7.3.

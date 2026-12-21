@@ -355,6 +355,24 @@ mod tests {
     use crate::geom::pos2;
 
     #[test]
+    fn ustawienia_radia_z_add_rig_control() {
+        use crate::rig::{RigConnection, RigSettings};
+        // Format karty Radio z `add-rig-control`, bez pól połączenia bezpośredniego.
+        let old: Settings = ron::from_str("(rig:(enabled:true,host:\"10.0.0.5\",port:4533,poll_ms:250))").unwrap();
+        assert!(old.rig.enabled);
+        assert_eq!((old.rig.host.as_str(), old.rig.port, old.rig.poll_ms), ("10.0.0.5", 4533, 250));
+        assert_eq!(old.rig.connection, RigConnection::Rigctld);
+        assert!(!old.rig.rigctld_no_cache);
+        assert_eq!((old.rig.model, old.rig.device.as_str(), old.rig.speed), (None, "", None));
+        let direct = Settings {
+            rig: RigSettings { connection: RigConnection::Direct, model: Some(3073), device: "/dev/cu.usbserial-1".into(), speed: Some(19200), rigctld_no_cache: true, ..old.rig.clone() },
+            ..old
+        };
+        let loaded: Settings = ron::from_str(&ron::to_string(&direct).unwrap()).unwrap();
+        assert_eq!(loaded.rig, direct.rig, "wybrany model i pola zapamiętane");
+    }
+
+    #[test]
     fn wyglad_domyslnie_systemowy_i_zapamietany() {
         let old: Settings = ron::from_str("(multi_op:true,cw_wpm:30)").unwrap();
         assert_eq!(old.theme, ThemePref::System);

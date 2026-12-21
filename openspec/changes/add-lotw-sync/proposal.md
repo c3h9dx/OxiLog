@@ -15,7 +15,8 @@ LoTW jest podstawowym źródłem potwierdzeń do DXCC, WAS i VUCC. Dziś operato
   Znakiem stacji konta jest znak certyfikatu wybranej lokalizacji. Gdy tqsllib nie znajdzie certyfikatów ani lokalizacji, sekcja wyjaśnia, że trzeba je przygotować w TQSL.
 - Polecenie „Wyślij oczekujące do LoTW”. Podpisuje QSO ze stanem LoTW „do wysłania” certyfikatem wybranej lokalizacji i wysyła podpisany plik do LoTW. QSO poza okresem ważności certyfikatu i QSO z własnym lokatorem innym niż lokalizacja stacji są odrzucane z przyczyną. QSO, które tqsllib zna już jako wysłane, są „już obecne”.
 - Polecenie „Pobierz potwierdzenia z LoTW”. Pobiera raport potwierdzeń od ostatniego pobrania, ze szczegółami (także lokatorami), i stosuje go tak jak import potwierdzeń LoTW z pliku.
-- Pierwszy etap to spike: zbudowanie albo załadowanie tqsllib na macOS, Windows i Linux, podpis jednego QSO i sprawdzenie licencji. Od jego wyniku zależy sposób dołączenia biblioteki (design D1).
+- OxiLog nie dołącza tqsllib do programu. Gdy w systemie jest zainstalowany TQSL, program ładuje jego bibliotekę. Gdy go nie ma, sekcja LoTW pokazuje komunikat, że potrzebny jest zainstalowany TQSL (design D1).
+- Pierwszy etap to spike: załadowanie tqsllib z zainstalowanego TQSL na macOS, Windows i Linux, podpis jednego QSO i sprawdzenie licencji.
 - Wspólne zachowanie (wybór QSO, raport, menu, Dziennik, `service_sync`) pochodzi z `add-online-services`.
 - Poza zakresem:
   - zarządzanie certyfikatami i lokalizacjami stacji (to robi TQSL),
@@ -36,5 +37,5 @@ LoTW jest podstawowym źródłem potwierdzeń do DXCC, WAS i VUCC. Dziś operato
 - `crates/app`:
   - nowy moduł `lotw.rs` (wysyłka do `https://lotw.arrl.org/lotw/upload`, raport `lotwreport.adi`),
   - `services.rs` (`ServiceId::Lotw`), `settings.rs`, `ui.rs`, `locales/*.ftl`.
-- Budowanie i pakowanie: tqsllib zależy od OpenSSL, expat, zlib i LMDB albo Berkeley DB. Spike rozstrzygnie, czy budujemy ją z OxiLog, czy ładujemy bibliotekę z zainstalowanego TQSL. To największe ryzyko całego planu serwisów.
+- Budowanie i pakowanie: bez zmian. tqsllib nie jest budowana ani dołączana; program ładuje bibliotekę zainstalowanego TQSL w czasie działania.
 - Wymaganie dla użytkownika: zainstalowany TQSL z zaimportowanym certyfikatem i zdefiniowaną lokalizacją stacji.

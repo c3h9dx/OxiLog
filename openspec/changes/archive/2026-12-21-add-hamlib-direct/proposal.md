@@ -21,6 +21,7 @@ Brak.
 
 ### Modified Capabilities
 
+- `app-log`: odczyty stanu radia bez wpisów DEBUG (przy odstępie 50 ms byłoby ich za dużo).
 - `rig-control`: drugi sposób połączenia (bezpośrednio przez Hamlib), wybór sposobu i pola połączenia bezpośredniego na karcie Radio, świeżość odczytu (pamięć podręczna), zachowanie bez biblioteki Hamlib. Specyfikacja powstaje w `add-rig-control`, który musi być zarchiwizowany przed tą zmianą.
 
 ## Impact

@@ -249,6 +249,21 @@ pub enum Message {
     RigHost(String),
     RigPort(String),
     RigPoll(String),
+    /// Zatwierdzenie pola odstępu odczytu (Enter): wartość spoza zakresu przycięta do niego.
+    RigPollCommit,
+    /// Sposób połączenia z radiem (add-hamlib-direct D5).
+    RigConnection(crate::rig::RigConnection),
+    /// Wyszukiwanie modelu Hamlib na karcie Radio.
+    RigModelQuery(String),
+    RigModel(u32),
+    /// Port szeregowy albo `host:port` radia (połączenie bezpośrednie).
+    RigDevice(String),
+    /// Prędkość portu szeregowego; `None`: domyślna modelu.
+    RigSpeed(Option<u32>),
+    /// „Wyłącz pamięć podręczną rigctld”.
+    RigNoCache(bool),
+    /// Ponowne odczytanie listy portów szeregowych.
+    RigPorts,
     /// Karta Cluster (add-dx-cluster D5).
     ClusterOnStart(bool),
     /// Serwer wybrany do edycji na karcie Cluster.
@@ -472,6 +487,10 @@ pub struct App {
     dxcc_source_changes: u32,
     /// Wpis o nieudanym łączeniu z radiem już dodany (bez wpisu po każdej próbie).
     rig_fail_logged: bool,
+    /// Wyszukiwanie modelu Hamlib na karcie Radio.
+    pub rig_model_query: String,
+    /// Porty szeregowe z chwili otwarcia karty Radio (podpowiedź pola urządzenia).
+    pub rig_ports: Vec<String>,
     pub console: crate::cluster::Consoles,
     pub cluster_input: String,
     pub cluster_error: Option<String>,
@@ -659,6 +678,8 @@ impl App {
             dxcc_source_seen,
             dxcc_source_changes: 0,
             rig_fail_logged: false,
+            rig_model_query: String::new(),
+            rig_ports: Vec::new(),
             space_weather: crate::space_weather::load_cached(),
             space_weather_expired: Vec::new(),
             console: Default::default(),
@@ -1055,14 +1076,22 @@ impl App {
             Message::Scrolled(t, offset, height) => {
                 self.scroll[t as usize] = Scroll { offset, height };
             }
-            Message::SettingsTab(t) => self.settings_tab = t,
+            Message::SettingsTab(t) => {
+                if self.settings_tab == SettingsTab::Radio && t != SettingsTab::Radio {
+                    self.commit_rig_poll();
+                }
+                if t == SettingsTab::Radio && self.settings_tab != t {
+                    self.rig_ports = crate::hamlib::serial_ports();
+                }
+                self.settings_tab = t;
+            }
             Message::Lang(l) => self.set_language(l),
             Message::Mode(m) => self.set_mode(m),
             Message::RigEnabled(on) => {
                 if on != self.settings.rig.enabled {
                     self.settings.rig.enabled = on;
                     self.rig_fail_logged = false;
-                    let text = if on { format!("Radio control enabled (rigctld {})", self.rig_address()) } else { "Radio control disabled".to_owned() };
+                    let text = if on { format!("Radio control enabled ({})", self.rig_target()) } else { "Radio control disabled".to_owned() };
                     crate::applog::info("rig", text);
                 }
             }
@@ -1073,6 +1102,8 @@ impl App {
                 }
                 self.rig_port_edit = p;
             }
+            // Wartość z zakresu działa od razu; spoza zakresu dopiero przy zatwierdzeniu, przycięta
+            // do najmniejszej albo największej (bez ponownego łączenia przy każdym znaku).
             Message::RigPoll(p) => {
                 let range = crate::rig::RigSettings::POLL_MIN..=crate::rig::RigSettings::POLL_MAX;
                 if let Some(ms) = p.trim().parse::<u64>().ok().filter(|ms| range.contains(ms)) {
@@ -1080,6 +1111,30 @@ impl App {
                 }
                 self.rig_poll_edit = p;
             }
+            Message::RigPollCommit => self.commit_rig_poll(),
+            Message::RigConnection(c) => {
+                use crate::rig::RigConnection;
+                // Bez biblioteki Hamlib połączenia bezpośredniego nie da się wybrać (D1).
+                if c != self.settings.rig.connection && (c == RigConnection::Rigctld || crate::hamlib::library().is_ok()) {
+                    self.settings.rig.connection = c;
+                    self.rig_fail_logged = false;
+                    if c == RigConnection::Direct {
+                        self.rig_ports = crate::hamlib::serial_ports();
+                    }
+                }
+            }
+            Message::RigModelQuery(q) => self.rig_model_query = q,
+            Message::RigModel(n) => {
+                self.settings.rig.model = Some(n);
+                self.rig_fail_logged = false;
+            }
+            Message::RigDevice(d) => {
+                self.settings.rig.device = d.trim().to_owned();
+                self.rig_fail_logged = false;
+            }
+            Message::RigSpeed(v) => self.settings.rig.speed = v,
+            Message::RigNoCache(on) => self.settings.rig.rigctld_no_cache = on,
+            Message::RigPorts => self.rig_ports = crate::hamlib::serial_ports(),
             Message::ServiceUploaded(id, result) => self.service_uploaded(id, result),
             Message::ServiceDownloaded(id, result) => match result {
                 Ok(data) => {
@@ -1461,6 +1516,9 @@ impl App {
                 }
             }
             Message::Close(k) => {
+                if k == WindowKind::Settings {
+                    self.commit_rig_poll();
+                }
                 self.ws.close(k);
                 if k == WindowKind::EditQso
                     && let Some(log) = &mut self.core.log
@@ -2060,6 +2118,7 @@ impl App {
             Event::Window(window::Event::CloseRequested) => {
                 if id == self.main_id {
                     crate::applog::info("app", "Closing OxiLog");
+                    self.commit_rig_poll();
                     self.save_if_changed();
                     return iced::exit();
                 }
@@ -2202,7 +2261,7 @@ impl App {
             RigEvent::State(s) => {
                 if self.rig_state.is_none() {
                     self.rig_fail_logged = false;
-                    crate::applog::info("rig", format!("Connected to the radio (rigctld {})", self.rig_address()));
+                    crate::applog::info("rig", format!("Connected to the radio ({})", self.rig_target()));
                 }
                 if let Some(log) = &mut self.core.log {
                     log.entry.follow_rig(self.rig_last.as_ref(), &s);
@@ -2215,10 +2274,17 @@ impl App {
                 if self.rig_state.is_some() {
                     // Ponowienia po utracie bez kolejnych wpisów, do następnego połączenia.
                     self.rig_fail_logged = true;
-                    crate::applog::warn("rig", format!("Lost connection to the radio (rigctld {}); retrying", self.rig_address()));
+                    crate::applog::warn("rig", format!("Lost connection to the radio ({}); retrying", self.rig_target()));
                 } else if !self.rig_fail_logged {
                     self.rig_fail_logged = true;
-                    crate::applog::warn("rig", format!("Cannot connect to the radio (rigctld {}); retrying", self.rig_address()));
+                    // Wybrane połączenie bezpośrednie bez biblioteki: opis jak na karcie Radio.
+                    let unavailable = (self.settings.rig.connection == crate::rig::RigConnection::Direct)
+                        .then(crate::hamlib::library)
+                        .and_then(Result::err);
+                    match unavailable {
+                        Some(why) => crate::applog::warn("rig", why.describe()),
+                        None => crate::applog::warn("rig", format!("Cannot connect to the radio ({}); retrying", self.rig_target())),
+                    }
                 }
                 self.rig_state = None;
                 self.cw_until = None;
@@ -2641,9 +2707,23 @@ impl App {
         }
     }
 
-    /// Adres rigctld do wpisów Dziennika.
-    fn rig_address(&self) -> String {
-        format!("{}:{}", self.settings.rig.host, self.settings.rig.port)
+    /// Zatwierdzenie pola odstępu odczytu (Enter, inna karta, zamknięcie Ustawień albo programu):
+    /// liczba spoza zakresu ustawiana na najmniejszą albo największą wartość, tekst niebędący
+    /// liczbą wraca do zapisanej wartości; pole pokazuje zapisaną wartość.
+    fn commit_rig_poll(&mut self) {
+        if let Some(ms) = crate::rig::RigSettings::poll_from_text(&self.rig_poll_edit) {
+            self.settings.rig.poll_ms = ms;
+        }
+        self.rig_poll_edit = self.settings.rig.poll_ms.to_string();
+    }
+
+    /// Radio do wpisów Dziennika: `rigctld host:port` albo opis połączenia bezpośredniego.
+    fn rig_target(&self) -> String {
+        let rig = &self.settings.rig;
+        match rig.connection {
+            crate::rig::RigConnection::Rigctld => format!("rigctld {}:{}", rig.host, rig.port),
+            crate::rig::RigConnection::Direct => crate::hamlib::describe_rig(rig.model, &rig.device),
+        }
     }
 
     /// Źródło listy krajów dla bieżącego trybu: Big CTY w Standard, CTY w Contest.
@@ -3639,6 +3719,72 @@ mod integration {
     /// Liczba wpisów Dziennika o danym poziomie i źródle, których tekst zawiera wszystkie części.
     fn log_count(level: crate::applog::Level, source: &str, parts: &[&str]) -> usize {
         crate::applog::with(|l| l.shown(crate::applog::Level::Debug).filter(|e| e.level == level && e.source == source && parts.iter().all(|p| e.text.contains(p))).count())
+    }
+
+    #[tokio::test]
+    async fn odstep_odczytu_spoza_zakresu_przyciety_przy_zatwierdzeniu() {
+        use crate::rig::RigSettings;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let _ = app.handle(Message::SettingsTab(SettingsTab::Radio));
+        let _ = app.handle(Message::RigPoll("100".into()));
+        assert_eq!(app.settings.rig.poll_ms, 100, "wartość z zakresu od razu");
+        let _ = app.handle(Message::RigPoll("10".into()));
+        assert_eq!(app.settings.rig.poll_ms, 100, "spoza zakresu dopiero przy zatwierdzeniu");
+        let _ = app.handle(Message::RigPollCommit);
+        assert_eq!((app.settings.rig.poll_ms, app.rig_poll_edit.as_str()), (RigSettings::POLL_MIN, "50"));
+        let _ = app.handle(Message::RigPoll("99999".into()));
+        let _ = app.handle(Message::SettingsTab(SettingsTab::General));
+        assert_eq!((app.settings.rig.poll_ms, app.rig_poll_edit.as_str()), (RigSettings::POLL_MAX, "2000"), "zmiana karty");
+        let _ = app.handle(Message::SettingsTab(SettingsTab::Radio));
+        let _ = app.handle(Message::RigPoll("0".into()));
+        let _ = app.handle(Message::Close(WindowKind::Settings));
+        assert_eq!(app.settings.rig.poll_ms, RigSettings::POLL_MIN, "zamknięcie Ustawień");
+        let _ = app.handle(Message::RigPoll("abc".into()));
+        let _ = app.handle(Message::RigPollCommit);
+        assert_eq!((app.settings.rig.poll_ms, app.rig_poll_edit.as_str()), (RigSettings::POLL_MIN, "50"), "nie liczba: zapisana wartość");
+    }
+
+    /// Wpisy połączenia bezpośredniego (add-hamlib-direct). Bez biblioteki (np.
+    /// `OXILOG_HAMLIB=/nie/ma`) sprawdza jeden WARN z opisem z karty Radio.
+    #[tokio::test]
+    async fn wpisy_polaczenia_bezposredniego() {
+        use crate::applog::Level::{Info, Warn};
+        use crate::rig::{RigConnection, RigEvent, RigState};
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let tag = Uuid::now_v7().simple().to_string();
+        let device = format!("/dev/rig-{tag}");
+        app.settings.rig.connection = RigConnection::Direct;
+        app.settings.rig.model = Some(1);
+        app.settings.rig.device = device.clone();
+        let target = crate::hamlib::describe_rig(Some(1), &device);
+        let _ = app.handle(Message::RigEnabled(true));
+        assert_eq!(log_count(Info, "rig", &[&format!("Radio control enabled ({target})")]), 1);
+        for _ in 0..3 {
+            let _ = app.handle(Message::Rig(RigEvent::Disconnected));
+        }
+        match crate::hamlib::library() {
+            Err(why) => {
+                // Opis bez znacznika radia: liczymy wpisy dodane w tym teście.
+                let _ = app.handle(Message::RigEnabled(false));
+                let before = log_count(Warn, "rig", &[&why.describe()]);
+                let _ = app.handle(Message::RigEnabled(true));
+                for _ in 0..3 {
+                    let _ = app.handle(Message::Rig(RigEvent::Disconnected));
+                }
+                assert_eq!(log_count(Warn, "rig", &[&why.describe()]), before + 1, "jeden WARN z opisem braku biblioteki");
+            }
+            Ok(_) => {
+                assert!(target.starts_with("Hamlib Hamlib Dummy (1) /dev/rig-"), "{target}");
+                assert_eq!(log_count(Warn, "rig", &[&format!("Cannot connect to the radio ({target}); retrying")]), 1);
+                let state = RigState { freq_hz: 14_025_000, mode: "CW".into() };
+                let _ = app.handle(Message::Rig(RigEvent::State(state.clone())));
+                let _ = app.handle(Message::Rig(RigEvent::State(RigState { freq_hz: 14_026_000, ..state })));
+                assert_eq!(log_count(Info, "rig", &[&format!("Connected to the radio ({target})")]), 1, "kolejne odczyty bez wpisu");
+                let _ = app.handle(Message::Rig(RigEvent::Disconnected));
+                let _ = app.handle(Message::Rig(RigEvent::Disconnected));
+                assert_eq!(log_count(Warn, "rig", &[&format!("Lost connection to the radio ({target}); retrying")]), 1);
+            }
+        }
     }
 
     #[tokio::test]

@@ -14,6 +14,7 @@ mod cluster;
 mod dock;
 mod fields;
 mod geom;
+mod hamlib;
 mod listview;
 mod map;
 #[cfg(target_os = "macos")]

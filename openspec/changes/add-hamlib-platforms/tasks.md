@@ -1,0 +1,61 @@
+# Tasks
+
+## 1. Biblioteki Hamlib dla Windows i Linuksa
+
+- [ ] 1.1 Napisać `scripts/bundle-hamlib-linux.sh`, który buduje i kopiuje Hamlib według D2:
+  - pobranie Hamlib 4.7.2 ze sprawdzeniem SHA-256;
+  - konfiguracja i instalacja do katalogu tymczasowego;
+  - `libhamlib.so.4` i `libusb-1.0.so.0` w `target/hamlib-bundle`;
+  - `patchelf --set-rpath '$ORIGIN'`;
+  - sprawdzenie zależności przez `ldd` (poza glibc tylko `libusb` obok).
+
+  Weryfikacja: na Ubuntu 22.04 (CI albo maszyna wirtualna) `OXILOG_HAMLIB=target/hamlib-bundle/libhamlib.so.4 cargo test -p oxilog-app hamlib` przechodzi bez pominięcia `prawdziwa_biblioteka`.
+- [ ] 1.2 Napisać `scripts/bundle-hamlib-windows.ps1` według D1:
+  - pobranie `hamlib-w64-4.7.2.zip` ze sprawdzeniem SHA-256;
+  - skopiowanie `libhamlib-4.dll` i importowanych przez nią DLL do `target/hamlib-bundle`;
+  - porównanie z zapisaną listą zależności i ustalenie tej listy przy pierwszym uruchomieniu.
+
+  Weryfikacja: na `windows-latest` test z `OXILOG_HAMLIB` przechodzi bez pominięcia, a skrypt kończy się błędem po usunięciu jednej DLL z listy.
+
+## 2. Kod programu
+
+- [ ] 2.1 `candidates()` według D3: na Windows `exe_dir/libhamlib-4.dll` przed samą nazwą, na Linuksie `exe_dir/../lib/libhamlib.so.4` i `exe_dir/lib/libhamlib.so.4` przed `libhamlib.so.4`. Weryfikacja: test `kolejnosc_sciezek` rozszerzony o oczekiwaną listę dla każdego systemu (`cfg`) przechodzi; `OXILOG_HAMLIB` dalej jest jedyną ścieżką.
+- [ ] 2.2 `serial_ports()` według D4:
+  - Windows: `QueryDosDeviceW` i nazwy `COM<n>` posortowane numerycznie;
+  - Linux: dodatkowo `/dev/serial/by-id/*`.
+
+  Funkcje filtrujące i sortujące nazwy wydzielić tak, żeby dało się je testować na każdym systemie. Weryfikacja: testy dla listy z `COM1`, `COM10`, `COM3` i innymi urządzeniami (wynik `COM1`, `COM3`, `COM10`) oraz dla katalogu z `ttyUSB0`, `ttyS0` i `by-id` (bez `ttyS0`) przechodzą.
+- [ ] 2.3 Przykład w polu „Port albo adres” zależny od systemu (`COM3`, `/dev/ttyUSB0`, `/dev/cu.usbserial-0001`), w `ui.rs` i ewentualnie w `settings-rig-device-note` w obu plikach `.ftl`. Weryfikacja: `cargo test` i `cargo clippy --workspace --all-targets -- -D warnings` przechodzą na macOS; widok karty Radio sprawdzony w zadaniu 3.1.
+
+## 3. Paczki, archiwa i CI
+
+- [ ] 3.1 Zrobić paczki z Hamlib (razem z zadaniem 3.1 zmiany `add-platforms` albo po nim):
+  - w `crates/app/Cargo.toml`: `resources` z DLL dla `.msi` i `appimage.files` z `usr/lib/libhamlib.so.4` i `usr/lib/libusb-1.0.so.0`;
+  - przygotowanie biblioteki w `before-packaging-command` dla każdego systemu;
+  - pliki licencji według D7.
+
+  Weryfikacja na każdym systemie bez Hamlib w systemie, z paczki:
+  - karta Radio pokazuje połączenie bezpośrednie;
+  - model Dummy się łączy, a Dziennik ma `Hamlib library loaded` ze ścieżką z D3;
+  - podpowiedź portów pokazuje port USB (Windows `COM`, Linux `/dev/serial/by-id`);
+  - z prawdziwym radiem na porcie `COM10` lub wyższym (jeśli dostępny) albo na zwykłym porcie USB odczyt częstotliwości działa.
+- [ ] 3.2 Dodać Hamlib do archiwów w `build.yml`:
+  - krok przygotowania Hamlib na Windows i Linuksie z `actions/cache` (D5);
+  - DLL obok `oxilog.exe` w `.zip`;
+  - `lib/` obok `oxilog` w `.tar.gz`;
+  - pliki licencji.
+
+  Weryfikacja: pobrane archiwum Windows i Linux rozpakowane na systemie bez Hamlib łączy się z modelem Dummy, a wpis `Hamlib library loaded` wskazuje bibliotekę z archiwum.
+- [ ] 3.3 Dodać przygotowanie Hamlib i `OXILOG_HAMLIB` do testów w `ci.yml` na trzech systemach (D5; macierz z zadania 1.2 zmiany `add-platforms`). Weryfikacja: w logu przebiegu na każdym systemie nie ma komunikatu „pominięte: brak biblioteki Hamlib w systemie”, a przebieg kończy się sukcesem.
+
+## 4. Dokumentacja
+
+- [ ] 4.1 Zaktualizować `README.md`, sekcje „Sterowanie radiem (Hamlib)” i pakowania:
+  - Hamlib w `.msi`, AppImage i archiwach;
+  - kolejność szukania biblioteki (D3);
+  - porty na Windows i Linuksie oraz grupa `dialout` (`uucp` w Arch);
+  - skrypty przygotowania biblioteki;
+  - licencja i podmiana biblioteki (D7);
+  - minimalna wersja 4.5 i Ubuntu 22.04 z systemową 4.4.
+
+  Weryfikacja: polecenia z README wykonane na Linuksie prowadzą do AppImage z działającym połączeniem bezpośrednim.
