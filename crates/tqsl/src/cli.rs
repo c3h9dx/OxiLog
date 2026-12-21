@@ -120,6 +120,104 @@ pub struct CliRun {
     /// Komunikat TQSL: stderr, a gdy pusty, koniec pliku diagnostycznego `-t`, a gdy i tego nie
     /// ma, opis kodu.
     pub message: String,
+    /// QSO pominięte przez TQSL (duplikaty i odrzucone), odczytane z wyjścia (D6).
+    pub skipped: Vec<SkippedQso>,
+}
+
+/// QSO pominięte przez TQSL. Kod wyjścia dotyczy całego pliku, więc stan każdego QSO pochodzi
+/// z tekstu (spike 1.5, D6):
+/// - stderr: dla każdego pominiętego rekordu wiersz przyczyny w języku systemu, a po nim pola
+///   rekordu `NAZWA: wartość` (`CALL`, `BAND`, `MODE`, `QSO_DATE`, `TIME_ON`, …);
+/// - plik `-t`: dla duplikatu stały wpis `Duplicate QSO dupekey=<znak stacji><pola QSO>`, gdzie
+///   data ma postać `2024-01-15`, a czas `12:00:00Z`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkippedQso {
+    /// Pola rekordu z stderr, nazwy wielkimi literami.
+    pub fields: Vec<(String, String)>,
+    /// Przyczyna z stderr (język systemu), bez numeru linii pliku.
+    pub reason: String,
+    /// Rekord jest w bazie duplikatów TQSL (wpis `Duplicate QSO` w pliku `-t`).
+    pub duplicate: bool,
+}
+
+impl SkippedQso {
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+}
+
+/// Czas ADIF `HHMM` albo `HHMMSS` jako `HHMMSS`.
+pub fn adif_time(t: &str) -> String {
+    format!("{t:0<6}")
+}
+
+/// Rekordy z stderr: blok zaczyna się od `CALL: `, a jego przyczyną jest poprzedni niepusty
+/// wiersz, który nie jest polem.
+fn parse_skipped(stderr: &str, dupekeys: &[String]) -> Vec<SkippedQso> {
+    let field = |l: &str| -> Option<(String, String)> {
+        let (name, value) = l.split_once(": ")?;
+        (!name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
+            .then(|| (name.to_owned(), value.trim().to_owned()))
+    };
+    let mut out: Vec<SkippedQso> = Vec::new();
+    let mut reason = String::new();
+    let mut open = false;
+    for line in stderr.lines().map(str::trim) {
+        match field(line) {
+            Some((name, value)) if name == "CALL" => {
+                out.push(SkippedQso { fields: vec![(name, value)], reason: strip_line_number(&reason), duplicate: false });
+                open = true;
+            }
+            Some(f) if open => out.last_mut().expect("otwarty blok").fields.push(f),
+            _ => {
+                open = false;
+                if !line.is_empty() {
+                    reason = line.to_owned();
+                }
+            }
+        }
+    }
+    for q in &mut out {
+        q.duplicate = dupekeys.iter().any(|k| dupekey_matches(k, q));
+    }
+    out
+}
+
+/// „… w linii 3” / „… on line 3”: numer linii pliku tymczasowego jest dla użytkownika bez
+/// znaczenia; obcinamy trzy ostatnie słowa, gdy ostatnie jest liczbą.
+fn strip_line_number(reason: &str) -> String {
+    let words: Vec<&str> = reason.split_whitespace().collect();
+    match words.as_slice() {
+        [rest @ .., _, n] if n.bytes().all(|b| b.is_ascii_digit()) && rest.len() > 1 => {
+            let rest = &rest[..rest.len() - 1];
+            rest.join(" ")
+        }
+        _ => reason.to_owned(),
+    }
+}
+
+/// Klucz duplikatu zawiera znak korespondenta, pasmo, datę i czas QSO. Emisję TQSL zapisuje
+/// po swojemu, więc jej nie porównujemy.
+fn dupekey_matches(key: &str, q: &SkippedQso) -> bool {
+    let (Some(call), Some(date), Some(time)) = (q.field("CALL"), q.field("QSO_DATE"), q.field("TIME_ON")) else {
+        return false;
+    };
+    let key = key.to_ascii_uppercase();
+    let time = adif_time(time);
+    if date.len() != 8 || time.len() != 6 {
+        return false;
+    }
+    let date = format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]);
+    let time = format!("{}:{}:{}Z", &time[..2], &time[2..4], &time[4..6]);
+    key.contains(&call.to_ascii_uppercase())
+        && key.contains(&date)
+        && key.contains(&time)
+        && q.field("BAND").is_none_or(|b| key.contains(&b.to_ascii_uppercase()))
+}
+
+/// Klucze z wpisów `Duplicate QSO dupekey=` pliku `-t`.
+fn parse_dupekeys(diag: &str) -> Vec<String> {
+    diag.lines().filter_map(|l| l.split_once("Duplicate QSO dupekey=")).map(|(_, k)| k.trim().to_owned()).collect()
 }
 
 /// Unikalna ścieżka pliku tymczasowego.
@@ -193,12 +291,38 @@ pub fn upload(exe: &Path, location: &str, password: Option<&str>, records: &[Str
     let command = command_line(exe, &args);
     let out = self::command(exe).args(&args).output().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     let code = out.status.code();
-    Ok(CliRun { command, code, outcome: CliOutcome::from_code(code), message: message(&out, diag, code) })
+    let skipped = parse_skipped(&String::from_utf8_lossy(&out.stderr), &parse_dupekeys(&fs::read_to_string(diag).unwrap_or_default()));
+    Ok(CliRun { command, code, outcome: CliOutcome::from_code(code), message: message(&out, diag, code), skipped })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wyjście TQSL 2.8.8 z Windows (spike 1.5): duplikat, QSO sprzed certyfikatu i inny lokator.
+    #[test]
+    fn pominiete_qso_z_wyjscia() {
+        let stderr = "TQSL Version 2.8.8 [v2.8.8]\r\nPodpisywanie za pomocą znaku wywoławczego SQ8KFH, Jednostka DXCC POLAND\r\n\r\n\
+            Wykryto wcześniej podpisane QSO w linii 3\r\nCALL: SP9XX\r\nBAND: 20M\r\nMODE: CW\r\nQSO_DATE: 20240115\r\nTIME_ON: 120000\r\n\r\n\
+            Data QSO nie mieści się w zakresie dat określonym na Twoim certyfikacie znaku wywoławczego w linii 4\r\nCALL: SP9XX\r\nBAND: 20M\r\nMODE: CW\r\nQSO_DATE: 20100101\r\nTIME_ON: 120000\r\n\r\n\
+            Siatka lokatora jest niezgodna z lokalizacją stacji in line 5\r\nCALL: SP9XY\r\nBAND: 20M\r\nMODE: CW\r\nQSO_DATE: 20240115\r\nTIME_ON: 1205\r\nMY_GRIDSQUARE: AA00\r\n\r\n\
+            Brak QSO do przesłania\r\nFinal Status: No QSOs to upload(8)\r\n";
+        let diag = "Tue Dec 22 00:13:41 2026 tqsl_signDataBlock\n\
+            Tue Dec 22 00:13:41 2026 tqsl_getConverterGABBI: Duplicate QSO dupekey=SQ8KFH20MSP9XXCW2024-01-1512:00:00Z\n\
+            Tue Dec 22 00:13:41 2026 check_tqsl_error: rval=1\n";
+        let got = parse_skipped(stderr, &parse_dupekeys(diag));
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[0].reason, "Wykryto wcześniej podpisane QSO");
+        assert!(got[0].duplicate);
+        assert_eq!(got[0].field("BAND"), Some("20M"));
+        assert_eq!(got[1].reason, "Data QSO nie mieści się w zakresie dat określonym na Twoim certyfikacie znaku wywoławczego");
+        assert_eq!(got[2].reason, "Siatka lokatora jest niezgodna z lokalizacją stacji");
+        assert!(!got[1].duplicate, "inna data niż w kluczu");
+        assert!(!got[2].duplicate);
+        assert_eq!(got[2].field("MY_GRIDSQUARE"), Some("AA00"));
+        assert_eq!(adif_time(got[2].field("TIME_ON").unwrap()), "120500");
+        assert!(parse_skipped("Final Status: Success(0)\n", &[]).is_empty());
+    }
 
     #[test]
     fn wersja_z_wyjscia() {

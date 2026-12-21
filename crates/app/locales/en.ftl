@@ -697,5 +697,7 @@ lotw-reject-date = QSO date outside the QSO period of the location's certificate
 lotw-reject-ambiguous = several TQSL station locations match: { $names }; keep one in TQSL or fill in the field that tells them apart
 lotw-reject-no-certificate = station location “{ $name }” has no valid certificate with a key
 lotw-file-rejected = LoTW rejected the file: { $message }
+lotw-reject-tqsl = TQSL did not sign the QSO: { $reason }
+lotw-reject-tqsl-unknown = TQSL did not sign the QSO and gave no reason
 service-key-password = the certificate private key password is missing or wrong
 service-signing = TQSL signing error: { $error }

@@ -104,17 +104,30 @@ Gdy wysyłka kolejnego pliku do LoTW się nie uda, QSO z plików już przyjętyc
 - **THEN** QSO lokalizacji „Dom” mają stan „wysłane”, a QSO lokalizacji „Działka” nadal „do wysłania”
 
 ### Requirement: QSO, których nie da się podpisać
-Program SHALL odrzucić z przyczyną, bez podpisu, QSO, dla którego dobrana lokalizacja nie ma certyfikatu z okresem QSO obejmującym datę QSO. QSO, które TQSL rozpoznaje jako już wysłane, MUST mieć wynik „już obecne”. Na Windows, gdzie TQSL podaje tylko liczbę pominiętych QSO, raport MUST podawać tę liczbę, a wszystkie wysłane QSO dostają stan „wysłane”.
+Program SHALL odrzucić z przyczyną, bez podpisu, QSO, dla którego dobrana lokalizacja nie ma certyfikatu z okresem QSO obejmującym datę QSO. QSO, które TQSL rozpoznaje jako już wysłane, MUST mieć wynik „już obecne”. QSO, którego TQSL nie podpisał z innej przyczyny, MUST zostać do wysłania, a raport MUST podawać przyczynę od TQSL.
 
 #### Scenario: QSO sprzed certyfikatu
 - **GIVEN** certyfikat ważny od 2020-01-01 i QSO do wysłania z 2019-06-01
 - **WHEN** użytkownik wysyła oczekujące QSO do LoTW
 - **THEN** QSO ma nadal stan „do wysłania”, a raport podaje, że data jest poza okresem ważności certyfikatu
 
+### Requirement: Wynik każdego QSO na Windows
+Na Windows program SHALL ustalać wynik każdego QSO z wyjścia programu `tqsl`, a nie z samego kodu wyjścia, który dotyczy całego pliku. QSO, którego wyniku nie da się ustalić, gdy TQSL nic nie wysłał, MUST zostać do wysłania.
+
 #### Scenario: Część QSO już wysłana przez TQSL na Windows
 - **GIVEN** Windows, 10 QSO do wysłania, z których 3 TQSL wysłał już wcześniej
 - **WHEN** użytkownik wysyła oczekujące QSO do LoTW, a LoTW przyjmuje plik
-- **THEN** 10 QSO ma stan „wysłane”, a raport podaje, że TQSL pominął 3 QSO jako już wysłane, bez wskazania, które
+- **THEN** 7 QSO ma stan „wysłane”, a 3 mają wynik „już obecne” i też stan „wysłane”
+
+#### Scenario: QSO odrzucone przez TQSL na Windows
+- **GIVEN** Windows i 2 QSO do wysłania, z których jedno TQSL odrzuca przy sprawdzaniu
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** jedno QSO ma stan „wysłane”, a odrzucone ma nadal stan „do wysłania”, a raport podaje przyczynę od TQSL
+
+#### Scenario: Wynik bez opisu QSO na Windows
+- **GIVEN** Windows i QSO do wysłania, a TQSL kończy się kodem „brak QSO do wysłania” bez opisu tego QSO
+- **WHEN** użytkownik wysyła oczekujące QSO do LoTW
+- **THEN** QSO ma nadal stan „do wysłania”, a raport podaje, że TQSL nie podpisał QSO i nie podał przyczyny
 
 ### Requirement: Hasło klucza prywatnego
 Gdy klucz prywatny certyfikatu jest chroniony hasłem, program SHALL użyć hasła z sekcji LoTW. Brak albo błąd hasła MUST przerwać wysyłkę przed podpisaniem, z komunikatem o haśle klucza, bez zmiany stanów QSO.

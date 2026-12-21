@@ -600,12 +600,43 @@ async fn upload_cli(job: &Job, loc: &Location, qsos: Vec<QsoForUpload>) -> Resul
     (job.log)(&[LogEntry::new(crate::applog::Level::Debug, format!("LoTW: {}", run.command)), LogEntry::new(level, format!("LoTW: tqsl exit code {code}"))]);
     let all = |r: QsoResult| qsos.iter().map(move |q| (q.id, r.clone())).collect::<Results>();
     Ok(match run.outcome {
-        CliOutcome::Uploaded | CliOutcome::PartlySkipped => all(QsoResult::Accepted),
-        CliOutcome::NothingToUpload | CliOutcome::AlreadyUploaded => all(QsoResult::Present),
+        // Kod dotyczy całego pliku; stan każdego QSO pochodzi z wyjścia TQSL (D6).
+        CliOutcome::Uploaded | CliOutcome::PartlySkipped | CliOutcome::NothingToUpload => qsos
+            .iter()
+            .map(|q| {
+                let r = match skipped_for(q, &run.skipped) {
+                    Some(s) if s.duplicate => QsoResult::Present,
+                    Some(s) => QsoResult::Rejected(tr!("lotw-reject-tqsl", reason = s.reason.clone())),
+                    // Nic nie podpisane, a TQSL nie opisał tego QSO: zostaje do wysłania.
+                    None if run.outcome == CliOutcome::NothingToUpload => QsoResult::Rejected(tr!("lotw-reject-tqsl-unknown")),
+                    None => QsoResult::Accepted,
+                };
+                (q.id, r)
+            })
+            .collect(),
+        CliOutcome::AlreadyUploaded => all(QsoResult::Present),
         CliOutcome::Rejected => all(QsoResult::Rejected(tr!("lotw-file-rejected", message = run.message.clone()))),
         CliOutcome::KeyPassword => return Err(ServiceError::KeyPassword),
         CliOutcome::Network => return Err(ServiceError::Network(run.message)),
         CliOutcome::Failed => return Err(ServiceError::Signing(format!("tqsl exit code {code}"))),
+    })
+}
+
+/// Rekord pominięty przez TQSL, który opisuje to QSO: ten sam znak, data i czas, a pasmo, gdy
+/// TQSL je podał.
+fn skipped_for<'a>(q: &QsoForUpload, skipped: &'a [oxilog_tqsl::cli::SkippedQso]) -> Option<&'a oxilog_tqsl::cli::SkippedQso> {
+    use oxilog_tqsl::cli::adif_time;
+    let fields = oxilog_core::adif::from_qso(q);
+    let get = |name: &str| fields.iter().find(|f| f.name == name).map(|f| f.value.to_string());
+    let (call, date, time, band) = (get("CALL")?, get("QSO_DATE")?, get("TIME_ON")?, get("BAND"));
+    skipped.iter().find(|s| {
+        s.field("CALL").is_some_and(|c| c.eq_ignore_ascii_case(&call))
+            && s.field("QSO_DATE") == Some(date.as_str())
+            && s.field("TIME_ON").is_some_and(|t| adif_time(t) == adif_time(&time))
+            && match (s.field("BAND"), &band) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => true,
+            }
     })
 }
 
@@ -1192,7 +1223,7 @@ pub mod upload_tests {
         assert!(transport.sent.lock().unwrap().is_empty());
     }
 
-    /// Windows: wynik `tqsl` według kodu wyjścia dla wszystkich QSO (atrapa programu `tqsl`).
+    /// Windows: wynik `tqsl` według kodu wyjścia, gdy TQSL nie opisał żadnego QSO (atrapa programu `tqsl`).
     #[cfg(unix)]
     #[tokio::test]
     async fn windows_kody_tqsl() {
@@ -1206,7 +1237,8 @@ pub mod upload_tests {
         for (code, expect) in [
             (0, Ok(Some(QsoResult::Accepted))),
             (9, Ok(Some(QsoResult::Accepted))),
-            (8, Ok(Some(QsoResult::Present))),
+            // Kod 8 bez opisu QSO w wyjściu TQSL: QSO zostaje do wysłania (D6).
+            (8, Ok(Some(QsoResult::Rejected(tr!("lotw-reject-tqsl-unknown"))))),
             (14, Ok(Some(QsoResult::Present))),
             (2, Ok(None)),
             (15, Err(ServiceError::KeyPassword)),
@@ -1232,6 +1264,39 @@ pub mod upload_tests {
             let text: Vec<_> = logged.lock().unwrap().iter().map(|e| e.text.clone()).collect();
             assert!(text.iter().any(|t| t.contains("-p ***")), "{text:?}");
             assert!(text.iter().all(|t| !t.contains("tajne")), "{text:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows: stan każdego QSO z wyjścia `tqsl` (D6): duplikat „już obecne”, odrzucone przez
+    /// TQSL zostaje do wysłania z przyczyną, reszta „wysłane”; przy kodzie 8 QSO bez opisu
+    /// zostaje do wysłania. Wyjście jak z TQSL 2.8.8 w spike'u 1.5.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn windows_pominiete_qso() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("oxilog-fake-tqsl-skip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("tqsl");
+        std::fs::write(&exe, "#!/bin/sh\nd=$(dirname \"$0\")\ndiag=$(printf '%s\\n' \"$@\" | sed -n '/^-t$/{n;p;}')\ncat \"$d/diag\" > \"$diag\"\ncat \"$d/stderr\" >&2\nexit $(cat \"$d/code\")\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (new, dup, bad) = (qso("DL1ABC", T, Some("KN09ab")), qso("DL2ABC", "2026-12-20T10:01:00Z", Some("KN09ab")), qso("DL3ABC", "2026-12-20T10:02:30Z", Some("KN09ab")));
+        let stderr = "TQSL Version 2.8.8 [v2.8.8]\r\n\
+            Wykryto wcześniej podpisane QSO w linii 4\r\nCALL: DL2ABC\r\nBAND: 20M\r\nMODE: CW\r\nQSO_DATE: 20261220\r\nTIME_ON: 100100\r\n\r\n\
+            Nieprawidłowa emisja w linii 5\r\nCALL: DL3ABC\r\nBAND: 20M\r\nMODE: CW\r\nQSO_DATE: 20261220\r\nTIME_ON: 100230\r\n\r\n\
+            Final Status: Some QSOs suppressed(9)\r\n";
+        std::fs::write(dir.join("stderr"), stderr).unwrap();
+        std::fs::write(dir.join("diag"), "x tqsl_getConverterGABBI: Duplicate QSO dupekey=SP9ABC20MDL2ABCCW2026-12-2010:01:00Z\n").unwrap();
+        let ids = [new.id, dup.id, bad.id];
+        for (code, want) in [
+            (9, [QsoResult::Accepted, QsoResult::Present, QsoResult::Rejected(tr!("lotw-reject-tqsl", reason = "Nieprawidłowa emisja"))]),
+            (8, [QsoResult::Rejected(tr!("lotw-reject-tqsl-unknown")), QsoResult::Present, QsoResult::Rejected(tr!("lotw-reject-tqsl", reason = "Nieprawidłowa emisja"))]),
+        ] {
+            std::fs::write(dir.join("code"), code.to_string()).unwrap();
+            let (u, _) = uploader(Tqsl::with_cli(&exe, "2.8.8"), "", Arc::new(FakeTransport::default()));
+            let out = u.upload(vec![new.clone(), dup.clone(), bad.clone()]).await.unwrap();
+            let got: Vec<_> = ids.iter().map(|id| out.results.iter().find(|(i, _)| i == id).map(|(_, r)| r.clone()).unwrap()).collect();
+            assert_eq!(got, want, "kod {code}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

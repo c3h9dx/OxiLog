@@ -121,24 +121,27 @@ Opcje według `tqsl -h` w TQSL 2.8.8:
 
 TQSL sam prowadzi bazę duplikatów, wysyła plik i odczytuje odpowiedź LoTW.
 
-Kody wyjścia (`apps/tqslapp.h`):
+Kod wyjścia (`apps/tqslapp.h`) dotyczy całego pliku, a nie pojedynczego QSO. TQSL liczy podpisane rekordy, duplikaty, QSO poza okresem certyfikatu i błędy, a na końcu zwraca jeden kod: 0, gdy wszystko podpisał, 9, gdy część pominął, i 8, gdy nic nie podpisał. Spike 1.5 pokazał, że 8 i 9 przychodzą nie tylko przy duplikatach, ale też przy QSO odrzuconych, np. za datę albo lokator. Stan każdego QSO pochodzi więc z tekstu wypisanego przez TQSL:
 
-| Kod | Znaczenie | Wynik w OxiLog |
-|---|---|---|
-| 0 | wysłane | wszystkie QSO „wysłane” |
-| 9 | część QSO pominięta (duplikaty) | wszystkie QSO „wysłane”, raport podaje liczbę pominiętych |
-| 8 | brak QSO do wysłania | wszystkie QSO „wysłane” jako już obecne |
-| 14 | QSO wysłane już wcześniej | jak 8 |
-| 2 | LoTW odrzucił plik | bez zmian stanów |
-| 15 | złe hasło klucza | bez zmian, komunikat o haśle klucza |
-| 11 | brak połączenia | bez zmian, błąd sieci |
-| inne | błąd TQSL | bez zmian, ERROR z kodem |
+- **stderr:** dla każdego pominiętego rekordu wiersz przyczyny w języku systemu (np. „Wykryto wcześniej podpisane QSO w linii 3”), a po nim pola rekordu `CALL: …`, `BAND: …`, `MODE: …`, `QSO_DATE: …`, `TIME_ON: …`. Nazwy pól nie zależą od języka.
+- **plik `-t`:** dla każdego duplikatu stały wpis `Duplicate QSO dupekey=<znak stacji><pola QSO>`, z datą w postaci `2024-01-15` i czasem `12:00:00Z` (`tqslconvert.cpp`).
 
-Po wcześniejszym sprawdzeniu dat i lokatora kod 9 oznacza już tylko duplikaty. Te i tak dostają stan „wysłane”, więc stany QSO są poprawne. Raport nie wskazuje jednak, które QSO TQSL pominął.
+OxiLog dopasowuje blok z stderr do QSO po znaku, dacie, czasie i paśmie, a blok do klucza duplikatu po znaku, paśmie, dacie i czasie (emisję TQSL zapisuje po swojemu). Przyczynę bierze z wiersza przed blokiem, bez numeru linii pliku tymczasowego.
+
+| Kod | Wynik w OxiLog |
+|---|---|
+| 0, 9, 8 | każde QSO osobno: blok w stderr z kluczem duplikatu: „już obecne”; blok bez klucza: zostaje do wysłania z przyczyną od TQSL; bez bloku: „wysłane” przy 0 i 9, a przy 8 (nic nie wysłane) zostaje do wysłania z informacją, że TQSL nie podał przyczyny |
+| 14 | QSO wysłane już wcześniej: wszystkie „już obecne” |
+| 2 | LoTW odrzucił plik: bez zmian stanów |
+| 15 | złe hasło klucza: bez zmian, komunikat o haśle klucza |
+| 11 | brak połączenia: bez zmian, błąd sieci |
+| inne | błąd TQSL: bez zmian, ERROR z kodem |
+
+Format śladu TQSL nie jest oficjalnym interfejsem. Gdy się zmieni, QSO bez rozpoznanego opisu przy kodzie 8 zostaje do wysłania, a nie dostaje fałszywie stanu „wysłane”. Przy kodzie 9 nierozpoznane odrzucenie dalej dałoby stan „wysłane”; sprawdzenie tego w LoTW (raport z `qso_qsl=no`) to osobna, możliwa zmiana.
 
 Wersję podaje `tqsl.exe -v`. Treść błędu TQSL pochodzi z pliku diagnostycznego `-t`, a jeśli go nie ma, z opisu kodu.
 
-Do sprawdzenia na Windows (zadanie 1.5): czy `-x` działa bez okien i bez konsoli, co zostaje w pliku `-t` po błędzie oraz czy kody wyjścia zgadzają się z tabelą.
+Sprawdzone na Windows (zadanie 1.5, `docs/lotw-tqsllib.md`): `-x` działa bez okien, kody 0, 8 i 10 zgadzają się z tabelą, a plik `-t` i stderr mają opisane wyżej wpisy.
 
 ### D7. Lokalizacje i certyfikaty z plików TQSL
 

@@ -6,7 +6,7 @@
 - [x] 1.2 Na macOS i Linux załadować tqsllib z zainstalowanego TQSL, a na Windows sprawdzić bibliotekę (design D1; bez budowania i dołączania biblioteki). Odczytać wersję i lokalizacje stacji. Weryfikacja: notatka w `docs/lotw-tqsllib.md` ze ścieżką biblioteki i wersją dla każdego systemu oraz uruchomiony na każdym systemie przykład, który wypisuje listę lokalizacji.
 - [x] 1.3 Podpisać jedno QSO certyfikatem testowym, z bazą duplikatów i wycofaniem (`tqsl_converterRollBack`), i sprawdzić, że ponowny podpis po wycofaniu się udaje (design D3). Weryfikacja: przykład z 1.2 tworzy plik `.tq8`, a notatka opisuje wynik na każdym systemie. Gdy na którymś systemie biblioteki TQSL nie da się załadować, wrócić do planowania dla tego systemu (design D1).
 - [x] 1.4 Przed implementacją protokołu potwierdzić w aktualnej dokumentacji serwisu adresy, parametry i treści odpowiedzi podane w design (spisane z pamięci podczas planowania) i zapisać próbki odpowiedzi do katalogu danych testowych. Rozbieżności nanieść na design.md. Dotyczy `lotw/upload` (znaczniki `.UPL.`), `lotwreport.adi` i jego parametrów (design D4, D5). Weryfikacja: próbki w `crates/app/tests/data/lotw/` i design D4–D5 zgodny z dokumentacją LoTW.
-- [ ] 1.5 Na Windows uruchomić `tqsl.exe -v` oraz `tqsl.exe -x -d -u -a compliant -f report -l <lokalizacja> -t diag.txt plik.adi` (design D6) dla pliku z jednym QSO wysłanym już wcześniej i dla pliku z błędną lokalizacją; bez wysyłki nowych QSO. Weryfikacja: notatka w `docs/lotw-tqsllib.md` z kodami wyjścia, zawartością `diag.txt` i informacją, czy pojawiło się jakieś okno.
+- [x] 1.5 Na Windows uruchomić `tqsl.exe -v` oraz `tqsl.exe -x -d -u -a compliant -f report -l <lokalizacja> -t diag.txt plik.adi` (design D6) dla pliku z jednym QSO wysłanym już wcześniej i dla pliku z błędną lokalizacją; bez wysyłki nowych QSO. Weryfikacja: notatka w `docs/lotw-tqsllib.md` z kodami wyjścia, zawartością `diag.txt` i informacją, czy pojawiło się jakieś okno.
 
 ## 2. Crate `tqsl`
 
@@ -14,6 +14,7 @@
 - [x] 2.2 Zaimplementować `sign` z hasłem klucza przez wywołanie zwrotne, wynikiem dla każdego QSO oraz `commit` i `rollback` bazy duplikatów. Weryfikacja: test integracyjny `#[ignore]` z certyfikatem testowym dla podpisu, wyniku „już wysłane” przy drugim podpisie i ponownego podpisu po `rollback`.
 
 - [x] 2.3 Zaimplementować ścieżkę `Cli` dla Windows (design D6): plik ADIF, uruchomienie `tqsl.exe`, mapowanie kodów wyjścia, treść błędu z pliku `-t`. Weryfikacja: testy z atrapą `tqsl` (skrypt zwracający kolejne kody 0, 2, 8, 9, 11, 14, 15) dla stanów QSO i raportu oraz test, że polecenie w Dzienniku nie zawiera hasła.
+- [x] 2.4 Na Windows ustalać wynik każdego QSO z wyjścia `tqsl` (design D6): bloki pominiętych rekordów ze stderr i klucze `Duplicate QSO dupekey=` z pliku `-t`; duplikat „już obecne”, odrzucone zostaje do wysłania z przyczyną od TQSL, przy kodzie 8 QSO bez opisu zostaje do wysłania. Weryfikacja: test odczytu na wyjściu TQSL 2.8.8 ze spike'u 1.5 i test wysyłki z atrapą `tqsl` dla kodów 9 i 8.
 
 ## 3. Sekcja LoTW w Ustawieniach
 
@@ -41,4 +42,4 @@
 
 - [x] 7.1 Uruchomić `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` i `openspec validate add-lotw-sync --strict`. Weryfikacja: wszystko przechodzi.
 - [x] 7.2 Uzupełnić README o wymaganie zainstalowanego TQSL, sprawdzone wersje tqsllib, sposób przygotowania lokalizacji stacji i reguły doboru lokalizacji do QSO (dane stacji w profilu muszą odpowiadać lokalizacjom w TQSL). Weryfikacja: opis zgadza się z notatką ze spike'u.
-- [ ] 7.3 Ręcznie, z prawdziwym certyfikatem LoTW, na nowym logu na każdym z trzech systemów: wysłać kilka QSO, wysłać je drugi raz (już obecne), pobrać potwierdzenia i sprawdzić raport oraz Dziennik. Weryfikacja: operator potwierdza wyniki w raporcie OxiLog i na stronie LoTW.
+- [ ] 7.3 Ręcznie, z prawdziwym certyfikatem LoTW, na nowym logu na każdym z trzech systemów: wysłać kilka QSO, wysłać je drugi raz (już obecne), pobrać potwierdzenia i sprawdzić raport oraz Dziennik. Weryfikacja: operator potwierdza wyniki w raporcie OxiLog i na stronie LoTW. Stan: macOS sprawdzony przez operatora 2026-12-22; zostają Windows i Linux.

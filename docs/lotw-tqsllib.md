@@ -107,6 +107,29 @@ Skrypt `spikes/tqsl/windows/tqsl-cli-test.ps1` pracował na kopii `%APPDATA%\Tru
 - Podpisu, duplikatu i QSO sprzed certyfikatu nie sprawdzono, bo brakowało certyfikatu i lokalizacji. Do powtórzenia po skonfigurowaniu TQSL na Windows.
 - Przy wypisie w PowerShell 5 polskie znaki z pliku UTF-8 bez BOM wyświetlają się błędnie (sprawa samego skryptu, nie TQSL).
 
+## 1.5 `tqsl.exe` na Windows (drugie uruchomienie, 2026-12-22)
+
+TQSL 2.8.8 z przywróconą konfiguracją: certyfikat SQ8KFH (DXCC Polska) i lokalizacja `SQ8KFH`. Skrypt jak wyżej, na kopii katalogu TQSL ze świeżą bazą duplikatów. Do LoTW nie trafiło żadne nowe QSO.
+
+| Próba | Polecenie (bez `-t`) | Kod | `Final Status` |
+|---|---|---|---|
+| wersja | `-v` | -1 | — (stderr: `TQSL Version 2.8.8 [v2.8.8]`) |
+| podpis do pliku | `-x -d -a compliant -l SQ8KFH -o test.tq8 qso-test.adi` | 0 | `Success(0)`; w kopii zmieniły się `uploaded.db` i `dberr.log` |
+| duplikat z wysyłką | `-x -d -u -a compliant -l SQ8KFH qso-test.adi` | 8 | `No QSOs to upload(8)` |
+| zła lokalizacja | `-x -d -u -a compliant -l OxiLog-nie-ma-takiej qso-test.adi` | 10 | `Command Syntax Error(10)` |
+| QSO sprzed certyfikatu | `-x -d -a compliant -l SQ8KFH -o old.tq8 qso-przed-certyfikatem.adi` | 8 | `No QSOs to upload(8)` |
+| inny lokator, `-f report` | `-x -d -a compliant -f report -l SQ8KFH -o grid.tq8 qso-inny-lokator.adi` | 8 | `No QSOs to upload(8)` |
+| duplikat, `-f report` | `-x -d -u -a compliant -f report -l SQ8KFH qso-test.adi` | 8 | `No QSOs to upload(8)` |
+
+Wnioski:
+- Kody 0, 8 i 10 zgadzają się z tabelą w D6. Każde uruchomienie trwało około 1 s.
+- **Kod 8 nie oznacza tylko duplikatów.** TQSL zwraca go także wtedy, gdy wszystkie QSO odrzucił przy sprawdzaniu: data poza certyfikatem albo lokator niezgodny z lokalizacją w trybie `-f report`. OxiLog sprawdza datę i lokalizację przed uruchomieniem `tqsl.exe` (D8), więc te dwie przyczyny nie powinny wystąpić. Inny powód odrzucenia przez TQSL dałby jednak QSO fałszywy stan „już obecne”. Dlatego D6 ustala stan każdego QSO z bloków pominiętych rekordów na stderr (`CALL: …`, `QSO_DATE: …`, `TIME_ON: …`) i kluczy `Duplicate QSO` z pliku `-t`, a nie z samego kodu.
+- Komunikaty TQSL na stderr są w języku systemu (tu po polsku: „Wykryto wcześniej podpisane QSO w linii 3”, „Siatka lokatora jest niezgodna z lokalizacją stacji”). Nie da się ich rozpoznawać po treści. Stały, angielski jest tylko wiersz `Final Status: … (<kod>)`.
+- W pliku `-t` duplikat ma stały, angielski wpis z kluczem QSO: `tqsl_getConverterGABBI: Duplicate QSO dupekey=SQ8KFH20MSP9XXCW2024-01-1512:00:00Z` (znak stacji, pasmo, znak korespondenta, emisja, data i czas). Inne odrzucenia mają wpis `check_tqsl_error: msg=<komunikat w języku systemu>`.
+- `-v` kończy się kodem -1, więc wersję trzeba czytać z tekstu, a nie z kodu. `cli::version` tak robi.
+- Przy żadnej próbie nie pojawiło się okno TQSL ani konsola (potwierdził użytkownik); skrypt uruchamiał `tqsl.exe` z PowerShell bez `CREATE_NO_WINDOW`, a OxiLog dodaje tę flagę.
+- W trybie `-f report` lokacja bez lokatora w QSO (`qso-test.adi` nie ma `MY_GRIDSQUARE`) nie jest błędem: duplikat dał ten sam wynik co bez `-f report`.
+
 ## 1.4 Protokół LoTW: zgodność z dokumentacją
 
 Źródła:
