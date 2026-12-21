@@ -4,6 +4,7 @@
 mod i18n;
 mod adif_app;
 mod cabrillo_app;
+mod sota_app;
 mod icon;
 mod app;
 mod applog;
@@ -26,6 +27,7 @@ mod settings;
 mod space_weather;
 mod callbook;
 mod clublog;
+mod eqsl;
 mod contest_entry;
 mod cty;
 mod dxcc_state;

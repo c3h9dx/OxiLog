@@ -12,13 +12,13 @@ Schemat SQLite odtworzyłem w pamięci, stosując migracje 1–8 z rewizji `2f4a
 
 | Zakres | Z odpowiednikiem | Pozostałe |
 |---|---:|---:|
-| 181 pól ADIF rekordu QSO | 55 mapowań do kolumn `qso` | 126 bez dedykowanej kolumny |
-| 56 kolumn `qso` | 53 | 3 techniczne lub zbiorcze |
+| 181 pól ADIF rekordu QSO | 56 mapowań do kolumn `qso` | 125 bez dedykowanej kolumny |
+| 57 kolumn `qso` | 54 | 3 techniczne lub zbiorcze |
 | 24 kolumny `qso_profile` | 21 | 3 wewnętrzne |
 
-`QSO_DATE` i `TIME_ON` tworzą `qso_time`, a `MODE` i `SUBMODE` korzystają z `mode`. Dlatego 55 tagów odpowiada 53 kolumnom. `SFI`, `K_INDEX` i `A_INDEX` mają kolumny `sfi`, `k_index` i `a_index` (add-qso-space-weather); program dopisuje je przy zapisie QSO z New QSO i WSJT-X, a import przenosi tylko wartości z pliku. Sześć kolumn poza bezpośrednim mapowaniem to `qso.id`, `qso.profile_id`, `qso.adif_extra` oraz `qso_profile.id`, `qso_profile.name` i `qso_profile.locked`.
+`QSO_DATE` i `TIME_ON` tworzą `qso_time`, a `MODE` i `SUBMODE` korzystają z `mode`. Dlatego 56 tagów odpowiada 54 kolumnom. `SFI`, `K_INDEX` i `A_INDEX` mają kolumny `sfi`, `k_index` i `a_index` (add-qso-space-weather); program dopisuje je przy zapisie QSO z New QSO i WSJT-X, a import przenosi tylko wartości z pliku. Sześć kolumn poza bezpośrednim mapowaniem to `qso.id`, `qso.profile_id`, `qso.adif_extra` oraz `qso_profile.id`, `qso_profile.name` i `qso_profile.locked`.
 
-Pola QSO bez dedykowanej kolumny, np. `NAME`, `COMMENT`, `FREQ_RX` i `TIME_OFF`, mogą być zachowywane w `qso.adif_extra` przy imporcie ADI. Kontener przechowuje nazwę i wartość bez oryginalnego wskaźnika typu. Przy eksporcie wartość z kolumny ma pierwszeństwo, jeśli występuje pod tą samą nazwą. OxiLog generuje cztery pola nagłówkowe: `ADIF_VER`, `CREATED_TIMESTAMP`, `PROGRAMID` i `PROGRAMVERSION`. Deklaracje nagłówka `USERDEFn` z importowanego pliku nie są odtwarzane w eksporcie.
+`NAME`, `QTH` i `COMMENT` mają kolumny `name`, `qth` i `comment`. Pola QSO bez dedykowanej kolumny, np. `NOTES`, `FREQ_RX` i `TIME_OFF`, mogą być zachowywane w `qso.adif_extra` przy imporcie ADI. Kontener przechowuje nazwę i wartość bez oryginalnego wskaźnika typu. Przy eksporcie wartość z kolumny ma pierwszeństwo, jeśli występuje pod tą samą nazwą. OxiLog generuje cztery pola nagłówkowe: `ADIF_VER`, `CREATED_TIMESTAMP`, `PROGRAMID` i `PROGRAMVERSION`. Deklaracje nagłówka `USERDEFn` z importowanego pliku nie są odtwarzane w eksporcie.
 
 ## Odwzorowania wymagające decyzji
 

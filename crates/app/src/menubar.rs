@@ -58,8 +58,12 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
             Entry { shortcut: Some("Ctrl+L".into()), ..entry(tr!("menu-entry-layout"), Command::ToggleWorkMode, has_log) },
             entry(tr!("cab-export"), Command::ExportCabrillo, has_log),
         ],
-        // Dyplomy (add-awards): otwarcie okna, bez znacznika; aktywne przy otwartym logu.
-        "menu-awards" => vec![entry(tr!(WindowKind::Awards.title_key()), Command::ShowWindow(WindowKind::Awards), has_log)],
+        // Dyplomy (add-awards): otwarcie okna, bez znacznika, i eksport SOTA CSV; aktywne przy
+        // otwartym logu.
+        "menu-awards" => vec![
+            entry(tr!(WindowKind::Awards.title_key()), Command::ShowWindow(WindowKind::Awards), has_log),
+            entry(tr!("menu-export-sota"), Command::ExportSota, has_log),
+        ],
         "menu-window" => {
             let mode = app.ws.mode();
             let mut out: Vec<Entry> = WindowKind::MENU

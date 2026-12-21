@@ -132,18 +132,18 @@ async fn reczne_oznaczenie_wyslania() {
 #[tokio::test]
 async fn ustawienie_stanu_usuwa_niepoprawna_wartosc() {
     let (lb, p) = z_profilem().await;
-    let (q, summary) = import(&lb, &p, "<LOTW_QSL_SENT:1>X<COMMENT:4>Hans<EQSL_QSL_SENT:1>Z").await;
+    let (q, summary) = import(&lb, &p, "<LOTW_QSL_SENT:1>X<NOTES:4>Hans<EQSL_QSL_SENT:1>Z").await;
     assert_eq!(summary.extra_fields.get("LOTW_QSL_SENT"), Some(&1));
     let mut e = q.to_edit();
     e.upload.lotw = change(SentView::Excluded, None);
     lb.edit_qso(q.id, e).await.unwrap();
     let names: Vec<_> = lb.adif_extra(q.id).await.unwrap().into_iter().map(|f| format!("{}={}", f.name, f.value)).collect();
-    assert_eq!(names, ["COMMENT=Hans", "EQSL_QSL_SENT=Z"]);
+    assert_eq!(names, ["NOTES=Hans", "EQSL_QSL_SENT=Z"]);
     let out = export(&lb).await;
     let rec = &out.records[0];
     assert_eq!(rec.iter().filter(|f| f.name == "LOTW_QSL_SENT").count(), 1);
     assert_eq!(get(rec, "LOTW_QSL_SENT"), Some("I"));
-    assert_eq!(get(rec, "COMMENT"), Some("Hans"));
+    assert_eq!(get(rec, "NOTES"), Some("Hans"));
     assert_eq!(get(rec, "EQSL_QSL_SENT"), Some("Z"));
 }
 
@@ -161,6 +161,17 @@ async fn poprawka_raportu_po_wyslaniu() {
     let r = lb.edit_qso_checked(q.id, oxilog_core::QsoEdit { band: Some("40M".into()), ..r.qso.to_edit() }).await.unwrap();
     assert!(!r.clublog_modified);
     assert_eq!(r.qso.upload.clublog.code, Some('M'));
+}
+
+/// add-sota-csv-export: Club Log nie dostaje komentarza, więc jego zmiana nie daje `M`.
+#[tokio::test]
+async fn komentarz_po_wyslaniu_bez_m() {
+    let (lb, p) = z_profilem().await;
+    let (q, _) = import(&lb, &p, "<CLUBLOG_QSO_UPLOAD_STATUS:1>Y<CLUBLOG_QSO_UPLOAD_DATE:8>20261201").await;
+    let r = lb.edit_qso_checked(q.id, oxilog_core::QsoEdit { comment: Some("tnx".into()), ..q.to_edit() }).await.unwrap();
+    assert!(!r.clublog_modified);
+    assert_eq!(r.qso.upload.clublog.code, Some('Y'));
+    assert_eq!(r.qso.comment.as_deref(), Some("tnx"));
 }
 
 /// qsl-confirmations „Zmiana tylko potwierdzenia”, stan `N` i ręczny wybór stanu Club Log.
@@ -343,7 +354,7 @@ async fn wybor_stanow_do_wyslania() {
 #[tokio::test]
 async fn zapis_wyniku_wysylki() {
     let (lb, p) = z_profilem().await;
-    let (a, _) = import(&lb, &p, "<EQSL_QSL_SENT:3>Bad<EQSL_QSLSDATE:3>zle<COMMENT:4>Hans").await;
+    let (a, _) = import(&lb, &p, "<EQSL_QSL_SENT:3>Bad<EQSL_QSLSDATE:3>zle<NOTES:4>Hans").await;
     let b = z_stanem(&lb, &p, "DL2ABC", 5, UploadStatus::default()).await;
     let c = z_stanem(&lb, &p, "DL3ABC", 6, UploadStatus::default()).await;
     assert!(lb.mark_uploaded(UploadService::Eqsl, &[a.id, b], "2026-12-20").await.is_err());
@@ -356,7 +367,7 @@ async fn zapis_wyniku_wysylki() {
     }
     assert_eq!(lb.qso(c).await.unwrap().upload, UploadStatus::default());
     let extra: Vec<String> = lb.adif_extra(a.id).await.unwrap().into_iter().map(|f| f.name).collect();
-    assert_eq!(extra, ["COMMENT"]);
+    assert_eq!(extra, ["NOTES"]);
     assert!(lb.pending_uploads(UploadService::Eqsl, Some("SP9ABC")).await.unwrap().qsos.iter().all(|q| q.id == c));
 }
 

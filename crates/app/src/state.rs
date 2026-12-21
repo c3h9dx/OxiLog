@@ -58,6 +58,8 @@ pub enum Command {
     /// Eksport logu albo QSO widocznych w oknie Log do pliku ADIF.
     ExportAdif,
     ExportCabrillo,
+    /// Dyplomy → Eksportuj SOTA CSV… (add-sota-csv-export).
+    ExportSota,
     CloseLog,
     ChangeOperator,
     Settings,
@@ -95,6 +97,7 @@ impl Command {
             | Command::ImportConfirmations
             | Command::ImportAdif
             | Command::ExportCabrillo
+            | Command::ExportSota
             | Command::ExportAdif
             | Command::CloseLog
             | Command::ChangeOperator
@@ -135,6 +138,8 @@ pub enum Kind {
     AdifImport,
     /// Eksport ADIF: zakończenie zamyka okno eksportu.
     AdifExport,
+    /// Eksport SOTA: zakończenie zamyka okno, błąd idzie do Dziennika ze źródłem `sota`.
+    SotaExport,
     /// Zapis QSO z `LoggedADIF` WSJT-X (add-wsjt-x-udp D5).
     WsjtxSaved,
     /// Krok działania serwisu (add-online-services D8): błąd kończy działanie.
@@ -340,6 +345,7 @@ pub struct EditQso {
     pub grid: String,
     pub name: String,
     pub qth: String,
+    pub comment: String,
     pub refs: RefFields,
     pub dxcc: DxccForm,
     /// Potwierdzenia w kolejności [`QslKind::ALL`].
@@ -373,6 +379,7 @@ impl EditQso {
             grid: String::new(),
             name: String::new(),
             qth: String::new(),
+            comment: String::new(),
             refs: RefFields::default(),
             dxcc: DxccForm::default(),
             qsl: Default::default(),
@@ -401,6 +408,7 @@ impl EditQso {
         self.grid = q.grid.clone().unwrap_or_default();
         self.name = q.name.clone().unwrap_or_default();
         self.qth = q.qth.clone().unwrap_or_default();
+        self.comment = q.comment.clone().unwrap_or_default();
         self.refs = RefFields::from_refs(&q.refs);
         self.dxcc = DxccForm::from_fields(&q.dxcc);
         self.qsl = QslKind::ALL.map(|k| {
@@ -500,6 +508,8 @@ pub struct Entry {
     pub grid: String,
     pub name: String,
     pub qth: String,
+    /// Komentarz do QSO; tylko w układzie Standard (add-sota-csv-export).
+    pub comment: String,
     pub refs: RefFields,
     pub overrides: BTreeMap<&'static str, String>,
     pub show_station: bool,
@@ -614,6 +624,7 @@ impl Default for Entry {
             grid: String::new(),
             name: String::new(),
             qth: String::new(),
+            comment: String::new(),
             refs: RefFields::default(),
             overrides: empty_fields(),
             show_station: false,
@@ -670,6 +681,7 @@ pub struct OpenLog {
     /// Okno „Eksport ADIF”.
     pub cabrillo: Option<crate::cabrillo_app::Dialog>,
     pub adif_export: Option<crate::adif_app::AdifExport>,
+    pub sota_export: Option<crate::sota_app::SotaDialog>,
     /// Stan „zrobione/potwierdzone” logu (add-dxcc D4).
     pub dxcc: crate::dxcc_state::DxccState,
     /// Stan okna Dyplomy (add-awards D2).
@@ -713,6 +725,7 @@ impl OpenLog {
             import_dialog: false,
             adif_import: None,
             adif_export: None,
+            sota_export: None,
             cabrillo: None,
             dxcc: Default::default(),
             awards: Default::default(),
@@ -1029,6 +1042,16 @@ impl Core {
                     import.stage = crate::adif_app::ImportStage::Done(crate::adif_app::report_lines(&r));
                 }
             }
+            Reply::SotaExported { path, report } => {
+                if let Some(log) = &mut self.log {
+                    log.sota_export = None;
+                }
+                let (entries, status) = crate::sota_app::messages(&path, &report);
+                for (level, text) in entries {
+                    crate::applog::add(level, crate::sota_app::SOURCE, text);
+                }
+                self.status = Some(status);
+            }
             Reply::AdifExported { path, count } => {
                 if let Some(log) = &mut self.log {
                     log.adif_export = None;
@@ -1246,6 +1269,15 @@ impl Core {
             log.entry.focus_call = true;
         }
         let mut msg = crate::i18n::core_error(&err);
+        if matches!(kind, Some(Kind::SotaExport)) {
+            if let Some(log) = &mut self.log {
+                log.sota_export = None;
+            }
+            let msg = tr!("sota-io", error = msg.as_str());
+            crate::applog::error(crate::sota_app::SOURCE, msg.clone());
+            self.status = Some((msg, true));
+            return;
+        }
         if matches!(kind, Some(Kind::WsjtxSaved)) {
             msg = tr!("wsjtx-save-failed", error = msg.as_str());
         }

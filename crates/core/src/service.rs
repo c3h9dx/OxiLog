@@ -81,6 +81,8 @@ pub enum Request {
     ImportAdif { adif: Arc<Adif>, profile: crate::ImportProfile, progress: Arc<AtomicU64> },
     /// Eksport do pliku ADIF całego logu (`ids` = `None`) albo podanych QSO (D6).
     ExportAdif { ids: Option<Vec<Uuid>>, path: PathBuf, progress: Arc<AtomicU64> },
+    /// Eksport QSO SOTA do pliku CSV (add-sota-csv-export).
+    ExportSota { ids: Option<Vec<Uuid>>, path: PathBuf },
     /// Zapis QSO z `LoggedADIF` WSJT-X (add-wsjt-x-udp D5) w logu `log_id` i Profilu QSO
     /// z chwili odbioru; inny otwarty log daje [`Error::LogChanged`].
     /// `solar`: pogoda kosmiczna dla pól, których rekord nie podaje (add-qso-space-weather).
@@ -121,6 +123,7 @@ pub enum Reply {
     AdifImported(ImportSummary),
     /// Eksport ADIF zakończony: plik i liczba QSO.
     AdifExported { path: PathBuf, count: u64 },
+    SotaExported { path: PathBuf, report: crate::sota::SotaExport },
     /// QSO z WSJT-X zapisane albo `None`, gdy to samo QSO już było w logu.
     LoggedAdif(Option<crate::model::LoggedAdifSaved>),
     /// QSO do wysłania do serwisu `key`.
@@ -274,6 +277,10 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::ExportAdif { ids, path, progress } => {
                     let count = b.export_adif_file(ids.as_deref(), &path, Some(&progress)).await?;
                     Ok(Reply::AdifExported { path, count })
+                }
+                R::ExportSota { ids, path } => {
+                    let report = b.export_sota_file(ids.as_deref(), &path).await?;
+                    Ok(Reply::SotaExported { path, report })
                 }
                 R::RecalcDxcc(list) => Ok(Reply::DxccRecalc(b.recalc_dxcc(&list).await?)),
                 R::SaveLoggedAdif { log_id, profile, adif, cty, solar } => {

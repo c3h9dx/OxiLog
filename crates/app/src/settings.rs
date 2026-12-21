@@ -222,6 +222,29 @@ pub struct ServicesSettings {
     pub qrz: ServiceLogin,
     pub hamqth: ServiceLogin,
     pub clublog: ClubLogSettings,
+    pub eqsl: EqslSettings,
+}
+
+/// Konto eQSL (add-eqsl-sync D4): login (znak konta), hasło zaszyfrowane i opcjonalny QTH
+/// Nickname, gdy znak ma w eQSL kilka kont.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EqslSettings {
+    pub login: ServiceLogin,
+    pub qth_nickname: String,
+}
+
+impl EqslSettings {
+    /// Znak stacji konta: login bez spacji na brzegach, wielkimi literami.
+    pub fn station_call(&self) -> String {
+        self.login.login.trim().to_uppercase()
+    }
+
+    /// QTH Nickname bez spacji na brzegach; `None`, gdy pusty.
+    pub fn nickname(&self) -> Option<String> {
+        let n = self.qth_nickname.trim();
+        (!n.is_empty()).then(|| n.to_owned())
+    }
 }
 
 /// Konto Club Log (add-clublog-upload D3, D8): tylko token REST API, zaszyfrowany w pliku

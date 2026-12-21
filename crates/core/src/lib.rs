@@ -20,6 +20,7 @@ pub mod qsl;
 pub mod refs;
 pub mod service;
 pub mod session;
+pub mod sota;
 pub mod spot;
 pub mod station_fields;
 pub mod store;

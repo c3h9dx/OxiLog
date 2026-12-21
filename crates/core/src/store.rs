@@ -243,6 +243,7 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
         grid: row.try_get("grid")?,
         name: row.try_get("name")?,
         qth: row.try_get("qth")?,
+        comment: row.try_get("comment")?,
         solar: crate::model::SolarIndices { sfi: row.try_get("sfi")?, k_index: row.try_get("k_index")?, a_index: row.try_get("a_index")? },
         refs: ContactedRefs {
             sota_ref: row.try_get("sota_ref")?,
@@ -356,12 +357,12 @@ fn auto_profile_name(station: &StationValues, taken: &[QsoProfile]) -> String {
 
 fn insert_query(r: &QsoRecord) -> Q<'_> {
     let sql = format!(
-        "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth, sfi, k_index, a_index,
+        "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth, comment, sfi, k_index, a_index,
              sota_ref, pota_ref, wwff_ref, iota, dxcc, country, cont, cqz, ituz, stx_string, srx_string, stx, srx, state, operator,
              lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate,
              lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date,
              adif_extra, {})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
         cols(""),
         ", ?".repeat(STATION_FIELDS.len())
     );
@@ -378,6 +379,7 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.qso.grid.clone())
         .bind(r.qso.name.clone())
         .bind(r.qso.qth.clone())
+        .bind(r.qso.comment.clone())
         .bind(r.qso.solar.sfi)
         .bind(r.qso.solar.k_index)
         .bind(r.qso.solar.a_index)
@@ -885,7 +887,7 @@ impl QsoRepository for SqliteStore {
 
     async fn update_qso(&self, id: Uuid, e: &QsoEdit, upload: &UploadStatus, adif_extra: Option<Option<String>>) -> Result<bool> {
         let r = sqlx::query(
-            "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?,
+            "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?, comment = ?,
                  sota_ref = ?, pota_ref = ?, wwff_ref = ?, iota = ?,
                  dxcc = ?, country = ?, cont = ?, cqz = ?, ituz = ?, stx_string = ?, srx_string = ?, stx = ?, srx = ?, state = ?,
                  lotw_qsl_rcvd = ?, lotw_qslrdate = ?, eqsl_qsl_rcvd = ?, eqsl_qslrdate = ?, qsl_rcvd = ?, qslrdate = ?,
@@ -904,6 +906,7 @@ impl QsoRepository for SqliteStore {
         .bind(e.grid.clone())
         .bind(e.name.clone())
         .bind(e.qth.clone())
+        .bind(e.comment.clone())
         .bind(e.refs.sota_ref.clone())
         .bind(e.refs.pota_ref.clone())
         .bind(e.refs.wwff_ref.clone())

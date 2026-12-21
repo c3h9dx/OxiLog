@@ -130,9 +130,10 @@ pub fn visible_ids(log: &OpenLog) -> Vec<Uuid> {
 }
 
 /// Domyślna nazwa pliku eksportu: `<nazwa logu>-RRRR-MM-DD.adi`.
-pub fn default_file_name(log_path: Option<&Path>, today_utc: &str) -> String {
+/// Przyrostek (np. `-sota`) i rozszerzenie podaje rodzaj eksportu.
+pub fn default_file_name(log_path: Option<&Path>, today_utc: &str, suffix: &str, ext: &str) -> String {
     let stem = log_path.and_then(Path::file_stem).map_or_else(|| "log".to_owned(), |s| s.to_string_lossy().into_owned());
-    format!("{stem}-{}.adi", today_utc.get(..10).unwrap_or_default())
+    format!("{stem}{suffix}-{}.{ext}", today_utc.get(..10).unwrap_or_default())
 }
 
 /// Odczyt i rozbiór pliku (w tle).
@@ -147,8 +148,8 @@ mod tests {
 
     #[test]
     fn domyslna_nazwa_pliku() {
-        assert_eq!(default_file_name(Some(Path::new("/x/Moj log.oxilog")), "2026-12-19T10:00:00Z"), "Moj log-2026-12-19.adi");
-        assert_eq!(default_file_name(None, "2026-12-19T10:00:00Z"), "log-2026-12-19.adi");
+        assert_eq!(default_file_name(Some(Path::new("/x/Moj log.oxilog")), "2026-12-19T10:00:00Z", "", "adi"), "Moj log-2026-12-19.adi");
+        assert_eq!(default_file_name(None, "2026-12-19T10:00:00Z", "", "adi"), "log-2026-12-19.adi");
     }
 
     #[test]

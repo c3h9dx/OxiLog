@@ -184,6 +184,9 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let awards = MenuItem::new(tr!(WindowKind::Awards.title_key()), false, None);
     commands.insert(awards.id().clone(), Command::ShowWindow(WindowKind::Awards));
     labels.push((Item::Plain(awards.clone()), WindowKind::Awards.title_key()));
+    let sota = MenuItem::new(tr!("menu-export-sota"), false, None);
+    commands.insert(sota.id().clone(), Command::ExportSota);
+    labels.push((Item::Plain(sota.clone()), "menu-export-sota"));
     let separate = CheckMenuItem::new(tr!("menu-separate-windows"), true, false, None);
     labels.push((Item::Check(separate.clone()), "menu-separate-windows"));
     let separate_id = separate.id().clone();
@@ -225,7 +228,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let contest = Submenu::with_items(tr!("menu-contest"), true, &[&entry_layout, &PredefinedMenuItem::separator(), &cabrillo]).ok()?;
     labels.push((Item::Sub(contest.clone()), "menu-contest"));
     let operator = Submenu::with_items(tr!("menu-operator"), true, &[&change_operator]).ok()?;
-    let awards_menu = Submenu::with_items(tr!("menu-awards"), true, &[&awards]).ok()?;
+    let awards_menu = Submenu::with_items(tr!("menu-awards"), true, &[&awards, &sota]).ok()?;
     let mut window_refs: Vec<&dyn muda::IsMenuItem> =
         windows.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
     let sep = PredefinedMenuItem::separator();
@@ -276,6 +279,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
 
     let mut needs_log = log_items;
     needs_log.push((cabrillo, Command::ExportCabrillo));
+    needs_log.push((sota, Command::ExportSota));
     needs_log.push((change_operator, Command::ChangeOperator));
     needs_log.push((entry_layout, Command::ToggleWorkMode));
     Some(NativeMenu {

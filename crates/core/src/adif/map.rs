@@ -181,6 +181,8 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             // Imię i QTH korespondenta: kolumny QSO (add-callbook-lookup D1).
             "NAME" => q.name = Some(v.to_owned()),
             "QTH" => q.qth = Some(v.to_owned()),
+            // Komentarz do QSO: kolumna (add-sota-csv-export).
+            "COMMENT" => q.comment = Some(v.to_owned()),
             // Pogoda kosmiczna w chwili QSO; wartość spoza zakresu ADIF zostaje dodatkowa.
             "SFI" => {
                 q.solar.sfi = int_in(v, 0, 300);
@@ -370,6 +372,7 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "GRIDSQUARE", q.grid.clone());
     push(&mut out, "NAME", q.name.clone());
     push(&mut out, "QTH", q.qth.clone());
+    push(&mut out, "COMMENT", q.comment.clone());
     for (_, name, value, _) in q.solar.fields() {
         push(&mut out, name, value.map(|v| v.to_string()));
     }
@@ -449,6 +452,7 @@ mod tests {
             grid: i.qso.grid.clone(),
             name: i.qso.name.clone(),
             qth: i.qso.qth.clone(),
+            comment: i.qso.comment.clone(),
             solar: i.qso.solar,
             refs: i.qso.refs.clone(),
             dxcc: i.qso.dxcc.clone(),
@@ -623,20 +627,31 @@ mod tests {
 
     #[test]
     fn pola_dodatkowe_w_eksporcie_bez_powtorzen() {
-        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("GRIDSQUARE", "JO9"), ("COMMENT", "tnx")])).unwrap();
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("GRIDSQUARE", "JO9"), ("QSL_VIA", "tnx")])).unwrap();
         let extra = encode_fields(&q.extra).unwrap();
-        assert_eq!(extra, "<GRIDSQUARE:3>JO9 <COMMENT:3>tnx");
+        assert_eq!(extra, "<GRIDSQUARE:3>JO9 <QSL_VIA:3>tnx");
         assert_eq!(decode_fields(&extra), q.extra);
         let mut qso = qso_from(&q);
         let f = export_record(&qso, Some(&extra));
         assert_eq!(field(&f, "GRIDSQUARE"), Some("JO9"));
-        assert_eq!(field(&f, "COMMENT"), Some("tnx"));
+        assert_eq!(field(&f, "QSL_VIA"), Some("tnx"));
         // Lokator poprawiony później w Edycji QSO zastępuje niepoprawny z pliku.
         qso.grid = Some("JO62".into());
         let f = export_record(&qso, Some(&extra));
         assert_eq!(f.iter().filter(|x| x.name == "GRIDSQUARE").count(), 1);
         assert_eq!(field(&f, "GRIDSQUARE"), Some("JO62"));
         assert_eq!(encode_fields(&[]), None);
+    }
+
+    /// add-sota-csv-export: `COMMENT` to kolumna QSO, a nie pole dodatkowe.
+    #[test]
+    fn komentarz_w_kolumnie() {
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("COMMENT", "PSE QSL direct")])).unwrap();
+        assert_eq!(q.qso.comment.as_deref(), Some("PSE QSL direct"));
+        assert!(q.extra.iter().all(|f| f.name != "COMMENT"), "{:?}", q.extra);
+        let f = export_record(&qso_from(&q), None);
+        assert_eq!(f.iter().filter(|x| x.name == "COMMENT").count(), 1);
+        assert_eq!(field(&f, "COMMENT"), Some("PSE QSL direct"));
     }
 
     #[test]

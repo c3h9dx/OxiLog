@@ -25,6 +25,7 @@ SELECT
     q.grid,
     q.name,
     q.qth,
+    q.comment,
     q.sfi,
     q.k_index,
     q.a_index,

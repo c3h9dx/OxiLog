@@ -66,6 +66,8 @@ CREATE TABLE qso (
     -- Imię i QTH korespondenta (ADIF NAME, QTH; add-callbook-lookup D1). NULL = brak.
     name       TEXT,
     qth        TEXT,
+    -- Komentarz do QSO (ADIF COMMENT, jeden wiersz; add-sota-csv-export). NULL = brak.
+    comment    TEXT,
     -- Pogoda kosmiczna w chwili QSO (ADIF SFI, K_INDEX, A_INDEX; add-qso-space-weather). NULL = brak.
     sfi        INTEGER CHECK (sfi BETWEEN 0 AND 300),
     k_index    INTEGER CHECK (k_index BETWEEN 0 AND 9),

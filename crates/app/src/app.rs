@@ -90,6 +90,8 @@ pub enum EntryField {
     Grid,
     Name,
     Qth,
+    /// Komentarz do QSO (add-sota-csv-export).
+    Comment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,7 @@ pub enum EditField {
     Grid,
     Name,
     Qth,
+    Comment,
     /// Kraj DXCC i strefy (add-dxcc 2.3).
     Dxcc,
     Country,
@@ -235,6 +238,8 @@ pub enum Message {
     ServiceLogin(crate::services::ServiceId, crate::state::LoginEdit),
     /// Karta Serwisy: pole konta Club Log.
     ClubLogEdit(crate::state::ClubLogEdit),
+    /// QTH Nickname konta eQSL na karcie Serwisy (add-eqsl-sync).
+    EqslNickname(String),
     /// Odpowiedź protokołu serwisu na wysyłkę (add-online-services D8).
     ServiceUploaded(crate::services::ServiceId, Result<crate::services::UploadOutcome, crate::services::ServiceError>),
     /// Odpowiedź protokołu serwisu na pobranie potwierdzeń (ADIF).
@@ -335,6 +340,11 @@ pub enum Message {
     /// Plik wybrany do eksportu (`None`: rezygnacja).
     AdifExportFile(Option<std::path::PathBuf>),
     AdifExportClose,
+    /// Okno eksportu SOTA CSV (add-sota-csv-export).
+    SotaExportScope(crate::adif_app::ExportScope),
+    SotaExportChoose,
+    SotaExportFile(Option<std::path::PathBuf>),
+    SotaExportClose,
     /// Odświeżenie paska postępu importu albo eksportu.
     AdifTick,
     // Ramki i okna
@@ -911,6 +921,7 @@ impl App {
                         EntryField::Grid => &mut e.grid,
                         EntryField::Name => &mut e.name,
                         EntryField::Qth => &mut e.qth,
+                        EntryField::Comment => &mut e.comment,
                         EntryField::Ref(_) => unreachable!("obsłużone wyżej"),
                     };
                     if self.settings.work_mode == WorkMode::Contest
@@ -1085,6 +1096,7 @@ impl App {
             },
             Message::ServiceLogin(id, edit) => self.edit_service_login(id, edit),
             Message::ClubLogEdit(edit) => self.edit_clublog(edit),
+            Message::EqslNickname(v) => self.settings.services.eqsl.qth_nickname = v,
             Message::CallBlur => return self.call_blur(),
             Message::CallbookResult { call, generation, resolution } => self.callbook_result(call, generation, resolution),
             Message::Internet(on) => {
@@ -1213,6 +1225,7 @@ impl App {
                         EditField::Grid => &mut e.grid,
                         EditField::Name => &mut e.name,
                         EditField::Qth => &mut e.qth,
+                        EditField::Comment => &mut e.comment,
                         EditField::Dxcc => &mut e.dxcc.dxcc,
                         EditField::Country => &mut e.dxcc.country,
                         EditField::Cont => &mut e.dxcc.cont,
@@ -1367,7 +1380,7 @@ impl App {
             }
             Message::AdifExportChoose => {
                 let Some(log) = &self.core.log else { return Task::none() };
-                let name = crate::adif_app::default_file_name(log.info.path.as_deref(), &oxilog_core::time::now_utc());
+                let name = crate::adif_app::default_file_name(log.info.path.as_deref(), &oxilog_core::time::now_utc(), "", "adi");
                 let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi"]).set_file_name(name).save_file();
                 return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::AdifExportFile);
             }
@@ -1388,6 +1401,35 @@ impl App {
                     export.running = Some((total, progress.clone()));
                 }
                 self.core.send(Request::ExportAdif { ids, path, progress }, Kind::AdifExport);
+            }
+            Message::SotaExportScope(scope) => {
+                if let Some(d) = self.core.log.as_mut().and_then(|l| l.sota_export.as_mut()) {
+                    d.scope = scope;
+                }
+            }
+            Message::SotaExportChoose => {
+                let Some(log) = &self.core.log else { return Task::none() };
+                let name = crate::sota_app::file_name(log.info.path.as_deref(), &oxilog_core::time::now_utc());
+                let dialog = rfd::AsyncFileDialog::new().add_filter("CSV", &["csv"]).set_file_name(name).save_file();
+                return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::SotaExportFile);
+            }
+            Message::SotaExportFile(path) => {
+                use crate::adif_app::ExportScope;
+                // Anulowane okno zapisu: bez pliku, okno zakresu zostaje.
+                let (Some(path), Some(log)) = (path, &mut self.core.log) else { return Task::none() };
+                let Some(d) = &log.sota_export else { return Task::none() };
+                let ids = (d.scope == ExportScope::Visible).then(|| crate::adif_app::visible_ids(log));
+                if let Some(d) = &mut log.sota_export {
+                    d.running = true;
+                }
+                self.core.send(Request::ExportSota { ids, path }, Kind::SotaExport);
+            }
+            Message::SotaExportClose => {
+                if let Some(log) = &mut self.core.log
+                    && log.sota_export.as_ref().is_some_and(|d| !d.running)
+                {
+                    log.sota_export = None;
+                }
             }
             Message::AdifExportClose => {
                 if let Some(log) = &mut self.core.log
@@ -1551,6 +1593,13 @@ impl App {
                 return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::AdifImportFile);
             }
             Command::ExportCabrillo => return self.open_cabrillo(),
+            Command::ExportSota => {
+                if let Some(log) = &mut self.core.log
+                    && log.sota_export.is_none()
+                {
+                    log.sota_export = Some(crate::sota_app::SotaDialog::default());
+                }
+            }
             Command::ExportAdif => {
                 if let Some(log) = &mut self.core.log
                     && log.adif_export.is_none()
@@ -1791,6 +1840,7 @@ impl App {
                 grid: Some(e.grid.clone()),
                 name: Some(e.name.clone()),
                 qth: Some(e.qth.clone()),
+                comment: Some(e.comment.clone()),
                 solar: self.qso_solar(e.call.trim(), &oxilog_core::time::now_utc(), SolarIndices::default()),
                 refs: e.refs.to_refs(),
                 // Kraj ze znaku według listy w chwili zapisu; bez listy QSO zapisuje się bez DXCC.
@@ -1894,6 +1944,7 @@ impl App {
                 grid: Some(edit.grid.clone()),
                 name: Some(edit.name.clone()),
                 qth: Some(edit.qth.clone()),
+                comment: Some(edit.comment.clone()),
                 refs: edit.refs.to_refs(),
                 dxcc: edit.dxcc.to_fields().map_err(|field| {
                     crate::i18n::core_error(&oxilog_core::Error::Validation { field, kind: oxilog_core::Invalid::OutOfRange })
@@ -1947,6 +1998,8 @@ impl App {
             Message::Cabrillo(crate::cabrillo_app::Action::Close)
         } else if log.adif_export.is_some() {
             Message::AdifExportClose
+        } else if log.sota_export.is_some() {
+            Message::SotaExportClose
         } else if log.report.is_some() {
             Message::ReportClose
         } else if log.show_info {
@@ -3239,6 +3292,82 @@ mod integration {
         for id in &ids[1..] {
             assert_eq!(book.qso(*id).await.unwrap().upload.eqsl.code, None, "bez wyniku: stan bez zmian");
         }
+        book.close().await;
+    }
+
+    /// add-eqsl-sync 1.1, 2.3, 3.1: eQSL na atrapie transportu. Login sp9abc wysyła tylko QSO
+    /// stacji SP9ABC (scenariusz „Znak stacji konta”), duplikat w eQSL daje stan „wysłane”
+    /// („Duplikat w eQSL”), a pobrana skrzynka potwierdza QSO z datą z eQSL („Nowe potwierdzenia
+    /// w skrzynce”); pusta skrzynka daje 0 rekordów i nową datę pobrania („Pusta skrzynka”).
+    #[tokio::test]
+    async fn wysylka_i_pobieranie_eqsl() {
+        use crate::eqsl::tests::{FakeTransport, Sent, install, ok, reply, sample};
+        use crate::services::{ServiceId, ServiceState};
+        let (path, ids) = log_for_services(
+            &[("DL1EQA", 0, None, None), ("DL2EQB", 1, None, Some("SP9XYZ")), ("OK1XYZ", 2, Some('Y'), None)],
+            Some("20261205"),
+        )
+        .await;
+        let mut settings = Settings::default().upgraded(Lang::Pl);
+        settings.services.eqsl.login =
+            crate::settings::ServiceLogin { enabled: true, login: " sp9abc ".into(), password: crate::secret::Secret::new("tajne-haslo") };
+        settings.services.eqsl.qth_nickname = "Dom".into();
+        assert_eq!(ServiceId::Eqsl.account(&settings).station_call.as_deref(), Some("SP9ABC"));
+        let inbox = b"<A HREF=\"../downloadedfiles/X.adi\">.ADI file</A> Your ADIF log file has been built".to_vec();
+        let adi = b"<EOH><CALL:6>OK1XYZ<QSO_DATE:8:D>20261201<TIME_ON:4>1202<BAND:3>20M<MODE:2>CW<RST_SENT:3>599<QSL_SENT:1>Y<QSL_SENT_VIA:1>E<EQSL_QSL_RCVD:1>Y<EQSL_QSLRDATE:8>20261210 <EOR>".to_vec();
+        let fake = FakeTransport::new(vec![
+            reply(&["Warning: Y=2026 M=12 D=1 DL1EQA 20M CW Bad record: Duplicate", "Result: 0 out of 1 records added"]),
+            ok(inbox),
+            ok(adi),
+            ok(sample("inbox-empty.html")),
+        ]);
+        install(fake.clone());
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 3)).await;
+        let ready = |app: &App| app.services.state(ServiceId::Eqsl, &fake_config()) == ServiceState::Ready;
+
+        // Wysyłka: tylko oczekujące QSO znaku konta.
+        let _ = app.run(Command::ServiceUpload(ServiceId::Eqsl));
+        until(&mut app, |app| app.services.uploading.contains_key(&ServiceId::Eqsl)).await;
+        let qsos = app.services.uploading[&ServiceId::Eqsl].qsos.clone();
+        assert_eq!(qsos.iter().map(|q| q.id).collect::<Vec<_>>(), [ids[0]]);
+        assert_eq!(app.services.uploading[&ServiceId::Eqsl].other_station, 1);
+        let (_, uploader) = ServiceId::Eqsl.account(&app.settings).upload.unwrap();
+        let outcome = uploader.upload(qsos).await;
+        let Sent::Post { url, file } = fake.sent.lock().unwrap()[0].clone() else { panic!("POST") };
+        assert_eq!(url, crate::eqsl::IMPORT_URL);
+        assert!(file.contains("<EQSL_USER:6>SP9ABC") && file.contains("<CALL:6>DL1EQA") && file.contains("<APP_EQSL_QTH_NICKNAME:3>Dom"), "{file}");
+        let _ = app.handle(Message::ServiceUploaded(ServiceId::Eqsl, outcome));
+        until(&mut app, |app| ready(app) && app.core.pending_count() == 0).await;
+
+        // Pobranie skrzynki od daty ostatniego pobrania.
+        let source = ServiceId::Eqsl.account(&app.settings).confirmations.unwrap();
+        let _ = app.run(Command::ServiceDownload(ServiceId::Eqsl));
+        until(&mut app, |app| !ready(app)).await;
+        let data = source.download(Some("20261205".into())).await;
+        let Sent::Get(url) = fake.sent.lock().unwrap()[1].clone() else { panic!("GET") };
+        assert!(url.contains("RcvdSince=20261205") && url.contains("QTHNickname=Dom"), "{url}");
+        let _ = app.handle(Message::ServiceDownloaded(ServiceId::Eqsl, data));
+        until(&mut app, |app| ready(app) && app.core.pending_count() == 0).await;
+        let book = open_book(&path).await;
+        assert_eq!(book.qso(ids[0]).await.unwrap().upload.eqsl.code, Some('Y'), "duplikat to „wysłane”");
+        assert_eq!(book.qso(ids[1]).await.unwrap().upload.eqsl.code, None, "inny znak stacji");
+        let q = book.qso(ids[2]).await.unwrap();
+        assert!(q.qsl.eqsl.rcvd);
+        assert_eq!(q.qsl.eqsl.date.as_deref(), Some("20261210"), "data z eQSL");
+        book.close().await;
+
+        // Pusta skrzynka: raport z zerem rekordów i nowa data pobrania.
+        let _ = app.run(Command::ServiceDownload(ServiceId::Eqsl));
+        until(&mut app, |app| !ready(app)).await;
+        let data = source.download(Some("20261221".into())).await;
+        let _ = app.handle(Message::ServiceDownloaded(ServiceId::Eqsl, data));
+        until(&mut app, |app| ready(app) && app.core.pending_count() == 0).await;
+        let (_, lines) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        assert!(lines.iter().any(|l| l.contains('0')), "{lines:?}");
+        drop(app);
+        let book = open_book(&path).await;
+        assert_eq!(book.last_download("eqsl").await.unwrap(), Some(oxilog_core::time::today_adif()));
         book.close().await;
     }
 
@@ -4897,16 +5026,37 @@ mod integration {
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
         let _task = app.handle(Message::PickProfile(profile));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
-        for (field, value) in [(EntryField::Call, "DL1ABC"), (EntryField::Freq, "14025"), (EntryField::Name, "Hans"), (EntryField::Qth, "Berlin")] {
+        for (field, value) in [
+            (EntryField::Call, "DL1ABC"),
+            (EntryField::Freq, "14025"),
+            (EntryField::Name, "Hans"),
+            (EntryField::Qth, "Berlin"),
+            (EntryField::Comment, "PSE QSL direct"),
+        ] {
             let _task = app.handle(Message::Entry(field, value.into()));
         }
         let _task = app.handle(Message::EntrySubmit);
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
         let row = &app.core.log.as_ref().unwrap().rows[0];
         assert_eq!((row.name.as_deref(), row.qth.as_deref()), (Some("Hans"), Some("Berlin")));
+        let id = row.id;
         let e = &app.core.log.as_ref().unwrap().entry;
-        assert_eq!((e.call.as_str(), e.name.as_str(), e.qth.as_str()), ("", "", ""), "pola wyczyszczone po zapisie");
+        assert_eq!((e.call.as_str(), e.name.as_str(), e.qth.as_str(), e.comment.as_str()), ("", "", "", ""), "pola wyczyszczone po zapisie");
+        // add-sota-csv-export: komentarz w QSO i jego poprawka w Edycji QSO.
+        let edit_loaded = |app: &App| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some());
+        let _task = app.open_edit(id);
+        until(&mut app, edit_loaded).await;
+        let edit = app.core.log.as_ref().unwrap().edit.as_ref().unwrap();
+        assert_eq!(edit.qso.as_ref().unwrap().comment.as_deref(), Some("PSE QSL direct"));
+        assert_eq!(edit.comment, "PSE QSL direct");
+        drop(app.view(app.main_id));
+        let _task = app.handle(Message::Edit(EditField::Comment, "tnx".into()));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.is_none()).await;
         drop(app);
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        assert_eq!(book.qso(id).await.unwrap().comment.as_deref(), Some("tnx"));
+        book.close().await;
         let _ = std::fs::remove_file(&path);
     }
 
@@ -5227,6 +5377,89 @@ mod integration {
         assert!(app.online_feeds().is_empty());
     }
 
+    /// add-sota-csv-export 2.2: eksport całego logu i widocznych QSO z menu Dyplomy, komunikat
+    /// z liczbą pominiętych, wpisy Dziennika ze źródłem `sota` bez treści komentarza.
+    #[tokio::test]
+    async fn eksport_sota_z_menu() {
+        use crate::applog::Level::{Error, Info, Warn};
+        let path = std::env::temp_dir().join(format!("oxilog-sota-{}.oxilog", Uuid::now_v7()));
+        {
+            let mut lb = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
+            let mut station = oxilog_core::StationValues::new();
+            station.set("station_call", "SP9ABC/P").unwrap();
+            station.set("my_sota_ref", "SP/BZ-001").unwrap();
+            let p = lb.create_profile("Szczyt", station).await.unwrap();
+            lb.set_active_profile(p.id).await.unwrap();
+            let adif = "<CALL:5>G4ELZ<QSO_DATE:8>20261220<TIME_ON:4>1202<BAND:3>40m<FREQ:5>7.032<MODE:2>CW<COMMENT:17>SOTA-PRIVATE-NOTE<EOR>\n\
+                        <CALL:5>G3NOH<QSO_DATE:8>20261221<TIME_ON:4>0900<BAND:3>20m<MODE:2>CW<EOR>";
+            let adif = oxilog_core::adif::parse(adif.as_bytes()).unwrap();
+            lb.import_adif(&adif, oxilog_core::ImportProfile::Profile(p.id), None).await.unwrap();
+            // QSO SOTA bez Profilu QSO i bez znaku stacji.
+            let mut overrides = oxilog_core::StationValues::new();
+            overrides.set("my_sota_ref", "SP/BZ-001").unwrap();
+            let record = oxilog_core::model::QsoRecord {
+                id: Uuid::now_v7(),
+                profile_id: None,
+                qso_time: "2026-12-21T10:00:00Z".into(),
+                operator: None,
+                qso: oxilog_core::NewQso { call: "DL9SKP".into(), band: Some("20M".into()), mode: "CW".into(), overrides, ..Default::default() },
+                qsl: Default::default(),
+                upload: Default::default(),
+                adif_extra: None,
+            };
+            lb.import_qsos(vec![record], None).await.unwrap();
+            lb.close().await;
+        }
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|l| l.rows.len() == 3)).await;
+        let _task = app.run(Command::ExportSota);
+        assert!(app.core.log.as_ref().unwrap().sota_export.is_some(), "okno zakresu");
+        // Anulowane okno zapisu: okno zakresu zostaje, pliku nie ma.
+        let _task = app.handle(Message::SotaExportFile(None));
+        assert!(app.core.log.as_ref().unwrap().sota_export.is_some());
+
+        let out = std::env::temp_dir().join(format!("oxilog-sota-out-{}.csv", Uuid::now_v7()));
+        let _task = app.handle(Message::SotaExportFile(Some(out.clone())));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().sota_export.is_none()).await;
+        let file = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(file.lines().count(), 2, "{file}");
+        assert!(file.starts_with("V2,SP9ABC/P,SP/BZ-001,20/12/26,1202,7.032MHz,CW,G4ELZ,,SOTA-PRIVATE-NOTE\r\n"), "{file}");
+        let done = tr!("sota-exported", count = 2, skipped = 1, path = out.display().to_string());
+        assert!(log_count(Info, "sota", &[&done]) > 0, "INFO z liczbą pominiętych");
+        assert!(log_count(Warn, "sota", &["SOTA export skipped QSO with DL9SKP 2026-12-21T10:00:00Z: no station callsign"]) > 0);
+        assert!(log_count(Warn, "sota", &["SP/BZ-001", "20/12/26, 21/12/26"]) > 0, "aktywacja w dwa dni");
+        let (status, warn) = app.core.status.clone().unwrap();
+        assert!(warn && status.starts_with(&done) && status.contains("SP/BZ-001"), "{status}");
+
+        // Widoczne QSO: tylko 20M.
+        let _task = app.run(Command::ExportSota);
+        let _task = app.handle(Message::SotaExportScope(crate::adif_app::ExportScope::Visible));
+        {
+            let log = app.core.log.as_mut().unwrap();
+            log.view = (0..log.rows.len()).filter(|&i| log.rows[i].band.as_deref() == Some("20M")).collect();
+        }
+        let _task = app.handle(Message::SotaExportFile(Some(out.clone())));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().sota_export.is_none()).await;
+        let file = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(file, "V2,SP9ABC/P,SP/BZ-001,21/12/26,0900,14MHz,CW,G3NOH,,\r\n");
+
+        // Błąd zapisu: ERROR ze źródłem `sota`.
+        let bad = std::env::temp_dir().join("brak-katalogu-oxilog-sota-app").join("x.csv");
+        let _task = app.run(Command::ExportSota);
+        let _task = app.handle(Message::SotaExportFile(Some(bad)));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().sota_export.is_none()).await;
+        assert!(app.core.status.as_ref().unwrap().1);
+        assert!(log_count(Error, "sota", &[&tr!("sota-io", error = "")]) > 0);
+        for level in [Info, Warn, Error] {
+            assert_eq!(log_count(level, "sota", &["SOTA-PRIVATE-NOTE"]), 0, "komentarz poza Dziennikiem");
+        }
+        drop(app);
+        let _ = std::fs::remove_file(&out);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
     #[tokio::test]
     async fn okno_dyplomow_osobne_i_z_logiem() {
         use crate::awards::{Award, Group, RefAward};
@@ -5236,9 +5469,11 @@ mod integration {
             let (app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
             assert_eq!(crate::menubar::MENUS[3].title, "menu-awards");
             let items = crate::menubar::entries(&app, "menu-awards");
-            assert_eq!(items.len(), 1);
+            assert_eq!(items.len(), 2);
             assert!(matches!(items[0].command, Command::ShowWindow(WindowKind::Awards)));
             assert!(!items[0].enabled && items[0].label == tr!("window-awards"));
+            assert!(matches!(items[1].command, Command::ExportSota));
+            assert!(!items[1].enabled && items[1].label == tr!("menu-export-sota"));
             drop(app);
 
             let path = std::env::temp_dir().join(format!("oxilog-awards-{}.sqlite", Uuid::now_v7()));
@@ -5252,7 +5487,7 @@ mod integration {
             assert!(app.os_windows.contains_key(&WindowKind::Awards), "okno systemowe w trybie {mode:?}");
             assert!(!app.ws.dock().panes().contains(&WindowKind::Awards), "nie jest ramką");
             assert!(!crate::menubar::entries(&app, "menu-window").iter().any(|e| matches!(e.command, Command::ToggleWindow(WindowKind::Awards))), "nie ma go w menu Okno");
-            assert!(crate::menubar::entries(&app, "menu-awards")[0].enabled);
+            assert!(crate::menubar::entries(&app, "menu-awards").iter().all(|e| e.enabled));
             // Ponowne kliknięcie nie zamyka okna.
             let _task = app.update(Message::Cmd(Command::ShowWindow(WindowKind::Awards)));
             let _task = app.after_update();

@@ -119,11 +119,11 @@ async fn emisja_z_submode_i_pasmo_z_czestotliwosci() {
 #[tokio::test]
 async fn pola_dodatkowe_w_raporcie() {
     let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
-    let text = "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<COMMENT:3>tnx<QSL_VIA:5>SP9ZZ<EOR>\n\
-                <CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<COMMENT:2>73<EOR>\n\
-                <CALL:5>SP9AC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<COMMENT:3>Bez<EOR>";
+    let text = "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NOTES:3>tnx<QSL_VIA:5>SP9ZZ<EOR>\n\
+                <CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NOTES:2>73<EOR>\n\
+                <CALL:5>SP9AC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<NOTES:3>Bez<EOR>";
     let r = import(&lb, &p, text).await;
-    assert_eq!(r.extra_fields.into_iter().collect::<Vec<_>>(), vec![("COMMENT".into(), 2), ("QSL_VIA".into(), 1)], "tylko z zaimportowanych QSO");
+    assert_eq!(r.extra_fields.into_iter().collect::<Vec<_>>(), vec![("NOTES".into(), 2), ("QSL_VIA".into(), 1)], "tylko z zaimportowanych QSO");
 }
 
 #[tokio::test]
@@ -174,13 +174,13 @@ async fn blad_zapisu_w_polowie_paczki_zostawia_log_bez_zmian() {
 #[tokio::test]
 async fn edycja_qso_z_polami_dodatkowymi() {
     let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
-    import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<COMMENT:3>tnx<EOR>").await;
+    import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NOTES:3>tnx<EOR>").await;
     let q = lb.qsos().await.unwrap().remove(0);
     let mut e = q.to_edit();
     e.rst_rcvd = Some("579".into());
     let q = lb.edit_qso(q.id, e).await.unwrap();
     assert_eq!(q.rst_rcvd.as_deref(), Some("579"));
-    assert_eq!(lb.adif_extra(q.id).await.unwrap(), vec![Field { name: "COMMENT".into(), value: "tnx".into() }]);
+    assert_eq!(lb.adif_extra(q.id).await.unwrap(), vec![Field { name: "NOTES".into(), value: "tnx".into() }]);
 }
 
 // ---- Eksport (2.3) ----

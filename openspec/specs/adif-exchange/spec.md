@@ -66,9 +66,9 @@ Import SHALL pomijać rekord, gdy w logu albo wcześniej w tym samym pliku jest 
 Po imporcie program SHALL pokazać raport: liczbę zaimportowanych QSO, duplikatów, rekordów odrzuconych (z numerami i powodami) oraz nazwy pól zachowanych jako dodatkowe z liczbą wystąpień. Import MUST być wykonany w całości albo wcale: błąd zapisu w trakcie MUST zostawić log bez QSO z tego importu.
 
 #### Scenario: Pola dodatkowe w raporcie
-- **GIVEN** plik, którego rekordy mają pola `COMMENT` i `QSL_VIA`
+- **GIVEN** plik, którego rekordy mają pola `NOTES` i `QSL_VIA`
 - **WHEN** użytkownik importuje plik
-- **THEN** raport wymienia `COMMENT` i `QSL_VIA` jako pola zachowane w QSO
+- **THEN** raport wymienia `NOTES` i `QSL_VIA` jako pola zachowane w QSO
 
 ### Requirement: Eksport do pliku ADIF
 Eksport SHALL zapisywać do wybranego pliku `.adi` QSO z wybranego zakresu: cały log albo QSO widoczne w oknie Log po bieżących filtrach. Każdy rekord MUST zawierać znak, datę i czas UTC, pasmo, emisję (z `SUBMODE` tam, gdzie ADIF go wymaga), częstotliwość, raporty, lokator i referencje korespondenta, operatora, wartości efektywne pól stacji oraz pola dodatkowe QSO. Nagłówek pliku MUST podawać wersję ADIF i nazwę programu.
@@ -187,3 +187,15 @@ Import SHALL zapisywać poprawne `SFI`, `K_INDEX` i `A_INDEX` w polach QSO, a wa
 - **GIVEN** ważne bieżące K, A i SFI
 - **WHEN** operator importuje rekord bez tych pól
 - **THEN** zaimportowane QSO nie ma SFI, K ani A
+
+### Requirement: Komentarz w ADIF
+Import SHALL przyjmować `COMMENT` jako komentarz QSO, a eksport MUST zapisywać `COMMENT` z komentarza QSO, gdy nie jest pusty. `COMMENT` MUST NOT być wymieniany w raporcie importu jako pole dodatkowe ani zapisywany w polach dodatkowych QSO.
+
+#### Scenario: Import komentarza
+- **WHEN** użytkownik importuje rekord z `COMMENT` „PSE QSL direct”
+- **THEN** QSO ma komentarz „PSE QSL direct”, a raport importu nie wymienia `COMMENT` jako pola dodatkowego
+
+#### Scenario: Eksport komentarza
+- **GIVEN** QSO z komentarzem „tnx” wpisanym w Edycji QSO
+- **WHEN** użytkownik eksportuje log
+- **THEN** rekord ma jedno pole `COMMENT` z wartością tnx

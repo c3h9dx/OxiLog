@@ -275,6 +275,8 @@ pub struct NewQso {
     pub name: Option<String>,
     /// QTH korespondenta (ADIF `QTH`).
     pub qth: Option<String>,
+    /// Komentarz do QSO (ADIF `COMMENT`).
+    pub comment: Option<String>,
     /// SFI, K i A w chwili QSO (add-qso-space-weather).
     pub solar: SolarIndices,
     pub refs: ContactedRefs,
@@ -303,6 +305,7 @@ pub struct QsoEdit {
     pub grid: Option<String>,
     pub name: Option<String>,
     pub qth: Option<String>,
+    pub comment: Option<String>,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
     pub qsl: Confirmations,
@@ -426,6 +429,7 @@ pub struct Qso {
     pub grid: Option<String>,
     pub name: Option<String>,
     pub qth: Option<String>,
+    pub comment: Option<String>,
     pub solar: SolarIndices,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
@@ -461,6 +465,7 @@ impl Qso {
             grid: self.grid.clone(),
             name: self.name.clone(),
             qth: self.qth.clone(),
+            comment: self.comment.clone(),
             refs: self.refs.clone(),
             dxcc: self.dxcc.clone(),
             qsl: self.qsl.clone(),

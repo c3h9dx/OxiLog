@@ -130,7 +130,7 @@ Nie są wysyłane:
 - pola DXCC (kraj, strefy, kontynent): Club Log wylicza je sam;
 - referencje SOTA, POTA, WWFF i IOTA oraz wymiana zawodów;
 - potwierdzenia eQSL i stany wysłania do serwisów;
-- pola dodatkowe ADIF (`adif_extra`), m.in. komentarze.
+- komentarz QSO i pola dodatkowe ADIF (`adif_extra`).
 
 ## Wpisy w Dzienniku
 

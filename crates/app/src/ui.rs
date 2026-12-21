@@ -322,6 +322,7 @@ impl App {
         view = modal(view, log.filter(|l| l.import_dialog).map(|_| self.import_dialog()), 420.0);
         view = modal(view, log.and_then(|l| l.adif_import.as_ref()).map(|i| self.adif_import_dialog(i)), 480.0);
         view = modal(view, log.and_then(|l| l.adif_export.as_ref()).map(|e| self.adif_export_dialog(e)), 420.0);
+        view = modal(view, log.and_then(|l| l.sota_export.as_ref()).map(|d| self.sota_export_dialog(d)), 420.0);
         view = modal(view, log.and_then(|l| l.cabrillo.as_ref()).map(|d| self.cabrillo_view(d)), 610.0);
         view = modal(view, self.contest_picker.as_ref().map(|picker| self.contest_picker_view(picker)), 560.0);
         view = modal(view, log.filter(|l| l.session.operator_pending()).map(|_| self.operator_dialog()), 340.0);
@@ -685,6 +686,30 @@ impl App {
         body.into()
     }
 
+    /// Okno „Eksport SOTA CSV”: zakres, potem wybór pliku (add-sota-csv-export).
+    fn sota_export_dialog<'a>(&'a self, d: &'a crate::sota_app::SotaDialog) -> El<'a> {
+        use crate::adif_app::ExportScope;
+        let Some(log) = &self.core.log else { return Space::new().into() };
+        let close = (!d.running).then_some(Message::SotaExportClose);
+        let choice = Some(d.scope);
+        let visible = log.view.len();
+        let count = if d.scope == ExportScope::All { log.rows.len() } else { visible };
+        column![
+            row![strong(tr!("sota-export-title")), Space::new().width(Fill), button(text("×")).style(button::text).on_press_maybe(close.clone())],
+            radio(tr!("adif-export-all", count = log.rows.len()), ExportScope::All, choice, Message::SotaExportScope).size(14).text_size(SIZE),
+            radio(tr!("adif-export-visible", count = visible), ExportScope::Visible, choice, Message::SotaExportScope).size(14).text_size(SIZE),
+            weak(tr!("sota-export-note")),
+            row![
+                Space::new().width(Fill),
+                btn(tr!("edit-cancel"), close),
+                btn(tr!("sota-export-save"), (count > 0 && !d.running).then_some(Message::SotaExportChoose))
+            ]
+            .spacing(8),
+        ]
+        .spacing(10)
+        .into()
+    }
+
     /// Raport z polecenia: tytuł, wiersze i zamknięcie (Esc też zamyka).
     fn report<'a>(&self, (title, lines): &'a (String, Vec<String>)) -> El<'a> {
         let mut body = column![].spacing(4);
@@ -805,6 +830,14 @@ impl App {
             }));
             if id == ServiceId::Qrz {
                 col = col.push(weak(tr!("settings-qrz-subscription")));
+            }
+            if id == ServiceId::Eqsl {
+                col = col
+                    .push(labelled(
+                        tr!("settings-eqsl-nickname"),
+                        input("", &self.settings.services.eqsl.qth_nickname, 200.0, Message::EqslNickname),
+                    ))
+                    .push(weak(tr!("settings-eqsl-note")));
             }
         }
         col.push(rule::horizontal(1)).push(self.clublog_section()).into()
@@ -1106,6 +1139,8 @@ impl App {
         let line_name = row![
             field(field_label(oxilog_core::field::NAME), &e.name, 140.0, EntryField::Name),
             field(field_label(oxilog_core::field::QTH), &e.qth, 140.0, EntryField::Qth),
+            // Komentarz po QTH, w kolejności Tab (add-sota-csv-export).
+            field(field_label(oxilog_core::field::COMMENT), &e.comment, 220.0, EntryField::Comment),
         ]
         .spacing(10);
         // Referencje korespondenta: nazwy programów są takie same w każdym języku.
@@ -1229,6 +1264,7 @@ impl App {
             (field_label(oxilog_core::field::GRID), &edit.grid, EditField::Grid),
             (field_label(oxilog_core::field::NAME), &edit.name, EditField::Name),
             (field_label(oxilog_core::field::QTH), &edit.qth, EditField::Qth),
+            (field_label(oxilog_core::field::COMMENT), &edit.comment, EditField::Comment),
         ] {
             form = form.push(
                 row![container(label(name)).width(150), input("", value, 200.0, move |s| Message::Edit(f, s))]

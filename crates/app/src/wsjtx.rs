@@ -485,6 +485,7 @@ mod tests {
             grid: None,
             name: None,
             qth: None,
+            comment: None,
             solar: Default::default(),
             refs: Default::default(),
             dxcc: Default::default(),

@@ -115,7 +115,13 @@ pub fn plan(source: QslSource, adif: &Adif, rows: &[MatchRow], today: &str) -> (
             report.already += 1;
             continue;
         }
-        let date = get(rec, "QSLRDATE").map(str::trim).filter(|d| crate::time::is_adif_date(d)).unwrap_or(today);
+        // Plik skrzynki eQSL podaje datę w `EQSL_QSLRDATE` (add-eqsl-sync D3).
+        let eqsl_date = if source == QslSource::Eqsl { get(rec, "EQSL_QSLRDATE") } else { None };
+        let date = eqsl_date
+            .map(str::trim)
+            .filter(|d| crate::time::is_adif_date(d))
+            .or_else(|| get(rec, "QSLRDATE").map(str::trim).filter(|d| crate::time::is_adif_date(d)))
+            .unwrap_or(today);
         out.push((q.id, date.to_owned()));
         report.confirmed += 1;
     }
@@ -224,5 +230,18 @@ mod tests {
         // eQSL nie ma tego pola: każdy rekord to potwierdzenie.
         let (out, _) = plan(QslSource::Eqsl, &parse(f).unwrap(), &rows, "20261218");
         assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn data_z_eqsl_qslrdate() {
+        // Plik skrzynki eQSL (add-eqsl-sync D3): data potwierdzenia w EQSL_QSLRDATE.
+        let f = b"<CALL:6>OK1XYZ<QSO_DATE:8:D>20261201<TIME_ON:4>1234<BAND:3>40M<MODE:3>SSB<RST_SENT:2>59<QSL_SENT:1>Y<QSL_SENT_VIA:1>E<EQSL_QSL_RCVD:1>Y<EQSL_QSLRDATE:8>20261210 <EOR>";
+        let rows = [row("OK1XYZ", "2026-12-01T12:34:00Z", "40M", "SSB", false)];
+        let (out, rep) = plan(QslSource::Eqsl, &parse(f).unwrap(), &rows, "20261218");
+        assert_eq!(out, vec![(rows[0].id, "20261210".to_owned())]);
+        assert_eq!(rep.confirmed, 1);
+        // LoTW nie czyta pola eQSL.
+        let (out, _) = plan(QslSource::Lotw, &parse(String::from_utf8_lossy(f).replace("<EOR>", "<QSL_RCVD:1>Y<EOR>").as_bytes()).unwrap(), &rows, "20261218");
+        assert_eq!(out, vec![(rows[0].id, "20261218".to_owned())]);
     }
 }

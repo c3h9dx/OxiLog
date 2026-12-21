@@ -143,6 +143,28 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// add-eqsl-sync 1.1: konto eQSL w pliku ustawień: login i QTH Nickname jawne, hasło
+    /// zaszyfrowane; brak sekcji daje wyłączony eQSL.
+    #[test]
+    fn konto_eqsl_w_ustawieniach() {
+        use crate::settings::{EqslSettings, ServiceLogin};
+        let d = tmp("eqsl");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), "()").unwrap();
+        let mut s = load_from(&d);
+        assert_eq!(s.services.eqsl, EqslSettings::default());
+        s.services.eqsl = EqslSettings {
+            login: ServiceLogin { enabled: true, login: "sp9abc".into(), password: Secret::new("eqsl-tajne") },
+            qth_nickname: "Dom".into(),
+        };
+        save_to(&d, &s).unwrap();
+        let text = fs::read_to_string(d.join(FILE)).unwrap();
+        assert!(!text.contains("eqsl-tajne"), "{text}");
+        assert!(text.contains("qth_nickname: \"Dom\""), "{text}");
+        assert_eq!(load_from(&d).services.eqsl, s.services.eqsl);
+        let _ = fs::remove_dir_all(&d);
+    }
+
     /// add-callbook-lookup 2.1: konta callbooków w ustawieniach programu: login jawny, hasło
     /// zaszyfrowane, a brak sekcji `services` w pliku daje wyłączone serwisy.
     #[test]

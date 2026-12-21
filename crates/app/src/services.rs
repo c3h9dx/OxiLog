@@ -501,6 +501,8 @@ pub enum ServiceId {
     HamQth,
     /// Wysyłka QSO do Club Log (add-clublog-upload).
     ClubLog,
+    /// Wysyłka QSO i pobieranie potwierdzeń eQSL (add-eqsl-sync).
+    Eqsl,
     /// Atrapa serwisu do testów szkieletu.
     #[cfg(test)]
     Test,
@@ -512,6 +514,7 @@ impl ServiceId {
         ServiceId::Qrz,
         ServiceId::HamQth,
         ServiceId::ClubLog,
+        ServiceId::Eqsl,
         #[cfg(test)]
         ServiceId::Test,
     ];
@@ -522,6 +525,7 @@ impl ServiceId {
             ServiceId::Qrz => "QRZ.com",
             ServiceId::HamQth => "HamQTH",
             ServiceId::ClubLog => "Club Log",
+            ServiceId::Eqsl => "eQSL",
             #[cfg(test)]
             ServiceId::Test => "Serwis testowy",
         }
@@ -533,6 +537,7 @@ impl ServiceId {
             ServiceId::Qrz => "qrz",
             ServiceId::HamQth => "hamqth",
             ServiceId::ClubLog => "clublog",
+            ServiceId::Eqsl => "eqsl",
             #[cfg(test)]
             ServiceId::Test => "test",
         }
@@ -548,6 +553,7 @@ impl ServiceId {
         match self {
             ServiceId::Qrz => Some(&settings.services.qrz),
             ServiceId::HamQth => Some(&settings.services.hamqth),
+            ServiceId::Eqsl => Some(&settings.services.eqsl.login),
             ServiceId::ClubLog => None,
             #[cfg(test)]
             ServiceId::Test => None,
@@ -558,6 +564,7 @@ impl ServiceId {
         match self {
             ServiceId::Qrz => Some(&mut settings.services.qrz),
             ServiceId::HamQth => Some(&mut settings.services.hamqth),
+            ServiceId::Eqsl => Some(&mut settings.services.eqsl.login),
             ServiceId::ClubLog => None,
             #[cfg(test)]
             ServiceId::Test => None,
@@ -587,6 +594,16 @@ impl ServiceId {
                     station_call: None,
                     upload: Some((UploadService::ClubLog, Arc::new(crate::clublog::ClubLogUploader::new(c)))),
                     confirmations: None,
+                }
+            }
+            ServiceId::Eqsl => {
+                let e = &settings.services.eqsl;
+                let station = e.station_call();
+                Account {
+                    config: ServiceConfig { enabled: e.login.enabled, has_credentials: e.login.has_credentials() },
+                    station_call: (!station.is_empty()).then_some(station),
+                    upload: Some((UploadService::Eqsl, Arc::new(crate::eqsl::EqslUploader::new(e)))),
+                    confirmations: Some(Arc::new(crate::eqsl::EqslInbox::new(e))),
                 }
             }
             #[cfg(test)]

@@ -192,7 +192,7 @@ Program pobiera obie listy niezależnie co 7 dni (gdy włączone jest „Pobiera
 
 ## Dyplomy
 
-**Dyplomy → Dyplomy** (menu między Operator a Okno) otwiera zestawienie postępu w programach dyplomowych, a gdy okno jest już otwarte, przenosi je na wierzch. Okno jest zawsze osobnym oknem systemowym, także w trybie jednookienkowym, i jest dostępne tylko przy otwartym logu. Nie należy do układów trybu pracy, więc zostaje otwarte przy przejściu do trybu Contest i z powrotem. Po lewej jest lista dyplomów (DXCC, WAZ, WAC, WAS, SOTA, POTA, WWFF, IOTA) z liczbą zrobionych podmiotów (dla DXCC, WAZ, WAC i WAS „zrobione / wszystkie”), po prawej szczegóły wybranego. Dokładne reguły liczenia każdego dyplomu opisuje [docs/awards.md](docs/awards.md). Liczby pochodzą z QSO w logu i odświeżają się po zapisie, edycji, imporcie i potwierdzeniach.
+**Dyplomy → Dyplomy** (menu między Contest a Okno) otwiera zestawienie postępu w programach dyplomowych, a gdy okno jest już otwarte, przenosi je na wierzch. Okno jest zawsze osobnym oknem systemowym, także w trybie jednookienkowym, i jest dostępne tylko przy otwartym logu. Nie należy do układów trybu pracy, więc zostaje otwarte przy przejściu do trybu Contest i z powrotem. Po lewej jest lista dyplomów (DXCC, WAZ, WAC, WAS, SOTA, POTA, WWFF, IOTA) z liczbą zrobionych podmiotów (dla DXCC, WAZ, WAC i WAS „zrobione / wszystkie”), po prawej szczegóły wybranego. Dokładne reguły liczenia każdego dyplomu opisuje [docs/awards.md](docs/awards.md). Liczby pochodzą z QSO w logu i odświeżają się po zapisie, edycji, imporcie i potwierdzeniach.
 
 - **Oznaczenia:** w każdym dyplomie komórka pasma ma litery grup emisji: C (CW), D (Data), P (Phone), w kolejności C, D, P. Kolor litery to stan: zielony oznacza potwierdzone, pomarańczowy zrobione bez potwierdzenia. `.` oznacza brak łączności na paśmie. Pod podsumowaniem jest legenda tych oznaczeń.
 - **Potwierdzenie:** zależy od dyplomu. WAZ uznaje LoTW, kartę QSL i eQSL, pozostałe dyplomy tylko LoTW i kartę QSL. Ustawienie „Licz eQSL” w oknie DXCC nie wpływa na dyplomy. Wiersz „Potwierdzenia:” w nagłówku szczegółów pokazuje, co uznaje wybrany dyplom.
@@ -208,11 +208,42 @@ Program pobiera obie listy niezależnie co 7 dni (gdy włączone jest „Pobiera
   - WWFF: obszary i programy (np. `SPFF`);
   - IOTA: wyspy i kontynenty (np. `EU`).
 
+### Eksport SOTA CSV
+
+**Dyplomy → Eksportuj SOTA CSV…** zapisuje łączności SOTA do pliku CSV w formacie V2, który przyjmuje baza SOTA (sotadata.org.uk) przy wgrywaniu wielu łączności naraz. Polecenie działa przy otwartym logu.
+
+1. Okno pyta o zakres: cały log albo QSO widoczne w oknie Log po bieżących filtrach.
+2. Okno zapisu proponuje nazwę `<nazwa logu>-sota-RRRR-MM-DD.csv` (data UTC). Anulowanie nie tworzy pliku.
+3. Plik obejmuje QSO z zakresu, które mają własny szczyt (`MY_SOTA_REF` z profilu albo nadpisany w QSO), szczyt korespondenta (`SOTA_REF`) albo oba. Aktywacje, łowy i łączności S2S są w jednym pliku, w kolejności czasu.
+
+Plik nie ma nagłówka. Każdy wiersz to jedno QSO zakończone CR LF, z 10 polami po przecinku: `V2`, własny znak, własny szczyt, data `DD/MM/YY`, czas UTC `HHMM`, pasmo, emisja, znak korespondenta, szczyt korespondenta i notatka. Przykład aktywacji, łowu i S2S:
+
+```
+V2,SP9ABC/P,SP/BZ-001,20/12/26,1202,7.032MHz,CW,G4ELZ,,"Dave, PSE QSL direct"
+V2,SP9ABC,,20/12/26,1300,14.062MHz,CW,OK1ABC/P,OK/KR-001,
+V2,SP9ABC/P,SP/BZ-001,20/12/26,1407,7MHz,CW,DL0DAN/P,DM/BW-019,
+```
+
+- **Pasmo:** częstotliwość w MHz z kropką, z 1–3 miejscami po kropce (`7.0MHz`, `14.062MHz`, `145.5MHz`). QSO bez częstotliwości dostaje wartość z listy SOTA (`2M` → `144MHz`, `70CM` → `432MHz`), a pasmo spoza listy dostaje swoją dolną granicę (`4M` → `70.0MHz`).
+- **Emisja:** CW (także CWR), SSB (także USB i LSB), FM, AM, DV (fonia cyfrowa: DIGITALVOICE, DSTAR, DMR, C4FM, FREEDV, M17), Other (ATV, SSTV, FAX i ogólne PHONE, bo nie wiadomo, czy to SSB, czy FM) i Data (wszystkie inne emisje cyfrowe, np. FT8 i RTTY).
+- **Notatka:** komentarz QSO (pole Komentarz w New QSO i Edycji QSO, ADIF `COMMENT`). Cudzysłów zmienia się w apostrof, a znak nowej linii w spację. Notatka z przecinkiem albo tabulatorem jest w cudzysłowie.
+- **Pominięte QSO:** QSO bez własnego znaku stacji (np. zaimportowane bez Profilu QSO) i QSO ze spacją w znaku nie trafiają do pliku. Komunikat po zapisie podaje liczbę zapisanych i pominiętych QSO. Gdy w zakresie nie ma QSO SOTA, pliku nie ma, a pasek stanu to mówi.
+- **Aktywacja w kilku dniach UTC:** baza SOTA traktuje cały plik jako jedną aktywację. Gdy ten sam własny szczyt ma QSO w kilku dniach UTC, program po zapisie ostrzega o tym, podając szczyt i daty. Przed wysłaniem trzeba wtedy podzielić plik na dni. QSO bez własnego szczytu między QSO z tego samego szczytu też przerywa aktywację w rozumieniu SOTA. Program nie przestawia QSO w pliku.
+- **Błąd zapisu** pokazuje przyczynę, a niepełnego pliku nie ma.
+
+Wpisy w Dzienniku mają źródło `sota`. Komunikat o zapisie, ostrzeżenie o kilku dniach i błąd zapisu są przetłumaczone, tak jak na pasku stanu. Każde pominięte QSO ma wpis WARN po angielsku, np. `SOTA export skipped QSO with DL1ABC 2026-12-20T12:02:00Z: no station callsign`. Treść notatek nie trafia do Dziennika.
+
 ## Potwierdzenia QSL
 
 W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i data (RRRR-MM-DD; pusta oznacza dzisiejszą).
 
 **Log → Importuj potwierdzenia…** wczytuje plik ADIF (`.adi`, `.adif`) pobrany z LoTW (raport „QSL” z `lotwreport.adi`) albo ze skrzynki eQSL; rodzaj wybiera się przed wyborem pliku. Rekord pasuje do QSO z tym samym znakiem, pasmem (albo pasmem z częstotliwości) i grupą emisji, z czasem różnym najwyżej o 30 minut; przy kilku kandydatach wybierany jest najbliższy w czasie. Z LoTW liczą się tylko rekordy z `QSL_RCVD=Y`. Import zmienia wyłącznie pola potwierdzenia, a raport podaje liczbę potwierdzonych, już potwierdzonych, pominiętych i listę rekordów bez pasującego QSO.
+
+**eQSL.cc** (szczegóły: [docs/eqsl.md](docs/eqsl.md)). W Ustawieniach, na karcie Serwisy, włącz eQSL i wpisz login (znak konta eQSL) i hasło. QTH Nickname podaj, gdy znak ma w eQSL kilka kont. Hasło jest zaszyfrowane w pliku ustawień.
+
+- **Log → Serwisy → Wyślij oczekujące do eQSL** wysyła QSO ze stanem eQSL „do wysłania” i znakiem stacji równym loginowi, w paczkach po 250. Rekord zawiera tylko znak, datę i czas, pasmo, częstotliwość, emisję i RST nadany. Przyjęte QSO i duplikaty dostają stan „wysłane”, a odrzucone zostają z przyczyną z eQSL w raporcie. eQSL podaje w ostrzeżeniu datę, znak, pasmo i emisję bez godziny, więc dwa QSO z tym samym znakiem tego samego dnia program wysyła wtedy drugi raz, każde osobno.
+- **Log → Serwisy → Pobierz potwierdzenia z eQSL** pobiera skrzynkę odbiorczą od dnia ostatniego pobrania (za pierwszym razem całą) i stosuje ją jak import potwierdzeń eQSL, z datą potwierdzenia z eQSL (`EQSL_QSLRDATE`).
+- eQSL przyjmuje hasło do pobrania skrzynki tylko w adresie zapytania (HTTPS). We wpisach Dziennika program zastępuje je `***` albo `<hidden>`. Z `--debug` Dziennik pokazuje liczby rekordów wysłanych, dodanych i z ostrzeżeniem oraz liczbę rekordów w pliku skrzynki, np. `eQSL: batch 1/1: sent 2, added 1, duplicate 1, rejected 0`.
 
 ## Import i eksport ADIF
 
@@ -229,7 +260,7 @@ Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje
 - Import jest wykonywany w całości albo wcale. Cofnąć go nie można, więc **przed dużym importem zrób kopię pliku logu** (zamknij log i skopiuj plik `.oxilog`).
 - Kraj DXCC uzupełnia się w zaimportowanych QSO bez pola `DXCC` poleceniem **Log → Przelicz DXCC**.
 
-**Pola dodatkowe.** Pola ADIF, których OxiLog nie obsługuje (np. `NAME`, `QTH`, `COMMENT`, `QSL_SENT`), są zapisywane w QSO bez zmian. Tak samo wartość znanego pola, której nie da się przyjąć (np. lokator `JO9`). Pól dodatkowych nie edytuje się w programie, a Edycja QSO ich nie zmienia. Wracają przy eksporcie; pole poprawione później w Edycji QSO (np. lokator) zastępuje wartość z pliku.
+**Pola dodatkowe.** Pola ADIF, których OxiLog nie obsługuje (np. `NOTES`, `QSL_VIA`, `QSL_SENT`), są zapisywane w QSO bez zmian. Tak samo wartość znanego pola, której nie da się przyjąć (np. lokator `JO9`). Pól dodatkowych nie edytuje się w programie, a Edycja QSO ich nie zmienia. Wracają przy eksporcie; pole poprawione później w Edycji QSO (np. lokator) zastępuje wartość z pliku.
 
 **Log → Eksportuj ADIF…** zapisuje plik `.adi` (ADIF 3.1.5) z całego logu albo z QSO widocznych w oknie Log po bieżących filtrach. Domyślna nazwa to `<nazwa logu>-RRRR-MM-DD.adi`. Rekord zawiera pola QSO, operatora, wartości efektywne pól stacji i pola dodatkowe; emisje zapisywane w ADIF jako `SUBMODE` mają `MODE` ogólny (FT4 → `MFSK` + `FT4`, USB → `SSB` + `USB`, LSB → `SSB` + `LSB`). Ogólne SSB ma samo `MODE=SSB`: program nie zgaduje wstęgi z pasma.
 

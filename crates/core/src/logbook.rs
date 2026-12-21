@@ -258,6 +258,7 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         grid: validate_grid(q.grid.as_deref())?,
         name: optional(q.name.as_deref(), false),
         qth: optional(q.qth.as_deref(), false),
+        comment: optional(q.comment.as_deref().map(|c| c.replace(['\r', '\n'], " ")).as_deref(), false),
         solar: validate_solar(q.solar)?,
         refs: validate_refs(&q.refs)?,
         dxcc: validate_dxcc(&q.dxcc)?,
@@ -295,6 +296,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         grid: e.grid,
         name: e.name,
         qth: e.qth,
+        comment: e.comment,
         solar: crate::model::SolarIndices::default(),
         refs: e.refs,
         dxcc: e.dxcc,
@@ -318,6 +320,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         grid: q.grid,
         name: q.name,
         qth: q.qth,
+        comment: q.comment,
         refs: q.refs,
         dxcc: q.dxcc,
         qsl,
@@ -767,6 +770,33 @@ impl Logbook {
             let _ = std::fs::remove_file(path);
         }
         r
+    }
+
+    /// Eksport QSO SOTA do pliku CSV V2 (add-sota-csv-export D1): QSO z własnym szczytem,
+    /// szczytem korespondenta albo oboma, w kolejności czasu. Plik bez żadnego wiersza albo po
+    /// błędzie zapisu jest usuwany.
+    pub async fn export_sota_file(&self, ids: Option<&[Uuid]>, path: &Path) -> Result<crate::sota::SotaExport> {
+        let mut rows = Vec::new();
+        self.log
+            .store()
+            .export_rows(ids, &mut |q, _| {
+                if crate::sota::is_sota(&q) {
+                    rows.push(q);
+                }
+                Ok(())
+            })
+            .await?;
+        rows.sort_by(|a, b| (a.qso_time.as_str(), a.id).cmp(&(b.qso_time.as_str(), b.id)));
+        let (file, report) = crate::sota::build(&rows);
+        if report.written == 0 {
+            let _ = std::fs::remove_file(path);
+            return Ok(report);
+        }
+        if let Err(e) = std::fs::write(path, file) {
+            let _ = std::fs::remove_file(path);
+            return Err(e.into());
+        }
+        Ok(report)
     }
 
     /// Zestawienie „zrobione/potwierdzone” całego logu (add-dxcc D4).

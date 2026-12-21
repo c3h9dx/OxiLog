@@ -258,6 +258,19 @@ async fn poprawka_imienia() {
     assert_eq!(lb.qso_row(saved.id).await.unwrap().name.as_deref(), Some("John"), "Log pokazuje nową wartość");
 }
 
+/// add-sota-csv-export: komentarz w zapisie i Edycji QSO, jeden wiersz bez spacji na brzegach.
+#[tokio::test]
+async fn komentarz_w_zapisie_i_edycji() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let saved = lb.save_qso(NewQso { comment: Some("  PSE QSL\r\ndirect ".into()), ..qso("DL1ABC") }).await.unwrap();
+    assert_eq!(saved.comment.as_deref(), Some("PSE QSL  direct"));
+    let q = lb.edit_qso(saved.id, QsoEdit { comment: Some("tnx".into()), ..saved.to_edit() }).await.unwrap();
+    assert_eq!(q.comment.as_deref(), Some("tnx"));
+    let q = lb.edit_qso(saved.id, QsoEdit { comment: Some("   ".into()), ..q.to_edit() }).await.unwrap();
+    assert_eq!(q.comment, None);
+    assert!(lb.adif_extra(saved.id).await.unwrap().is_empty(), "komentarz nie jest polem dodatkowym");
+}
+
 #[tokio::test]
 async fn edycja_pol_lacznosci() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;

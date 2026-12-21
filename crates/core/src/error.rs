@@ -49,6 +49,8 @@ pub mod field {
     pub const NAME: &str = "name";
     /// QTH korespondenta (kolumna `qso.qth`, ADIF `QTH`).
     pub const QTH: &str = "qth";
+    /// Komentarz do QSO (kolumna `qso.comment`, ADIF `COMMENT`).
+    pub const COMMENT: &str = "comment";
     /// Referencje korespondenta (kolumny `qso.sota_ref`, `qso.pota_ref`, `qso.wwff_ref`, `qso.iota`).
     pub const SOTA_REF: &str = "sota_ref";
     pub const POTA_REF: &str = "pota_ref";
