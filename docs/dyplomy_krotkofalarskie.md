@@ -1,6 +1,6 @@
 # Dyplomy krótkofalarskie w OxiLog
 
-Reguły liczenia postępu w DXCC, WAC, WAS, CQ WAZ i VUCC, zweryfikowane 19 grudnia 2026 r. Na końcu opisano także SOTA, które jest już widoczne w oknie Dyplomy.
+Reguły liczenia postępu w DXCC, WAC, WAS, CQ WAZ i VUCC, zweryfikowane 19 grudnia 2026 r. Na końcu opisano także SOTA. Co z tych reguł liczy dziś okno Dyplomy, opisuje [awards.md](awards.md).
 
 ## Co ma liczyć aplikacja
 
@@ -107,6 +107,12 @@ Znormalizuj lokator do wielkich liter i po walidacji zachowaj pierwsze cztery zn
 
 Do CFD używaj lokatorów z potwierdzenia LoTW (`GRIDSQUARE` lub `VUCC_GRIDS`) albo ze sprawdzonej karty QSL. Jeśli karta nie podaje lokatora, regulamin pozwala ustalić go z dokładnego adresu na karcie. Dopasowanie LoTW bez lokatora korespondenta może zostawić wpis w WKD na podstawie lokatora z logu. Samo eQSL nie daje kredytu VUCC. [Regulamin ARRL VUCC, pkt 7](https://www.arrl.org/files/file/Awards/VUCC_Rules.pdf), [Dane QSL zwracane przez LoTW](https://lotw.arrl.org/lotw-help/developer-query-qsos-qsls/), [Zgłaszanie kredytów VUCC](https://lotw.arrl.org/lotw-help/vucc-award-credit/)
 
+**Jak liczy OxiLog.** Program świadomie odchodzi od regulaminu w kilku miejscach ([awards.md](awards.md#vucc)):
+
+- Do WKD i CFD liczy się lokator zapisany w QSO, a gdy QSO ma `VUCC_GRIDS`, każdy lokator z tej listy. Potwierdza go LoTW albo karta QSL, także wtedy, gdy potwierdzenie podaje inny lokator albo nie podaje żadnego. Gdy LoTW podaje inny lokator, Dziennik dostaje ostrzeżenie, a QSO się nie zmienia. Lokator z karty wpisuje operator w Edycji QSO.
+- Zakres własnych QTH nie jest sprawdzany, dlatego wynik jest oznaczony jako wstępny. Wybór zakresu doda zmiana `add-vucc-qth-scope`.
+- Kategorii Laser nie ma, a QSO ze stacjami w powietrzu liczą się jak zwykłe, bo ADIF nie ma pól, które by je jednoznacznie wskazywały.
+
 ## SOTA — Summits on the Air
 
 W aktualnym widoku OxiLog dla łowcy jednostką jest pełna referencja korespondenta `SOTA_REF`, np. `SP/BZ-001`. Pokaż liczbę różnych szczytów, asocjacji (`SP`) i regionów (`SP/BZ`), a dla szczytu liczbę QSO, datę pierwszego QSO w UTC oraz pasma i grupy emisji. Znormalizuj wielkość liter i pomiń duplikat tej samej referencji w jednym QSO. `MY_SOTA_REF` opisuje własną aktywację. Oba pola są potrzebne przy łącznościach Summit-to-Summit. [ADIF 3.1.8](https://www.adif.org/318/ADIF_318.htm)
@@ -117,20 +123,20 @@ Liczba różnych szczytów w OxiLog to statystyka logu. Wynik dyplomowy łowcy w
 
 | Dane | Co jest w OxiLog i czego potrzebuje licznik |
 |---|---|
-| Podmiot, kontynent i strefa korespondenta | `Qso.dxcc` przechowuje pola `DXCC`, `CONT`, `CQZ` i `ITUZ`. `WorkedRow` ma numer DXCC i CQZ. Do WAC potrzebny jest jeszcze uznany kontynent korespondenta, a do zakresów historycznych DXCC oficjalne okresy zaliczalności. `cty.csv` służy dziś do rozpoznawania podmiotów i prefiksów. |
-| Stan korespondenta | `Qso.state` istnieje, lecz brakuje go w `WorkedRow`. Waliduj kod według listy 50 stanów i podmiotu korespondenta, z uwzględnieniem AK, HI i DC. Sprawdzaj stan dla danego QSO także w danych źródłowych potwierdzenia. |
-| Lokatory VUCC | `Qso.grid` przechowuje pojedynczy `GRIDSQUARE`. `WorkedRow` nie niesie lokatora korespondenta. Do VUCC zachowaj lokatory z logu i z potwierdzenia jako odrębne dane, w tym listę `VUCC_GRIDS`. Do oceny zakresu własnej stacji zachowaj rzeczywiste QTH oraz `MY_GRIDSQUARE` lub `MY_VUCC_GRIDS`. Przy podanym paśmie odbioru `BAND_RX` użyj go do wykrycia cross-band. |
+| Podmiot, kontynent i strefa korespondenta | `Qso.dxcc` przechowuje pola `DXCC`, `CONT`, `CQZ` i `ITUZ`. `WorkedRow` ma numer DXCC, CQZ i kontynent, z którego liczony jest WAC. Do zakresów historycznych DXCC potrzebne są jeszcze oficjalne okresy zaliczalności. `cty.csv` służy dziś do rozpoznawania podmiotów i prefiksów. |
+| Stan korespondenta | `Qso.state` jest też w `WorkedRow`. Okno Dyplomy sprawdza kod według listy 50 stanów i podmiotu korespondenta, z uwzględnieniem AK, HI i DC. Do formalnego wyniku potrzebny jest jeszcze stan z danych źródłowych potwierdzenia. Potwierdzenie z LoTW uzupełnia tylko pusty stan w QSO. |
+| Lokatory VUCC | `Qso.grid` przechowuje `GRIDSQUARE`, a `Qso.prop` pola `VUCC_GRIDS` i `MY_VUCC_GRIDS`. Osobny odczyt `VuccRow` niesie lokatory obu stron, pasmo i częstotliwość, propagację, dane odbioru i potwierdzenie każdego QSO. Lokator z LoTW uzupełnia tylko puste pole w QSO i nie jest przechowywany osobno. Do cross-band służy `BAND_RX`, a bez niego pasmo z `FREQ_RX`. Do oceny zakresu własnej stacji potrzebne są jeszcze zweryfikowane QTH (`add-vucc-qth-scope`). |
 | Własna lokalizacja | Efektywne `MY_DXCC` i `MY_GRIDSQUARE` można odczytać z QSO oraz jego profilu. `WorkedRow` nie niesie tych pól. WAS potrzebuje lokalizacji wystarczająco dokładnych do weryfikacji limitu 50 mil lub ręcznie zweryfikowanego zbioru QTH. Sam znak czy identyfikator profilu nie wystarcza do przypisania lokalizacji. |
 | Emisja i pasmo | `WorkedRow` zachowuje emisję i pasmo. Import OxiLog może zachować podemisję jako wartość `mode`, np. FT8. Kategorie dyplomowe potrzebują jawnego mapowania konkretnych emisji. Obecne `mode_group()` klasyfikuje SSTV oraz wszystkie niepuste nierozpoznane emisje jako Digital, co rozbiega się np. z DXCC Phone i CQ WAZ SSTV. |
-| Propagacja i czas | `PROP_MODE` pozwala rozpoznać m.in. SAT i EME. `SAT_NAME` może uzupełnić dane satelitarne. `WorkedRow` nie przenosi propagacji, a `first` to minimum czasu całej grupy, bez powiązania z QSO mającym potwierdzenie. Do reguł z datami granicznymi lub punktacji dziennej SOTA potrzebne są dane sprzed tej agregacji. |
+| Propagacja i czas | `Qso.prop` przechowuje `PROP_MODE` (m.in. SAT i EME) i `SAT_NAME`. VUCC używa propagacji i czasu każdego QSO z `VuccRow`. Pozostałe dyplomy liczą z `WorkedRow`, który nie przenosi propagacji, a `first` to minimum czasu całej grupy, bez powiązania z QSO mającym potwierdzenie. Do reguł z datami granicznymi lub punktacji dziennej SOTA potrzebne są dane sprzed tej agregacji. |
 | Źródło i szczegóły potwierdzenia | `Qso.qsl` rozróżnia LoTW, eQSL i kartę. `WorkedRow.confirmed` skleja LoTW z kartą. Zachowaj źródło danego QSO, dane z potwierdzenia wymagane przez kategorię i ewentualny osobny kredyt (`CREDIT_GRANTED` w ADIF lub dane od wydawcy). |
 | Referencja SOTA | `WorkedRow.refs.sota_ref` wystarcza do listy odwiedzonych w logu referencji. Punktacja Chaser potrzebuje dodatkowo daty każdego QSO w UTC i katalogu szczytów aktualnego dla tej daty. |
 
-Pola i typy wymiany opisuje [ADIF 3.1.8](https://www.adif.org/318/ADIF_318.htm). Obecne ścieżki OxiLog opisują [model QSO](../crates/core/src/model.rs), [zapytanie `worked_summary()`](../crates/core/src/store.rs), [mapowanie ADIF](../crates/core/src/adif/map.rs) i [stan okna Dyplomy](../crates/app/src/awards.rs).
+Pola i typy wymiany opisuje [ADIF 3.1.8](https://www.adif.org/318/ADIF_318.htm). Obecne ścieżki OxiLog opisują [model QSO](../crates/core/src/model.rs), [zapytania `worked_summary()` i `vucc_rows()`](../crates/core/src/store.rs), [liczenie VUCC](../crates/core/src/vucc.rs), [mapowanie ADIF](../crates/core/src/adif/map.rs) i [stan okna Dyplomy](../crates/app/src/awards.rs).
 
 ### Jak użyć obecnego zestawienia
 
-DXCC w oknie Dyplomy pokazuje dziś macierz bieżących podmiotów z `cty.csv`, z założeniem LoTW lub karta jako CFD, oraz kolumnę 60 m i dodatkowe pasma z logu. SOTA pokazuje liczbę szczytów z logu. Oba widoki mogą służyć jako statystyki. Formalny postęp wymaga liczenia z kwalifikujących się QSO według tabel powyżej, a licznik przyznanych kredytów wymaga danych od wydawcy.
+DXCC w oknie Dyplomy pokazuje dziś macierz bieżących podmiotów z `cty.csv`, z założeniem LoTW lub karta jako CFD, oraz kolumnę 60 m i dodatkowe pasma z logu. WAZ, WAC i WAS mają taką samą macierz, a dla SOTA, POTA, WWFF i IOTA okno pokazuje liczbę różnych referencji z logu. VUCC pokazuje kategorie z progami i mapę lokatorów, z datą graniczną, propagacją i cross-band sprawdzanymi dla każdego QSO. Wszystkie widoki są statystykami logu. Formalny postęp wymaga liczenia z kwalifikujących się QSO według tabel powyżej, a licznik przyznanych kredytów wymaga danych od wydawcy.
 
 Zestawienie do liczenia formalnego może powstawać z rekordów QSO lub z agregatu zachowującego wszystkie wymiary, od których zależy kategoria. Liczenie po imporcie lub zmianie QSO i aktualizacja po dopisaniu QSO powinny dawać ten sam wynik. Jeżeli brakuje źródłowych danych o kwalifikacji, interfejs może pokazać zweryfikowany zakres i liczbę wpisów do sprawdzenia.
 
@@ -148,5 +154,5 @@ Zestawienie do liczenia formalnego może powstawać z rekordów QSO lub z agrega
 | WAZ ma na pięciu pasmach odpowiednio 40, 35, 30, 25 i 20 stref Mixed | 150 par i próg pierwszego 5BWAZ, jeśli jest już przyznany WAZ za 40 stref i QSO spełniają pozostałe warunki. |
 | WAC ma pięć kontynentów i Antarktydę. Szósty wymagany kontynent ma tylko dopasowanie LoTW | Antarktyda nie zwiększa wyniku. W ścieżce ARRL dopasowanie LoTW jest kandydatem do zaliczenia na koncie DXCC. |
 | Potwierdzone QSO na 2 m z dwoma sąsiednimi lokatorami `JO90,JO91` oraz inne potwierdzone QSO na 2 m z `JO90ab` | VUCC 2 m ma 2 lokatory CFD. |
-| Jedno kwalifikujące się QSO satelitarne 2 m / 70 cm. W logu jest lokator korespondenta, a w potwierdzeniu LoTW go brak | VUCC Satellite ma 1 WKD i 0 CFD. QSO nie zwiększa postępu w kategoriach 2 m ani 70 cm. |
+| Jedno kwalifikujące się QSO satelitarne 2 m / 70 cm. W logu jest lokator korespondenta, a w potwierdzeniu LoTW go brak | Według regulaminu VUCC Satellite ma 1 WKD i 0 CFD. OxiLog pokazuje 1 WKD i 1 CFD, bo liczy lokator z QSO. QSO nie zwiększa postępu w kategoriach 2 m ani 70 cm. |
 | Dwa QSO z tym samym szczytem jednego dnia UTC, trzecie następnego dnia | 1 szczyt i 3 QSO w widoku OxiLog. W SOTA Chaser dwa naliczenia punktów szczytu. |

@@ -83,6 +83,12 @@ Zasady migracji:
 | `name` | `TEXT` | imię korespondenta (ADIF `NAME`), bez spacji na brzegach; NULL = brak |
 | `qth` | `TEXT` | QTH korespondenta (ADIF `QTH`), bez spacji na brzegach; NULL = brak |
 | `comment` | `TEXT` | komentarz do QSO (ADIF `COMMENT`), jeden wiersz bez spacji na brzegach; NULL = brak |
+| `prop_mode` | `TEXT` | propagacja (ADIF `PROP_MODE`): kod ze słownika ADIF 3.1.8 wielkimi literami, np. `SAT`, `ES`; NULL = brak. W wersji 8, jak pięć następnych kolumn |
+| `sat_name` | `TEXT` | nazwa satelity (ADIF `SAT_NAME`), np. `RS-44`, bez spacji na brzegach; NULL = brak |
+| `band_rx` | `TEXT` | pasmo odbioru (ADIF `BAND_RX`), zapis jak `band`; NULL = to samo co nadawania albo nieznane |
+| `freq_rx` | `INTEGER` | częstotliwość odbioru w Hz (ADIF `FREQ_RX`); NULL = brak |
+| `vucc_grids` | `TEXT` | lokatory korespondenta na granicy pól (ADIF `VUCC_GRIDS`), np. `JO90,JO91`; NULL = brak |
+| `my_vucc_grids` | `TEXT` | lokatory własnej stacji na granicy pól (ADIF `MY_VUCC_GRIDS`), zapis jak `vucc_grids`; nie dziedziczą z profilu |
 | `sfi` | `INTEGER` | SFI w chwili QSO (ADIF `SFI`, 0–300); NULL = brak |
 | `k_index` | `INTEGER` | Indeks K w chwili QSO (ADIF `K_INDEX`, 0–9) |
 | `a_index` | `INTEGER` | Dobowy indeks A (ADIF `A_INDEX`, 0–400) |
@@ -170,6 +176,7 @@ Te reguły nie są wymuszane przez bazę (poza kluczem obcym). Projekty, które 
   - **z zachowaniem QSO**: dla każdego pola stacji ustawić `qso.<pole> = COALESCE(qso.<pole>, profil.<pole>)`, ustawić `profile_id = NULL`, potem usunąć profil.
 - Przywracanie danych z profilu: ustawić wszystkie pola stacji na NULL w QSO tego profilu.
 - `grid` jest pusty (NULL) albo jest lokatorem Maidenhead: pary znaków `A–R`, `0–9`, `A–X`, `0–9`, czyli 2, 4, 6 albo 8 znaków, wielkimi literami.
+- `vucc_grids` i `my_vucc_grids` są puste (NULL) albo mają dwa pola ze wspólną krawędzią lub cztery ze wspólnym narożnikiem: różne lokatory po 4 albo 6 znaków, wielkimi literami, po przecinku bez spacji. `vucc_grids` zawiera pole lokatora `grid` z tego samego rekordu ADIF.
 - Referencje korespondenta są puste (NULL) albo, wielkimi literami, w formacie:
   - `sota_ref`: `^[A-Z0-9]{1,4}/[A-Z]{2}-[0-9]{3}$`;
   - `pota_ref`: jedna albo kilka referencji `^[A-Z0-9]{1,4}-[0-9]{4,5}$` rozdzielonych przecinkiem bez spacji;

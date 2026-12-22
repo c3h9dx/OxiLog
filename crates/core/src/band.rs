@@ -3,9 +3,9 @@
 //! Zakresy pasm według specyfikacji ADIF (wyliczenie Band), emisje według nazw Hamlib
 //! (`rigctld`, polecenia `m` i `M`).
 
-/// Pasma ADIF od 2190M do 70CM: nazwa (wielkimi literami, jak w logu), dolna i górna
+/// Pasma ADIF od 2190M do SUBMM (wyliczenie Band z ADIF 3.1.8): nazwa (wielkimi literami, jak w logu), dolna i górna
 /// granica w Hz (obie włącznie).
-const BANDS: [(&str, i64, i64); 20] = [
+const BANDS: [(&str, i64, i64); 33] = [
     ("2190M", 135_700, 137_800),
     ("630M", 472_000, 479_000),
     ("560M", 501_000, 504_000),
@@ -26,7 +26,30 @@ const BANDS: [(&str, i64, i64); 20] = [
     ("2M", 144_000_000, 148_000_000),
     ("1.25M", 222_000_000, 225_000_000),
     ("70CM", 420_000_000, 450_000_000),
+    ("33CM", 902_000_000, 928_000_000),
+    ("23CM", 1_240_000_000, 1_300_000_000),
+    ("13CM", 2_300_000_000, 2_450_000_000),
+    ("9CM", 3_300_000_000, 3_500_000_000),
+    ("6CM", 5_650_000_000, 5_925_000_000),
+    ("3CM", 10_000_000_000, 10_500_000_000),
+    ("1.25CM", 24_000_000_000, 24_250_000_000),
+    ("6MM", 47_000_000_000, 47_200_000_000),
+    ("4MM", 75_500_000_000, 81_000_000_000),
+    ("2.5MM", 119_980_000_000, 123_000_000_000),
+    ("2MM", 134_000_000_000, 149_000_000_000),
+    ("1MM", 241_000_000_000, 250_000_000_000),
+    ("SUBMM", 300_000_000_000, 7_500_000_000_000),
 ];
+
+/// Kody propagacji ADIF (wyliczenie Propagation Mode z ADIF 3.1.8).
+pub const PROP_MODES: [&str; 20] = [
+    "AS", "AUE", "AUR", "BS", "ECH", "EME", "ES", "F2", "FAI", "GWAVE", "INTERNET", "ION", "IRL", "LOS", "MS", "RPT", "RS", "SAT", "TEP", "TR",
+];
+
+/// Kod propagacji ADIF wielkimi literami; `None` dla nieznanego.
+pub fn prop_mode(code: &str) -> Option<&'static str> {
+    PROP_MODES.into_iter().find(|p| p.eq_ignore_ascii_case(code.trim()))
+}
 
 /// Pasmo, w którym leży częstotliwość; `None` poza pasmami.
 pub fn band_for_freq(hz: i64) -> Option<&'static str> {
@@ -171,7 +194,9 @@ mod tests {
     fn kolejnosc_pasm() {
         let o = |b| band_order(b).unwrap();
         assert!(o("160M") < o("6M") && o("6M") < o("2m"));
-        assert_eq!(band_order("23CM"), None);
+        assert!(o("70CM") < o("33CM") && o("33CM") < o("23CM") && o("1.25CM") < o("6MM") && o("1MM") < o("SUBMM"));
+        assert_eq!(band_order("11M"), None);
+        assert!(BANDS.windows(2).all(|w| w[0].2 < w[1].1), "pasma rosnąco i rozłącznie");
     }
 
     #[test]
@@ -190,7 +215,8 @@ mod tests {
         assert_eq!(band_range_for_freq(14_025_000), Some(("20M", 14_000_000, 14_350_000)));
         assert_eq!(band_range_for_freq(10_000_000), None);
         assert_eq!(band_edges("40m"), Some((7_000_000, 7_300_000)));
-        assert_eq!(band_edges("33CM"), None);
+        assert_eq!(band_edges("33CM"), Some((902_000_000, 928_000_000)));
+        assert_eq!(band_edges("11M"), None);
     }
 
     #[test]
@@ -201,6 +227,8 @@ mod tests {
         assert_eq!(band_for_freq(144_300_000), Some("2M"));
         assert_eq!(band_for_freq(10_120_000), Some("30M"));
         assert_eq!(band_for_freq(3_525_000), Some("80M"));
+        assert_eq!(band_for_freq(1_296_200_000), Some("23CM"));
+        assert_eq!(band_for_freq(10_368_000_000), Some("3CM"));
         // Granice włącznie.
         assert_eq!(band_for_freq(14_000_000), Some("20M"));
         assert_eq!(band_for_freq(14_350_000), Some("20M"));

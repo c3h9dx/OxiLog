@@ -13,9 +13,10 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::qsl::{ContactDetails, DetailsUpdate, MatchRow, QslSource};
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, UploadService, UploadStatus, WorkedRow};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, Propagation, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, UploadService, UploadStatus, WorkedRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
+use crate::vucc::VuccRow;
 
 /// Klucz duplikatu QSO: znak, pasmo, emisja i czas UTC.
 pub type DupKey = (String, Option<String>, String, String);
@@ -98,6 +99,9 @@ pub trait QsoRepository {
     fn fill_dxcc(&self, batch: &[(Uuid, DxccFields)]) -> impl Future<Output = Result<u64>> + Send;
     /// Zestawienie „zrobione/potwierdzone” całego logu (add-dxcc D4).
     fn worked_summary(&self) -> impl Future<Output = Result<Vec<WorkedRow>>> + Send;
+
+    /// Dane wszystkich QSO do VUCC (add-vucc-award D7).
+    fn vucc_rows(&self) -> impl Future<Output = Result<Vec<VuccRow>>> + Send;
     /// Lekkie wiersze wszystkich QSO do dopasowania potwierdzeń danego rodzaju.
     fn qso_match_rows(&self, source: QslSource) -> impl Future<Output = Result<Vec<MatchRow>>> + Send;
     /// Oznacza potwierdzenie danego rodzaju (`Y` i data `YYYYMMDD`) w podanych QSO, w jednej
@@ -248,6 +252,14 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
         qth: row.try_get("qth")?,
         comment: row.try_get("comment")?,
         solar: crate::model::SolarIndices { sfi: row.try_get("sfi")?, k_index: row.try_get("k_index")?, a_index: row.try_get("a_index")? },
+        prop: Propagation {
+            prop_mode: row.try_get("prop_mode")?,
+            sat_name: row.try_get("sat_name")?,
+            band_rx: row.try_get("band_rx")?,
+            freq_rx: row.try_get("freq_rx")?,
+            vucc_grids: row.try_get("vucc_grids")?,
+            my_vucc_grids: row.try_get("my_vucc_grids")?,
+        },
         refs: ContactedRefs {
             sota_ref: row.try_get("sota_ref")?,
             pota_ref: row.try_get("pota_ref")?,
@@ -360,11 +372,12 @@ fn auto_profile_name(station: &StationValues, taken: &[QsoProfile]) -> String {
 fn insert_query(r: &QsoRecord) -> Q<'_> {
     let sql = format!(
         "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth, comment, sfi, k_index, a_index,
+             prop_mode, sat_name, band_rx, freq_rx, vucc_grids, my_vucc_grids,
              sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, stx_string, srx_string, stx, srx, state, cnty, operator,
              lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate,
              lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date,
              adif_extra, {})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
         cols(""),
         ", ?".repeat(STATION_FIELDS.len())
     );
@@ -385,6 +398,12 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.qso.solar.sfi)
         .bind(r.qso.solar.k_index)
         .bind(r.qso.solar.a_index)
+        .bind(r.qso.prop.prop_mode.clone())
+        .bind(r.qso.prop.sat_name.clone())
+        .bind(r.qso.prop.band_rx.clone())
+        .bind(r.qso.prop.freq_rx)
+        .bind(r.qso.prop.vucc_grids.clone())
+        .bind(r.qso.prop.my_vucc_grids.clone())
         .bind(r.qso.refs.sota_ref.clone())
         .bind(r.qso.refs.pota_ref.clone())
         .bind(r.qso.refs.wwff_ref.clone())
@@ -662,12 +681,39 @@ impl QsoRepository for SqliteStore {
         Ok(out)
     }
 
+    async fn vucc_rows(&self) -> Result<Vec<VuccRow>> {
+        let sql = "SELECT id, qso_time, band, freq_hz, prop_mode, band_rx, freq_rx, grid, vucc_grids, my_grid, my_vucc_grids, profile_id,
+                          (IFNULL(lotw_qsl_rcvd, '') = 'Y' OR IFNULL(qsl_rcvd, '') = 'Y') AS confirmed
+                   FROM qso_effective";
+        let mut out = Vec::new();
+        let mut rows = sqlx::query(sql).fetch(&self.pool);
+        while let Some(row) = rows.try_next().await? {
+            out.push(VuccRow {
+                id: parse_id(row.try_get("id")?)?,
+                qso_time: row.try_get("qso_time")?,
+                band: row.try_get("band")?,
+                freq_hz: row.try_get("freq_hz")?,
+                prop_mode: row.try_get("prop_mode")?,
+                band_rx: row.try_get("band_rx")?,
+                freq_rx: row.try_get("freq_rx")?,
+                grid: row.try_get("grid")?,
+                vucc_grids: row.try_get("vucc_grids")?,
+                my_grid: row.try_get("my_grid")?,
+                my_vucc_grids: row.try_get("my_vucc_grids")?,
+                profile_id: row.try_get::<Option<String>, _>("profile_id")?.as_deref().map(parse_id).transpose()?,
+                confirmed: row.try_get::<i64, _>("confirmed")? != 0,
+            });
+        }
+        Ok(out)
+    }
+
     async fn qso_match_rows(&self, source: QslSource) -> Result<Vec<MatchRow>> {
         let rcvd = match source {
             QslSource::Lotw => "lotw_qsl_rcvd",
             QslSource::Eqsl => "eqsl_qsl_rcvd",
         };
-        let sql = format!("SELECT id, call, qso_time, band, freq_hz, mode, dxcc, cqz, ituz, grid, state, cnty, iota, {rcvd} AS rcvd FROM qso");
+        let sql = format!("SELECT id, call, qso_time, band, freq_hz, mode, dxcc, cqz, ituz, grid, state, cnty, iota,
+                    prop_mode, sat_name, vucc_grids, band_rx, freq_rx, {rcvd} AS rcvd FROM qso");
         let mut out = Vec::new();
         let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(&self.pool);
         while let Some(row) = rows.try_next().await? {
@@ -692,7 +738,12 @@ impl QsoRepository for SqliteStore {
                     state: row.try_get("state")?,
                     cnty: row.try_get("cnty")?,
                     iota: row.try_get("iota")?,
+                    prop_mode: row.try_get("prop_mode")?,
+                    sat_name: row.try_get("sat_name")?,
+                    vucc_grids: row.try_get("vucc_grids")?,
                 },
+                band_rx: row.try_get("band_rx")?,
+                freq_rx: row.try_get("freq_rx")?,
             });
         }
         Ok(out)
@@ -718,8 +769,9 @@ impl QsoRepository for SqliteStore {
             sqlx::query(
                 "UPDATE qso SET cont = CASE WHEN ?1 IS NULL THEN cont ELSE ?2 END, dxcc = COALESCE(?1, dxcc),
                      cqz = COALESCE(?3, cqz), ituz = COALESCE(?4, ituz), grid = COALESCE(?5, grid),
-                     state = COALESCE(?6, state), cnty = COALESCE(?7, cnty), iota = COALESCE(?8, iota)
-                 WHERE id = ?9",
+                     state = COALESCE(?6, state), cnty = COALESCE(?7, cnty), iota = COALESCE(?8, iota),
+                     prop_mode = COALESCE(?9, prop_mode), sat_name = COALESCE(?10, sat_name), vucc_grids = COALESCE(?11, vucc_grids)
+                 WHERE id = ?12",
             )
             .bind(d.set.dxcc.map(i64::from))
             .bind(&d.cont)
@@ -729,6 +781,9 @@ impl QsoRepository for SqliteStore {
             .bind(&d.set.state)
             .bind(&d.set.cnty)
             .bind(&d.set.iota)
+            .bind(&d.set.prop_mode)
+            .bind(&d.set.sat_name)
+            .bind(&d.set.vucc_grids)
             .bind(d.id.to_string())
             .execute(&mut *tx)
             .await?;
@@ -923,6 +978,7 @@ impl QsoRepository for SqliteStore {
     async fn update_qso(&self, id: Uuid, e: &QsoEdit, upload: &UploadStatus, adif_extra: Option<Option<String>>) -> Result<bool> {
         let r = sqlx::query(
             "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?, comment = ?,
+                 prop_mode = ?, sat_name = ?,
                  sota_ref = ?, pota_ref = ?, wwff_ref = ?, iota = ?,
                  dxcc = ?, cont = ?, cqz = ?, ituz = ?, stx_string = ?, srx_string = ?, stx = ?, srx = ?, state = ?, cnty = ?,
                  lotw_qsl_rcvd = ?, lotw_qslrdate = ?, eqsl_qsl_rcvd = ?, eqsl_qslrdate = ?, qsl_rcvd = ?, qslrdate = ?,
@@ -942,6 +998,8 @@ impl QsoRepository for SqliteStore {
         .bind(e.name.clone())
         .bind(e.qth.clone())
         .bind(e.comment.clone())
+        .bind(e.prop_mode.clone())
+        .bind(e.sat_name.clone())
         .bind(e.refs.sota_ref.clone())
         .bind(e.refs.pota_ref.clone())
         .bind(e.refs.wwff_ref.clone())

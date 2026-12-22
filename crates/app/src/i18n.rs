@@ -282,10 +282,20 @@ mod tests {
             oxilog_core::field::LOTW_QSLRDATE,
             oxilog_core::field::EQSL_QSLRDATE,
             oxilog_core::field::QSLRDATE,
+            oxilog_core::field::PROP_MODE,
+            oxilog_core::field::SAT_NAME,
         ];
         for column in oxilog_core::station_fields::STATION_FIELDS.iter().map(|f| f.column).chain(core) {
             assert!(en.contains(&format!("field-{column}")), "brak nazwy pola {column}");
         }
+    }
+
+    /// Każdy kod propagacji ADIF ma opis w obu językach (add-vucc-award 2.1).
+    #[test]
+    fn kazda_propagacja_ma_opis() {
+        assert_eq!(crate::ui::PROP_KEYS.map(|(code, _)| code), oxilog_core::band::PROP_MODES);
+        let (en, pl) = (keys(EN_FTL), keys(PL_FTL));
+        assert!(crate::ui::PROP_KEYS.iter().all(|(_, k)| en.contains(*k) && pl.contains(*k)));
     }
 
     #[test]

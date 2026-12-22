@@ -14,7 +14,7 @@ use crate::dxcc::CtyList;
 use crate::qsl::{ImportReport, QslSource};
 use crate::error::{Error, Invalid, Result, field};
 use crate::log::{Log, LogInfo};
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso, QsoEdit, ImportItem, QsoProfile, QsoRecord, QsoRow, SentChange, SentState, SentView, UploadEdit, UploadService, UploadStatus, new_id};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, Qso, QsoEdit, ImportItem, QsoProfile, QsoRecord, QsoRow, SentChange, SentState, SentView, UploadEdit, UploadService, UploadStatus, new_id};
 use crate::session::Session;
 use crate::station_fields::by_column;
 use crate::store::{OperatorRepository, ProfileRepository, QsoRepository};
@@ -155,7 +155,8 @@ pub struct QsoEdited {
 }
 
 /// Czy edycja zmienia pola łączności (znak, czas, częstotliwość, pasmo, emisja, raporty,
-/// lokator, referencje, wymiana); potwierdzenia, stany wysłania, DXCC i hrabstwo się nie liczą.
+/// lokator, referencje, wymiana); potwierdzenia, stany wysłania, DXCC, hrabstwo, propagacja
+/// i satelita się nie liczą.
 fn contact_changed(before: &QsoEdit, after: &QsoEdit) -> bool {
     (&before.call, &before.qso_time, before.freq_hz, &before.band, &before.mode, &before.rst_sent, &before.rst_rcvd)
         != (&after.call, &after.qso_time, after.freq_hz, &after.band, &after.mode, &after.rst_sent, &after.rst_rcvd)
@@ -261,9 +262,30 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         qth: optional(q.qth.as_deref(), false),
         comment: optional(q.comment.as_deref().map(|c| c.replace(['\r', '\n'], " ")).as_deref(), false),
         solar: validate_solar(q.solar)?,
+        prop: validate_prop(&q.prop)?,
         refs: validate_refs(&q.refs)?,
         dxcc: validate_dxcc(&q.dxcc)?,
         overrides: q.overrides,
+    })
+}
+
+/// Propagacja, odbiór i lokatory graniczne w zapisie kolumn (add-vucc-award D3).
+fn validate_prop(p: &Propagation) -> Result<Propagation> {
+    let check = |value: &Option<String>, field: &'static str, kind: Invalid, ok: fn(&str) -> Option<String>| -> Result<Option<String>> {
+        let Some(v) = optional(value.as_deref(), false) else { return Ok(None) };
+        ok(&v).map(Some).ok_or(Error::Validation { field, kind })
+    };
+    if p.freq_rx.is_some_and(|f| f <= 0) {
+        return Err(Error::Validation { field: field::FREQ_RX, kind: Invalid::NotPositive });
+    }
+    let list = crate::vucc::parse_grid_list;
+    Ok(Propagation {
+        prop_mode: check(&p.prop_mode, field::PROP_MODE, Invalid::OutOfRange, |v| crate::band::prop_mode(v).map(str::to_owned))?,
+        sat_name: optional(p.sat_name.as_deref(), false),
+        band_rx: check(&p.band_rx, field::BAND_RX, Invalid::OutOfRange, |v| crate::band::band_edges(v).map(|_| v.to_uppercase()))?,
+        freq_rx: p.freq_rx,
+        vucc_grids: check(&p.vucc_grids, field::VUCC_GRIDS, Invalid::NotAGrid, list)?,
+        my_vucc_grids: check(&p.my_vucc_grids, field::MY_VUCC_GRIDS, Invalid::NotAGrid, list)?,
     })
 }
 
@@ -300,6 +322,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         qth: e.qth,
         comment: e.comment,
         solar: crate::model::SolarIndices::default(),
+        prop: Propagation { prop_mode: e.prop_mode, sat_name: e.sat_name, ..Default::default() },
         refs: e.refs,
         dxcc: e.dxcc,
         overrides: StationValues::new(),
@@ -324,6 +347,8 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         name: q.name,
         qth: q.qth,
         comment: q.comment,
+        prop_mode: q.prop.prop_mode,
+        sat_name: q.prop.sat_name,
         refs: q.refs,
         dxcc: q.dxcc,
         qsl,
@@ -815,6 +840,11 @@ impl Logbook {
         self.log.store().worked_summary().await
     }
 
+    /// Dane wszystkich QSO do VUCC (add-vucc-award D7).
+    pub async fn vucc_rows(&self) -> Result<Vec<crate::vucc::VuccRow>> {
+        self.log.store().vucc_rows().await
+    }
+
     pub async fn qso(&self, id: Uuid) -> Result<Qso> {
         self.log.store().get_qso(id).await?.ok_or(Error::QsoNotFound)
     }
@@ -836,8 +866,9 @@ impl Logbook {
 
     /// Edycja QSO ze stanami wysłania (add-online-services D5–D7): zmienia tylko stany
     /// przekazane w edycji, a pole łączności zmienione w QSO wysłanym do Club Log (`Y`)
-    /// daje stan `M`, gdy użytkownik nie ustawił stanu Club Log sam. Ustawiony stan usuwa
-    /// z pól dodatkowych niepoprawną wartość tego samego pola ADIF.
+    /// daje stan `M`, gdy użytkownik nie ustawił stanu Club Log sam. Ustawiony stan, a także
+    /// zmieniona propagacja i nazwa satelity (add-vucc-award D9), usuwa z pól dodatkowych
+    /// niepoprawną wartość tego samego pola ADIF.
     pub async fn edit_qso_checked(&self, id: Uuid, edit: QsoEdit) -> Result<QsoEdited> {
         let edit = validate_edit(edit)?;
         let before = self.log.store().get_qso(id).await?.ok_or(Error::QsoNotFound)?;
@@ -851,6 +882,12 @@ impl Logbook {
             if change.date.is_some() {
                 drop_fields.push(date);
             }
+        }
+        if edit.prop_mode != before.prop.prop_mode {
+            drop_fields.push("PROP_MODE");
+        }
+        if edit.sat_name != before.prop.sat_name {
+            drop_fields.push("SAT_NAME");
         }
         let clublog_modified = edit.upload.clublog.is_none()
             && before.upload.clublog.code == Some('Y')

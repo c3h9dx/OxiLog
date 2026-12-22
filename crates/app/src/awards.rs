@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use oxilog_core::band::{ModeGroup, band_order, mode_group};
 use oxilog_core::dxcc::DxccInfo;
 use oxilog_core::model::{ContactedRefs, Qso, WorkedRow};
+use oxilog_core::vucc::{CATEGORIES, VuccState};
 
 use crate::dxcc_state::Status;
 
@@ -19,6 +20,8 @@ use crate::dxcc_state::Status;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Award {
     Closed(ClosedAward),
+    /// Lokatory według kategorii, ze stanem w [`VuccState`] (add-vucc-award D8).
+    Vucc,
     Ref(RefAward),
 }
 
@@ -29,11 +32,12 @@ impl Default for Award {
 }
 
 impl Award {
-    pub const ALL: [Award; 8] = [
+    pub const ALL: [Award; 9] = [
         Award::Closed(ClosedAward::Dxcc),
         Award::Closed(ClosedAward::Waz),
         Award::Closed(ClosedAward::Wac),
         Award::Closed(ClosedAward::Was),
+        Award::Vucc,
         Award::Ref(RefAward::Sota),
         Award::Ref(RefAward::Pota),
         Award::Ref(RefAward::Wwff),
@@ -43,6 +47,7 @@ impl Award {
     pub fn name(self) -> &'static str {
         match self {
             Award::Closed(c) => c.name(),
+            Award::Vucc => "VUCC",
             Award::Ref(r) => r.name(),
         }
     }
@@ -51,10 +56,43 @@ impl Award {
     pub fn confirmations(self) -> &'static str {
         match self {
             Award::Closed(ClosedAward::Waz) => "awards-conf-lotw-card-eqsl",
-            Award::Closed(_) | Award::Ref(RefAward::Iota) => "awards-conf-lotw-card",
+            Award::Closed(_) | Award::Vucc | Award::Ref(RefAward::Iota) => "awards-conf-lotw-card",
             Award::Ref(RefAward::Sota | RefAward::Pota | RefAward::Wwff) => "awards-conf-not-required",
         }
     }
+}
+
+/// Wiersz tabeli kategorii VUCC (add-vucc-award D8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VuccLine {
+    pub name: &'static str,
+    pub worked: usize,
+    pub confirmed: usize,
+    pub goal: usize,
+    /// Następne wyróżnienie.
+    pub next: usize,
+}
+
+/// Wiersze wszystkich kategorii VUCC, w kolejności [`CATEGORIES`].
+pub fn vucc_lines(s: &VuccState) -> Vec<VuccLine> {
+    CATEGORIES
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let confirmed = s.confirmed(i);
+            VuccLine { name: c.name, worked: s.worked(i), confirmed, goal: c.goal, next: c.next_level(confirmed) }
+        })
+        .collect()
+}
+
+/// Wiersze nagłówka szczegółów VUCC: liczba lokatorów, oznaczenie wyniku wstępnego (zakres QTH
+/// daje dopiero add-vucc-qth-scope) i QSO do uzupełnienia.
+pub fn vucc_header(s: &VuccState) -> [String; 3] {
+    [
+        tr!("awards-vucc-counts", worked = s.worked_total()),
+        tr!("awards-vucc-preliminary"),
+        tr!("awards-vucc-incomplete", count = s.incomplete()),
+    ]
 }
 
 /// Klucz podmiotu dyplomu z listą zamkniętą: numer (kraj DXCC, strefa CQ) albo kod ze
@@ -750,7 +788,39 @@ mod tests {
         assert_eq!(with_eqsl, ["WAZ"]);
         let not_required: Vec<&str> = Award::ALL.iter().filter(|a| a.confirmations() == "awards-conf-not-required").map(|a| a.name()).collect();
         assert_eq!(not_required, ["SOTA", "POTA", "WWFF"]);
-        assert_eq!(Award::ALL.map(Award::name), ["DXCC", "WAZ", "WAC", "WAS", "SOTA", "POTA", "WWFF", "IOTA"]);
+        assert_eq!(Award::ALL.map(Award::name), ["DXCC", "WAZ", "WAC", "WAS", "VUCC", "SOTA", "POTA", "WWFF", "IOTA"]);
+    }
+
+    /// add-vucc-award 5.1: pusty log w obu językach i dwa lokatory potwierdzone jednym QSO.
+    #[test]
+    fn szczegoly_vucc() {
+        use crate::i18n::{Lang, set_lang};
+        use oxilog_core::vucc::VuccRow;
+        let empty = VuccState::default();
+        let lines = vucc_lines(&empty);
+        assert_eq!(lines.len(), 17);
+        assert!(lines.iter().all(|l| (l.worked, l.confirmed) == (0, 0) && l.next == l.goal));
+        assert_eq!((lines[0].name, lines[0].goal, lines[16].name, lines[16].goal), ("50 MHz", 100, "Satellite", 100));
+        set_lang(Lang::Pl);
+        let pl = vucc_header(&empty);
+        assert!(pl[0].ends_with(": 0") && pl[1].contains("wstępny") && pl[2].ends_with(": 0"), "{pl:?}");
+        set_lang(Lang::En);
+        let en = vucc_header(&empty);
+        assert!(en[0].ends_with(": 0") && en[1].contains("Preliminary") && en[2].ends_with(": 0"), "{en:?}");
+
+        let row = VuccRow {
+            qso_time: "2026-12-01T10:00:00Z".into(),
+            band: Some("2M".into()),
+            grid: Some("JO90".into()),
+            vucc_grids: Some("JO90,JO91".into()),
+            confirmed: true,
+            ..Default::default()
+        };
+        let s = VuccState::from_rows(&[row]);
+        assert_eq!(vucc_lines(&s)[1], VuccLine { name: "144 MHz", worked: 2, confirmed: 2, goal: 100, next: 100 });
+        assert_eq!(s.squares(1).iter().map(|(g, c)| (g.as_str(), *c)).collect::<Vec<_>>(), [("JO90", true), ("JO91", true)]);
+        let header = vucc_header(&s);
+        assert!(header[0].ends_with(": 2") && header[2].ends_with(": 1"), "brak własnego lokatora: {header:?}");
     }
 
     #[test]

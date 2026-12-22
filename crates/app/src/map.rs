@@ -64,11 +64,12 @@ pub fn azimuth(me: Option<LatLon>, dx: Option<LatLon>) -> Option<u16> {
     Some((az.round() as u16) % 360)
 }
 
+/// Rzut prostokątny; prostokąt zajmuje na płótnie cały świat (może wychodzić poza płótno).
 #[derive(Clone, Copy)]
-struct Projection(Rectangle);
+pub(crate) struct Projection(pub Rectangle);
 
 impl Projection {
-    fn pos(self, lon: f64, lat: f64) -> Point {
+    pub fn pos(self, lon: f64, lat: f64) -> Point {
         let r = self.0;
         Point::new(
             r.x + ((lon + 180.0) / 360.0) as f32 * r.width,
@@ -95,14 +96,14 @@ fn route(proj: Projection, points: Vec<LatLon>) -> Path {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct BaseColors {
+pub(crate) struct BaseColors {
     water: Color,
     land: Color,
-    border: Color,
+    pub border: Color,
 }
 
 impl BaseColors {
-    fn from_theme(theme: &Theme) -> Self {
+    pub fn from_theme(theme: &Theme) -> Self {
         let background = theme.extended_palette().background;
         Self {
             water: background.base.color,
@@ -137,8 +138,42 @@ struct MapCanvas<'a> {
     weather: Option<String>,
 }
 
+/// Podkład: woda, ląd i granice państw w podanym rzucie, bez trójkątów i obrysów poza płótnem.
+pub(crate) fn draw_world(frame: &mut Frame, proj: Projection, colors: BaseColors) {
+    frame.fill_rectangle(proj.0.position(), proj.0.size(), colors.water);
+    let world = worldmap::world();
+    let pts: Vec<Point> = world.points.iter().map(|[lon, lat]| proj.pos(f64::from(*lon), f64::from(*lat))).collect();
+    let area = Rectangle::with_size(frame.size());
+    // Prostokąt opisany na punktach styka się z płótnem.
+    let visible = |shape: &mut dyn Iterator<Item = Point>| {
+        let (lo, hi) = shape.fold((Point::new(f32::MAX, f32::MAX), Point::new(f32::MIN, f32::MIN)), |(lo, hi), q| {
+            (Point::new(lo.x.min(q.x), lo.y.min(q.y)), Point::new(hi.x.max(q.x), hi.y.max(q.y)))
+        });
+        lo.x <= area.width && lo.y <= area.height && hi.x >= 0.0 && hi.y >= 0.0
+    };
+    let land = Path::new(|b| {
+        for t in world.indices.chunks(3).filter(|t| visible(&mut t.iter().map(|i| pts[*i as usize]))) {
+            b.move_to(pts[t[0] as usize]);
+            b.line_to(pts[t[1] as usize]);
+            b.line_to(pts[t[2] as usize]);
+            b.close();
+        }
+    });
+    frame.fill(&land, fill::Fill { style: canvas::Style::Solid(colors.land), rule: fill::Rule::NonZero });
+    let borders = Path::new(|b| {
+        for ring in world.rings.iter().map(|r| &pts[r.clone()]).filter(|ring| visible(&mut ring.iter().copied())) {
+            b.move_to(ring[0]);
+            for q in &ring[1..] {
+                b.line_to(*q);
+            }
+            b.close();
+        }
+    });
+    frame.stroke(&borders, Stroke::default().with_width(0.7).with_color(colors.border).with_line_join(LineJoin::Round));
+}
+
 /// Napis w dolnym rogu mapy na półprzezroczystym tle (D2): lewym albo prawym (`right`).
-fn draw_label(f: &mut Frame, map: Rectangle, right: bool, label: &str, muted: bool, p: &iced::theme::palette::Extended) {
+pub(crate) fn draw_label(f: &mut Frame, map: Rectangle, right: bool, label: &str, muted: bool, p: &iced::theme::palette::Extended) {
     let para = <Renderer as atext::Renderer>::Paragraph::with_text(atext::Text {
         content: label,
         bounds: Size::INFINITE,
@@ -176,29 +211,7 @@ impl canvas::Program<Message> for MapCanvas<'_> {
         let proj = Projection(rect);
         let colors = BaseColors::from_theme(theme);
         let base = self.cache.for_colors(colors).draw(renderer, bounds.size(), |frame| {
-            frame.fill_rectangle(rect.position(), rect.size(), colors.water);
-            let world = worldmap::world();
-            let pts: Vec<Point> = world.points.iter().map(|[lon, lat]| proj.pos(f64::from(*lon), f64::from(*lat))).collect();
-            let land = Path::new(|b| {
-                for t in world.indices.chunks(3) {
-                    b.move_to(pts[t[0] as usize]);
-                    b.line_to(pts[t[1] as usize]);
-                    b.line_to(pts[t[2] as usize]);
-                    b.close();
-                }
-            });
-            frame.fill(&land, fill::Fill { style: canvas::Style::Solid(colors.land), rule: fill::Rule::NonZero });
-            let borders = Path::new(|b| {
-                for r in &world.rings {
-                    let ring = &pts[r.clone()];
-                    b.move_to(ring[0]);
-                    for q in &ring[1..] {
-                        b.line_to(*q);
-                    }
-                    b.close();
-                }
-            });
-            frame.stroke(&borders, Stroke::default().with_width(0.7).with_color(colors.border).with_line_join(LineJoin::Round));
+            draw_world(frame, proj, colors);
         });
 
         let mut f = Frame::new(renderer, bounds.size());

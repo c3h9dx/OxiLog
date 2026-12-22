@@ -8,6 +8,8 @@ Do LoTW nie trafia zwykły ADIF. ADIF powstaje tylko na chwilę, jako wejście d
 
 `CALL`, `QSO_DATE`, `TIME_ON`, `BAND`, `BAND_RX`, `FREQ`, `FREQ_RX`, `MODE`, `SUBMODE`, `PROP_MODE`, `SAT_NAME`, `STATION_CALLSIGN`, `MY_GRIDSQUARE`, `MY_DXCC`, `MY_CQ_ZONE`, `MY_ITU_ZONE`, `MY_IOTA`, `MY_STATE`, `MY_CNTY`.
 
+**Łączności satelitarne.** TQSL przyjmuje `PROP_MODE` SAT tylko z nazwą satelity, a nazwę satelity tylko z SAT. QSO z jednym z tych pól OxiLog odrzuca przed podpisem, na każdym systemie. Gdy TQSL nie zna podanego satelity, odpada tylko to QSO, z przyczyną od TQSL, a reszta jest podpisywana i wysyłana. Odrzucone QSO zostaje „do wysłania”, a propagację i nazwę satelity poprawia się w Edycji QSO.
+
 Uwagi, RST, nazwisko i inne pola QSO nie są wysyłane (lista `FIELDS` w `crates/app/src/lotw.rs`).
 
 TQSL zamienia te rekordy na format GABBI i zapisuje je jako plik `.tq8` (tekst spakowany gzipem). W pliku są rekordy:
@@ -117,20 +119,25 @@ Przy `qso_qsl=yes&qso_qsldetail=yes`:
 | `CQZ`, `ITUZ` | 08, 11 | strefy korespondenta z jego lokalizacji | zastępują strefy w QSO |
 | `GRIDSQUARE` | FK93 | lokator korespondenta z jego lokalizacji | uzupełnia puste pole |
 | `STATE`, `CNTY`, `IOTA` | — | gdy korespondent je podał (USA: stan i hrabstwo) | uzupełniają puste pola |
-| `PROP_MODE`, `SAT_NAME` | — | łączności satelitarne | — |
+| `PROP_MODE`, `SAT_NAME` | SAT, RS-44 | propagacja i satelita | uzupełniają puste pola |
+| `VUCC_GRIDS` | JO90,JO91 | lokatory korespondenta na granicy pól | uzupełnia puste pole |
 
 OxiLog używa więc pól do dopasowania rekordu do QSO (`CALL`, `BAND`, `MODE`, `SUBMODE`, `QSO_DATE`, `TIME_ON`), statusu i daty potwierdzenia (`QSL_RCVD`, `QSLRDATE`) oraz danych korespondenta opisanych niżej. Raport pobrania w oknie podaje liczbę nowych potwierdzeń, rekordów pasujących do QSO już potwierdzonych i listę rekordów bez pasującego QSO („ZNAK PASMO EMISJA RRRR-MM-DD GG:MM”). Wpis INFO w Dzienniku podaje tylko liczbę rekordów (policzonych po `<eor>`) i nowych potwierdzeń.
 
 ### Dane korespondenta zapisywane w QSO
 
-`DXCC` pochodzi z certyfikatu korespondenta, a strefy, lokator, stan, hrabstwo i IOTA z jego lokalizacji TQSL. OxiLog zapisuje je w dopasowanym QSO w tej samej transakcji co potwierdzenie, także gdy QSO było już potwierdzone:
+`DXCC` pochodzi z certyfikatu korespondenta, a strefy, lokator, stan, hrabstwo i IOTA z jego lokalizacji TQSL. Propagację i satelitę podaje samo QSO. OxiLog zapisuje je w dopasowanym QSO w tej samej transakcji co potwierdzenie, także gdy QSO było już potwierdzone:
 
 | Pole | Zasada |
 |---|---|
 | `DXCC`, `CQZ`, `ITUZ` | zastępują wartość QSO zawsze, także wpisaną ręcznie |
-| `GRIDSQUARE`, `STATE`, `CNTY`, `IOTA` | trafiają do QSO tylko wtedy, gdy pole jest puste |
+| `STATE`, `CNTY`, `IOTA`, `PROP_MODE` | trafiają do QSO tylko wtedy, gdy pole jest puste |
+| `SAT_NAME` | jak wyżej, i tylko do QSO z propagacją SAT |
+| `GRIDSQUARE` | jak wyżej, o ile nie przeczy lokatorom granicznym QSO |
+| `VUCC_GRIDS` | jak wyżej, o ile zawiera lokator QSO (albo QSO go nie ma) |
 
 - **Wpis WARN:** każde zastąpienie niepustej wartości `DXCC`, `CQZ` albo `ITUZ` inną ma wpis w Dzienniku i na konsoli, np. `LoTW: J61SY 2026-11-10 22:15 UTC: DXCC 96 -> 97`. Wpisanie wartości w puste pole i ta sama wartość nie dają wpisu.
+- **Inny lokator w LoTW:** lokator QSO się nie zmienia. W kategoriach VUCC (pasma od 6M do 1MM i łączności satelitarne) Dziennik dostaje wpis WARN, np. `LoTW: DL1ABC 2026-11-10 22:15 UTC: grid JO91 in the log, JO90 in LoTW`. Porównywane są pierwsze cztery znaki. Potwierdzenie bez lokatora i QSO na KF nie dają wpisu. Ponowny import tego samego potwierdzenia powtarza wpis, dopóki lokatory się różnią.
 - **Kontynent:** po zmianie DXCC jest ustawiany z listy krajów. Dla kraju spoza listy (np. skreślonego) i bez wczytanej listy jest pusty.
 - **Nazwa kraju:** `COUNTRY` jest pomijane; nazwę pokazuje Edycja QSO według numeru DXCC.
 - **Niepoprawna wartość**, np. strefa CQ 55, jest pomijana.
@@ -138,3 +145,26 @@ OxiLog używa więc pól do dopasowania rekordu do QSO (`CALL`, `BAND`, `MODE`, 
 - **Starsze potwierdzenia:** pobieranie jest przyrostowe, więc dane dostają tylko QSO z potwierdzeniami pobranymi od wprowadzenia tej funkcji. Wcześniejsze można uzupełnić, importując plik z raportem LoTW, który zawiera dane korespondenta (Log → Importuj potwierdzenia…).
 
 Raport pobrania i importu podaje liczbę QSO ze zmienionymi danymi korespondenta. Potwierdzenia eQSL tych pól nie zmieniają.
+
+### Do rozważenia: lokator z LoTW zamiast lokatora z QSO
+
+Dziś lokator z LoTW trafia tylko w puste pole. Warto rozważyć, czy nie powinien zastępować także wpisanego lokatora, tak jak `DXCC` i strefy. To pomysł, a nie działanie programu.
+
+- **Za:** ARRL zalicza do VUCC lokator z potwierdzenia, więc wynik byłby bliższy oficjalnemu. Lokatory z callbooków bywają nieaktualne, a LoTW często podaje dokładniejsze, co poprawiłoby też mapę i odległości.
+- **Przeciw:** korespondent mógł podpisać QSO złą lokalizacją TQSL, np. domową zamiast wyjazdowej. Import mógłby też skasować lokator poprawiony według karty QSL, bo program nie wie, skąd pochodzi lokator w QSO.
+
+Możliwe zasady:
+
+| Sytuacja | Lokator po imporcie |
+|---|---|
+| LoTW bez lokatora albo z początkiem lokatora z QSO (JO90 i JO90AB) | bez zmian |
+| to samo pole, LoTW dokładniejszy albo z innym dalszym ciągiem | z LoTW, bez wpisu |
+| inne pole | z LoTW, z wpisem WARN ze starą i nową wartością |
+| inne pole, a QSO ma otrzymaną kartę QSL | bez zmian, tylko WARN |
+
+Do ustalenia przed wdrożeniem:
+
+- czy otrzymana karta ma chronić lokator z QSO. Chroniłaby też stare lokatory z callbooka;
+- co zrobić z lokatorami granicznymi QSO, gdy LoTW podaje inny lokator albo inną listę;
+- czy zasada ma działać na wszystkich pasmach. Pierwszy pełny import może wtedy dać dużo wpisów w Dzienniku;
+- że ponowny import pliku znów zastąpi lokator przywrócony ręcznie.

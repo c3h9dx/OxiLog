@@ -212,6 +212,7 @@ mod tests {
             qth: None,
             comment: None,
             solar: Default::default(),
+            prop: Default::default(),
             refs: crate::model::ContactedRefs { sota_ref: his.map(Into::into), ..Default::default() },
             dxcc: Default::default(),
             qsl: Default::default(),

@@ -488,6 +488,7 @@ mod tests {
             qth: None,
             comment: None,
             solar: Default::default(),
+            prop: Default::default(),
             refs: Default::default(),
             dxcc: Default::default(),
             qsl: Default::default(),

@@ -4,21 +4,35 @@
 
 Porównanie obejmuje wydanie ADIF 3.1.8 z 12 października 2026. Pełną listę nazw sprawdziłem w oficjalnym eksporcie tabel i w tabelach HTML specyfikacji. CSV zawiera **181 pól rekordu QSO i 5 pozycji nagłówka**, w tym pozycje tylko do importu, takie jak `GUEST_OP` i `VE_PROV`. `USERDEFn` to rodzina deklaracji nagłówkowych. Nazwy pól użytkownika i pól aplikacyjnych `APP_…` tworzą listy otwarte. [Specyfikacja ADIF 3.1.8](https://adif.org.uk/318/ADIF_318.htm) · [Oficjalny pakiet danych](https://adif.org.uk/318/resources)
 
-Schemat SQLite odtworzyłem w pamięci, stosując migracje 1–8 z rewizji `2f4add3`. Typy pochodzą z `PRAGMA table_info`, a mapowania z implementacji odczytu i zapisu ADI. Bieżący eksport OxiLog deklaruje wersję **3.1.5**. [Migracje SQLite](../crates/core/migrations/sqlite) · [Mapowanie ADIF](../crates/core/src/adif/map.rs) · [Pola stacji](../crates/core/src/station_fields.rs) · [Nagłówek eksportu](../crates/core/src/adif.rs)
+Schemat SQLite odtworzyłem w pamięci, stosując migracje 1–8 (stan po zmianie `add-vucc-award`, 22 grudnia 2026). Typy pochodzą z `PRAGMA table_info`, a mapowania z implementacji odczytu i zapisu ADI. Bieżący eksport OxiLog deklaruje wersję **3.1.5**. [Migracje SQLite](../crates/core/migrations/sqlite) · [Mapowanie ADIF](../crates/core/src/adif/map.rs) · [Pola stacji](../crates/core/src/station_fields.rs) · [Nagłówek eksportu](../crates/core/src/adif.rs)
 
-[CSV do review](review-adif-3.1.8.csv) używa UTF-8 z BOM i separatora średnikowego. Kolumna „Komentarz” jest pusta w każdym wierszu. Pusta komórka mapowania oznacza brak dedykowanej kolumny. „Format ADIF” opisuje zapis zewnętrzny. „Typ SQLite” to typ deklarowany w bazie, wspólny dla obu tabel, gdy występuje w obu.
+[CSV do review](review-adif-3.1.8.csv) używa UTF-8 z BOM i separatora średnikowego. Kolumna „Komentarz” jest na uwagi z review. Kolumny za „Komentarzem” opisują, jak z pola korzysta program: „Import i eksport ADIF”, „Callbook (QRZ.com, HamQTH)”, „LoTW”, „eQSL”, „Club Log” i „Inne użycie w programie”. Opisują stan kodu, a nie możliwości serwisów. Pusta komórka znaczy, że program nie używa tam pola. Pusta komórka mapowania oznacza brak dedykowanej kolumny. „Format ADIF” opisuje zapis zewnętrzny. „Typ SQLite” to typ deklarowany w bazie, wspólny dla obu tabel, gdy występuje w obu.
 
 ## Pokrycie
 
 | Zakres | Z odpowiednikiem | Pozostałe |
 |---|---:|---:|
-| 181 pól ADIF rekordu QSO | 56 mapowań do kolumn `qso` | 125 bez dedykowanej kolumny |
-| 57 kolumn `qso` | 54 | 3 techniczne lub zbiorcze |
+| 181 pól ADIF rekordu QSO | 70 mapowań do kolumn `qso` | 111 bez dedykowanej kolumny |
+| 71 kolumn `qso` | 68 | 3 techniczne lub zbiorcze |
 | 24 kolumny `qso_profile` | 21 | 3 wewnętrzne |
 
-`QSO_DATE` i `TIME_ON` tworzą `qso_time`, a `MODE` i `SUBMODE` korzystają z `mode`. Dlatego 56 tagów odpowiada 54 kolumnom. `SFI`, `K_INDEX` i `A_INDEX` mają kolumny `sfi`, `k_index` i `a_index` (add-qso-space-weather); program dopisuje je przy zapisie QSO z New QSO i WSJT-X, a import przenosi tylko wartości z pliku. Sześć kolumn poza bezpośrednim mapowaniem to `qso.id`, `qso.profile_id`, `qso.adif_extra` oraz `qso_profile.id`, `qso_profile.name` i `qso_profile.locked`.
+`QSO_DATE` i `TIME_ON` tworzą `qso_time`, a `MODE` i `SUBMODE` korzystają z `mode`. Dlatego 70 tagów odpowiada 68 kolumnom. `SFI`, `K_INDEX` i `A_INDEX` mają kolumny `sfi`, `k_index` i `a_index` (add-qso-space-weather); program dopisuje je przy zapisie QSO z New QSO i WSJT-X, a import przenosi tylko wartości z pliku. Sześć kolumn poza bezpośrednim mapowaniem to `qso.id`, `qso.profile_id`, `qso.adif_extra` oraz `qso_profile.id`, `qso_profile.name` i `qso_profile.locked`.
 
-`NAME`, `QTH` i `COMMENT` mają kolumny `name`, `qth` i `comment`. Pola QSO bez dedykowanej kolumny, np. `NOTES`, `FREQ_RX` i `TIME_OFF`, mogą być zachowywane w `qso.adif_extra` przy imporcie ADI. Kontener przechowuje nazwę i wartość bez oryginalnego wskaźnika typu. Przy eksporcie wartość z kolumny ma pierwszeństwo, jeśli występuje pod tą samą nazwą. OxiLog generuje cztery pola nagłówkowe: `ADIF_VER`, `CREATED_TIMESTAMP`, `PROGRAMID` i `PROGRAMVERSION`. Deklaracje nagłówka `USERDEFn` z importowanego pliku nie są odtwarzane w eksporcie.
+`NAME`, `QTH` i `COMMENT` mają kolumny `name`, `qth` i `comment`. Stany i daty wysłania do LoTW, eQSL i Club Log mają sześć własnych kolumn. Pola QSO bez dedykowanej kolumny, np. `NOTES`, `SAT_MODE` i `TIME_OFF`, mogą być zachowywane w `qso.adif_extra` przy imporcie ADI. Kontener przechowuje nazwę i wartość bez oryginalnego wskaźnika typu. Przy eksporcie wartość z kolumny ma pierwszeństwo, jeśli występuje pod tą samą nazwą. OxiLog generuje cztery pola nagłówkowe: `ADIF_VER`, `CREATED_TIMESTAMP`, `PROGRAMID` i `PROGRAMVERSION`. Deklaracje nagłówka `USERDEFn` z importowanego pliku nie są odtwarzane w eksporcie.
+
+## Pola w serwisach
+
+Szczegóły każdego pola są w CSV. Zestawienie obejmuje tylko to, co robi program.
+
+| Serwis | Pola |
+|---|---|
+| QRZ.com, HamQTH | Zapytanie po `CALL`. Wynik uzupełnia puste `NAME`, `QTH` i `GRIDSQUARE` w New QSO. |
+| LoTW, wysyłka | `CALL`, `QSO_DATE`, `TIME_ON`, `BAND`, `BAND_RX`, `FREQ`, `FREQ_RX`, `MODE`, `SUBMODE`, `PROP_MODE`, `SAT_NAME`, `STATION_CALLSIGN`, `MY_GRIDSQUARE`, `MY_DXCC`, `MY_CQ_ZONE`, `MY_ITU_ZONE`, `MY_IOTA`, `MY_STATE`, `MY_CNTY`. Pola własnej stacji służą też do wyboru lokalizacji TQSL. |
+| eQSL, wysyłka | `CALL`, `QSO_DATE`, `TIME_ON`, `BAND`, `FREQ`, `MODE`, `SUBMODE`, `RST_SENT`, `PROP_MODE`. `STATION_CALLSIGN` musi być równy loginowi, ale nie jest wysyłany. |
+| Club Log, wysyłka | `CALL`, `QSO_DATE`, `TIME_ON`, `BAND`, `FREQ`, `MODE`, `SUBMODE`, `RST_SENT`, `RST_RCVD`, `GRIDSQUARE`, `QSL_RCVD`, `QSLRDATE`, `LOTW_QSL_RCVD`, `LOTW_QSLRDATE`. `STATION_CALLSIGN` wskazuje log. |
+| LoTW i eQSL, pobieranie | Dopasowanie po `CALL`, paśmie, grupie emisji i czasie (±30 min). Zmienia status i datę potwierdzenia danego serwisu. LoTW zastępuje też `DXCC`, `CQZ` i `ITUZ`, a puste `GRIDSQUARE`, `STATE`, `CNTY`, `IOTA`, `PROP_MODE`, `SAT_NAME` i `VUCC_GRIDS` uzupełnia ([lotw.md](lotw.md)). |
+
+**Propagacja i odbiór:** `PROP_MODE`, `SAT_NAME`, `BAND_RX` i `FREQ_RX` mają kolumny (`add-vucc-award`), więc trafiają do rekordu dla LoTW, a `PROP_MODE` także do eQSL. Rekord wysyłki powstaje tylko z kolumn, bez `adif_extra`, dlatego wartość, której import nie przyjął (np. nieznany kod propagacji), nadal nie jest wysyłana.
 
 ## Odwzorowania wymagające decyzji
 
@@ -30,7 +44,7 @@ Schemat SQLite odtworzyłem w pamięci, stosując migracje 1–8 z rewizji `2f4a
 | `MODE`, `SUBMODE` | Odrębne wartości, podemisja zależna od emisji | Import zapisuje w `mode` niepuste `SUBMODE`, a bez niego `MODE`; USB, LSB i ogólne SSB zostają bez zmian. Eksport zamienia `mode` na parę `MODE`/`SUBMODE` jedną funkcją (`band::adif_mode`): USB → `SSB` + `USB`, FT4 → `MFSK` + `FT4`, ogólne SSB bez `SUBMODE`. Wstęga nie jest wnioskowana z pasma. |
 | Pola `*_QSL_RCVD`, `QSL_RCVD` i daty | Standard przewiduje więcej stanów niż Y oraz odrębne reguły dat | Zapis typowany używa Y lub NULL. Pozostałe wartości i daty bez zaliczonego potwierdzenia mogą być zachowane w `adif_extra`. Jeżeli mają służyć do filtrów, potrzebny jest model stanów. |
 | `GRIDSQUARE_EXT`, `MY_GRIDSQUARE_EXT` | Odrębne dopełnienie lokatora | Brak dedykowanych kolumn. Obecne kolumny odpowiadają bazowym lokatorom do 8 znaków. Wykorzystanie dłuższych lokatorów w obliczeniach wymaga złożenia obu części. |
-| `QSO_DATE_OFF`, `TIME_OFF`, `BAND_RX`, `FREQ_RX` | Koniec QSO i parametry odbioru | OxiLog typuje początek QSO i podstawową częstotliwość. Dedykowane kolumny mają uzasadnienie, jeśli program ma liczyć czas QSO, obsługiwać split lub filtrować te wartości. |
+| `QSO_DATE_OFF`, `TIME_OFF` | Koniec QSO | OxiLog typuje tylko początek QSO. Dedykowane kolumny mają uzasadnienie, jeśli program ma liczyć czas QSO lub filtrować te wartości. |
 | Dodatkowe pola, w tym `*_INTL` | ADIF przewiduje dane międzynarodowe i pola niestandardowe. Typy Intl są dostępne w ADX | OxiLog odczytuje i zapisuje ADI. `adif_extra` zachowuje treść pól niemapowanych, ale nie odtwarza wskaźników typu ani deklaracji nagłówka. |
 
 ## Optymalizacja do rozważenia
@@ -86,8 +100,7 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `pota_ref` | TEXT | tak | `POTA_REF` | Lista po przecinku. Walidator nie przyjmuje zapisu @lokalizacja. |
 | `wwff_ref` | TEXT | tak | `WWFF_REF` |  |
 | `iota` | TEXT | tak | `IOTA` |  |
-| `dxcc` | INTEGER | tak | `DXCC` | Import typowany ogranicza do 1–999. |
-| `country` | TEXT | tak | `COUNTRY` |  |
+| `dxcc` | INTEGER | tak | `DXCC` | Import typowany ogranicza do 1–999. `COUNTRY` nie ma kolumny i jest pomijane. |
 | `cont` | TEXT | tak | `CONT` |  |
 | `cqz` | INTEGER | tak | `CQZ` |  |
 | `ituz` | INTEGER | tak | `ITUZ` |  |
@@ -103,6 +116,25 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `srx` | INTEGER | tak | `SRX` | OxiLog wymaga wartości dodatniej. |
 | `state` | TEXT | tak | `STATE` |  |
 | `contest_id` | TEXT | tak | `CONTEST_ID` | Nadpisanie wartości profilu. |
+| `name` | TEXT | tak | `NAME` | Uzupełniane z callbooka. |
+| `qth` | TEXT | tak | `QTH` | Uzupełniane z callbooka. |
+| `comment` | TEXT | tak | `COMMENT` | Notatka w SOTA CSV. |
+| `sfi` | INTEGER | tak | `SFI` | 0–300. |
+| `k_index` | INTEGER | tak | `K_INDEX` | 0–9. |
+| `a_index` | INTEGER | tak | `A_INDEX` | 0–400. |
+| `lotw_qsl_sent` | TEXT | tak | `LOTW_QSL_SENT` | Y, N, R, Q albo I. |
+| `lotw_qslsdate` | TEXT | tak | `LOTW_QSLSDATE` | YYYYMMDD. |
+| `eqsl_qsl_sent` | TEXT | tak | `EQSL_QSL_SENT` | Y, N, R, Q albo I. |
+| `eqsl_qslsdate` | TEXT | tak | `EQSL_QSLSDATE` | YYYYMMDD. |
+| `clublog_qso_upload_status` | TEXT | tak | `CLUBLOG_QSO_UPLOAD_STATUS` | Y, N albo M. |
+| `clublog_qso_upload_date` | TEXT | tak | `CLUBLOG_QSO_UPLOAD_DATE` | YYYYMMDD. |
+| `cnty` | TEXT | tak | `CNTY` | Uzupełniane z LoTW. |
+| `prop_mode` | TEXT | tak | `PROP_MODE` | Kod ze słownika ADIF, wielkimi literami. |
+| `sat_name` | TEXT | tak | `SAT_NAME` |  |
+| `band_rx` | TEXT | tak | `BAND_RX` | Jak `band`. |
+| `freq_rx` | INTEGER | tak | `FREQ_RX` | ADIF w MHz, baza w całkowitych Hz. |
+| `vucc_grids` | TEXT | tak | `VUCC_GRIDS` | Dwa albo cztery sąsiednie pola, po przecinku. |
+| `my_vucc_grids` | TEXT | tak | `MY_VUCC_GRIDS` | Jak `vucc_grids`. Bez dziedziczenia z profilu. |
 | `adif_extra` | TEXT | tak | — | Kontener na wiele dodatkowych wartości z ADI. |
 
 ### `qso_profile`

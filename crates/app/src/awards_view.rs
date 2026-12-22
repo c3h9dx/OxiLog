@@ -6,8 +6,9 @@ use iced::{Alignment, Fill, Length, Theme};
 
 use super::{El, SIZE, label, strong, weak};
 use crate::app::{App, Message};
-use crate::awards::{Award, AwardsState, ClosedAward, Group, PoolEntry, RefAward, closed_rows, pool, pool_keys, ref_rows, sorted_entities};
+use crate::awards::{Award, AwardsState, ClosedAward, Group, PoolEntry, RefAward, closed_rows, pool, pool_keys, ref_rows, sorted_entities, vucc_header, vucc_lines};
 use crate::dxcc_state::Status;
+use oxilog_core::vucc::VuccState;
 use crate::style::{self, rounded};
 
 const BAND_W: f32 = 46.0;
@@ -19,6 +20,9 @@ const ZONE_W: f32 = 70.0;
 const REF_W: f32 = 120.0;
 const QSOS_W: f32 = 50.0;
 const FIRST_W: f32 = 100.0;
+const CATEGORY_W: f32 = 100.0;
+const COUNT_W: f32 = 60.0;
+const NEXT_W: f32 = 170.0;
 
 /// Stan widoku okna Dyplomy (nie trafia do ustawień).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -30,6 +34,8 @@ pub struct AwardsView {
     pub closed_search: [String; 4],
     /// Szukanie dyplomów referencyjnych, w kolejności [`RefAward::ALL`].
     pub ref_search: [String; 4],
+    /// Kategoria VUCC, której lokatory widać: indeks w `oxilog_core::vucc::CATEGORIES`.
+    pub vucc_category: usize,
 }
 
 /// Zdarzenia okna Dyplomy.
@@ -39,6 +45,7 @@ pub enum AwardsMsg {
     Group(Group),
     HideUnworked(bool),
     Search(String),
+    VuccCategory(usize),
 }
 
 impl AwardsView {
@@ -50,7 +57,10 @@ impl AwardsView {
             AwardsMsg::Search(s) => match self.award {
                 Award::Closed(a) => self.closed_search[a as usize] = s,
                 Award::Ref(a) => self.ref_search[a as usize] = s,
+                // Szczegóły VUCC nie mają pola szukania.
+                Award::Vucc => {}
             },
+            AwardsMsg::VuccCategory(c) => self.vucc_category = c,
         }
     }
 }
@@ -103,16 +113,35 @@ fn letters_cell(letters: Vec<(char, Status)>) -> El<'static> {
     container(row(parts)).width(BAND_W).center_x(BAND_W).into()
 }
 
+fn legend_item(m: El<'static>, key: &str) -> El<'static> {
+    row![m, text(tr!(key)).size(SIZE)].spacing(4).into()
+}
+
+/// Lokator w kolorze stanu.
+fn square_mark(grid: &str, confirmed: bool) -> El<'static> {
+    let status = if confirmed { Status::Confirmed } else { Status::Worked };
+    text(grid.to_owned()).size(SIZE).font(CELL_FONT).style(status_style(Some(status))).into()
+}
+
+/// Legenda VUCC: tylko kolory lokatorów, bo VUCC nie dzieli się na emisje (add-vucc-award D8).
+fn vucc_legend() -> El<'static> {
+    row![
+        legend_item(square_mark("JO90", true), "awards-legend-confirmed"),
+        legend_item(square_mark("JO90", false), "awards-legend-worked"),
+    ]
+    .spacing(16)
+    .into()
+}
+
 /// Wspólna legenda oznaczeń pod podsumowaniem (D5).
 fn legend() -> El<'static> {
-    let item = |m: El<'static>, key: &str| -> El<'static> { row![m, text(tr!(key)).size(SIZE)].spacing(4).into() };
     row![
-        item(mark('C', None), "awards-legend-cw"),
-        item(mark('D', None), "awards-legend-data"),
-        item(mark('P', None), "awards-legend-phone"),
-        item(mark('C', Some(Status::Confirmed)), "awards-legend-confirmed"),
-        item(mark('C', Some(Status::Worked)), "awards-legend-worked"),
-        item(mark('.', None), "awards-legend-none"),
+        legend_item(mark('C', None), "awards-legend-cw"),
+        legend_item(mark('D', None), "awards-legend-data"),
+        legend_item(mark('P', None), "awards-legend-phone"),
+        legend_item(mark('C', Some(Status::Confirmed)), "awards-legend-confirmed"),
+        legend_item(mark('C', Some(Status::Worked)), "awards-legend-worked"),
+        legend_item(mark('.', None), "awards-legend-none"),
     ]
     .spacing(16)
     .into()
@@ -158,9 +187,9 @@ fn desc_columns(a: ClosedAward) -> Vec<(String, f32)> {
 }
 
 /// Liczniki nagłówka z wierszem „Potwierdzenia:” pod nimi (D5).
-fn header_lines<'a>(counts: String, a: Award, extra: Option<String>) -> El<'a> {
+fn header_lines<'a>(counts: String, a: Award, extra: impl IntoIterator<Item = String>) -> El<'a> {
     let mut lines = vec![label(counts), weak(tr!(a.confirmations()))];
-    lines.extend(extra.map(weak));
+    lines.extend(extra.into_iter().map(weak));
     column(lines).spacing(2).into()
 }
 
@@ -181,6 +210,7 @@ impl App {
                         let p = &pools[c as usize];
                         format!("{} / {}", state.closed(c).count(None, Group::Mix, false, &pool_keys(p)), p.len())
                     }
+                    Award::Vucc => log.vucc.as_ref().map_or_else(|_| "–".to_owned(), |v| v.worked_total().to_string()),
                     Award::Ref(r) => state.refs(r).entries().len().to_string(),
                 };
                 let content = row![text(a.name()).size(SIZE).width(Fill), text(count).size(SIZE)].spacing(8);
@@ -192,6 +222,10 @@ impl App {
 
         let details = match v.award {
             Award::Closed(a) => self.closed_details(state, a, &pools[a as usize]),
+            Award::Vucc => match &log.vucc {
+                Ok(vucc) => vucc_details(vucc, v.vucc_category),
+                Err(e) => super::error(tr!("awards-vucc-failed", error = e.as_str())),
+            },
             Award::Ref(a) => ref_details(state, a, &v.ref_search[a as usize]),
         };
         row![list, rule::vertical(1), details].spacing(8).into()
@@ -262,6 +296,47 @@ impl App {
         }
         column![top, table(row(header).into(), rows, summary)].spacing(8).width(Fill).into()
     }
+}
+
+/// Szczegóły VUCC (add-vucc-award D8, D11): kategorie z progami oraz mapa i lista lokatorów
+/// wybranej kategorii.
+fn vucc_details(state: &VuccState, selected: usize) -> El<'_> {
+    let [counts, preliminary, incomplete] = vucc_header(state);
+    let top = header_lines(counts, Award::Vucc, [preliminary, incomplete]);
+
+    let header = row![
+        head(tr!("awards-vucc-col-category"), CATEGORY_W),
+        head_c("WKD", COUNT_W),
+        head_c("CFD", COUNT_W),
+        head_c(tr!("awards-vucc-col-goal"), COUNT_W),
+        head_c(tr!("awards-vucc-col-next"), NEXT_W),
+    ];
+    let lines = vucc_lines(state);
+    let name = lines[selected].name;
+    let categories = lines.into_iter().enumerate().map(|(i, l)| -> El<'_> {
+        let cells = row![
+            left(l.name, CATEGORY_W),
+            cell_text(l.worked.to_string(), COUNT_W),
+            cell_text(l.confirmed.to_string(), COUNT_W),
+            cell_text(l.goal.to_string(), COUNT_W),
+            cell_text(l.next.to_string(), NEXT_W),
+        ];
+        let base = if i == selected { button::primary } else { button::text };
+        button(cells).padding([2, 0]).on_press(Message::Awards(AwardsMsg::VuccCategory(i))).style(rounded(base)).into()
+    });
+    let table = column![header, rule::horizontal(1), scrollable(column(categories)).height(Fill)].spacing(4).width(Length::Shrink);
+
+    let squares = state.squares(selected);
+    let list: El<'_> = if squares.is_empty() {
+        weak(tr!("awards-vucc-empty", category = name))
+    } else {
+        let marks: Vec<El<'_>> = squares.iter().map(|(grid, confirmed)| square_mark(grid, *confirmed)).collect();
+        let marks = scrollable(row(marks).spacing(12).width(Fill).wrap()).width(Fill).height(Length::FillPortion(1));
+        let map = container(crate::gridmap::grid_map(selected, squares)).height(Length::FillPortion(3));
+        column![map, marks].spacing(6).into()
+    };
+    let list = column![strong(tr!("awards-vucc-squares", category = name)), rule::horizontal(1), list].spacing(4).width(Fill);
+    column![top, row![table, rule::vertical(1), list].spacing(8).height(Fill), rule::horizontal(1), vucc_legend()].spacing(8).width(Fill).into()
 }
 
 /// Szczegóły dyplomu referencyjnego (add-reference-awards D3).

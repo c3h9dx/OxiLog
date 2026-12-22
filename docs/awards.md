@@ -5,6 +5,7 @@ Ten dokument opisuje, jak okno **Dyplomy** liczy postęp. To statystyka z QSO za
 ## Wspólne zasady
 
 - **Źródło danych:** wszystkie QSO w logu, bez filtra profilu. Stan odświeża się po zapisie, edycji, imporcie ADIF i imporcie potwierdzeń.
+- **VUCC** ma własne zasady: nie dzieli się na emisje i nie ma kolumn pasm. Opisuje je sekcja [VUCC](#vucc), a punkty niżej dotyczą pozostałych dyplomów.
 - **Grupy emisji:** każde QSO należy do Mix oraz do grupy swojej emisji: CW, Data (emisje cyfrowe) albo Phone. Emisja spoza tych grup liczy się tylko w Mix.
 - **Oznaczenia w komórkach pasm:** litery grup emisji C (CW), D (Data), P (Phone). Zielona litera oznacza, że któreś QSO w tej grupie na tym paśmie ma potwierdzenie uznawane przez dyplom. Pomarańczowa oznacza QSO bez takiego potwierdzenia. `.` oznacza brak QSO.
 - **Pasma:** każdy dyplom ma stały zestaw kolumn. Pasma spoza zestawu, na których są QSO liczone w dyplomie, dochodzą jako dodatkowe kolumny. QSO bez pasma liczy się tylko w kolumnie Razem.
@@ -30,6 +31,39 @@ Tabela pokazuje całą pulę podmiotów, także tych bez QSO.
   - QSO z tych krajów z pustym albo nierozpoznanym stanem trafia do licznika „QSO z USA bez stanu” w nagłówku;
   - pole stanu w QSO z innych krajów, np. prowincja z Kanady, nie liczy się.
 
+## VUCC
+
+VUCC liczy różne lokatory korespondentów (cztery znaki, np. JO90) osobno w każdej kategorii. Tabela pokazuje dla kategorii lokatory zrobione (WKD), potwierdzone (CFD), próg i następne wyróżnienie, czyli najniższy poziom większy niż CFD. Obok są mapa i lista lokatorów wybranej kategorii: zielone są potwierdzone, pomarańczowe tylko zrobione.
+
+Mapa obejmuje na początku wszystkie zrobione lokatory kategorii. Kółko myszy ją przybliża (najwyżej do 3 × 3 pól dwuznakowych, np. JO z sąsiadami) i oddala, przeciągnięcie przesuwa, a dwuklik wraca do całości. Pola dwuznakowe (JO, KO) są podpisane. W lewym dolnym rogu widać nazwę lokatora pod kursorem, także niezrobionego. W samych polach nazwy pojawiają się, gdy okno jest dość szerokie. Kontury lądu są uproszczone, więc brzeg może się trochę rozmijać z siatką lokatorów.
+
+| Kategoria | Próg | Kolejne wyróżnienia |
+|---|---:|---|
+| 50 MHz (6M), 144 MHz (2M), Satellite | 100 | co 25 |
+| 222 MHz (1.25M), 432 MHz (70CM) | 50 | co 10 |
+| 902 MHz (33CM), 1296 MHz (23CM) | 25 | co 5 |
+| 2.3 GHz (13CM) | 10 | co 5 |
+| 3.4, 5.7, 10, 24, 47, 75, 119, 142 i 241 GHz (9CM–1MM), każda osobno | 5 | co 5 |
+
+**Które QSO się liczą:**
+
+- od 1 stycznia 1983 (UTC);
+- z propagacją SAT tylko w Satellite, bez względu na pasma i na to, czy jest nazwa satelity;
+- poza Satellite bez QSO przez przemiennik (propagacja RPT) i bez QSO z innym pasmem odbioru niż nadawania (`BAND_RX`, a bez niego `FREQ_RX`). Brak danych odbioru oznacza to samo pasmo;
+- bez QSO na SUBMM i na pasmach spoza tabeli.
+
+**Który lokator się liczy:** zawsze lokator z QSO. Gdy QSO ma lokatory graniczne (`VUCC_GRIDS`), liczy się każdy z nich. Lokator dwuznakowy (JO) się nie liczy. Lokator jest potwierdzony, gdy któreś zaliczone QSO z nim ma potwierdzenie LoTW albo kartę QSL, także wtedy, gdy potwierdzenie podaje inny lokator albo nie podaje żadnego. Samo eQSL nie wystarcza.
+
+**Karta QSL z innym lokatorem:** popraw lokator w Edycji QSO i zaznacz otrzymaną kartę. Gdy inny lokator podaje LoTW, Dziennik ma wpis WARN z oboma lokatorami, a QSO się nie zmienia.
+
+**Różnica wobec regulaminu:** ARRL zalicza lokator z potwierdzenia, a OxiLog lokator z logu. Przed zgłoszeniem dyplomu sprawdź QSO z ostrzeżeniem o lokatorze. Pomysł, by lokator z LoTW zastępował lokator w QSO, opisuje [lotw.md](lotw.md#do-rozważenia-lokator-z-lotw-zamiast-lokatora-z-qso).
+
+**Wynik wstępny:** regulamin wymaga, by własne QTH leżały blisko siebie (do 200 km, a od 2.3 GHz w okręgu o średnicy 300 m). OxiLog liczy razem QSO ze wszystkich QTH, więc wynik jest oznaczony jako wstępny.
+
+**QSO do uzupełnienia:** liczba QSO z kategorii VUCC bez lokatora korespondenta albo bez własnego lokatora (`MY_GRIDSQUARE` ani `MY_VUCC_GRIDS`). Każde liczy się raz. Brak własnego lokatora nie odbiera zaliczenia.
+
+Liczba na liście dyplomów to różne lokatory zrobione we wszystkich kategoriach. Gdy odczyt danych z logu się nie uda, zamiast liczb jest komunikat, a Dziennik ma wpis ERROR.
+
 ## Dyplomy referencyjne
 
 Tabela pokazuje tylko zrobione referencje, z liczbą QSO i datą pierwszego QSO.
@@ -49,10 +83,11 @@ SOTA, POTA i WWFF zaliczają łączności z dziennika aktywatora bez QSL. Kolor 
 
 Statystyka może różnić się od wyniku wydawcy, bo OxiLog na razie nie sprawdza:
 
-- wyjątków kwalifikacji QSO: pasm i emisji wyłączonych z niektórych dyplomów (np. 60M), łączności przez satelitę i EME, osobnych kategorii RTTY i SSTV;
-- dat granicznych: QSO sprzed daty, od której dyplom je uznaje, oraz QSO z krajem po jego usunięciu z listy DXCC;
+- wyjątków kwalifikacji QSO: pasm i emisji wyłączonych z niektórych dyplomów (np. 60M), łączności przez satelitę i EME (poza VUCC), osobnych kategorii RTTY i SSTV;
+- dat granicznych (poza VUCC): QSO sprzed daty, od której dyplom je uznaje, oraz QSO z krajem po jego usunięciu z listy DXCC;
 - zgodności z potwierdzeniem: strefy, stanu i kontynentu z potwierdzenia LoTW zamiast z QSO;
-- warunków stacji: wymogu, by wszystkie QSO pochodziły z jednego kraju albo z określonego promienia;
-- kategorii, progów i naklejek (np. DXCC 100, WAZ 5 pasm) ani brakujących podmiotów do następnego progu.
+- warunków stacji: wymogu, by wszystkie QSO pochodziły z jednego kraju albo z określonego promienia, także zakresu własnych QTH w VUCC;
+- w VUCC kategorii Laser i wykluczenia łączności ze stacjami w powietrzu: takie QSO liczą się jak zwykłe;
+- kategorii, progów i naklejek poza VUCC (np. DXCC 100, WAZ 5 pasm) ani brakujących podmiotów do następnego progu.
 
-Te zasady mają wejść w kolejnej zmianie „postęp do dyplomu”.
+Zakres QTH w VUCC doda zmiana `add-vucc-qth-scope`. Pozostałe zasady mają wejść w zmianie „postęp do dyplomu”, bez kategorii Laser i stacji w powietrzu, których na razie nie planujemy.

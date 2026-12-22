@@ -51,6 +51,13 @@ pub mod field {
     pub const QTH: &str = "qth";
     /// Komentarz do QSO (kolumna `qso.comment`, ADIF `COMMENT`).
     pub const COMMENT: &str = "comment";
+    /// Propagacja, satelita, odbiór i lokatory graniczne (add-vucc-award D3).
+    pub const PROP_MODE: &str = "prop_mode";
+    pub const SAT_NAME: &str = "sat_name";
+    pub const BAND_RX: &str = "band_rx";
+    pub const FREQ_RX: &str = "freq_rx";
+    pub const VUCC_GRIDS: &str = "vucc_grids";
+    pub const MY_VUCC_GRIDS: &str = "my_vucc_grids";
     /// Referencje korespondenta (kolumny `qso.sota_ref`, `qso.pota_ref`, `qso.wwff_ref`, `qso.iota`).
     pub const SOTA_REF: &str = "sota_ref";
     pub const POTA_REF: &str = "pota_ref";

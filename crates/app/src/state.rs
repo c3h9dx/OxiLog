@@ -154,6 +154,8 @@ pub enum Kind {
     WsjtxSaved,
     /// Krok działania serwisu (add-online-services D8): błąd kończy działanie.
     Service(crate::services::ServiceId),
+    /// Odczyt danych VUCC logu o tym identyfikatorze (add-vucc-award D7).
+    Vucc(Uuid),
 }
 
 /// Rodzaj referencji korespondenta (qso-logging, „Referencje korespondenta”).
@@ -368,6 +370,9 @@ pub struct EditQso {
     pub name: String,
     pub qth: String,
     pub comment: String,
+    /// Kod propagacji ADIF; pusty = brak.
+    pub prop_mode: String,
+    pub sat_name: String,
     pub refs: RefFields,
     pub dxcc: DxccForm,
     /// Potwierdzenia w kolejności [`QslKind::ALL`].
@@ -403,6 +408,8 @@ impl EditQso {
             name: String::new(),
             qth: String::new(),
             comment: String::new(),
+            prop_mode: String::new(),
+            sat_name: String::new(),
             refs: RefFields::default(),
             dxcc: DxccForm::default(),
             qsl: Default::default(),
@@ -433,6 +440,8 @@ impl EditQso {
         self.name = q.name.clone().unwrap_or_default();
         self.qth = q.qth.clone().unwrap_or_default();
         self.comment = q.comment.clone().unwrap_or_default();
+        self.prop_mode = q.prop.prop_mode.clone().unwrap_or_default();
+        self.sat_name = q.prop.sat_name.clone().unwrap_or_default();
         self.refs = RefFields::from_refs(&q.refs);
         self.dxcc = DxccForm::from_fields(&q.dxcc);
         self.qsl = QslKind::ALL.map(|k| {
@@ -710,6 +719,8 @@ pub struct OpenLog {
     pub dxcc: crate::dxcc_state::DxccState,
     /// Stan okna Dyplomy (add-awards D2).
     pub awards: crate::awards::AwardsState,
+    /// Postęp VUCC albo opis błędu odczytu (add-vucc-award D7).
+    pub vucc: Result<oxilog_core::vucc::VuccState, String>,
 }
 
 impl OpenLog {
@@ -753,6 +764,16 @@ impl OpenLog {
             cabrillo: None,
             dxcc: Default::default(),
             awards: Default::default(),
+            vucc: Ok(Default::default()),
+        }
+    }
+
+    /// Dopisuje zapisane QSO do stanu DXCC i dyplomów bez ponownego odczytu logu.
+    fn add_worked(&mut self, q: &Qso) {
+        self.dxcc.add_qso(q);
+        self.awards.add_qso(q);
+        if let Ok(vucc) = &mut self.vucc {
+            vucc.add(&q.into());
         }
     }
 
@@ -887,14 +908,14 @@ pub struct Core {
 }
 
 impl Core {
-    /// Po zapisie potwierdzeń (z pliku i z serwisu): nadpisane dane w Dzienniku, nowe zestawienie
-    /// DXCC, a po zmianie danych korespondenta także lista QSO (lokator, stan).
+    /// Po zapisie potwierdzeń (z pliku i z serwisu): nadpisane dane i niezgodne lokatory w
+    /// Dzienniku, nowe zestawienie DXCC i dyplomów, a po zmianie danych korespondenta także lista QSO (lokator, stan).
     fn confirmations_applied(&mut self, r: &oxilog_core::qsl::ImportReport) {
-        crate::services::log(&crate::services::overwrite_entries(r));
+        crate::services::log(&crate::services::confirmation_warnings(r));
         if r.details_changed.is_some_and(|n| n > 0) {
             self.send(Request::ListQsoRows, Kind::Load);
         }
-        self.send(Request::WorkedSummary, Kind::Load);
+        self.reload_worked();
     }
 
     pub fn new(svc: oxilog_core::Service) -> Self {
@@ -942,12 +963,22 @@ impl Core {
         self.status = Some((msg, true));
     }
 
+    /// Nowe zestawienie DXCC i dyplomów oraz dane VUCC. Rdzeń wykonuje polecenia po kolei, więc
+    /// odczyt widzi zmiany wysłane przed nim, także nadpisania pól stacji.
+    fn reload_worked(&mut self) {
+        self.send(Request::WorkedSummary, Kind::Load);
+        if let Some(log) = &self.log {
+            let id = log.info.log_id;
+            self.send(Request::VuccRows, Kind::Vucc(id));
+        }
+    }
+
     pub fn reload(&mut self) {
         self.send(Request::ListProfiles, Kind::LoadProfiles);
         self.send(Request::ListQsoRows, Kind::Load);
         self.send(Request::KnownOperators, Kind::Load);
         self.send(Request::GetSession, Kind::Session);
-        self.send(Request::WorkedSummary, Kind::Load);
+        self.reload_worked();
     }
 
     /// Odbiera wszystkie gotowe wyniki z rdzenia.
@@ -1026,8 +1057,7 @@ impl Core {
                 }
                 if let Some(log) = &mut self.log {
                     // Kolejne dekody korzystają już z odświeżonego stanu DXCC (D4).
-                    log.dxcc.add_qso(&q);
-                    log.awards.add_qso(&q);
+                    log.add_worked(&q);
                     fx.dxcc_changed = true;
                 }
                 self.send(Request::QsoRow { id: q.id }, Kind::Row);
@@ -1038,6 +1068,13 @@ impl Core {
                     log.awards = crate::awards::AwardsState::from_rows(&rows);
                     log.dxcc = crate::dxcc_state::DxccState::from_rows(rows, self.count_eqsl);
                     fx.dxcc_changed = true;
+                }
+            }
+            Reply::Vucc(rows) => {
+                if let (Some(Kind::Vucc(log_id)), Some(log)) = (kind, &mut self.log)
+                    && log.info.log_id == log_id
+                {
+                    log.vucc = Ok(oxilog_core::vucc::VuccState::from_rows(&rows));
                 }
             }
             Reply::Imported(r) => {
@@ -1074,7 +1111,7 @@ impl Core {
                 }
                 if r.imported > 0 {
                     self.send(Request::ListQsoRows, Kind::Load);
-                    self.send(Request::WorkedSummary, Kind::Load);
+                    self.reload_worked();
                 }
                 if let Some(import) = self.log.as_mut().and_then(|l| l.adif_import.as_mut()) {
                     import.stage = crate::adif_app::ImportStage::Done(crate::adif_app::report_lines(&r));
@@ -1098,7 +1135,7 @@ impl Core {
             }
             Reply::DxccRecalc(r) => {
                 self.info(tr!("msg-dxcc-recalc-done"));
-                self.send(Request::WorkedSummary, Kind::Load);
+                self.reload_worked();
                 if let Some(log) = &mut self.log {
                     log.report = Some((
                         tr!("report-dxcc-title"),
@@ -1176,7 +1213,7 @@ impl Core {
                         log.edit = None;
                         fx.close_edit = true;
                     }
-                    self.send(Request::WorkedSummary, Kind::Load);
+                    self.reload_worked();
                     fx.dxcc_changed = true;
                 }
                 self.info(tr!("msg-qso-deleted"));
@@ -1227,8 +1264,7 @@ impl Core {
         let id = q.id;
         match kind {
             Some(Kind::QsoSaved) => {
-                log.dxcc.add_qso(&q);
-                log.awards.add_qso(&q);
+                log.add_worked(&q);
                 fx.dxcc_changed = true;
                 log.entry.clear_contact();
                 log.contest_rcvd = None;
@@ -1250,7 +1286,7 @@ impl Core {
                     self.send(req, Kind::EditOverride);
                 }
                 self.send(Request::QsoRow { id }, Kind::Row);
-                self.send(Request::WorkedSummary, Kind::Load);
+                self.reload_worked();
                 self.info(tr!("msg-qso-edited", call = q.call.as_str()));
             }
             _ => self.send(Request::QsoRow { id }, Kind::Row),
@@ -1260,6 +1296,14 @@ impl Core {
     fn on_error(&mut self, kind: Option<Kind>, err: Error, fx: &mut Effects) {
         if matches!(kind, Some(Kind::LoadProfiles)) && let Some(log) = &mut self.log {
             log.profiles_loaded = true;
+        }
+        if let Some(Kind::Vucc(log_id)) = kind {
+            // Błąd odczytu zamkniętego już logu nic nie mówi o otwartym.
+            if let Some(log) = self.log.as_mut().filter(|l| l.info.log_id == log_id) {
+                crate::applog::error("app", format!("VUCC: failed to read the log: {err}"));
+                log.vucc = Err(crate::i18n::core_error(&err));
+            }
+            return;
         }
         if let Some(Kind::QsoDeleted(id)) = kind.as_ref()
             && let Some(edit) = self.log.as_mut().and_then(|log| log.edit.as_mut()).filter(|edit| edit.id == *id)
@@ -1384,6 +1428,42 @@ mod tests {
         }
         // Numer spoza listy nie blokuje zapisu.
         assert_eq!(DxccForm { dxcc: "81".into(), ..Default::default() }.to_fields().unwrap().dxcc, Some(81));
+    }
+
+    /// add-vucc-award D7: dane VUCC tylko dla otwartego logu; błąd odczytu jako ERROR w Dzienniku
+    /// i komunikat zamiast liczb, do następnego udanego odczytu.
+    #[test]
+    fn odczyt_vucc() {
+        use oxilog_core::vucc::VuccRow;
+        let id = Uuid::now_v7();
+        let info = LogInfo { log_id: id, backend: Backend::Sqlite, created_at: String::new(), path: None };
+        let mut core = Core::new(oxilog_core::Service::start(|| {}).unwrap());
+        let mut fx = Effects::default();
+        let rows = || {
+            let row = VuccRow { qso_time: "2026-12-01T10:00:00Z".into(), band: Some("2M".into()), grid: Some("JO90".into()), ..Default::default() };
+            Reply::Vucc(vec![row])
+        };
+        let reason = format!("test {id}");
+        let logged = || {
+            let text = format!("VUCC: failed to read the log: corrupt log data: {reason}");
+            crate::applog::with(|l| l.shown(crate::applog::Level::Debug).filter(|e| e.level == crate::applog::Level::Error && e.text == text).count())
+        };
+        // Zamknięty log: odpowiedź i błąd są pomijane.
+        core.on_reply(Some(Kind::Vucc(id)), rows(), &mut fx);
+        core.on_error(Some(Kind::Vucc(id)), Error::Corrupt(reason.clone()), &mut fx);
+        assert!(core.log.is_none() && core.status.is_none() && logged() == 0);
+        // Otwarty inny log.
+        core.log = Some(OpenLog::new(info, Session::start(false)));
+        core.on_reply(Some(Kind::Vucc(Uuid::now_v7())), rows(), &mut fx);
+        core.on_error(Some(Kind::Vucc(Uuid::now_v7())), Error::Corrupt(reason.clone()), &mut fx);
+        assert_eq!((core.log.as_ref().unwrap().vucc.clone(), logged()), (Ok(Default::default()), 0));
+        core.on_reply(Some(Kind::Vucc(id)), rows(), &mut fx);
+        assert_eq!(core.log.as_ref().unwrap().vucc.as_ref().unwrap().worked_total(), 1);
+        core.on_error(Some(Kind::Vucc(id)), Error::Corrupt(reason.clone()), &mut fx);
+        assert!(core.log.as_ref().unwrap().vucc.as_ref().is_err_and(|e| e.contains(&reason)));
+        assert_eq!(logged(), 1);
+        core.on_reply(Some(Kind::Vucc(id)), rows(), &mut fx);
+        assert!(core.log.as_ref().unwrap().vucc.is_ok());
     }
 
     #[test]

@@ -36,9 +36,13 @@ pub struct MatchRow {
     pub confirmed: bool,
     /// Bieżące dane korespondenta w QSO.
     pub details: ContactDetails,
+    /// Pasmo i częstotliwość odbioru: od nich zależy kategoria VUCC.
+    pub band_rx: Option<String>,
+    pub freq_rx: Option<i64>,
 }
 
-/// Dane korespondenta, które podaje raport LoTW (add-lotw-qso-details D1); `None` = brak wartości.
+/// Dane korespondenta i łączności, które podaje raport LoTW (add-lotw-qso-details D1,
+/// add-vucc-award D5); `None` = brak wartości.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContactDetails {
     pub dxcc: Option<u16>,
@@ -48,6 +52,9 @@ pub struct ContactDetails {
     pub state: Option<String>,
     pub cnty: Option<String>,
     pub iota: Option<String>,
+    pub prop_mode: Option<String>,
+    pub sat_name: Option<String>,
+    pub vucc_grids: Option<String>,
 }
 
 /// Zmiana danych korespondenta w QSO: w `set` są tylko pola do zapisania.
@@ -69,6 +76,17 @@ pub struct Overwrite {
     pub field: &'static str,
     pub old: u16,
     pub new: u16,
+}
+
+/// Lokator QSO, którego nie ma w potwierdzeniu LoTW (add-vucc-award D5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GridMismatch {
+    pub call: String,
+    /// Czas QSO UTC, `RRRR-MM-DD GG:MM`.
+    pub time: String,
+    /// Czteroznakowe lokatory QSO i potwierdzenia, po przecinku.
+    pub log: String,
+    pub lotw: String,
 }
 
 /// Wynik dopasowania pliku do logu: co zapisać i raport.
@@ -97,6 +115,8 @@ pub struct ImportReport {
     pub details_changed: Option<usize>,
     /// Nadpisane wartości DXCC i stref.
     pub overwritten: Vec<Overwrite>,
+    /// Lokatory QSO z kategorii VUCC niezgodne z potwierdzeniem LoTW.
+    pub grid_mismatches: Vec<GridMismatch>,
 }
 
 /// Czas rekordu ADIF z `QSO_DATE` i `TIME_ON` (`HHMM` albo `HHMMSS`).
@@ -135,19 +155,30 @@ fn record_details(r: &[crate::adif::Field]) -> ContactDetails {
         state: text("STATE").map(str::to_owned),
         cnty: text("CNTY").map(str::to_owned),
         iota: text("IOTA").map(crate::refs::normalize).filter(|r| crate::refs::is_iota(r)),
+        prop_mode: text("PROP_MODE").and_then(crate::band::prop_mode).map(str::to_owned),
+        sat_name: text("SAT_NAME").map(str::to_owned),
+        vucc_grids: text("VUCC_GRIDS").and_then(crate::vucc::parse_grid_list),
     }
 }
 
 /// Zmiana QSO `q` po danych `new` z LoTW (D2): DXCC i strefy zastępują wartości QSO,
-/// pozostałe pola trafiają tylko w puste miejsca.
+/// pozostałe pola trafiają tylko w puste miejsca. Nazwa satelity wymaga propagacji SAT, a
+/// lokator i lokatory graniczne nie mogą sobie przeczyć (add-vucc-award D5).
 fn details_update(q: &MatchRow, new: ContactDetails, cty: Option<&CtyList>) -> Option<DetailsUpdate> {
     let old = &q.details;
     let fill = |new: Option<String>, old: &Option<String>| new.filter(|_| old.as_deref().is_none_or(|v| v.trim().is_empty()));
+    let grid = fill(new.grid, &old.grid).filter(|g| crate::vucc::list_allows(old.vucc_grids.as_deref(), Some(g)));
+    let prop_mode = fill(new.prop_mode, &old.prop_mode);
+    let satellite = prop_mode.as_ref().or(old.prop_mode.as_ref()).is_some_and(|p| p.eq_ignore_ascii_case("SAT"));
     let set = ContactDetails {
         dxcc: new.dxcc.filter(|_| new.dxcc != old.dxcc),
         cqz: new.cqz.filter(|_| new.cqz != old.cqz),
         ituz: new.ituz.filter(|_| new.ituz != old.ituz),
-        grid: fill(new.grid, &old.grid),
+        vucc_grids: fill(new.vucc_grids, &old.vucc_grids)
+            .filter(|v| crate::vucc::list_allows(Some(v), grid.as_deref().or(old.grid.as_deref()))),
+        sat_name: fill(new.sat_name, &old.sat_name).filter(|_| satellite),
+        prop_mode,
+        grid,
         state: fill(new.state, &old.state),
         cnty: fill(new.cnty, &old.cnty),
         iota: fill(new.iota, &old.iota),
@@ -157,6 +188,30 @@ fn details_update(q: &MatchRow, new: ContactDetails, cty: Option<&CtyList>) -> O
     }
     let cont = set.dxcc.and_then(|d| cty?.cont(d));
     Some(DetailsUpdate { id: q.id, set, cont })
+}
+
+/// Niezgodność lokatorów QSO (po uzupełnieniu danymi `set`) z rekordem LoTW. Tylko QSO z kategorii
+/// VUCC: na KF lokatory z callbooków często różnią się od LoTW. Rekord bez lokatora nic nie mówi.
+fn grid_mismatch(q: &MatchRow, record: &ContactDetails, set: Option<&ContactDetails>) -> Option<GridMismatch> {
+    use crate::vucc::{Contact, category, square, squares};
+    let after = |f: fn(&ContactDetails) -> &Option<String>| set.and_then(|s| f(s).as_deref()).or(f(&q.details).as_deref());
+    let time = crate::time::format_utc(q.time);
+    category(Contact {
+        time: &time,
+        band: q.band.as_deref(),
+        freq_hz: None,
+        prop_mode: after(|d| &d.prop_mode),
+        band_rx: q.band_rx.as_deref(),
+        freq_rx: q.freq_rx,
+    })?;
+    let mut lotw = squares(record.vucc_grids.as_deref(), None);
+    lotw.extend(record.grid.as_deref().and_then(square));
+    let log = squares(after(|d| &d.vucc_grids), after(|d| &d.grid));
+    if lotw.is_empty() || log.is_subset(&lotw) {
+        return None;
+    }
+    let join = |s: std::collections::BTreeSet<String>| s.into_iter().collect::<Vec<_>>().join(",");
+    Some(GridMismatch { call: q.call.clone(), time: minutes(q.time), log: join(log), lotw: join(lotw) })
 }
 
 fn overwrites(q: &MatchRow, set: &ContactDetails) -> impl Iterator<Item = Overwrite> {
@@ -214,11 +269,14 @@ pub fn plan(source: QslSource, adif: &Adif, rows: &[MatchRow], today: &str, cty:
         };
         matched.insert(q.id);
         // Także dla QSO już potwierdzonego: dane mogły dojść później.
-        if source == QslSource::Lotw
-            && let Some(update) = details_update(q, record_details(rec), cty)
-        {
-            report.overwritten.extend(overwrites(q, &update.set));
-            details.push(update);
+        if source == QslSource::Lotw {
+            let record = record_details(rec);
+            let update = details_update(q, record.clone(), cty);
+            report.grid_mismatches.extend(grid_mismatch(q, &record, update.as_ref().map(|u| &u.set)));
+            if let Some(update) = update {
+                report.overwritten.extend(overwrites(q, &update.set));
+                details.push(update);
+            }
         }
         if q.confirmed {
             report.already += 1;
@@ -255,6 +313,8 @@ mod tests {
             group: mode_group(mode),
             confirmed,
             details: ContactDetails::default(),
+            band_rx: None,
+            freq_rx: None,
         }
     }
 
@@ -430,6 +490,68 @@ mod tests {
         assert_eq!(cont("081", Some(&cty)), None, "kraj skreślony");
         assert_eq!(cont("024", Some(&cty)).as_deref(), Some("AF"), "Bouvet: prefiks 3Y/b");
         assert_eq!(cont("097", None), None, "bez listy krajów");
+    }
+
+    // ---- Propagacja i lokatory VUCC (add-vucc-award 3.1, 3.2) ----
+
+    /// QSO z DL1ABC na podanym paśmie i plan dla jego potwierdzenia z polami `fields`.
+    fn vucc(band: &str, d: ContactDetails, fields: &[(&str, &str)]) -> (ContactDetails, Vec<GridMismatch>) {
+        let q = MatchRow { details: d, ..row("DL1ABC", "2026-11-10T22:15:00Z", band, "CW", false) };
+        let mut r = format!("<CALL:6>DL1ABC<BAND:{}>{band}<MODE:2>CW<QSO_DATE:8>20261110<TIME_ON:6>221500<QSL_RCVD:1>Y", band.len());
+        for (name, value) in fields {
+            r.push_str(&format!("<{name}:{}>{value}", value.len()));
+        }
+        let mut p = super::plan(QslSource::Lotw, &parse(format!("{r}<EOR>").as_bytes()).unwrap(), &[q], "20261220", None);
+        assert_eq!(p.report.details_changed, Some(p.details.len()));
+        (p.details.pop().map(|d| d.set).unwrap_or_default(), p.report.grid_mismatches)
+    }
+
+    fn with(grid: &str, vucc_grids: &str, prop_mode: &str) -> ContactDetails {
+        let v = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+        ContactDetails { grid: v(grid), vucc_grids: v(vucc_grids), prop_mode: v(prop_mode), ..Default::default() }
+    }
+
+    #[test]
+    fn propagacja_i_satelita_z_lotw() {
+        let sat = [("PROP_MODE", "SAT"), ("SAT_NAME", "RS-44")];
+        let name = Some("RS-44".to_owned());
+        assert_eq!(vucc("2M", with("", "", ""), &sat).0, ContactDetails { sat_name: name.clone(), ..with("", "", "SAT") });
+        assert_eq!(vucc("6M", with("", "", "ES"), &[("PROP_MODE", "F2")]).0, ContactDetails::default(), "wpisana propagacja zostaje");
+        assert_eq!(vucc("2M", with("", "", "ES"), &sat).0, ContactDetails::default(), "satelita tylko do QSO z SAT");
+        assert_eq!(vucc("2M", with("", "", "SAT"), &sat).0, ContactDetails { sat_name: name, ..Default::default() });
+        assert_eq!(vucc("2M", with("", "", ""), &[("PROP_MODE", "XYZ"), ("SAT_NAME", "RS-44"), ("VUCC_GRIDS", "JO90,JO92")]).0, ContactDetails::default());
+    }
+
+    #[test]
+    fn lokatory_graniczne_z_lotw() {
+        let border = [("VUCC_GRIDS", "JO90,JO91")];
+        assert_eq!(vucc("2M", with("JO90AB", "", ""), &border), (with("", "JO90,JO91", ""), vec![]));
+        assert_eq!(vucc("2M", with("JO80", "", ""), &border).0, ContactDetails::default(), "lokator QSO spoza listy");
+        assert_eq!(vucc("2M", with("", "JO90,JO91", ""), &[("GRIDSQUARE", "JO80")]).0, ContactDetails::default(), "lokator spoza listy QSO");
+        assert_eq!(vucc("2M", with("", "JO90,JO91", ""), &[("GRIDSQUARE", "JO91")]).0, with("JO91", "", ""));
+        // Sprzeczny rekord: lokator wygrywa z listą.
+        assert_eq!(vucc("2M", with("", "", ""), &[("GRIDSQUARE", "JO80"), border[0]]).0, with("JO80", "", ""));
+    }
+
+    #[test]
+    fn lokator_niezgodny_z_lotw() {
+        let mismatch = |log: &str, lotw: &str| {
+            vec![GridMismatch { call: "DL1ABC".into(), time: "2026-11-10 22:15".into(), log: log.into(), lotw: lotw.into() }]
+        };
+        let jo90 = [("GRIDSQUARE", "JO90")];
+        assert_eq!(vucc("2M", with("JO91", "", ""), &jo90).1, mismatch("JO91", "JO90"));
+        assert_eq!(vucc("2M", with("JO90AB", "", ""), &jo90).1, [], "dokładniejszy lokator w logu");
+        assert_eq!(vucc("20M", with("JO91", "", ""), &jo90).1, [], "KF");
+        assert_eq!(vucc("20M", with("JO91", "", "SAT"), &jo90).1, mismatch("JO91", "JO90"), "satelita na każdym paśmie");
+        assert_eq!(vucc("20M", with("JO91", "", ""), &[jo90[0], ("PROP_MODE", "SAT")]).1, mismatch("JO91", "JO90"), "SAT z tego rekordu");
+        assert_eq!(vucc("2M", with("JO91", "", ""), &[]).1, [], "rekord bez lokatora");
+        assert_eq!(vucc("2M", with("", "", ""), &jo90).1, [], "uzupełniony lokator");
+        assert_eq!(vucc("2M", with("JO80", "", ""), &[("VUCC_GRIDS", "JO90,JO91")]).1, mismatch("JO80", "JO90,JO91"));
+        assert_eq!(vucc("2M", with("JO90", "JO90,JO91", ""), &jo90).1, mismatch("JO90,JO91", "JO90"));
+        // eQSL nie porównuje lokatorów.
+        let q = MatchRow { details: with("JO91", "", ""), ..row("DL1ABC", "2026-12-01T12:34:00Z", "2M", "CW", false) };
+        let f = String::from_utf8_lossy(LOTW).replace("<BAND:3>20M", "<BAND:2>2M<GRIDSQUARE:4>JO90");
+        assert_eq!(super::plan(QslSource::Eqsl, &parse(f.as_bytes()).unwrap(), &[q], "20261220", None).report.grid_mismatches, []);
     }
 
     #[test]

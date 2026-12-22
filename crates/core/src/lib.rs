@@ -26,6 +26,7 @@ pub mod station_fields;
 pub mod store;
 pub mod time;
 pub mod values;
+pub mod vucc;
 pub mod wsjtx;
 
 #[cfg(test)]

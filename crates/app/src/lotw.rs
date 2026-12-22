@@ -486,13 +486,27 @@ fn info(text: String) -> LogEntry {
     LogEntry::new(crate::applog::Level::Info, text)
 }
 
+fn is_satellite(q: &QsoForUpload) -> bool {
+    q.prop.prop_mode.as_deref() == Some("SAT")
+}
+
+/// QSO satelitarne z niepełnymi danymi: TQSL ich nie podpisze, a na macOS i Linuksie przerwałby
+/// podpis całej lokalizacji (add-vucc-award D10).
+fn incomplete_satellite(q: &QsoForUpload) -> Option<QsoResult> {
+    match (is_satellite(q), q.prop.sat_name.is_some()) {
+        (true, false) => Some(QsoResult::Rejected(tr!("lotw-reject-sat-no-name"))),
+        (false, true) => Some(QsoResult::Rejected(tr!("lotw-reject-sat-no-mode"))),
+        _ => None,
+    }
+}
+
 /// Dobór lokalizacji, potem jeden podpis i jeden plik na lokalizację (D8). Błąd pliku po
 /// wynikach innych QSO przerywa wysyłkę (`interrupted`), a te wyniki zostają.
 async fn upload(job: Job, qsos: Vec<QsoForUpload>) -> Result<UploadOutcome, ServiceError> {
     let mut out = UploadOutcome::default();
     let mut groups: Vec<Vec<QsoForUpload>> = vec![Vec::new(); job.locations.len()];
     for q in qsos {
-        match assign(&job.locations, &q) {
+        match incomplete_satellite(&q).map_or_else(|| assign(&job.locations, &q), Err) {
             Ok(i) => groups[i].push(q),
             Err(r) => out.results.push((q.id, r)),
         }
@@ -536,10 +550,24 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 /// macOS i Linux: podpis tqsllib, wysyłka przez OxiLog, potem `commit` albo `rollback` (D3).
-async fn upload_library(job: &Job, loc: &Location, qsos: Vec<QsoForUpload>) -> Result<Results, ServiceError> {
-    let records: Vec<String> = qsos.iter().map(record).collect();
-    let (tqsl, name, password) = (job.tqsl.clone(), loc.name.clone(), job.password.clone());
-    let signed = blocking(move || tqsl.sign(&name, password.as_deref(), records)).await?.map_err(sign_error)?;
+/// QSO satelitarne, którego danych tqsllib nie przyjmuje, np. nieznany satelita, odpada z
+/// przyczyną, a reszta jest podpisywana od nowa (add-vucc-award D10).
+async fn upload_library(job: &Job, loc: &Location, mut qsos: Vec<QsoForUpload>) -> Result<Results, ServiceError> {
+    let mut results = Results::new();
+    let signed = loop {
+        let records: Vec<String> = qsos.iter().map(record).collect();
+        let (tqsl, name, password) = (job.tqsl.clone(), loc.name.clone(), job.password.clone());
+        match blocking(move || tqsl.sign(&name, password.as_deref(), records)).await? {
+            Ok(signed) => break signed,
+            Err(oxilog_tqsl::SignError::Tqsl { message, qso: Some(i), .. }) if is_satellite(&qsos[i]) => {
+                results.push((qsos.remove(i).id, QsoResult::Rejected(tr!("lotw-reject-tqsl", reason = message))));
+                if qsos.is_empty() {
+                    return Ok(results);
+                }
+            }
+            Err(e) => return Err(sign_error(e)),
+        }
+    };
     let finish = |commit: bool| {
         let tqsl = job.tqsl.clone();
         blocking(move || if commit { tqsl.commit() } else { tqsl.rollback() })
@@ -548,7 +576,8 @@ async fn upload_library(job: &Job, loc: &Location, qsos: Vec<QsoForUpload>) -> R
     if signed.signed_count() == 0 {
         finish(false).await?.map_err(sign_error)?;
         (job.log)(&[info(format!("LoTW: all {duplicates} QSO(s) were already uploaded (TQSL duplicate database)"))]);
-        return Ok(qsos.iter().map(|q| (q.id, QsoResult::Present)).collect());
+        results.extend(qsos.iter().map(|q| (q.id, QsoResult::Present)));
+        return Ok(results);
     }
     (job.log)(&[
         info(format!("LoTW: signed {} QSO(s), {duplicates} already uploaded", signed.signed_count())),
@@ -563,18 +592,14 @@ async fn upload_library(job: &Job, loc: &Location, qsos: Vec<QsoForUpload>) -> R
     };
     finish(reply.accepted).await?.map_err(sign_error)?;
     let rejected = (!reply.accepted).then(|| tr!("lotw-file-rejected", message = reply.message.clone()));
-    let results = qsos
-        .iter()
-        .zip(&signed.results)
-        .map(|(q, r)| {
-            let result = match (r, &rejected) {
-                (oxilog_tqsl::QsoResult::Duplicate, _) => QsoResult::Present,
-                (oxilog_tqsl::QsoResult::Signed, None) => QsoResult::Accepted,
-                (oxilog_tqsl::QsoResult::Signed, Some(why)) => QsoResult::Rejected(why.clone()),
-            };
-            (q.id, result)
-        })
-        .collect();
+    results.extend(qsos.iter().zip(&signed.results).map(|(q, r)| {
+        let result = match (r, &rejected) {
+            (oxilog_tqsl::QsoResult::Duplicate, _) => QsoResult::Present,
+            (oxilog_tqsl::QsoResult::Signed, None) => QsoResult::Accepted,
+            (oxilog_tqsl::QsoResult::Signed, Some(why)) => QsoResult::Rejected(why.clone()),
+        };
+        (q.id, result)
+    }));
     let verdict = if reply.accepted { "accepted" } else { "rejected" };
     (job.log)(&[LogEntry::new(
         if reply.accepted { crate::applog::Level::Info } else { crate::applog::Level::Warn },
@@ -1143,6 +1168,120 @@ pub mod upload_tests {
             assert!(r.contains(field), "{field}: {r}");
         }
         assert!(!r.contains("EOR") && !r.contains("NAME") && !r.contains("<GRIDSQUARE"), "{r}");
+    }
+
+    /// QSO satelitarne na 2M z pasmem odbioru 70CM.
+    fn sat(call: &str, name: Option<&str>) -> QsoForUpload {
+        let mut q = qso(call, T, Some("KN09ab"));
+        q.band = Some("2M".into());
+        q.freq_hz = None;
+        q.prop.prop_mode = Some("SAT".into());
+        q.prop.sat_name = name.map(str::to_owned);
+        q.prop.band_rx = Some("70CM".into());
+        q
+    }
+
+    /// add-vucc-award, scenariusz „Wysłanie łączności satelitarnej”.
+    #[test]
+    fn rekord_satelitarny() {
+        let mut q = sat("DL1ABC", Some("RS-44"));
+        q.prop.freq_rx = Some(435_650_000);
+        q.prop.vucc_grids = Some("JO90,JO91".into());
+        let r = record(&q);
+        for field in ["<PROP_MODE:3>SAT", "<SAT_NAME:5>RS-44", "<BAND:2>2m", "<BAND_RX:4>70cm", "<FREQ_RX:6>435.65"] {
+            assert!(r.contains(field), "{field}: {r}");
+        }
+        assert!(!r.contains("VUCC_GRIDS"), "{r}");
+    }
+
+    /// add-vucc-award D10: raport wysyłki z atrapą tqsllib, która nie zna satelity „XYZ”.
+    async fn upload_sat(qsos: &[QsoForUpload], replies: usize) -> (Result<UploadOutcome, ServiceError>, Vec<String>, usize) {
+        crate::i18n::set_lang(crate::i18n::Lang::Pl);
+        let fake = FakeEngine::new(vec![FakeEvent::Signed; 3]).with_refused("XYZ", "Unknown satellite: XYZ");
+        let log = fake.log_handle();
+        let replies = (0..replies).map(|_| Ok(sample("upload-accepted.html"))).collect();
+        let transport = Arc::new(FakeTransport { replies: Mutex::new(replies), ..Default::default() });
+        let (u, _) = uploader(Tqsl::with_engine("/fake", Box::new(fake)), "", transport.clone());
+        let out = u.upload(qsos.to_vec()).await;
+        let calls = log.lock().unwrap().clone();
+        let sent = transport.sent.lock().unwrap().len();
+        (out, calls, sent)
+    }
+
+    fn by_qso(qsos: &[QsoForUpload], out: &UploadOutcome) -> Vec<QsoResult> {
+        assert_eq!(out.results.len(), qsos.len(), "jeden wynik na QSO");
+        qsos.iter().map(|q| out.results.iter().find(|(id, _)| *id == q.id).unwrap().1.clone()).collect()
+    }
+
+    /// Scenariusz „Brak nazwy satelity” i nazwa satelity bez propagacji SAT: bez podpisu.
+    #[tokio::test]
+    async fn niepelne_qso_satelitarne() {
+        let mut named = qso("DL3ABC", T, Some("KN09ab"));
+        named.prop.sat_name = Some("RS-44".into());
+        let qsos = [qso("DL1ABC", T, Some("KN09ab")), sat("DL2ABC", None), named, sat("DL4ABC", Some("RS-44"))];
+        let (out, calls, sent) = upload_sat(&qsos, 1).await;
+        let out = out.unwrap();
+        let rejected = |key: &str| QsoResult::Rejected(tr!(key));
+        let want = [QsoResult::Accepted, rejected("lotw-reject-sat-no-name"), rejected("lotw-reject-sat-no-mode"), QsoResult::Accepted];
+        assert_eq!(by_qso(&qsos, &out), want);
+        assert_eq!((calls.iter().filter(|c| c.starts_with("begin ")).count(), sent), (1, 1), "jeden podpis: {calls:?}");
+        let pending = oxilog_core::PendingUploads { qsos: qsos.to_vec(), ..Default::default() };
+        let (report, uploaded) = crate::services::upload_report(&pending, &out);
+        assert_eq!(uploaded, [qsos[0].id, qsos[3].id]);
+        assert!(report.lines().iter().any(|l| l.contains("DL2ABC") && l.contains(&tr!("lotw-reject-sat-no-name"))), "{:?}", report.lines());
+    }
+
+    /// Scenariusz „Satelita nieznany TQSL”: odpada jedno QSO, reszta podpisana od nowa.
+    #[tokio::test]
+    async fn nieznany_satelita() {
+        let qsos = [qso("DL1ABC", T, Some("KN09ab")), sat("DL2ABC", Some("XYZ")), qso("DL3ABC", T, Some("KN09ab"))];
+        let refused = QsoResult::Rejected("TQSL nie podpisał QSO: Unknown satellite: XYZ".into());
+        let (out, calls, sent) = upload_sat(&qsos, 1).await;
+        assert_eq!(by_qso(&qsos, &out.unwrap()), [QsoResult::Accepted, refused.clone(), QsoResult::Accepted]);
+        assert_eq!(sent, 1);
+        let ends: Vec<_> = calls.iter().filter(|c| *c == "commit" || *c == "rollback").collect();
+        assert_eq!(ends, ["rollback", "commit"], "{calls:?}");
+        // Nie zostało żadne QSO: bez kolejnego podpisu i bez wysyłki.
+        let qsos = [sat("DL1ABC", Some("XYZ")), sat("DL2ABC", Some("XYZ-2"))];
+        let (out, calls, sent) = upload_sat(&qsos, 0).await;
+        assert_eq!(by_qso(&qsos, &out.unwrap()), [refused.clone(), refused]);
+        assert_eq!((calls.iter().filter(|c| c.starts_with("begin ")).count(), sent), (2, 0), "{calls:?}");
+    }
+
+    /// Błąd tqsllib przy zwykłym QSO przerywa wysyłkę jak dotąd.
+    #[tokio::test]
+    async fn blad_zwyklego_qso_bez_zmian() {
+        let qsos = [sat("DL1ABC", Some("RS-44")), qso("XYZ1A", T, Some("KN09ab"))];
+        let (out, calls, sent) = upload_sat(&qsos, 0).await;
+        assert!(matches!(&out, Err(ServiceError::Signing(m)) if m.contains("Unknown satellite")), "{out:?}");
+        assert_eq!((calls.iter().filter(|c| c.starts_with("begin ")).count(), sent), (1, 0));
+    }
+
+    /// Windows: QSO bez nazwy satelity nie trafia do `tqsl`, a satelitę nieznanego TQSL opisuje
+    /// wyjście programu; pozostałe QSO są wysłane.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn windows_qso_satelitarne() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("oxilog-fake-tqsl-sat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("tqsl");
+        // Atrapa zachowuje przekazany plik ADIF.
+        std::fs::write(&exe, "#!/bin/sh\nd=$(dirname \"$0\")\nfor a in \"$@\"; do case \"$a\" in *.adi) cat \"$a\" > \"$d/adif\";; esac; done\ncat \"$d/stderr\" >&2\nexit 9\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stderr = "TQSL Version 2.8.8 [v2.8.8]\r\n\
+            Unknown satellite on line 4\r\nCALL: DL2ABC\r\nBAND: 2M\r\nMODE: CW\r\nQSO_DATE: 20261220\r\nTIME_ON: 100000\r\n\r\n\
+            Final Status: Some QSOs suppressed(9)\r\n";
+        std::fs::write(dir.join("stderr"), stderr).unwrap();
+        let qsos = [qso("DL1ABC", T, Some("KN09ab")), sat("DL2ABC", Some("XYZ")), sat("DL3ABC", None)];
+        let (u, _) = uploader(Tqsl::with_cli(&exe, "2.8.8"), "", Arc::new(FakeTransport::default()));
+        let r = by_qso(&qsos, &u.upload(qsos.to_vec()).await.unwrap());
+        assert_eq!(r[0], QsoResult::Accepted);
+        assert!(matches!(&r[1], QsoResult::Rejected(m) if m.contains("Unknown satellite")), "{r:?}");
+        assert_eq!(r[2], QsoResult::Rejected(tr!("lotw-reject-sat-no-name")));
+        let adif = std::fs::read_to_string(dir.join("adif")).unwrap();
+        assert!(adif.contains("DL1ABC") && adif.contains("<SAT_NAME:3>XYZ") && !adif.contains("DL3ABC"), "{adif}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Scenariusz „Przyjęty plik”: 12 QSO podpisanych, plik przyjęty, baza duplikatów zatwierdzona.

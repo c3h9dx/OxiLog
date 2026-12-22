@@ -522,6 +522,7 @@ pub mod tests {
             qth: Some("Berlin".to_owned()),
             comment: None,
             solar: Default::default(),
+            prop: Default::default(),
             refs: Default::default(),
             dxcc: Default::default(),
             qsl: Default::default(),
@@ -547,6 +548,22 @@ pub mod tests {
             assert!(!r.contains(unwanted), "{unwanted}: {r}");
         }
         assert!(r.ends_with("<EOR>"), "{r}");
+    }
+
+    /// add-vucc-award 3.4: Club Log nie dostaje propagacji, odbioru ani lokatorów granicznych.
+    #[test]
+    fn bez_pol_vucc() {
+        let mut q = qso("DL1ABC");
+        let before = record(&q);
+        q.prop = oxilog_core::model::Propagation {
+            prop_mode: Some("SAT".into()),
+            sat_name: Some("RS-44".into()),
+            band_rx: Some("70CM".into()),
+            freq_rx: Some(435_650_000),
+            vucc_grids: Some("JO90,JO91".into()),
+            my_vucc_grids: Some("KN09,KN19".into()),
+        };
+        assert_eq!(record(&q), before);
     }
 
     /// add-clublog-upload 2.1: pola dodatkowe nie trafiają do rekordu, bo rekord powstaje tylko

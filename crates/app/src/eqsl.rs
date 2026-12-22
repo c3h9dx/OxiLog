@@ -672,6 +672,25 @@ pub mod tests {
         assert!(field(&record(&q, None), "APP_EQSL_QTH_NICKNAME").is_empty());
     }
 
+    /// add-vucc-award 3.4: z nowych pól eQSL dostaje tylko propagację.
+    #[test]
+    fn propagacja_w_rekordzie() {
+        let mut q = qso("DL1ABC", "2026-12-20T10:05:00Z", "2M", "CW");
+        q.prop = oxilog_core::model::Propagation {
+            prop_mode: Some("SAT".into()),
+            sat_name: Some("RS-44".into()),
+            band_rx: Some("70CM".into()),
+            freq_rx: Some(435_650_000),
+            vucc_grids: Some("JO90,JO91".into()),
+            my_vucc_grids: Some("KN09,KN19".into()),
+        };
+        let r = record(&q, None);
+        assert_eq!(field(&r, "PROP_MODE"), ["SAT"]);
+        for name in ["SAT_NAME", "BAND_RX", "FREQ_RX", "VUCC_GRIDS", "MY_VUCC_GRIDS"] {
+            assert!(field(&r, name).is_empty(), "{name} w {r}");
+        }
+    }
+
     #[test]
     fn naglowek_z_danymi_konta() {
         let f = batch_file(&creds(), &[qso("DL1ABC", "2026-12-20T10:05:00Z", "20M", "CW")]);

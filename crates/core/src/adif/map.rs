@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use super::{Field, parse, write_field};
 use crate::band::{adif_mode, band_for_freq, log_mode};
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Qso, SentState, UploadService, UploadStatus};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, Qso, SentState, UploadService, UploadStatus};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
 
@@ -142,6 +142,9 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     let mut overrides = StationValues::new();
     let (mut call, mut date, mut time, mut band, mut mode, mut submode, mut operator) = (None, None, None, None, None, None, None);
     let mut freq: Option<(i64, &Field)> = None;
+    // Sprzeczne pary sprawdzamy po całym rekordzie: kolejność pól jest dowolna (add-vucc-award D3).
+    let mut freq_rx: Option<(i64, &Field)> = None;
+    let mut vucc_grids: Option<(String, &Field)> = None;
     let mut qsl = Confirmations::default();
     let mut upload = UploadStatus::default();
     // Daty potwierdzeń czekają do końca rekordu: bez `*_QSL_RCVD` = Y są polami dodatkowymi.
@@ -212,6 +215,28 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
                 let ok = crate::logbook::is_maidenhead(&g);
                 q.grid = ok.then_some(g);
                 keep(ok);
+            }
+            // Propagacja, odbiór i lokatory graniczne (add-vucc-award D3).
+            "PROP_MODE" => {
+                q.prop.prop_mode = crate::band::prop_mode(v).map(str::to_owned);
+                keep(q.prop.prop_mode.is_some());
+            }
+            "SAT_NAME" => q.prop.sat_name = Some(v.to_owned()),
+            "BAND_RX" => {
+                q.prop.band_rx = crate::band::band_edges(v).map(|_| up());
+                keep(q.prop.band_rx.is_some());
+            }
+            "FREQ_RX" => match parse_mhz(v) {
+                Some(hz) => freq_rx = Some((hz, f)),
+                None => keep(false),
+            },
+            "VUCC_GRIDS" => match crate::vucc::parse_grid_list(v) {
+                Some(list) => vucc_grids = Some((list, f)),
+                None => keep(false),
+            },
+            "MY_VUCC_GRIDS" => {
+                q.prop.my_vucc_grids = crate::vucc::parse_grid_list(v);
+                keep(q.prop.my_vucc_grids.is_some());
             }
             "SOTA_REF" | "POTA_REF" | "WWFF_REF" | "IOTA" => {
                 let r = crate::refs::normalize(v);
@@ -288,6 +313,22 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
         }
     }
 
+    // Jak przy `BAND` i `FREQ`: pasmo wygrywa ze sprzeczną częstotliwością, a lokator z listą.
+    if let Some((hz, f)) = freq_rx {
+        if q.prop.band_rx.is_some() && band_for_freq(hz).is_some_and(|b| Some(b) != q.prop.band_rx.as_deref()) {
+            extra.push(f.clone());
+        } else {
+            q.prop.freq_rx = Some(hz);
+        }
+    }
+    if let Some((list, f)) = vucc_grids {
+        if crate::vucc::list_allows(Some(&list), q.grid.as_deref()) {
+            q.prop.vucc_grids = Some(list);
+        } else {
+            extra.push(f.clone());
+        }
+    }
+
     q.call = call.ok_or(Reject::NoCall)?;
     let qso_time = match (date, time) {
         (Some(d), Some(t)) if crate::time::is_adif_date(d) && matches!(t.len(), 4 | 6) && t.bytes().all(|c| c.is_ascii_digit()) => {
@@ -361,6 +402,11 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "TIME_ON", q.qso_time.get(11..19).map(|t| t.replace(':', "")));
     push(&mut out, "BAND", q.band.as_ref().map(|b| b.to_lowercase()));
     push(&mut out, "FREQ", q.freq_hz.map(format_mhz));
+    let Propagation { prop_mode, sat_name, band_rx, freq_rx, vucc_grids, my_vucc_grids } = &q.prop;
+    push(&mut out, "BAND_RX", band_rx.as_ref().map(|b| b.to_lowercase()));
+    push(&mut out, "FREQ_RX", freq_rx.map(format_mhz));
+    push(&mut out, "PROP_MODE", prop_mode.clone());
+    push(&mut out, "SAT_NAME", sat_name.clone());
     let (mode, submode) = adif_mode(&q.mode);
     push(&mut out, "MODE", Some(mode));
     push(&mut out, "SUBMODE", submode);
@@ -373,6 +419,8 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "STATE", q.state.clone());
     push(&mut out, "CNTY", q.cnty.clone());
     push(&mut out, "GRIDSQUARE", q.grid.clone());
+    push(&mut out, "VUCC_GRIDS", vucc_grids.clone());
+    push(&mut out, "MY_VUCC_GRIDS", my_vucc_grids.clone());
     push(&mut out, "NAME", q.name.clone());
     push(&mut out, "QTH", q.qth.clone());
     push(&mut out, "COMMENT", q.comment.clone());
@@ -457,6 +505,7 @@ mod tests {
             qth: i.qso.qth.clone(),
             comment: i.qso.comment.clone(),
             solar: i.qso.solar,
+            prop: i.qso.prop.clone(),
             refs: i.qso.refs.clone(),
             dxcc: i.qso.dxcc.clone(),
             qsl: i.qsl.clone(),
@@ -507,9 +556,11 @@ mod tests {
         let q = to_qso(&base(&[("FREQ", "7.0125"), ("MODE", "CW")])).unwrap();
         assert_eq!(q.qso.freq_hz, Some(7_012_500));
         assert_eq!(q.qso.band.as_deref(), Some("40M"));
-        // Częstotliwość poza znanymi pasmami: bez pasma, ale z częstotliwością.
         let q = to_qso(&base(&[("FREQ", "1296.2"), ("MODE", "CW")])).unwrap();
-        assert_eq!((q.qso.freq_hz, q.qso.band), (Some(1_296_200_000), None));
+        assert_eq!((q.qso.freq_hz, q.qso.band.as_deref()), (Some(1_296_200_000), Some("23CM")));
+        // Częstotliwość poza znanymi pasmami: bez pasma, ale z częstotliwością.
+        let q = to_qso(&base(&[("FREQ", "27.2"), ("MODE", "CW")])).unwrap();
+        assert_eq!((q.qso.freq_hz, q.qso.band), (Some(27_200_000), None));
     }
 
     #[test]
@@ -660,6 +711,76 @@ mod tests {
         assert_eq!(f.iter().filter(|x| x.name == "GRIDSQUARE").count(), 1);
         assert_eq!(field(&f, "GRIDSQUARE"), Some("JO62"));
         assert_eq!(encode_fields(&[]), None);
+    }
+
+    /// add-vucc-award, delta `adif-exchange`: sześć pól propagacji, odbioru i lokatorów granicznych.
+    #[test]
+    fn propagacja_i_lokatory_graniczne() {
+        let fields = [
+            ("BAND", "2m"),
+            ("BAND_RX", "70cm"),
+            ("FREQ_RX", "435.65"),
+            ("MODE", "SSB"),
+            ("PROP_MODE", "sat"),
+            ("SAT_NAME", " RS-44 "),
+            ("GRIDSQUARE", "jo90ab"),
+            ("VUCC_GRIDS", "jo90,jo91"),
+            ("MY_VUCC_GRIDS", "KN09,KN19"),
+        ];
+        let q = to_qso(&base(&fields)).unwrap();
+        assert!(q.extra.is_empty(), "{:?}", q.extra);
+        let expected = Propagation {
+            prop_mode: Some("SAT".into()),
+            sat_name: Some("RS-44".into()),
+            band_rx: Some("70CM".into()),
+            freq_rx: Some(435_650_000),
+            vucc_grids: Some("JO90,JO91".into()),
+            my_vucc_grids: Some("KN09,KN19".into()),
+        };
+        assert_eq!(q.qso.prop, expected);
+        let f = export_record(&qso_from(&q), None);
+        for (name, value) in [
+            ("PROP_MODE", "SAT"),
+            ("SAT_NAME", "RS-44"),
+            ("BAND_RX", "70cm"),
+            ("FREQ_RX", "435.65"),
+            ("VUCC_GRIDS", "JO90,JO91"),
+            ("MY_VUCC_GRIDS", "KN09,KN19"),
+        ] {
+            assert_eq!(field(&f, name), Some(value), "{name}");
+        }
+        assert_eq!(to_qso(&f).unwrap(), q);
+        // Puste pola nie trafiają do eksportu.
+        let f = export_record(&qso_from(&to_qso(&base(&[("BAND", "2m"), ("MODE", "CW")])).unwrap()), None);
+        assert!(["PROP_MODE", "SAT_NAME", "BAND_RX", "FREQ_RX", "VUCC_GRIDS", "MY_VUCC_GRIDS"].iter().all(|n| field(&f, n).is_none()));
+    }
+
+    #[test]
+    fn niepoprawna_propagacja_i_listy() {
+        let bad = [("PROP_MODE", "XYZ"), ("BAND_RX", "11m"), ("FREQ_RX", "abc"), ("VUCC_GRIDS", "JO90,JO92"), ("MY_VUCC_GRIDS", "JO90")];
+        let q = to_qso(&base(&[&[("BAND", "2m"), ("MODE", "CW")], &bad[..]].concat())).unwrap();
+        assert_eq!(q.qso.prop, Propagation::default());
+        assert_eq!(q.extra, rec(&bad));
+    }
+
+    /// „Sprzeczne pola w rekordzie ADIF”, bez względu na kolejność pól.
+    #[test]
+    fn sprzeczne_pola_odbioru_i_lokatorow() {
+        let check = |fields: &[(&str, &str)]| {
+            let q = to_qso(&base(&[&[("BAND", "2m"), ("MODE", "CW")], fields].concat())).unwrap();
+            (q.qso.prop, q.qso.grid, q.extra)
+        };
+        for pair in [[("BAND_RX", "70cm"), ("FREQ_RX", "145.950")], [("FREQ_RX", "145.950"), ("BAND_RX", "70cm")]] {
+            let (p, _, extra) = check(&pair);
+            assert_eq!((p.band_rx.as_deref(), p.freq_rx), (Some("70CM"), None));
+            assert_eq!(extra, rec(&[("FREQ_RX", "145.950")]));
+        }
+        for pair in [[("GRIDSQUARE", "JO80"), ("VUCC_GRIDS", "JO90,JO91")], [("VUCC_GRIDS", "JO90,JO91"), ("GRIDSQUARE", "JO80")]] {
+            let (p, grid, extra) = check(&pair);
+            assert_eq!((grid.as_deref(), p.vucc_grids), (Some("JO80"), None));
+            assert_eq!(extra, rec(&[("VUCC_GRIDS", "JO90,JO91")]));
+        }
+        assert_eq!(check(&[("FREQ_RX", "145.950")]).0.freq_rx, Some(145_950_000), "sama częstotliwość odbioru zostaje");
     }
 
     /// add-sota-csv-export: `COMMENT` to kolumna QSO, a nie pole dodatkowe.

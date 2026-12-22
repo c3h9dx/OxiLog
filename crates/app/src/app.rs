@@ -115,6 +115,9 @@ pub enum EditField {
     Name,
     Qth,
     Comment,
+    /// Propagacja i satelita (add-vucc-award 2.1).
+    PropMode,
+    SatName,
     /// Kraj DXCC i strefy (add-dxcc 2.3).
     Dxcc,
     Cont,
@@ -1323,6 +1326,8 @@ impl App {
                         EditField::Name => &mut e.name,
                         EditField::Qth => &mut e.qth,
                         EditField::Comment => &mut e.comment,
+                        EditField::PropMode => &mut e.prop_mode,
+                        EditField::SatName => &mut e.sat_name,
                         EditField::Dxcc => &mut e.dxcc.dxcc,
                         EditField::Cont => &mut e.dxcc.cont,
                         EditField::Cqz => &mut e.dxcc.cqz,
@@ -1943,6 +1948,7 @@ impl App {
                 qth: Some(e.qth.clone()),
                 comment: Some(e.comment.clone()),
                 solar: self.qso_solar(e.call.trim(), &oxilog_core::time::now_utc(), SolarIndices::default()),
+                prop: Default::default(),
                 refs: e.refs.to_refs(),
                 // Kraj ze znaku według listy w chwili zapisu; bez listy QSO zapisuje się bez DXCC.
                 dxcc: self
@@ -2047,6 +2053,8 @@ impl App {
                 name: Some(edit.name.clone()),
                 qth: Some(edit.qth.clone()),
                 comment: Some(edit.comment.clone()),
+                prop_mode: Some(edit.prop_mode.clone()),
+                sat_name: Some(edit.sat_name.clone()),
                 refs: edit.refs.to_refs(),
                 dxcc: edit.dxcc.to_fields().map_err(|field| {
                     crate::i18n::core_error(&oxilog_core::Error::Validation { field, kind: oxilog_core::Invalid::OutOfRange })
@@ -4738,6 +4746,126 @@ mod integration {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// add-vucc-award 5.2: VUCC nadąża za zapisem, edycją, importem ADIF i LoTW, zmianą profilu,
+    /// nadpisaniem własnego lokatora i usunięciem QSO; 3.2: WARN o lokatorze przy imporcie pliku
+    /// i przy pobraniu.
+    #[tokio::test]
+    async fn vucc_po_zmianach_logu() {
+        use crate::applog::Level::Warn;
+        use crate::awards::Award;
+        use crate::state::QslKind;
+        use crate::ui::awards_view::AwardsMsg;
+        use oxilog_core::qsl::QslSource;
+        /// `(lokatory 144 MHz, lokatory Satellite, QSO do uzupełnienia)`; `+` = potwierdzony.
+        fn vucc(app: &App) -> (String, String, u64) {
+            let s = app.core.log.as_ref().unwrap().vucc.as_ref().unwrap();
+            let list = |c: usize| s.squares(c).iter().map(|(g, c)| format!("{g}{}", if *c { "+" } else { "" })).collect::<Vec<_>>().join(" ");
+            (list(1), list(16), s.incomplete())
+        }
+        async fn expect(app: &mut App, squares: &str, satellite: &str, incomplete: u64) {
+            let want = (squares.to_owned(), satellite.to_owned(), incomplete);
+            for _ in 0..250 {
+                let _task = app.after_update();
+                if vucc(app) == want {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(vucc(app), want);
+        }
+        async fn edit(app: &mut App, id: Uuid, changes: Vec<Message>) {
+            let _task = app.open_edit(id);
+            until(app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+            for m in changes {
+                let _task = app.handle(m);
+            }
+            drop(app.view(app.main_id));
+            let _task = app.handle(Message::EditSave);
+            until(app, |app| app.core.log.as_ref().unwrap().edit.is_none()).await;
+        }
+
+        let (path, _, profile) = log_with_profile("Dom").await;
+        // QSO bez profilu i bez własnego lokatora.
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let adif = "<EOH><call:5>OK1AB<gridsquare:4>JO70<mode:3>FT8<qso_date:8>20261110<time_on:6>200000<band:2>2m<EOR>";
+        let loose = book.save_logged_adif(adif, None, None).await.unwrap().unwrap().qso.id;
+        book.close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        expect(&mut app, "JO70", "", 1).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        let _task = app.update(Message::Cmd(Command::ShowWindow(WindowKind::Awards)));
+        let _task = app.after_update();
+        let window = app.os_windows[&WindowKind::Awards];
+        let _task = app.update(Message::Awards(AwardsMsg::Select(Award::Vucc)));
+        let _task = app.update(Message::Awards(AwardsMsg::VuccCategory(1)));
+        drop(app.view(window));
+
+        // Zapis nowego QSO.
+        for (field, value) in [(EntryField::Call, "DL1ABC"), (EntryField::Freq, "144050"), (EntryField::Grid, "JO90ab")] {
+            let _task = app.handle(Message::Entry(field, value.into()));
+        }
+        let _task = app.handle(Message::EntrySubmit);
+        expect(&mut app, "JO70 JO90", "", 2).await;
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2).await;
+        let id = app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == "DL1ABC").unwrap().id;
+
+        // Lokator poprawiony według karty.
+        edit(&mut app, id, vec![Message::Edit(EditField::Grid, "JO91".into()), Message::EditQsl(QslKind::Card, true)]).await;
+        expect(&mut app, "JO70 JO91+", "", 2).await;
+        drop(app.view(window));
+        // „Oznaczenie łączności satelitarnej” i „Wyczyszczenie propagacji”.
+        edit(&mut app, id, vec![Message::Edit(EditField::PropMode, "SAT".into()), Message::Edit(EditField::SatName, "RS-44 ".into())]).await;
+        expect(&mut app, "JO70", "JO91+", 2).await;
+        let _task = app.open_edit(id);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+        let e = app.core.log.as_mut().unwrap().edit.take().unwrap();
+        assert_eq!((e.prop_mode.as_str(), e.sat_name.as_str()), ("SAT", "RS-44"));
+        edit(&mut app, id, vec![Message::Edit(EditField::PropMode, String::new()), Message::Edit(EditField::SatName, String::new())]).await;
+        expect(&mut app, "JO70 JO91+", "", 2).await;
+
+        // Import ADIF.
+        let adif = "<EOH><call:5>OM1AB<gridsquare:4>JN98<mode:2>CW<qso_date:8>20261110<time_on:6>221500<band:2>2m<EOR>";
+        let adif = std::sync::Arc::new(oxilog_core::adif::parse(adif.as_bytes()).unwrap());
+        app.core.send(Request::ImportAdif { adif, profile: oxilog_core::ImportProfile::Profile(profile), progress: Default::default() }, Kind::AdifImport);
+        expect(&mut app, "JN98 JO70 JO91+", "", 3).await;
+
+        // Potwierdzenie LoTW z innym lokatorem: z pliku i pobrane.
+        let data = b"<eoh><CALL:5>OM1AB<BAND:2>2M<MODE:2>CW<QSO_DATE:8>20261110<TIME_ON:6>221500<QSL_RCVD:1>Y<GRIDSQUARE:4>JN99<EOR>".to_vec();
+        let text = "LoTW: OM1AB 2026-11-10 22:15 UTC: grid JN98 in the log, JN99 in LoTW";
+        app.core.send(Request::ImportConfirmations { source: QslSource::Lotw, data: data.clone(), cty: None }, Kind::Load);
+        expect(&mut app, "JN98+ JO70 JO91+", "", 3).await;
+        assert_eq!(log_count(Warn, "services", &[text]), 1);
+        let download = Request::ApplyDownload { key: "lotw".into(), source: QslSource::Lotw, data, at: "20261221".into(), cty: None };
+        app.core.send(download, Kind::Service(crate::services::ServiceId::Lotw));
+        until(&mut app, |_| log_count(Warn, "services", &[text]) == 2).await;
+
+        // Własny lokator w profilu, potem nadpisany w QSO bez profilu.
+        let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap().with("my_grid", "KN09").unwrap();
+        let confirm = Confirm::Yes { affected: 2 };
+        let req = Request::EditProfile { id: profile, name: "Dom".into(), station, confirm };
+        app.core.send(req.clone(), Kind::Confirmable(Box::new(req)));
+        expect(&mut app, "JN98+ JO70 JO91+", "", 1).await;
+        edit(&mut app, loose, vec![Message::EditOverride("my_grid", "KN09".into())]).await;
+        expect(&mut app, "JN98+ JO70 JO91+", "", 0).await;
+
+        // Usunięcie QSO i widok w obu językach.
+        app.core.send(Request::DeleteQso { id }, Kind::QsoDeleted(id));
+        expect(&mut app, "JN98+ JO70", "", 0).await;
+        for lang in [Lang::En, Lang::Pl] {
+            crate::i18n::set_lang(lang);
+            for category in [0, 1, 16] {
+                let _task = app.update(Message::Awards(AwardsMsg::VuccCategory(category)));
+                drop(app.view(window));
+            }
+        }
+        app.core.log.as_mut().unwrap().vucc = Err("test".into());
+        drop(app.view(window));
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// Synchroniczne okna plików w obsłudze zdarzeń przerywały program na macOS (panika winit
     /// w zagnieżdżonej pętli zdarzeń okna zapisu); kod aplikacji używa tylko `AsyncFileDialog`.
     #[test]
@@ -5867,7 +5995,7 @@ mod integration {
             assert_eq!((v.award, v.group, v.closed_search[0].as_str()), (sota, Group::Cw, "mon"));
             assert_eq!(v.ref_search, ["sp/".to_owned(), "sp-".into(), String::new(), String::new()], "osobne szukanie dla każdego dyplomu");
             let names: Vec<&str> = Award::ALL.iter().map(|a| a.name()).collect();
-            assert_eq!(names, ["DXCC", "WAZ", "WAC", "WAS", "SOTA", "POTA", "WWFF", "IOTA"]);
+            assert_eq!(names, ["DXCC", "WAZ", "WAC", "WAS", "VUCC", "SOTA", "POTA", "WWFF", "IOTA"]);
             // Rysowanie obu dyplomów, z listą krajów i bez niej.
             let id = app.os_windows[&WindowKind::Awards];
             drop(app.view(id));

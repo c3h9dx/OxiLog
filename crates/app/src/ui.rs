@@ -121,6 +121,30 @@ fn pick<T>(label: impl Into<String>, value: T) -> Pick<T> {
     Pick { label: label.into(), value }
 }
 
+/// Kody propagacji ADIF z kluczami opisu, w kolejności [`oxilog_core::band::PROP_MODES`].
+pub const PROP_KEYS: [(&str, &str); 20] = [
+    ("AS", "prop-AS"),
+    ("AUE", "prop-AUE"),
+    ("AUR", "prop-AUR"),
+    ("BS", "prop-BS"),
+    ("ECH", "prop-ECH"),
+    ("EME", "prop-EME"),
+    ("ES", "prop-ES"),
+    ("F2", "prop-F2"),
+    ("FAI", "prop-FAI"),
+    ("GWAVE", "prop-GWAVE"),
+    ("INTERNET", "prop-INTERNET"),
+    ("ION", "prop-ION"),
+    ("IRL", "prop-IRL"),
+    ("LOS", "prop-LOS"),
+    ("MS", "prop-MS"),
+    ("RPT", "prop-RPT"),
+    ("RS", "prop-RS"),
+    ("SAT", "prop-SAT"),
+    ("TEP", "prop-TEP"),
+    ("TR", "prop-TR"),
+];
+
 /// Nazwa stanu wysłania do serwisu.
 pub fn sent_label(v: oxilog_core::model::SentView) -> String {
     use oxilog_core::model::SentView;
@@ -1393,6 +1417,26 @@ impl App {
                     .align_y(Alignment::Center),
             );
         }
+        // Propagacja i satelita są niezależne; żadne nie blokuje zapisu (add-vucc-award D9).
+        let mut modes = vec![pick(tr!("value-none"), String::new())];
+        modes.extend(PROP_KEYS.iter().map(|(code, key)| pick(format!("{code}: {}", tr!(key)), (*code).to_owned())));
+        let mode = modes.iter().find(|p| p.value == edit.prop_mode).cloned();
+        form = form.push(
+            row![
+                container(label(field_label(oxilog_core::field::PROP_MODE))).width(150),
+                pick_list(modes, mode, |p: Pick<String>| Message::Edit(EditField::PropMode, p.value)).style(style::pick).text_size(SIZE).width(200),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+        form = form.push(
+            row![
+                container(label(field_label(oxilog_core::field::SAT_NAME))).width(150),
+                input("RS-44", &edit.sat_name, 200.0, |s| Message::Edit(EditField::SatName, s)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
         for k in RefKind::ALL {
             form = form.push(
                 row![

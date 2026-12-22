@@ -256,6 +256,23 @@ impl SolarIndices {
     }
 }
 
+/// Propagacja, odbiór i lokatory graniczne QSO (add-vucc-award D3); `None` = brak wartości.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Propagation {
+    /// Kod propagacji (ADIF `PROP_MODE`), np. `SAT`, `ES`.
+    pub prop_mode: Option<String>,
+    /// Nazwa satelity (ADIF `SAT_NAME`), np. `RS-44`.
+    pub sat_name: Option<String>,
+    /// Pasmo odbioru (ADIF `BAND_RX`), gdy inne niż nadawania.
+    pub band_rx: Option<String>,
+    /// Częstotliwość odbioru w Hz (ADIF `FREQ_RX`).
+    pub freq_rx: Option<i64>,
+    /// Lokatory korespondenta na granicy pól (ADIF `VUCC_GRIDS`), np. `JO90,JO91`.
+    pub vucc_grids: Option<String>,
+    /// Lokatory własnej stacji na granicy pól (ADIF `MY_VUCC_GRIDS`).
+    pub my_vucc_grids: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NewQso {
     pub call: String,
@@ -281,6 +298,7 @@ pub struct NewQso {
     pub comment: Option<String>,
     /// SFI, K i A w chwili QSO (add-qso-space-weather).
     pub solar: SolarIndices,
+    pub prop: Propagation,
     pub refs: ContactedRefs,
     /// Kraj DXCC; pusty, gdy lista krajów jest niedostępna albo znak nie ma kraju.
     pub dxcc: DxccFields,
@@ -310,6 +328,10 @@ pub struct QsoEdit {
     pub name: Option<String>,
     pub qth: Option<String>,
     pub comment: Option<String>,
+    /// Kod propagacji (ADIF `PROP_MODE`).
+    pub prop_mode: Option<String>,
+    /// Nazwa satelity (ADIF `SAT_NAME`).
+    pub sat_name: Option<String>,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
     pub qsl: Confirmations,
@@ -437,6 +459,7 @@ pub struct Qso {
     pub qth: Option<String>,
     pub comment: Option<String>,
     pub solar: SolarIndices,
+    pub prop: Propagation,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
     pub qsl: Confirmations,
@@ -473,6 +496,8 @@ impl Qso {
             name: self.name.clone(),
             qth: self.qth.clone(),
             comment: self.comment.clone(),
+            prop_mode: self.prop.prop_mode.clone(),
+            sat_name: self.prop.sat_name.clone(),
             refs: self.refs.clone(),
             dxcc: self.dxcc.clone(),
             qsl: self.qsl.clone(),

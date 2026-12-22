@@ -76,6 +76,8 @@ pub enum Request {
     ApplyDownload { key: String, source: crate::qsl::QslSource, data: Vec<u8>, at: String, cty: Option<Arc<crate::dxcc::CtyList>> },
     /// Zestawienie „zrobione/potwierdzone” (add-dxcc D4).
     WorkedSummary,
+    /// Dane wszystkich QSO do VUCC (add-vucc-award D7).
+    VuccRows,
     /// Import odczytanego pliku ADIF do Profilu QSO (add-adif-exchange D4); `progress`
     /// dostaje liczbę zapisanych dotąd QSO.
     ImportAdif { adif: Arc<Adif>, profile: crate::ImportProfile, progress: Arc<AtomicU64> },
@@ -119,6 +121,7 @@ pub enum Reply {
     /// Raport z importu potwierdzeń.
     Imported(crate::qsl::ImportReport),
     Worked(Vec<crate::model::WorkedRow>),
+    Vucc(Vec<crate::vucc::VuccRow>),
     /// Raport importu ADIF.
     AdifImported(ImportSummary),
     /// Eksport ADIF zakończony: plik i liczba QSO.
@@ -264,6 +267,7 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 }
                 R::GetSession => Ok(Reply::Session(b.session().clone())),
                 R::WorkedSummary => Ok(Reply::Worked(b.worked_summary().await?)),
+                R::VuccRows => Ok(Reply::Vucc(b.vucc_rows().await?)),
                 R::ImportConfirmations { source, data, cty } => Ok(Reply::Imported(b.import_confirmations(source, &data, cty.as_deref()).await?)),
                 R::PendingUploads { key, service, station_call } => {
                     Ok(Reply::PendingUploads { pending: b.pending_uploads(service, station_call.as_deref()).await?, key })

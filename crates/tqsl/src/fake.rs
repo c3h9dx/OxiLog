@@ -30,6 +30,8 @@ pub struct FakeEngine {
     new_upload_db: u32,
     pending_new_db: bool,
     begin_error: Option<LibError>,
+    /// Tekst rekordu, którego atrapa nie podpisuje, i treść błędu.
+    refused: Option<(String, String)>,
     adif: Option<String>,
     adif_path: Option<PathBuf>,
     log: Arc<Mutex<Vec<String>>>,
@@ -55,6 +57,12 @@ impl FakeEngine {
 
     pub fn with_begin_error(mut self, error: LibError) -> FakeEngine {
         self.begin_error = Some(error);
+        self
+    }
+
+    /// Rekord zawierający `text` kończy podpis błędem z numerem wiersza, w każdej konwersji.
+    pub fn with_refused(mut self, text: &str, message: &str) -> FakeEngine {
+        self.refused = Some((text.into(), message.into()));
         self
     }
 
@@ -118,6 +126,12 @@ impl Engine for FakeEngine {
         }
         let line = Some(3 + self.cursor as u32);
         let Some(event) = self.events.get(self.cursor).cloned().filter(|_| self.cursor < self.records) else { return Step::End };
+        if let (Some((text, message)), Some(adif)) = (&self.refused, &self.adif)
+            && adif.lines().nth(2 + self.cursor).is_some_and(|r| r.contains(text))
+        {
+            // `TQSL_CUSTOM_ERROR`: przyczyna jest tylko w opisie.
+            return Step::Error(LibError { code: 4, message: message.clone(), line });
+        }
         self.cursor += 1;
         match event {
             FakeEvent::Signed => Step::Record { gabbi: format!("<Rec_Type:8>tCONTACT\n<QSO:{}>\n<eor>\n", self.cursor), line },

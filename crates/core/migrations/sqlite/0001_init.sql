@@ -72,6 +72,14 @@ CREATE TABLE qso (
     sfi        INTEGER CHECK (sfi BETWEEN 0 AND 300),
     k_index    INTEGER CHECK (k_index BETWEEN 0 AND 9),
     a_index    INTEGER CHECK (a_index BETWEEN 0 AND 400),
+    -- Propagacja, satelita, odbiór i lokatory graniczne (ADIF PROP_MODE, SAT_NAME, BAND_RX, FREQ_RX
+    -- w Hz, VUCC_GRIDS, MY_VUCC_GRIDS; add-vucc-award). NULL = brak.
+    prop_mode     TEXT,
+    sat_name      TEXT,
+    band_rx       TEXT,
+    freq_rx       INTEGER CHECK (freq_rx > 0),
+    vucc_grids    TEXT,
+    my_vucc_grids TEXT,
     -- Stany wysłania do serwisów (add-online-services D5): surowa litera ADIF i data YYYYMMDD;
     -- NULL = brak pola („do wysłania”). Bez migracji: przed wydaniem 1.0.0 schemat zmienia się w miejscu.
     lotw_qsl_sent             TEXT,
