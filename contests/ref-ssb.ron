@@ -1,0 +1,77 @@
+// Championnat de France „Coupe du REF”, część HF. Regulamin z listą departamentów:
+// https://concours.r-e-f.org/reglements/actuels/reg_cdfhfdx.pdf
+// Powtarzająca się lista numerów DXCC to stacje francuskie: F, TK, FG, FH, FJ, FS, FM, FR, FY,
+// FP, FK, FO, FW i FT z wyspami liczonymi osobno.
+(
+    name: "Coupe du REF SSB",
+    contest_id: "REF-SSB",
+    cabrillo: Some((
+        contest: "REF-SSB",
+        serial_digits: 3, zone_digits: 0, exchange_width: 6,
+        required: ["NAME", "LOCATION"],
+        categories: [
+            (name: "SINGLE-OP", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["SSB"], "CATEGORY-POWER": ["HIGH", "LOW", "QRP"], "CATEGORY-STATION": ["FIXED"]}),
+            (name: "MULTI-OP", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["SSB"], "CATEGORY-POWER": ["HIGH", "LOW", "QRP"], "CATEGORY-STATION": ["FIXED"]}),
+            // Kategorie tylko dla stacji francuskich.
+            (name: "F SINGLE-OP YOUTH", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["SSB"], "CATEGORY-POWER": ["HIGH", "LOW", "QRP"], "CATEGORY-STATION": ["FIXED"], "CATEGORY-OVERLAY": ["YOUTH"]}),
+            (name: "F SINGLE-OP SINGLE-BAND", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["80M", "40M", "20M", "15M", "10M"], "CATEGORY-MODE": ["SSB"], "CATEGORY-POWER": ["HIGH", "LOW", "QRP"], "CATEGORY-STATION": ["FIXED"]}),
+            (name: "F MULTI-MULTI", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-TRANSMITTER": ["UNLIMITED"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["SSB"], "CATEGORY-POWER": ["HIGH"], "CATEGORY-STATION": ["FIXED"]}),
+            (name: "CHECKLOG", headers: {"CATEGORY-OPERATOR": ["CHECKLOG"]}),
+        ],
+    )),
+    modes: ["SSB"],
+    bands: ["80M", "40M", "20M", "15M", "10M"],
+    // Stacje spoza Francji pracują tylko z francuskimi.
+    opponents: [
+        (station: Dxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276]), other: Any),
+        (station: Any, other: Dxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276])),
+    ],
+    dupe: PerBand,
+    exchange: [
+        // Pierwsza pozycja obowiązuje też stacje bez kraju DXCC, np. /MM.
+        (when: NotDxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276]),
+            sent: [Rst, Serial], rcvd: [Rst, Serial]),
+        // Departament, 00 (F6REF) albo prefiks terytorium. Do STATE trafia tylko departament.
+        (when: Dxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276]),
+            sent: [Rst, Choice(name: "department", from_profile: Some("my_state"), alternatives: [
+                (kind: "F", adif: Some(State), check: OneOf([
+                    "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16",
+                    "17", "18", "19", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33",
+                    "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49",
+                    "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65",
+                    "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81",
+                    "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "2A", "2B",
+                ])),
+                (kind: "HQ", check: OneOf(["00"])),
+                (kind: "DOM", check: OneOf(["FG", "FH", "FJ", "FK", "FM", "FO", "FP", "FR", "FS", "FT", "FW", "FY"])),
+            ])],
+            rcvd: [Rst, Choice(name: "department", alternatives: [
+                (kind: "F", adif: Some(State), check: OneOf([
+                    "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16",
+                    "17", "18", "19", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33",
+                    "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49",
+                    "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65",
+                    "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81",
+                    "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "2A", "2B",
+                ])),
+                (kind: "HQ", check: OneOf(["00"])),
+                (kind: "DOM", check: OneOf(["FG", "FH", "FJ", "FK", "FM", "FO", "FP", "FR", "FS", "FT", "FW", "FY"])),
+            ])]),
+    ],
+    scoring: [
+        // Stacja spoza Francji.
+        (when: [Station(NotDxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276])), SameCont], points: 1),
+        (when: [Station(NotDxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276]))], points: 3),
+        // Stacja francuska z francuską, a niżej z zagraniczną.
+        (when: [Other(Dxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276])), SameCont], points: 6),
+        (when: [Other(Dxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276]))], points: 15),
+        (when: [SameCont], points: 1),
+        (points: 2),
+    ],
+    multipliers: [
+        (when: Any, kind: Field("department"), per: Band),
+        // Stacjom francuskim liczą się też kraje, oprócz własnych.
+        (when: Dxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276]),
+            other: NotDxcc([227, 214, 79, 169, 516, 213, 84, 453, 63, 277, 162, 512, 175, 508, 509, 36, 298, 10, 41, 99, 124, 131, 276]), kind: Dxcc, per: Band),
+    ],
+)

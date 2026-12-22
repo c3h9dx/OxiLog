@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::prefix::prefix;
 use super::score::{self, Context, Points, Side};
 use super::{Definition, Dupe, Field, MultKind, Scope};
 use crate::band::{ModeGroup, mode_group};
@@ -420,7 +421,7 @@ fn mult_keys<'a>(
     values: &'a BTreeMap<String, String>,
 ) -> impl Iterator<Item = MultKey> + 'a {
     def.multipliers.iter().filter_map(move |rule| {
-        if !rule.when.matches(station_country) {
+        if !rule.when.matches(station_country) || !rule.other.matches(qso.dxcc) {
             return None;
         }
         let band = match rule.per {
@@ -433,12 +434,16 @@ fn mult_keys<'a>(
             MultKind::Cont => qso.cont.as_deref()?.to_owned(),
             MultKind::CqZone => qso.cqz?.to_string(),
             MultKind::ItuZone => qso.ituz?.to_string(),
+            MultKind::Prefix => prefix(&qso.call, cty)?,
             MultKind::Field(name) => {
                 let field = def
                     .fields(qso.dxcc, false)
                     .iter()
                     .find(|field| field.name() == name)?;
                 let (value, _, variant) = field.parse(values.get(name)?)?;
+                if rule.except.iter().any(|skipped| skipped.trim().eq_ignore_ascii_case(&value)) {
+                    return None;
+                }
                 match variant {
                     Some(variant) => format!("{variant}:{value}"),
                     None => value,

@@ -1,0 +1,76 @@
+// UBA DX Contest. Regulamin 2027 z listą sekcji i krajów UE:
+// https://www.uba.be/en/hf/contest-rules/uba-dx-contest
+// Belgia to 209. Lista krajów UE jest w punktacji i w mnożnikach: zmieniaj wszystkie naraz.
+// Rosja (54, 15, 126, 61) i Białoruś (27) nie dają punktów ani mnożników.
+(
+    name: "UBA DX CW",
+    contest_id: "UBA-DX-CW",
+    cabrillo: Some((
+        contest: "UBA-DX-CW",
+        serial_digits: 3, zone_digits: 0, exchange_width: 8,
+        required: ["NAME", "EMAIL"],
+        categories: [
+            // Stacje spoza Belgii.
+            (name: "SINGLE-OP", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["HIGH", "LOW", "QRP"], "CATEGORY-ASSISTED": ["ASSISTED", "NON-ASSISTED"]}),
+            (name: "SINGLE-OP SINGLE-BAND", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["80M", "40M", "20M", "15M", "10M"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["HIGH", "LOW"], "CATEGORY-ASSISTED": ["ASSISTED", "NON-ASSISTED"]}),
+            (name: "MULTI-OP", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["HIGH", "LOW"]}),
+            // Stacje z Belgii.
+            (name: "ON SINGLE-OP", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["HIGH", "LOW"], "CATEGORY-ASSISTED": ["ASSISTED", "NON-ASSISTED"], "CATEGORY-TIME": ["6-HOURS", "12-HOURS", "24-HOURS"]}),
+            (name: "ON SINGLE-OP QRP", headers: {"CATEGORY-OPERATOR": ["SINGLE-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["QRP"], "CATEGORY-ASSISTED": ["ASSISTED", "NON-ASSISTED"]}),
+            (name: "ON MULTI-OP", headers: {"CATEGORY-OPERATOR": ["MULTI-OP"], "CATEGORY-TRANSMITTER": ["ONE"], "CATEGORY-BAND": ["ALL"], "CATEGORY-MODE": ["CW"], "CATEGORY-POWER": ["HIGH", "LOW"]}),
+            (name: "CHECKLOG", headers: {"CATEGORY-OPERATOR": ["CHECKLOG"]}),
+        ],
+    )),
+    modes: ["CW"],
+    bands: ["80M", "40M", "20M", "15M", "10M"],
+    dupe: PerBand,
+    exchange: [
+        // Pierwsza pozycja obowiązuje też stacje bez kraju DXCC, np. /MM.
+        (when: NotDxcc([209]), sent: [Rst, Serial], rcvd: [Rst, Serial]),
+        // Numer i sekcja UBA; XXX nadają stacje spoza UBA.
+        (when: Dxcc([209]),
+            sent: [Rst, Serial, Text(name: "uba_section", check: Some(OneOf([
+                "AAA", "CLR", "HCC", "MTT", "OST", "TOR", "ACC", "CPN", "HOB", "MWV", "PHI", "TRA", "ALT", "CRD",
+                "HRT", "NBT", "RAC", "TRC", "ARA", "DNZ", "IPR", "NLB", "RAF", "TWS", "ARC", "DRC", "KSD", "NMR",
+                "RAM", "UBA", "ATH", "DST", "KTK", "NNV", "RAT", "VHF", "ATO", "EKO", "LGE", "NOK", "RBO", "WLD",
+                "BDX", "ERA", "LIR", "NOL", "RCA", "WRA", "BLW", "GBN", "LLV", "OBR", "RCN", "WRC", "BRC", "GBX",
+                "LUS", "ODE", "REM", "WTO", "BSE", "GDV", "LVN", "ONZ", "RST", "XXX", "BTS", "GNT", "MCL", "ORA",
+                "RSX", "ZLB", "BXE", "GTM", "MLB", "OSA", "SNW", "ZLZ", "CDZ", "HAC", "MNS", "OSB", "TLS", "ZTM",
+            ])))],
+            rcvd: [Rst, Serial, Text(name: "uba_section", check: Some(OneOf([
+                "AAA", "CLR", "HCC", "MTT", "OST", "TOR", "ACC", "CPN", "HOB", "MWV", "PHI", "TRA", "ALT", "CRD",
+                "HRT", "NBT", "RAC", "TRC", "ARA", "DNZ", "IPR", "NLB", "RAF", "TWS", "ARC", "DRC", "KSD", "NMR",
+                "RAM", "UBA", "ATH", "DST", "KTK", "NNV", "RAT", "VHF", "ATO", "EKO", "LGE", "NOK", "RBO", "WLD",
+                "BDX", "ERA", "LIR", "NOL", "RCA", "WRA", "BLW", "GBN", "LLV", "OBR", "RCN", "WRC", "BRC", "GBX",
+                "LUS", "ODE", "REM", "WTO", "BSE", "GDV", "LVN", "ONZ", "RST", "XXX", "BTS", "GNT", "MCL", "ORA",
+                "RSX", "ZLB", "BXE", "GTM", "MLB", "OSA", "SNW", "ZLZ", "CDZ", "HAC", "MNS", "OSB", "TLS", "ZTM",
+            ])))]),
+    ],
+    // Bez premii za odsetek łączności z Belgią: dolicza ją organizator.
+    scoring: [
+        (when: [Other(Dxcc([54, 15, 126, 61, 27]))], points: 0),
+        (when: [Station(Dxcc([209])), Other(Dxcc([209]))], points: 1),
+        (when: [Other(Dxcc([209]))], points: 10),
+        (when: [Station(Dxcc([209])), Other(Dxcc([
+            215, 497, 257, 272, 256, 149, 230, 281, 21, 29, 245, 52, 227, 79, 84, 453, 63, 239, 248, 225, 254,
+            146, 212, 206, 224, 5, 167, 503, 504, 221, 263, 499, 284, 269, 236, 45, 40, 180, 214, 145, 275,
+        ]))], points: 2),
+        (when: [Other(Dxcc([
+            215, 497, 257, 272, 256, 149, 230, 281, 21, 29, 245, 52, 227, 79, 84, 453, 63, 239, 248, 225, 254,
+            146, 212, 206, 224, 5, 167, 503, 504, 221, 263, 499, 284, 269, 236, 45, 40, 180, 214, 145, 275,
+        ]))], points: 3),
+        (when: [Station(Dxcc([209]))], points: 3),
+        (points: 1),
+    ],
+    multipliers: [
+        (when: Any, kind: Field("uba_section"), except: ["XXX"], per: Band),
+        // Stacja spoza Belgii: prefiksy belgijskie i kraje UE.
+        (when: NotDxcc([209]), other: Dxcc([209]), kind: Prefix, per: Band),
+        (when: NotDxcc([209]), other: Dxcc([
+            215, 497, 257, 272, 256, 149, 230, 281, 21, 29, 245, 52, 227, 79, 84, 453, 63, 239, 248, 225, 254,
+            146, 212, 206, 224, 5, 167, 503, 504, 221, 263, 499, 284, 269, 236, 45, 40, 180, 214, 145, 275,
+        ]), kind: Dxcc, per: Band),
+        // Stacja z Belgii: wszystkie kraje.
+        (when: Dxcc([209]), other: NotDxcc([54, 15, 126, 61, 27]), kind: Dxcc, per: Band),
+    ],
+)

@@ -29,7 +29,7 @@
 ```ron
 multipliers: [
     (when: NotDxcc([209]), other: Dxcc([230, 227]), kind: Dxcc, per: Band),
-    (when: Any, kind: Field("section"), except: ["XXX"], per: Band),
+    (when: Any, kind: Field("uba_section"), except: ["XXX"], per: Band),
 ]
 ```
 
@@ -73,7 +73,7 @@ FS nie ma w tabeli regulaminu, która przypisuje Saint-Martin prefiks FJ. Przyjm
 
 - Kraje UE to 41 pozycji DXCC z regulaminu 2027. Obejmują FG, FM, FR, FY, EA8, CT3 i SV/A, a nie obejmują np. EA9.
 - Rosja (54, 15, 126, 61) i Białoruś (27) mają 0 punktów w pierwszej regule i są wyłączone z mnożnika krajów dla stacji belgijskich.
-- Sekcje: 84 skróty z regulaminu, razem z `UBA` i `XXX`.
+- Sekcje: pole wymiany `uba_section` z 84 skrótami z regulaminu, razem z `UBA` i `XXX`. Nazwa odróżnia je od sekcji innych organizacji, np. ARRL.
 - Własnej sekcji nie ma w profilu, bo ADIF nie ma na nią pola. Operator z Belgii wpisuje ją przy pierwszym QSO, a program przenosi ją na następne.
 
 ### D6. Cabrillo
@@ -90,7 +90,7 @@ Program nie dobiera kategorii do kraju, więc nazwy kategorii tylko dla gospodar
 
 ### D7. Etykiety i Dziennik
 
-Dochodzą etykiety „Sekcja”, „Departament” i „Prefiks”. Nowych wpisów w Dzienniku nie ma: obowiązują dotychczasowe wpisy o błędzie definicji (WARN), odrzuconym QSO (ERROR) i eksporcie Cabrillo (INFO, WARN, ERROR). Testy sprawdzają je dla nowych przypadków.
+Dochodzą etykiety „Sekcja UBA”, „Departament” i „Prefiks”. Nowych wpisów w Dzienniku nie ma: obowiązują dotychczasowe wpisy o błędzie definicji (WARN), odrzuconym QSO (ERROR) i eksporcie Cabrillo (INFO, WARN, ERROR). Testy sprawdzają je dla nowych przypadków.
 
 ## Risks / Trade-offs
 

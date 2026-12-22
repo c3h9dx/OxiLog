@@ -37,8 +37,9 @@ pub enum Dupe {
     PerBandMode,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub enum When {
+    #[default]
     Any,
     Dxcc(Vec<u16>),
     NotDxcc(Vec<u16>),
@@ -234,9 +235,17 @@ impl Field {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Multiplier {
+    /// Kraj własnej stacji.
     pub when: When,
+    /// Kraj korespondenta (add-uba-ref-contests D1).
+    #[serde(default)]
+    pub other: When,
     pub kind: MultKind,
+    /// Wartości pola wymiany, które nie są mnożnikiem, np. `XXX` w UBA DX.
+    #[serde(default)]
+    pub except: Vec<String>,
     pub per: Scope,
 }
 
@@ -247,6 +256,8 @@ pub enum MultKind {
     Cont,
     CqZone,
     ItuZone,
+    /// Prefiks znaku według zasad WPX.
+    Prefix,
     Field(String),
 }
 
@@ -338,6 +349,9 @@ impl Definition {
             .any(|m| matches!(&m.kind, MultKind::CountrySet(name) if name != "cq-ww"))
         {
             return Err("nieznany zbiór podmiotów dla mnożnika krajowego".into());
+        }
+        if def.multipliers.iter().any(|m| !m.except.is_empty() && !matches!(m.kind, MultKind::Field(_))) {
+            return Err("multipliers: except działa tylko z kind: Field(…)".into());
         }
         if let Some(format) = &def.cabrillo { format.validate()?; }
         score::check(&def.scoring, &def.exchange_kinds())?;
@@ -468,6 +482,7 @@ impl Catalog {
 }
 
 pub mod group;
+mod prefix;
 mod score;
 mod state;
 #[cfg(test)]
@@ -513,7 +528,7 @@ mod tests {
     fn definicje_i_wymiana_z_zaleznoscia_od_kraju() {
         let catalog = Catalog::read(&repo());
         assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
-        assert_eq!(catalog.definitions.len(), 8);
+        assert_eq!(catalog.definitions.len(), 12);
         let sp = &catalog.definitions["spdxcontest"];
         let sent = to_record(
             sp.fields(Some(230), true),

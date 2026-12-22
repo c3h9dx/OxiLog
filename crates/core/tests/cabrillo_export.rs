@@ -69,9 +69,10 @@ async fn sample(d: &Definition) -> (QsoProfile, Qso, Entry) {
 async fn szesc_pelnych_plikow() {
     let catalog = definitions();
     assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
-    assert_eq!(catalog.definitions.len(), 8);
-    // Zgłoszenia PGA mają osobny test z przykładami organizatora.
-    for (key, d) in catalog.definitions.into_iter().filter(|(key, _)| !key.starts_with("pga-")) {
+    assert_eq!(catalog.definitions.len(), 12);
+    // Zgłoszenia PGA, REF i UBA DX mają osobne testy z przykładami organizatorów.
+    let separate = |key: &str| ["pga-", "ref-", "uba-"].iter().any(|start| key.starts_with(start));
+    for (key, d) in catalog.definitions.into_iter().filter(|(key, _)| !separate(key)) {
         let (p, mut q, mut e) = sample(&d).await;
         let date = match key.as_str() {
             "cq-ww-cw" => "2026-11-28",
@@ -356,4 +357,127 @@ async fn identyfikator_sp_dx_w_adif() {
     let text = String::from_utf8(out).unwrap().to_ascii_uppercase();
     assert_eq!(adif.records.len(), 1);
     assert!(text.contains("<CONTEST_ID:11>SPDXCONTEST"), "{text}");
+}
+
+/// Wiersze z przykładów organizatorów: REF (Cabrillo 3.0 dla stacji zagranicznej) i UBA DX.
+const REF_CW: &[&str] = &[
+    "QSO: 14000 CW 2008-01-26 1256 K3ZO 599 001 F6KQV 599 67",
+    "QSO: 14000 CW 2008-01-26 1257 K3ZO 599 002 F6DQZ 599 02",
+    "QSO: 14000 CW 2008-01-26 1258 K3ZO 599 003 F5KEE 599 91",
+    "QSO: 14000 CW 2008-01-26 1258 K3ZO 599 004 TM5Z 599 54",
+    "QSO: 14000 CW 2008-01-27 1701 K3ZO 599 107 F5SDH 599 35",
+    "QSO: 14000 CW 2008-01-27 1704 K3ZO 599 108 F5NQL 599 89",
+];
+const UBA_CW: &[&str] = &[
+    "QSO: 28010 CW 2023-02-25 1302 ON9TT 599 001 ACC OP4K 599 003 ACC",
+    "QSO: 28023 CW 2023-02-25 1311 ON9TT 599 002 ACC SV1BJW 599 012",
+];
+/// Wiersze SSB ułożone do testu: strona francuska i stacja spoza Belgii.
+const REF_SSB: &[&str] = &[
+    "QSO: 14250 PH 2027-02-27 1512 F5ABC 59 75 F6REF 59 00",
+    "QSO: 14250 PH 2027-02-27 1514 F5ABC 59 75 FM5XX 59 FM",
+    "QSO: 14250 PH 2027-02-27 1515 F5ABC 59 75 SP1ABC 59 007",
+];
+const UBA_SSB: &[&str] = &[
+    "QSO: 14250 PH 2027-01-30 1512 SP1ABC 59 001 ON4UN 59 017 ACC",
+    "QSO: 14250 PH 2027-01-30 1514 SP1ABC 59 002 ON5ABC 59 121 XXX",
+    "QSO: 14250 PH 2027-01-30 1515 SP1ABC 59 003 DL1ABC 59 018",
+];
+
+/// Zgłoszenie z łącznościami odczytanymi z wierszy; składniki grupy są oddzielone odstępem.
+async fn from_rows(d: &Definition, category: &str, rows: &[&str], values: &[(&str, &str)]) -> (QsoProfile, Vec<Qso>, Entry) {
+    use oxilog_core::contest::Field;
+    let cty = cty();
+    let parts = |row: &str| row.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let call = parts(rows[0])[5].clone();
+    let mut book = logbook().await;
+    let p = profile(&book, "test", &[("station_call", &call), ("contest_id", &d.contest_id)]).await;
+    book.set_active_profile(p.id).await.unwrap();
+    let group = |call: &str, sent: bool, tokens: &[String]| {
+        let fields = d.fields(cty.lookup(call).map(|info| info.dxcc), sent);
+        let serial = fields.iter().any(|f| matches!(f, Field::Serial)).then(|| tokens[0].parse().unwrap());
+        (serial, tokens.get(usize::from(serial.is_some())).cloned())
+    };
+    let mut qsos = Vec::new();
+    for row in rows {
+        let part = parts(row);
+        let second = part.iter().rposition(|v| *v == part[6]).unwrap() - 1;
+        let mut new = qso(&part[second]);
+        new.freq_hz = Some(part[1].parse::<i64>().unwrap() * 1000);
+        new.mode = d.modes[0].clone();
+        new.rst_sent = Some(part[6].clone());
+        new.rst_rcvd = Some(part[second + 1].clone());
+        (new.stx, new.stx_string) = group(&call, true, &part[7..second]);
+        (new.srx, new.srx_string) = group(&part[second], false, &part[second + 2..]);
+        let mut saved = book.save_qso(new).await.unwrap();
+        saved.qso_time = format!("{}T{}:{}:00Z", part[3], &part[4][..2], &part[4][2..]);
+        qsos.push(saved);
+    }
+    let mut e = Entry::default();
+    e.select(d.cabrillo.as_ref().unwrap().categories.iter().find(|c| c.name == category).unwrap());
+    for (key, value) in values {
+        e.values.insert((*key).into(), (*value).into());
+    }
+    (p, qsos, e)
+}
+
+/// add-uba-ref-contests 2.2, 3.2: całe pliki i wiersze identyczne z przykładami.
+#[tokio::test]
+async fn zgloszenia_ref_i_uba() {
+    let catalog = definitions();
+    let high = ("CATEGORY-POWER", "HIGH");
+    let low = ("CATEGORY-POWER", "LOW");
+    let (name, email, dx) = (("NAME", "Jan"), ("EMAIL", "test@example.org"), ("LOCATION", "DX"));
+    let assisted = ("CATEGORY-ASSISTED", "ASSISTED");
+    for (key, category, rows, values) in [
+        ("ref-cw", "SINGLE-OP", REF_CW, vec![high, name, dx]),
+        ("ref-ssb", "F SINGLE-OP YOUTH", REF_SSB, vec![low, name, ("LOCATION", "75")]),
+        ("uba-dx-cw", "ON SINGLE-OP", UBA_CW, vec![low, name, email, assisted, ("CATEGORY-TIME", "12-HOURS")]),
+        ("uba-dx-ssb", "SINGLE-OP SINGLE-BAND", UBA_SSB, vec![high, name, email, assisted, ("CATEGORY-BAND", "20M")]),
+    ] {
+        let d = &catalog.definitions[key];
+        let (p, qsos, e) = from_rows(d, category, rows, &values).await;
+        let output = oxilog_core::cabrillo::render(d, &p, &e, &qsos, Some(&cty())).unwrap();
+        let lines: Vec<String> = output
+            .lines()
+            .filter(|l| l.starts_with("QSO:"))
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(lines, rows, "{key}");
+        assert!(output.starts_with(&format!("START-OF-LOG: 3.0\r\nCONTEST: {}\r\n", d.contest_id)));
+        assert_eq!(output.contains("CATEGORY-TIME: 12-HOURS\r\n"), key == "uba-dx-cw", "{key}");
+        if key == "ref-cw" {
+            let headers: Vec<_> = output.lines().filter(|l| l.starts_with("CATEGORY")).collect();
+            assert_eq!(headers, [
+                "CATEGORY-BAND: ALL",
+                "CATEGORY-MODE: CW",
+                "CATEGORY-OPERATOR: SINGLE-OP",
+                "CATEGORY-POWER: HIGH",
+                "CATEGORY-STATION: FIXED",
+                "CATEGORY-TRANSMITTER: ONE",
+            ]);
+        }
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/cabrillo/{key}.cbr"));
+        let expected = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{key}: {e}\n{output}"));
+        assert_eq!(output, expected.lines().collect::<Vec<_>>().join("\r\n") + "\r\n", "{key}");
+    }
+
+    // Brak wymaganych danych zgłoszenia i czasu pracy.
+    let d = &catalog.definitions["uba-dx-cw"];
+    let (p, qsos, mut e) = from_rows(d, "ON SINGLE-OP", UBA_CW, &[low, name, email, assisted]).await;
+    let render = |d: &Definition, e: &Entry| oxilog_core::cabrillo::render(d, &p, e, &qsos, Some(&cty())).unwrap_err();
+    assert_eq!(render(d, &e), "CATEGORY-TIME");
+    e.values.insert("CATEGORY-TIME".into(), "18-HOURS".into());
+    assert_eq!(render(d, &e), "CATEGORY-TIME");
+    e.values.insert("CATEGORY-TIME".into(), "24-HOURS".into());
+    e.values.remove("EMAIL");
+    assert_eq!(render(d, &e), "EMAIL");
+    for (key, d) in catalog.definitions.iter().filter(|(key, _)| key.starts_with("ref-") || key.starts_with("uba-")) {
+        for c in &d.cabrillo.as_ref().unwrap().categories {
+            assert_eq!(c.headers.contains_key("CATEGORY-TIME"), c.name == "ON SINGLE-OP", "{key} {}", c.name);
+        }
+    }
+    let d = &catalog.definitions["ref-cw"];
+    let (p, qsos, e) = from_rows(d, "SINGLE-OP", REF_CW, &[high, name]).await;
+    assert_eq!(oxilog_core::cabrillo::render(d, &p, &e, &qsos, Some(&cty())).unwrap_err(), "LOCATION");
 }

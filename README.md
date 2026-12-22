@@ -25,7 +25,7 @@ Do nadawania CW potrzebne jest sterowanie radiem (przez `rigctld` albo bezpośre
 
 ### Definicje zawodów
 
-Paczki programu (`OxiLog.app`, AppImage, `.zip` i `.msi`) zawierają definicje SP DX, CQ WW DX (CW i SSB), ARRL DX (CW i SSB), IARU HF, PGA-TEST i PGA-DIGI, więc zawody można wybrać od razu po instalacji. Program czyta najpierw definicje z paczki, a potem z katalogu użytkownika:
+Paczki programu (`OxiLog.app`, AppImage, `.zip` i `.msi`) zawierają definicje SP DX, CQ WW DX (CW i SSB), ARRL DX (CW i SSB), IARU HF, PGA-TEST, PGA-DIGI, REF (CW i SSB) i UBA DX (CW i SSB), więc zawody można wybrać od razu po instalacji. Program czyta najpierw definicje z paczki, a potem z katalogu użytkownika:
 
 - macOS — `~/Library/Application Support/oxilog/contests`
 - Windows — `%APPDATA%\oxilog\contests`

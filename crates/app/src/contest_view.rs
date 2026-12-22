@@ -23,6 +23,7 @@ fn kind_label(kind: &MultKind) -> String {
         MultKind::Cont => tr!("contest-mult-cont"),
         MultKind::CqZone => tr!("contest-zone"),
         MultKind::ItuZone => tr!("contest-mult-itu"),
+        MultKind::Prefix => tr!("contest-mult-prefix"),
         MultKind::Field(name) => contest_field_label(name),
     }
 }

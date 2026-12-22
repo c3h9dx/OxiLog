@@ -52,6 +52,8 @@ Do prawdziwych zawodów najłatwiej skopiować podobną definicję z katalogu `c
 | `iaru-hf.ron` | w jednym polu może być strefa albo skrót organizacji |
 | `pga-test.ron` | numer i kod pisane łącznie, wynik bez mnożników |
 | `pga-digi.ron` | jak wyżej, na emisjach cyfrowych |
+| `uba-dx-cw.ron` | mnożnik tylko z wybranych krajów, pominięta wartość wymiany i mnożnik z prefiksu |
+| `ref-cw.ron` | grupa krajów pracuje z resztą świata, a do `STATE` trafia tylko część wartości |
 
 ## Skąd program bierze definicje
 
@@ -235,7 +237,7 @@ W polu i w `{EXCH}` numer ma zawsze co najmniej trzy cyfry, a w Cabrillo tyle, i
 | `adif` | nie | gdzie dodatkowo zapisać wartość odebraną: `Cqz`, `Ituz`, `State`, `Grid` albo `Cnty` (powiat) |
 | `from_profile` | nie | kolumna profilu, z której program wypełnia wartość nadawaną |
 
-Nazwy `zone`, `province`, `region`, `power`, `itu_or_hq` i `commune` mają w programie przetłumaczone etykiety. Każda inna pojawia się w komunikatach tak, jak jest wpisana.
+Nazwy `zone`, `province`, `region`, `power`, `itu_or_hq`, `commune`, `department` i `uba_section` mają w programie przetłumaczone etykiety. Każda inna pojawia się w komunikatach tak, jak jest wpisana.
 
 **`check`:**
 
@@ -310,15 +312,50 @@ multipliers: [
 
 **`when` opisuje tu własną stację**, a nie korespondenta. W przykładzie polska stacja zbiera kraje, a zagraniczna województwa. Liczą się wszystkie pasujące pozycje, więc jedno QSO może dać kilka mnożników.
 
+| Pole | Wymagane | Znaczenie |
+|---|---|---|
+| `when` | tak | [warunek na kraj](#warunek-na-kraj) własnej stacji |
+| `other` | nie | warunek na kraj korespondenta; bez niego liczą się wszyscy |
+| `kind` | tak | co jest mnożnikiem (tabela niżej) |
+| `except` | nie | wartości pola wymiany, które nie są mnożnikiem; tylko z `kind: Field("…")` |
+| `per` | tak | `Band` albo `Once` |
+
 | `kind` | Mnożnikiem jest |
 |---|---|
 | `Dxcc` | kraj DXCC korespondenta |
 | `CountrySet("cq-ww")` | kraj z listy CQ WW: DXCC, dodatkowe kraje WAE i IG9/IH9; jedyny dostępny zbiór, wymaga listy CTY |
 | `Cont` | kontynent |
 | `CqZone`, `ItuZone` | strefa CQ albo ITU |
+| `Prefix` | prefiks znaku według zasad WPX |
 | `Field("nazwa")` | odebrana wartość pola `Text` albo `Choice` o tej nazwie |
 
 `per: Band` liczy mnożnik osobno na każdym paśmie, a `per: Once` raz w zawodach. Mnożnik daje także QSO za 0 punktów.
+
+**Zawężenie mnożnika.** Przykład z UBA DX, gdzie 209 to Belgia:
+
+```ron
+multipliers: [
+    (when: Any, kind: Field("uba_section"), except: ["XXX"], per: Band),
+    (when: NotDxcc([209]), other: Dxcc([209]), kind: Prefix, per: Band),
+    (when: NotDxcc([209]), other: Dxcc([230, 227, 281]), kind: Dxcc, per: Band),
+],
+```
+
+- Każda odebrana sekcja jest mnożnikiem, oprócz `XXX`. `uba_section` to nazwa pola `Text` z `rcvd` w tym samym pliku.
+- Stacjom spoza Belgii liczą się prefiksy, ale tylko belgijskie.
+- Z krajów liczą się im tylko te z listy, tutaj Niemcy, Francja i Hiszpania.
+
+QSO, które nie spełnia `other` albo ma wartość z `except`, nadal dostaje punkty według `scoring`. Stacja bez kraju DXCC, np. `/MM`, nie spełnia ani `Dxcc`, ani `NotDxcc`.
+
+**`Prefix`** to początek znaku do ostatniej cyfry:
+
+| Znak | Prefiks | Zasada |
+|---|---|---|
+| `ON4UN`, `OR70UBA` | `ON4`, `OR70` | do ostatniej cyfry włącznie |
+| `OT4/DL1ABC` | `OT4` | dopisany prefiks innego kraju zastępuje własny |
+| `ON/DL1ABC`, `RAEM` | `ON0`, `RA0` | bez cyfry program dodaje 0 |
+| `ON4UN/5` | `ON5` | cyfra po ukośniku zastępuje ostatnią cyfrę prefiksu |
+| `ON4UN/P`, `ON4UN/QRP` | `ON4` | `/P`, `/M`, `/A`, `/MM`, `/AM`, `/LH` i `/QRP` niczego nie zmieniają |
 
 ## Punkty: `scoring`
 
@@ -471,6 +508,7 @@ Plik z błędem jest pomijany, a pozostałe zawody działają. Nazwę pliku i op
 | `exchange zawiera puste lub powtórzone pole` | pusta lista `sent` lub `rcvd`, powtórzona nazwa pola albo `Choice` bez wariantów |
 | `scoring[2]: …` | błąd w trzeciej regule punktów (numeracja od 0) |
 | `exchange: wzór pola …` | pusty `Pattern` albo znak inny niż `A` i `9` |
+| `multipliers: except działa tylko z …` | `except` przy innym `kind` niż `Field("…")` |
 | `cabrillo: …` | wartość poza limitami z sekcji o Cabrillo |
 
 **Tych pomyłek program nie zgłasza:**
@@ -488,8 +526,7 @@ Nową definicję najlepiej sprawdzić w osobnym logu: zapisać po jednym QSO na 
 ## Czego nie da się zapisać
 
 - Punktów zależnych od pasma, emisji, mocy, odległości albo godziny.
-- Innego wzoru na wynik niż punkty × mnożniki albo sama suma punktów, np. premii albo mnożnika za moc.
-- Mnożnika z prefiksu znaku, jak w CQ WPX.
+- Innego wzoru na wynik niż punkty × mnożniki albo sama suma punktów, np. premii procentowej z UBA DX albo mnożnika za moc.
 - Mnożnika liczonego osobno na każdej emisji.
 - Mnożnika z czterech znaków lokatora, gdy stacje podają sześć.
 - Terminu zawodów i limitu czasu pracy.

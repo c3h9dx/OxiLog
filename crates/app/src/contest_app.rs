@@ -744,6 +744,14 @@ mod tests {
         assert_eq!(logged(&shown).last(), Some(&info(2, "; replaced: spdxcontest")));
         // WARN o tej samej treści co w oknie „Zawody”.
         assert_eq!(logged(&bad), [(Level::Warn, loaded.errors[0].clone())]);
+        // Literówka w mnożniku też pomija plik (add-uba-ref-contests 1.1).
+        let typo = format!("typo-{}.ron", Uuid::now_v7());
+        let uba = std::fs::read_to_string(repo.join("uba-dx-cw.ron")).unwrap();
+        std::fs::write(user.join(&typo), uba.replace("other: Dxcc([209])", "othr: Dxcc([209])")).unwrap();
+        let loaded = load_catalog(&dirs);
+        let error = loaded.errors.iter().find(|e| e.starts_with(&typo)).unwrap();
+        assert!(error.contains("othr"), "{error}");
+        assert_eq!(logged(&typo), [(Level::Warn, error.clone())]);
         std::fs::remove_dir_all(&user).unwrap();
 
         // Program bez paczki i bez katalogu użytkownika: pusta lista bez błędów.

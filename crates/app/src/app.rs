@@ -6361,10 +6361,15 @@ mod integration {
 
     /// Jak [`app_in_test_contest`], z polami `typed` wpisanymi w New QSO przed wejściem w zawody.
     async fn app_in_test_contest_with(id: &str, typed: &[(EntryField, &str)]) -> (App, PathBuf, PathBuf) {
+        app_in_test_contest_as(id, typed, "SP9ABC", 269).await
+    }
+
+    /// Jak [`app_in_test_contest_with`], ze stacją `call` z kraju DXCC `country`.
+    async fn app_in_test_contest_as(id: &str, typed: &[(EntryField, &str)], call: &str, country: i64) -> (App, PathBuf, PathBuf) {
         let path = std::env::temp_dir().join(format!("oxilog-groups-{}.oxilog", Uuid::now_v7()));
         let book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
-        let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap().with("my_state", "MA").unwrap().with("my_grid", "JO90").unwrap()
-            .with("my_city", "ACC").unwrap().with("my_cnty", if id == "pga-digi" { "LN" } else { "EL09" }).unwrap();
+        let station = oxilog_core::StationValues::new().with("station_call", call).unwrap().with("my_state", "MA").unwrap().with("my_grid", "JO90").unwrap()
+            .with("my_dxcc", country).unwrap().with("my_city", "ACC").unwrap().with("my_cnty", if id == "pga-digi" { "LN" } else { "EL09" }).unwrap();
         let home = book.create_profile("Dom", station).await.unwrap();
         book.close().await;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
@@ -6395,6 +6400,14 @@ mod integration {
         let id: String = sqlx::query("SELECT id FROM qso WHERE call = ?").bind(call).fetch_one(&mut db).await.unwrap().get(0);
         let row = sqlx::query("SELECT stx, stx_string, srx, srx_string FROM qso WHERE id = ?").bind(id).fetch_one(&mut db).await.unwrap();
         (row.get(0), row.get(1), row.get(2), row.get(3))
+    }
+
+    /// Stan (`STATE`) korespondenta zapisanego QSO odczytany prosto z SQLite.
+    async fn state_column(path: &Path, call: &str) -> Option<String> {
+        use sqlx::Row;
+        let url = format!("sqlite://{}?mode=ro", path.display());
+        let mut db = <sqlx::SqliteConnection as sqlx::Connection>::connect(&url).await.unwrap();
+        sqlx::query("SELECT state FROM qso WHERE call = ?").bind(call).fetch_one(&mut db).await.unwrap().get(0)
     }
 
     /// Powiat korespondenta zapisanego QSO odczytany prosto z SQLite.
@@ -6737,6 +6750,118 @@ mod integration {
         let error = dialog.error.clone().unwrap();
         assert!(!dialog.busy && error.contains("SP8OOB") && error.contains("MODE"), "{error}");
         assert!(log_count(Warn, "cabrillo", &[&error]) > 0);
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
+    /// Wpisuje i zapisuje w zawodach QSO z odebraną grupą, a potem czeka na jego wiersz i wynik.
+    async fn log_contact(app: &mut App, call: &str, received: &str) {
+        let rows = app.core.log.as_ref().unwrap().rows.len();
+        let _task = app.handle(Message::Entry(EntryField::Call, call.into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: received.into() });
+        assert!(app.submit_qso(), "{call}: {:?}", app.core.status);
+        until(app, |app| {
+            let summary = app.active_contest.as_ref().and_then(|active| active.summary.as_ref());
+            app.core.log.as_ref().unwrap().rows.len() == rows + 1 && summary.is_some_and(|s| s.qsos as usize == rows + 1)
+        })
+        .await;
+    }
+
+    /// add-uba-ref-contests 2.1: departament trafia do STATE, 00 i prefiks terytorium nie, a zły
+    /// departament i stacja spoza Francji wstrzymują zapis.
+    #[tokio::test]
+    async fn zawody_ref() {
+        let (mut app, path, catalog) = app_in_test_contest("ref-cw").await;
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        assert_eq!(app.contest_group_text(true), "001");
+        let _task = app.handle(Message::Entry(EntryField::Call, "F6KQV".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "96".into() });
+        rejected_group(&mut app, &tr!("contest-group-invalid", group = tr!("contest-group-rcvd"), field = tr!("contest-department")));
+
+        for (call, received, state) in [("F6KQV", "67", Some("67")), ("FM5XX", "fm", None), ("F6REF", "00", None), ("TK5AA", "2a", Some("2A"))] {
+            log_contact(&mut app, call, received).await;
+            assert_eq!(state_column(&path, call).await.as_deref(), state, "{call}");
+        }
+        assert_eq!(exchange_columns(&path, "FM5XX").await, (Some(2), None, None, Some("FM".into())));
+        let score = |app: &App| app.active_contest.as_ref().unwrap().summary.as_ref().unwrap().score();
+        assert_eq!(score(&app), Some((1 + 3 + 1 + 1) * 4));
+
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "001".into() });
+        rejected_group(&mut app, &tr!("contest-ineligible"));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+
+        // Stacja francuska: departament z profilu i kraj jako mnożnik.
+        let (mut app, path, catalog) = app_in_test_contest_as("ref-cw", &[], "F5ABC", 227).await;
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        assert_eq!(app.contest_group_text(true), "MA", "wartość z pola Województwo / stan w profilu");
+        let _task = app.handle(Message::ContestGroup { sent: true, value: "75".into() });
+        log_contact(&mut app, "SP9ABC", "001").await;
+        assert_eq!(app.contest_group_text(true), "75");
+        assert_eq!(exchange_columns(&path, "SP9ABC").await, (None, Some("75".into()), Some(1), None));
+        assert_eq!(score(&app), Some(1));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
+    /// add-uba-ref-contests 1.2, 3.1, 3.2: prefiks przed zapisem, zgłoszenie UBA DX z wpisami WARN
+    /// i INFO oraz sekcja stacji belgijskiej przenoszona na następne QSO.
+    #[tokio::test]
+    async fn zawody_uba() {
+        use crate::applog::Level::{Info, Warn};
+        use crate::cabrillo_app::Action;
+        let cty = std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap());
+        let (mut app, path, catalog) = app_in_test_contest("uba-dx-cw").await;
+        app.cty = Some(cty.clone());
+        log_contact(&mut app, "ON4UN", "001ACC").await;
+        let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        for (call, expected) in [("ON4ABC", vec![]), ("OP4K", vec!["OP4"]), ("K1ABC", vec![])] {
+            let _task = app.handle(Message::Entry(EntryField::Call, call.into()));
+            assert_eq!(app.contest_multiplier(), expected, "{call}");
+        }
+        log_contact(&mut app, "ON4ABC", "2XXX").await;
+        assert_eq!(exchange_columns(&path, "ON4ABC").await, (Some(2), None, Some(2), Some("XXX".into())));
+        assert_eq!(app.active_contest.as_ref().unwrap().summary.as_ref().unwrap().score(), Some(20 * 2));
+
+        let send = |app: &mut App, action| drop(app.handle(Message::Cabrillo(action)));
+        let _task = app.handle(Message::Cmd(Command::ExportCabrillo));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().cabrillo.as_ref().is_some_and(|d| d.rows.is_some())).await;
+        send(&mut app, Action::Category("SINGLE-OP".into()));
+        for (key, value) in [("CATEGORY-POWER", "LOW"), ("CATEGORY-ASSISTED", "ASSISTED"), ("NAME", "Jan")] {
+            send(&mut app, Action::Value(key.into(), value.into()));
+        }
+        send(&mut app, Action::Save);
+        let dialog = app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap();
+        let error = dialog.error.clone().unwrap();
+        assert!(!dialog.busy && error.contains("EMAIL"), "{error}");
+        assert!(log_count(Warn, "cabrillo", &[&error]) > 0);
+        send(&mut app, Action::Value("EMAIL".into(), "test@example.org".into()));
+        send(&mut app, Action::Save);
+        let dialog = app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap();
+        assert!(dialog.busy, "{:?}", dialog.error);
+        let token = dialog.token;
+        send(&mut app, Action::Finished(token, Some(Ok(())), "UBA-DX-CW".into(), 2));
+        assert!(log_count(Info, "app", &["UBA-DX-CW", "2"]) > 0);
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+
+        // Stacja z Belgii: sekcji nie ma w profilu, więc operator wpisuje ją raz.
+        let (mut app, path, catalog) = app_in_test_contest_as("uba-dx-cw", &[], "ON4UN", 209).await;
+        app.cty = Some(cty);
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "007".into() });
+        let missing = tr!("contest-group-missing", group = tr!("contest-group-sent"), field = tr!("contest-uba-section"));
+        rejected_group(&mut app, &missing);
+        let _task = app.handle(Message::ContestGroup { sent: true, value: "001ACC".into() });
+        log_contact(&mut app, "DL1ABC", "007").await;
+        assert_eq!(app.contest_group_text(true), "002 ACC");
+        log_contact(&mut app, "ON5AZ", "012 NNV").await;
+        assert_eq!(exchange_columns(&path, "ON5AZ").await, (Some(2), Some("ACC".into()), Some(12), Some("NNV".into())));
         drop(app);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(catalog);
