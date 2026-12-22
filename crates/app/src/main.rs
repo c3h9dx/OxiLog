@@ -23,6 +23,7 @@ mod menu_macos;
 mod menubar;
 mod online;
 mod rig;
+mod run_keys;
 mod secret;
 mod services;
 mod settings;

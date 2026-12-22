@@ -183,6 +183,34 @@ pub fn visible_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>, filter: &str,
     shown_spots(spots, hidden).filter(|s| s.band == Some(band) && mode_fits(filter, s.mode) && (range.lo..=range.hi).contains(&s.freq_hz)).collect()
 }
 
+/// Odległość, w której wybrany spot nadal jest punktem wyjścia skoku: radio może zaokrąglić
+/// częstotliwość, a dalej jest to już ręczne przestrojenie (add-contest-bandmap-jump D2).
+const JUMP_NEAR: i64 = 100;
+
+/// Następna stacja pasma `band` w górę albo w dół od częstotliwości `freq`: pasująca do filtra emisji, także
+/// spoza widocznego zakresu, bez duplikatów (add-contest-bandmap-jump D1, D2). `selected` to
+/// ostatnio wybrany spot; rozróżnia stacje na jednej częstotliwości.
+pub fn next_station<'a>(
+    spots: &'a [Spot],
+    hidden: &HashSet<u64>,
+    filter: &str,
+    band: &str,
+    (freq, selected): (i64, Option<&Spot>),
+    up: bool,
+    is_dupe: impl Fn(&Spot) -> bool,
+) -> Option<&'a Spot> {
+    fn key(s: &Spot) -> (i64, &str) {
+        (s.freq_hz, s.dx_call.as_str())
+    }
+    let from = selected.filter(|s| (s.freq_hz - freq).abs() <= JUMP_NEAR).map(key);
+    let stations = shown_spots(spots, hidden).filter(|s| s.band == Some(band) && mode_fits(filter, s.mode) && !is_dupe(s));
+    if up {
+        stations.filter(|s| from.map_or(s.freq_hz > freq, |from| key(s) > from)).min_by_key(|s| key(s))
+    } else {
+        stations.filter(|s| from.map_or(s.freq_hz < freq, |from| key(s) < from)).max_by_key(|s| key(s))
+    }
+}
+
 /// Czy spot jest rysowany bledziej; takie spoty usuwa „Wyczyść starsze niż 15 min”
 /// (add-bandmap-clear-menu D3).
 fn is_old(s: &Spot, now: i64) -> bool {
@@ -579,6 +607,45 @@ mod tests {
         assert_eq!(calls("", all).len(), 4);
         let near = Range { lo: 14_060_000, hi: 14_090_000 };
         assert_eq!(calls("FT8", near), [("JA1ABC", 14_074)], "starszy spot DL1ABC nie wraca");
+    }
+
+    /// add-contest-bandmap-jump 1.1: kolejność, zakres, filtr i punkt wyjścia skoku.
+    #[test]
+    fn nastepna_stacja() {
+        let mut spots = [
+            spot("DL1ABC", 14_027.0, Some("CW"), 100),
+            spot("OK1XYZ", 14_027.0, Some("CW"), 100),
+            spot("G4ABC", 14_031.0, None, 100),
+            spot("SP1RTY", 14_040.0, Some("RTTY"), 100),
+            spot("JA1ABC", 14_300.0, Some("SSB"), 100),
+            spot("F5ABC", 7_010.0, Some("CW"), 100),
+        ];
+        for (id, s) in (1..).zip(&mut spots) {
+            s.id = id;
+            s.band = oxilog_core::band::band_for_freq(s.freq_hz);
+        }
+        let next = |hidden: &[u64], filter: &str, freq: i64, selected: Option<usize>, up: bool, dupe: &str| {
+            let hidden = hidden.iter().copied().collect();
+            next_station(&spots, &hidden, filter, "20M", (freq, selected.map(|i| &spots[i])), up, |s| s.dx_call == dupe).map(|s| s.dx_call.as_str())
+        };
+        // W górę i w dół, dwie stacje na jednej częstotliwości, koniec listy i inne pasmo.
+        assert_eq!(next(&[], "", 14_025_000, None, true, ""), Some("DL1ABC"));
+        assert_eq!(next(&[], "", 14_027_000, Some(0), true, ""), Some("OK1XYZ"));
+        assert_eq!(next(&[], "", 14_027_000, Some(1), true, ""), Some("G4ABC"));
+        assert_eq!(next(&[], "", 14_031_000, Some(2), false, ""), Some("OK1XYZ"));
+        assert_eq!(next(&[], "", 14_027_000, Some(1), false, ""), Some("DL1ABC"));
+        assert_eq!(next(&[], "", 14_027_000, Some(0), false, ""), None);
+        assert_eq!(next(&[], "", 14_300_000, Some(4), true, ""), None);
+        assert_eq!(next(&[], "", 14_027_000, None, true, ""), Some("G4ABC"), "bez wybranego spotu stacja na tej częstotliwości się nie liczy");
+        // Filtr, spot bez emisji, stacja daleko poza skalą, wyczyszczona i duplikat.
+        assert_eq!(next(&[], "CW", 14_027_000, Some(1), true, ""), Some("G4ABC"), "bez emisji");
+        assert_eq!(next(&[], "CW", 14_031_000, Some(2), true, ""), None);
+        assert_eq!(next(&[], PHONE, 14_031_000, Some(2), true, ""), Some("JA1ABC"));
+        assert_eq!(next(&[1], "", 14_025_000, None, true, ""), Some("OK1XYZ"));
+        assert_eq!(next(&[], "", 14_025_000, None, true, "DL1ABC"), Some("OK1XYZ"));
+        // Radio zaokrągliło o 5 Hz w dół; ręczne przestrojenie o ponad 100 Hz.
+        assert_eq!(next(&[], "", 14_026_995, Some(1), true, ""), Some("G4ABC"));
+        assert_eq!(next(&[], "", 14_026_800, Some(1), true, ""), Some("DL1ABC"));
     }
 
     /// add-bandmap-clear-menu 1.1: wyczyszczona stacja wraca tylko z nowszym spotem.

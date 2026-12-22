@@ -311,6 +311,14 @@ fn station_field_line<'a>(
 
 impl App {
     pub fn view(&self, id: window::Id) -> El<'_> {
+        let view = self.window_view(id);
+        // Alt+Q i Alt+U przed polami tekstowymi; na macOS robi to monitor zdarzeń.
+        #[cfg(not(target_os = "macos"))]
+        let view = crate::run_keys::RunKeys::new(view, self.contest_keys(id)).into();
+        view
+    }
+
+    fn window_view(&self, id: window::Id) -> El<'_> {
         if id == self.main_id {
             return self.main_view();
         }

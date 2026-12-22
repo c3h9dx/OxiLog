@@ -470,6 +470,11 @@ pub struct App {
     /// Fokus w New QSO według D9: Esc czyści wtedy łączność.
     entry_active: bool,
     pub contest_mode: OperatingMode,
+    /// Częstotliwość i emisja z ostatniego wyjścia z Run, dla Alt+Q (add-contest-bandmap-jump D5).
+    run_place: Option<(i64, String)>,
+    /// Okno z fokusem klawiatury: monitor zdarzeń macOS nie podaje okna iced.
+    #[cfg(target_os = "macos")]
+    focused: Option<window::Id>,
     pub cw_error: Option<String>,
     cw_until: Option<std::time::Instant>,
     duplicate_key: Option<(Uuid, Uuid, String, String, String)>,
@@ -699,6 +704,9 @@ impl App {
             scroll: [Scroll::default(); 3],
             entry_active: true,
             contest_mode: OperatingMode::Run,
+            run_place: None,
+            #[cfg(target_os = "macos")]
+            focused: None,
             cw_error: None,
             cw_until: None,
             duplicate_key: None,
@@ -854,6 +862,8 @@ impl App {
                                 | window::Event::Resized(_)
                                 | window::Event::CloseRequested
                                 | window::Event::Opened { .. }
+                                | window::Event::Focused
+                                | window::Event::Unfocused
                         )
                 );
                 keep.then(|| Message::Event(id, e, status == event::Status::Captured))
@@ -1090,7 +1100,11 @@ impl App {
                     *(if sent { &mut log.contest_sent_text } else { &mut log.contest_rcvd }) = Some(value);
                 }
             }
-            Message::SetRunMode(mode) => self.contest_mode = mode,
+            Message::SetRunMode(mode) => {
+                // Przyciski są w New QSO, więc zaraz po kliknięciu działają też jego skróty.
+                self.entry_active = true;
+                self.set_contest_mode(mode);
+            }
             Message::ContestEnter => {
                 if !self.operator_dialog_open() {
                     return self.contest_enter();
@@ -1102,10 +1116,10 @@ impl App {
                 }
             }
             Message::ToggleRun => {
-                self.contest_mode = match self.contest_mode {
+                self.set_contest_mode(match self.contest_mode {
                     OperatingMode::Run => OperatingMode::SearchAndPounce,
                     OperatingMode::SearchAndPounce => OperatingMode::Run,
-                };
+                });
             }
             Message::SendCwMacro(key) => {
                 if self.active_contest.is_some() && (1..=8).contains(&key) {
@@ -1749,6 +1763,8 @@ impl App {
                 self.core.start.backend = None;
             }
             Command::OpenLog => return pick_log_file(),
+            Command::ReturnToRun => return self.return_to_run(),
+            Command::ToggleRun => return self.handle(Message::ToggleRun),
             Command::LogInfo => {
                 if let Some(log) = &mut self.core.log {
                     log.show_info = true;
@@ -2173,16 +2189,23 @@ impl App {
         if self.menu_bar_open.take().is_some() {
             return Task::none();
         }
-        let Some(log) = &self.core.log else {
-            if self.ws.mode() == WindowMode::Single && self.ws.is_open(WindowKind::Settings) {
-                return self.handle(Message::Close(WindowKind::Settings));
-            }
+        if self.operator_dialog_open() {
             return Task::none();
-        };
+        }
+        match self.top_dialog() {
+            Some(close) => self.handle(close),
+            None => Task::none(),
+        }
+    }
+
+    /// Komunikat zamykający najwyższe otwarte okno dialogowe, poza wyborem zawodów i oknem
+    /// Operator.
+    fn top_dialog(&self) -> Option<Message> {
         let single = self.ws.mode() == WindowMode::Single;
-        let msg = if log.session.operator_pending() {
-            return Task::none();
-        } else if log.confirm.is_some() {
+        let Some(log) = &self.core.log else {
+            return (single && self.ws.is_open(WindowKind::Settings)).then_some(Message::Close(WindowKind::Settings));
+        };
+        Some(if log.confirm.is_some() {
             Message::ConfirmNo
         } else if log.delete.is_some() {
             Message::DelCancel
@@ -2207,9 +2230,8 @@ impl App {
         } else if single && self.ws.is_open(WindowKind::Settings) {
             Message::Close(WindowKind::Settings)
         } else {
-            return Task::none();
-        };
-        self.handle(msg)
+            return None;
+        })
     }
 
     fn operator_dialog_open(&self) -> bool {
@@ -2217,6 +2239,12 @@ impl App {
     }
 
     fn on_event(&mut self, id: window::Id, e: Event, captured: bool) -> Task<Message> {
+        #[cfg(target_os = "macos")]
+        match e {
+            Event::Window(window::Event::Focused) | Event::Keyboard(_) => self.focused = Some(id),
+            Event::Window(window::Event::Unfocused) if self.focused == Some(id) => self.focused = None,
+            _ => {}
+        }
         match e {
             Event::Window(window::Event::Opened { position, size }) => {
                 if id == self.main_id {
@@ -2227,6 +2255,7 @@ impl App {
                         && let Some(tx) = self.menu_tx.take()
                     {
                         // Menu instalujemy, gdy NSApp już działa (po otwarciu pierwszego okna).
+                        crate::run_keys::install(tx.clone(), wake);
                         self.menu = crate::menu_macos::install(tx, wake);
                     }
                     #[cfg(target_os = "macos")]
@@ -2301,10 +2330,11 @@ impl App {
                 keyboard::Key::Character("l") if cfg!(not(target_os = "macos")) && modifiers.command() => {
                     return self.run(Command::ToggleWorkMode);
                 }
-                keyboard::Key::Character("r") if modifiers.control() && self.entry_active
-                    && self.settings.work_mode == WorkMode::Contest =>
+                // Skok po stacjach Band Mapy, także z kursorem w polu (add-contest-bandmap-jump D4).
+                keyboard::Key::Named(named @ (Named::ArrowUp | Named::ArrowDown))
+                    if modifiers.command() && self.contest_keys(id) && self.band_map_has_scale() =>
                 {
-                    return self.handle(Message::ToggleRun);
+                    return self.jump_spot(named == Named::ArrowUp);
                 }
                 // Contest: Tab i Shift+Tab krążą po polach drugiego wiersza (znak, raporty, grupy).
                 keyboard::Key::Named(Named::Tab) if !captured && self.active_contest.is_some() && self.entry_window(id) => {
@@ -2329,13 +2359,7 @@ impl App {
                     });
                 }
                 keyboard::Key::Named(Named::Escape) if self.entry_active && id == self.main_id
-                    && self.cw_until.is_some_and(|end| end > std::time::Instant::now()) =>
-                {
-                    if let Some(tx) = &self.rig_cmd {
-                        let _ = tx.send(crate::rig::RigCommand::StopMorse);
-                    }
-                    self.cw_until = None;
-                }
+                    && self.cw_sending() => self.stop_cw(),
                 keyboard::Key::Named(named) if id == self.main_id && self.entry_active
                     && self.settings.work_mode == WorkMode::Contest
                     && matches!(named, Named::PageUp | Named::PageDown) =>
@@ -2630,14 +2654,100 @@ impl App {
         let Some(log) = &mut self.core.log else { return Task::none() };
         log.entry.apply_spot(&spot);
         log.contest_rcvd = None;
-        self.entry_active = true;
         self.tune(spot.freq_hz, spot.mode);
+        self.focus_entry()
+    }
+
+    /// Okno z New QSO na wierzch; kursor stawia w polu znaku `focus_call`.
+    fn focus_entry(&mut self) -> Task<Message> {
+        self.entry_active = true;
         match self.ws.mode() {
             WindowMode::Multi => window::gain_focus(self.main_id),
             WindowMode::Single => {
                 self.ws.open(WindowKind::NewQso);
                 Task::none()
             }
+        }
+    }
+
+    /// Czy w oknie `id` działają teraz skoki po Band Mapie oraz Alt+Q i Alt+U
+    /// (add-contest-bandmap-jump D4, D7): aktywne zawody bez okna dialogowego, w New QSO albo
+    /// w osobnym oknie Band Map.
+    pub(crate) fn contest_keys(&self, id: window::Id) -> bool {
+        self.settings.work_mode == WorkMode::Contest
+            && self.active_contest.is_some()
+            && ((self.entry_window(id) && self.entry_active) || self.os_kind(id) == Some(WindowKind::BandMap))
+            && self.contest_picker.is_none()
+            && !self.operator_dialog_open()
+            && self.top_dialog().is_none()
+    }
+
+    /// Częstotliwość wpisana w New QSO.
+    fn entry_freq(&self) -> Option<i64> {
+        crate::fields::parse_khz(&self.core.log.as_ref()?.entry.freq_khz).ok().flatten()
+    }
+
+    /// Skok do następnej stacji z Band Mapy (add-contest-bandmap-jump D1–D3). Punktem wyjścia
+    /// jest New QSO, bo odczyt z radia przychodzi z opóźnieniem.
+    fn jump_spot(&mut self, up: bool) -> Task<Message> {
+        let Some((active, state)) = self.active_contest.as_ref().and_then(|a| Some((a, a.state.as_ref()?))) else { return Task::none() };
+        let Some(my_freq) = crate::bandmap::my_freq(self) else { return Task::none() };
+        let Some(band) = oxilog_core::band::band_for_freq(my_freq) else { return Task::none() };
+        let station = crate::bandmap::next_station(
+            self.spots.spots(),
+            &self.bandmap_hidden,
+            self.settings.band_map_filter(),
+            band,
+            (self.entry_freq().unwrap_or(my_freq), self.spot_selected.and_then(|id| self.spots.get(id))),
+            up,
+            |s| state.is_dupe(&active.definition, &s.dx_call, s.band, s.mode.unwrap_or_default()),
+        );
+        let Some(id) = station.map(|s| s.id) else { return Task::none() };
+        self.stop_cw();
+        self.set_contest_mode(OperatingMode::SearchAndPounce);
+        self.open_spot(id)
+    }
+
+    /// Run albo S&P; wyjście z Run zapamiętuje jego częstotliwość i emisję (D5).
+    fn set_contest_mode(&mut self, mode: OperatingMode) {
+        if self.active_contest.is_some()
+            && (self.contest_mode, mode) == (OperatingMode::Run, OperatingMode::SearchAndPounce)
+            && let Some(freq) = self.entry_freq()
+            && let Some(log) = &self.core.log
+        {
+            self.run_place = Some((freq, log.entry.mode.clone()));
+        }
+        self.contest_mode = mode;
+    }
+
+    /// Alt+Q: z S&P do Run, na zapamiętane miejsce i z pustym wpisem (D6).
+    fn return_to_run(&mut self) -> Task<Message> {
+        if self.active_contest.is_none() || self.contest_mode == OperatingMode::Run {
+            return Task::none();
+        }
+        self.stop_cw();
+        self.set_contest_mode(OperatingMode::Run);
+        let Some((freq, mode)) = self.run_place.clone() else { return Task::none() };
+        if let Some(log) = &mut self.core.log {
+            log.entry.clear_contact();
+            log.entry.focus_call = true;
+            log.contest_rcvd = None;
+        }
+        self.tune(freq, Some(&mode).filter(|m| !m.is_empty()).map(String::as_str));
+        self.focus_entry()
+    }
+
+    fn cw_sending(&self) -> bool {
+        self.cw_until.is_some_and(|end| end > std::time::Instant::now())
+    }
+
+    /// Przerywa nadawany komunikat CW.
+    fn stop_cw(&mut self) {
+        if self.cw_sending() {
+            if let Some(tx) = &self.rig_cmd {
+                let _ = tx.send(crate::rig::RigCommand::StopMorse);
+            }
+            self.cw_until = None;
         }
     }
 
@@ -3074,6 +3184,8 @@ impl App {
         if self.bandmap_menu.is_some() && !self.band_map_has_scale() {
             self.bandmap_menu = None;
         }
+        #[cfg(target_os = "macos")]
+        crate::run_keys::set_active(self.focused.is_some_and(|id| self.contest_keys(id)));
         if fx.show_profiles_tab {
             tasks.push(self.show_profiles_tab());
         }
@@ -6367,6 +6479,238 @@ mod integration {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// Zawody z połączonym radiem na 14 025,0 kHz w CW, otwartą Band Mapą i stacjami `spots` w kHz.
+    async fn app_for_jumps(spots: &[(&str, i64)]) -> (App, PathBuf, PathBuf, tokio::sync::mpsc::UnboundedReceiver<crate::rig::RigCommand>) {
+        let (mut app, path, catalog) = app_in_test_contest("test-region").await;
+        if !app.ws.is_open(WindowKind::BandMap) {
+            let _task = app.run(Command::ToggleWindow(WindowKind::BandMap));
+        }
+        for (call, khz) in spots {
+            app.spots.add(band_spot(call, khz * 1000, 1), unix_now());
+        }
+        let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+        app.rig_cmd = Some(sender);
+        app.settings.rig.enabled = true;
+        app.rig_state = Some(crate::rig::RigState { freq_hz: 14_025_000, mode: "CW".into() });
+        app.entry_active = true;
+        (app, path, catalog, commands)
+    }
+
+    fn jump_from(app: &mut App, id: window::Id, key: Named) {
+        let _task = app.update(Message::Event(id, operator_key(key, keyboard::Modifiers::COMMAND), true));
+    }
+
+    fn jump(app: &mut App, key: Named) {
+        jump_from(app, app.main_id, key);
+    }
+
+    /// Znak i częstotliwość z New QSO.
+    fn entry_now(app: &App) -> (String, String) {
+        let e = &app.core.log.as_ref().unwrap().entry;
+        (e.call.clone(), e.freq_khz.clone())
+    }
+
+    fn at(call: &str, khz: i64) -> (String, String) {
+        (call.into(), crate::fields::format_khz(Some(khz * 1000)))
+    }
+
+    fn tuned(khz: i64) -> crate::rig::RigCommand {
+        crate::rig::tune_command(true, true, khz * 1000, Some("CW")).unwrap()
+    }
+
+    fn finish(app: App, path: PathBuf, catalog: PathBuf) {
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
+    /// add-contest-bandmap-jump 2.1: skoki, duplikat, skok z Run i bez radia.
+    #[tokio::test]
+    async fn skok_po_stacjach_band_mapy() {
+        use crate::rig::RigCommand;
+        let (mut app, path, catalog, mut commands) = app_for_jumps(&[("DL1ABC", 14_027), ("OK1XYZ", 14_031)]).await;
+
+        // Brak stacji w dół: Run i nadawanie zostają.
+        app.cw_until = Some(std::time::Instant::now() + Duration::from_secs(60));
+        let before = entry_now(&app);
+        jump(&mut app, Named::ArrowDown);
+        assert_eq!((entry_now(&app), app.contest_mode), (before, OperatingMode::Run));
+        assert!(app.cw_until.is_some() && commands.try_recv().is_err());
+
+        // Skok z Run przerywa CW przed przestrojeniem; drugi idzie dalej bez odczytu z radia.
+        jump(&mut app, Named::ArrowUp);
+        assert_eq!((entry_now(&app), app.contest_mode), (at("DL1ABC", 14_027), OperatingMode::SearchAndPounce));
+        assert_eq!(app.core.log.as_ref().unwrap().entry.mode, "CW");
+        assert_eq!((commands.try_recv(), commands.try_recv()), (Ok(RigCommand::StopMorse), Ok(tuned(14_027))));
+        assert!(app.cw_until.is_none());
+        jump(&mut app, Named::ArrowUp);
+        assert_eq!((entry_now(&app), commands.try_recv()), (at("OK1XYZ", 14_031), Ok(tuned(14_031))));
+        jump(&mut app, Named::ArrowUp);
+        assert_eq!((entry_now(&app), commands.try_recv().is_err()), (at("OK1XYZ", 14_031), true), "koniec listy");
+
+        // Bez radia tylko New QSO.
+        app.settings.rig.enabled = false;
+        app.rig_state = None;
+        jump(&mut app, Named::ArrowDown);
+        assert_eq!((entry_now(&app), commands.try_recv().is_err()), (at("DL1ABC", 14_027), true));
+        assert!(app.core.status.as_ref().is_none_or(|(_, error)| !error));
+
+        // Duplikat zostaje na skali, a skok go pomija.
+        let _task = app.update(Message::ContestGroup { sent: false, value: "CA 1".into() });
+        let _task = app.update(Message::EntrySubmit);
+        until(&mut app, |app| {
+            app.active_contest.as_ref().and_then(|a| Some(a.state.as_ref()?.is_dupe(&a.definition, "DL1ABC", Some("20M"), "CW"))) == Some(true)
+        }).await;
+        let _task = app.update(Message::Entry(EntryField::Freq, "14025".into()));
+        jump(&mut app, Named::ArrowUp);
+        assert_eq!(entry_now(&app), at("OK1XYZ", 14_031));
+        assert!(on_scale(&app, "20M").contains(&"DL1ABC".to_owned()));
+        finish(app, path, catalog);
+    }
+
+    /// add-contest-bandmap-jump 2.2, 3.3: kiedy skok oraz Alt+Q i Alt+U działają.
+    #[tokio::test]
+    async fn warunki_skrotow_contest() {
+        let (mut app, path, catalog, mut commands) = app_for_jumps(&[("DL1ABC", 14_027)]).await;
+        let main = app.main_id;
+        let start = entry_now(&app);
+        assert!(app.contest_keys(main));
+        // Widżet z Windows i Linuksa wokół prawdziwego widoku okna.
+        let view: iced::Element<'_, Message> = crate::run_keys::RunKeys::new(app.view(main), true).into();
+        drop(view);
+
+        // Okna dialogowe, w tym Operator, w którym strzałki nadal wybierają operatora.
+        app.core.log.as_mut().unwrap().show_info = true;
+        assert!(!app.contest_keys(main));
+        jump(&mut app, Named::ArrowUp);
+        app.core.log.as_mut().unwrap().show_info = false;
+        let _task = app.run(Command::ChangeOperator);
+        until(&mut app, App::operator_dialog_open).await;
+        assert!(!app.contest_keys(main));
+        jump(&mut app, Named::ArrowDown);
+        let _task = app.handle(Message::OpChoose(None));
+        until(&mut app, |app| !app.operator_dialog_open()).await;
+        app.entry_active = false;
+        assert!(!app.contest_keys(main), "kursor poza New QSO");
+        app.entry_active = true;
+
+        // Zamknięta Band Mapa wyłącza skok, ale nie Alt+Q i Alt+U.
+        let _task = app.run(Command::ToggleWindow(WindowKind::BandMap));
+        jump(&mut app, Named::ArrowUp);
+        assert!(app.contest_keys(main));
+        let _task = app.run(Command::ToggleWindow(WindowKind::BandMap));
+        assert_eq!((entry_now(&app), commands.try_recv().is_err()), (start.clone(), true));
+
+        // Osobne okna: Band Map tak, Log nie.
+        app.set_mode(WindowMode::Multi);
+        for kind in [WindowKind::BandMap, WindowKind::Log] {
+            app.ws.open(kind);
+        }
+        let _task = app.after_update();
+        app.entry_active = false;
+        let (log, band_map) = (app.os_windows[&WindowKind::Log], app.os_windows[&WindowKind::BandMap]);
+        assert!(!app.contest_keys(log) && app.contest_keys(band_map));
+        jump_from(&mut app, log, Named::ArrowUp);
+        assert_eq!(entry_now(&app), start);
+        jump_from(&mut app, band_map, Named::ArrowUp);
+        assert_eq!(entry_now(&app), at("DL1ABC", 14_027));
+        assert_eq!(commands.try_recv(), Ok(tuned(14_027)));
+
+        // Tryb Standard.
+        app.toggle_contest();
+        assert_eq!(app.settings.work_mode, WorkMode::Standard);
+        assert_eq!(app.run_place, None, "wyjście z Contest kasuje miejsce Run");
+        let _task = app.update(Message::Entry(EntryField::Freq, "14025".into()));
+        let standard = entry_now(&app);
+        assert!(!app.contest_keys(main) && !app.contest_keys(band_map));
+        jump(&mut app, Named::ArrowUp);
+        let _task = app.update(Message::Cmd(Command::ReturnToRun));
+        assert_eq!((entry_now(&app), commands.try_recv().is_err()), (standard, true));
+        finish(app, path, catalog);
+    }
+
+    /// add-contest-bandmap-jump 3.1, 3.2: miejsce Run, Alt+Q i Alt+U.
+    #[tokio::test]
+    async fn powrot_do_run() {
+        use crate::rig::RigCommand;
+        let (mut app, path, catalog, mut commands) = app_for_jumps(&[("DL1ABC", 14_027), ("OK1XYZ", 14_031), ("G4ABC", 14_045)]).await;
+        let back = |app: &mut App| { let _task = app.update(Message::Cmd(Command::ReturnToRun)); };
+        let toggle = |app: &mut App| { let _task = app.update(Message::Cmd(Command::ToggleRun)); };
+        let freq = |app: &mut App, khz: &str| { let _task = app.update(Message::Entry(EntryField::Freq, khz.into())); };
+
+        // Bez zapamiętanego miejsca (pusta częstotliwość przy wyjściu z Run) zmienia się tylko tryb.
+        freq(&mut app, "");
+        let _task = app.update(Message::SetRunMode(OperatingMode::SearchAndPounce));
+        assert_eq!(app.run_place, None);
+        freq(&mut app, "14027");
+        let _task = app.update(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let before = entry_now(&app);
+        back(&mut app);
+        assert_eq!((entry_now(&app), app.contest_mode, commands.try_recv().is_err()), (before, OperatingMode::Run, true));
+
+        // Kilka skoków z Run: powrót na pierwsze miejsce, z pustym wpisem i po przerwaniu CW.
+        freq(&mut app, "14025");
+        jump(&mut app, Named::ArrowUp);
+        jump(&mut app, Named::ArrowUp);
+        assert_eq!(entry_now(&app).0, "OK1XYZ");
+        while commands.try_recv().is_ok() {}
+        app.core.log.as_mut().unwrap().contest_rcvd = Some("CA 1".into());
+        app.cw_until = Some(std::time::Instant::now() + Duration::from_secs(60));
+        back(&mut app);
+        assert_eq!((entry_now(&app), app.contest_mode), (at("", 14_025), OperatingMode::Run));
+        assert_eq!(app.core.log.as_ref().unwrap().contest_rcvd, None);
+        assert_eq!((commands.try_recv(), commands.try_recv()), (Ok(RigCommand::StopMorse), Ok(tuned(14_025))));
+
+        // W Run skrót nic nie robi, choć miejsce jest zapamiętane.
+        freq(&mut app, "14040");
+        back(&mut app);
+        assert_eq!((entry_now(&app), commands.try_recv().is_err()), ((String::new(), "14040".to_owned()), true));
+
+        // Alt+U nie zmienia wpisu ani częstotliwości, a wyjście z Run daje nowe miejsce.
+        let _task = app.update(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let before = entry_now(&app);
+        toggle(&mut app);
+        assert_eq!((entry_now(&app), app.contest_mode), (before.clone(), OperatingMode::SearchAndPounce));
+        assert_eq!(app.run_place, Some((14_040_000, "CW".into())));
+        toggle(&mut app);
+        assert_eq!((entry_now(&app), app.contest_mode, commands.try_recv().is_err()), (before, OperatingMode::Run, true));
+        jump(&mut app, Named::ArrowUp);
+        assert_eq!(entry_now(&app), at("G4ABC", 14_045));
+        back(&mut app);
+        assert_eq!(entry_now(&app), at("", 14_040));
+
+        // Przycisk S&P kliknięty myszą zapamiętuje nowe miejsce, a Alt+Q działa zaraz po nim.
+        freq(&mut app, "14050");
+        app.entry_active = false;
+        let _task = app.update(Message::SetRunMode(OperatingMode::SearchAndPounce));
+        assert_eq!(app.run_place, Some((14_050_000, "CW".into())));
+        assert!(app.contest_keys(app.main_id));
+
+        // Inne pasmo i brak radia.
+        app.settings.rig.enabled = false;
+        app.rig_state = None;
+        while commands.try_recv().is_ok() {}
+        freq(&mut app, "7010");
+        assert_eq!(app.core.log.as_ref().unwrap().entry.band, "40M");
+        back(&mut app);
+        assert_eq!((entry_now(&app), commands.try_recv().is_err()), (at("", 14_050), true));
+        assert_eq!(app.core.log.as_ref().unwrap().entry.band, "20M");
+
+        // Zmiana zawodów i zamknięcie logu kasują miejsce.
+        assert!(app.run_place.is_some());
+        let profile = app.active_contest.as_ref().unwrap().profile;
+        let session = crate::settings::ContestSession { contest: "test-serial-zone".into(), profile, previous_profile: None };
+        app.contest_pending = Some((app.core.log.as_ref().unwrap().info.log_id, session));
+        app.update_contest(&mut Effects { contest_profile_selected: true, ..Default::default() });
+        assert_eq!((app.active_contest.as_ref().unwrap().name.as_str(), &app.run_place), ("test-serial-zone", &None));
+        toggle(&mut app);
+        assert!(app.run_place.is_some());
+        let _task = app.run(Command::CloseLog);
+        until(&mut app, |app| app.core.log.is_none()).await;
+        assert_eq!(app.run_place, None);
+        finish(app, path, catalog);
+    }
+
     /// Bez pobierania danych z internetu nie ma żadnej pętli pobierania; obie listy mają
     /// własne pętle, gdy pobieranie jest włączone.
     #[test]
@@ -7471,7 +7815,7 @@ mod integration {
         let _task = app.handle(Message::Entry(EntryField::Call, String::new()));
         assert_eq!(app.contest_route(), None);
 
-        // Run/S&P: przyciski, Ctrl+R i etykiety.
+        // Run/S&P: przyciski i etykiety; dawny skrót Ctrl+R niczego nie zmienia.
         assert_eq!((tr!("contest-run"), tr!("contest-sp")), ("Run".to_owned(), "S&P".to_owned()));
         let _task = app.handle(Message::SetRunMode(OperatingMode::Run));
         let _task = app.handle(Message::SetRunMode(OperatingMode::Run));
@@ -7487,7 +7831,7 @@ mod integration {
             repeat: false,
         });
         let _task = app.update(Message::Event(app.main_id, ctrl_r, false));
-        assert_eq!(app.contest_mode, OperatingMode::SearchAndPounce);
+        assert_eq!(app.contest_mode, OperatingMode::Run);
         // Widok formularza w ramce i w osobnym oknie.
         for mode in [WindowMode::Single, WindowMode::Multi] {
             app.set_mode(mode);

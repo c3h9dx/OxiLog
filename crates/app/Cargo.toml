@@ -55,7 +55,9 @@ winresource = "0.1"
 muda.workspace = true
 # Już w drzewie zależności przez winit; ikona Docka bez pakietu .app (add-app-icon D3).
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage", "NSEvent", "block2"] }
+# Już w drzewie zależności; blok monitora zdarzeń Alt+Q i Alt+U (add-contest-bandmap-jump D7).
+block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 
 # Pakowanie na macOS: `cargo packager --release -p oxilog-app` (design.md, D9). Windows i Linux

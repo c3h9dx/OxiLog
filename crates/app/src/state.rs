@@ -80,6 +80,10 @@ pub enum Command {
     ShowWindow(WindowKind),
     ToggleMode,
     ToggleWorkMode,
+    /// Alt+Q: powrót do Run na zapamiętaną częstotliwość (add-contest-bandmap-jump D6).
+    ReturnToRun,
+    /// Alt+U: Run ↔ S&P bez zmiany częstotliwości.
+    ToggleRun,
     /// Wygląd interfejsu z menu Okno (add-theme-switch).
     SetTheme(crate::settings::ThemePref),
     /// Log → Serwisy: wysyłka oczekujących QSO (add-online-services D8).
@@ -115,6 +119,8 @@ impl Command {
             | Command::ChangeOperator
             | Command::ServiceUpload(_)
             | Command::ServiceDownload(_)
+            | Command::ReturnToRun
+            | Command::ToggleRun
             | Command::ToggleWorkMode => true,
             Command::ToggleWindow(k) | Command::ShowWindow(k) => k.needs_log(),
             _ => false,

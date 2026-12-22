@@ -265,6 +265,7 @@ impl App {
         crate::applog::info("mode", "Standard mode");
         self.settings.work_mode = WorkMode::Standard;
         self.active_contest = None;
+        self.run_place = None;
         self.marks_stale = true;
         if let Some(log) = self.core.log.as_mut() {
             let previous = self
@@ -300,6 +301,7 @@ impl App {
         }
         if fx.opened || self.core.log.is_none() {
             self.active_contest = None;
+            self.run_place = None;
             self.contest_pending = None;
             self.contest_picker = None;
         }
@@ -381,6 +383,7 @@ impl App {
             log.contest_sent_text = None;
             log.contest_rcvd = None;
             let definition_name = definition.name.clone();
+            self.run_place = None;
             self.active_contest = Some(ActiveContest {
                 name: definition.name.clone(),
                 definition,
