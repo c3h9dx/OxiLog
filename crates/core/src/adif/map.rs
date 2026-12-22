@@ -117,7 +117,7 @@ pub fn decode_fields(s: &str) -> Vec<Field> {
     parse(s.as_bytes()).ok().and_then(|a| a.records.into_iter().next()).unwrap_or_default()
 }
 
-fn int_in(v: &str, lo: i64, hi: i64) -> Option<i64> {
+pub(crate) fn int_in(v: &str, lo: i64, hi: i64) -> Option<i64> {
     v.parse::<i64>().ok().filter(|n| (lo..=hi).contains(n))
 }
 
@@ -148,7 +148,9 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     let mut qsl_dates: [Option<&Field>; 3] = [None, None, None];
     for f in record {
         let v = f.value.trim();
-        if v.is_empty() {
+        // Kraj korespondenta niesie `DXCC`; `COUNTRY` pomijamy, także powtórzone, zamiast
+        // zachowywać je w polach dodatkowych (remove-qso-country D4).
+        if v.is_empty() || f.name == "COUNTRY" {
             continue;
         }
         if !seen.insert(f.name.as_str()) {
@@ -178,6 +180,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             "STX_STRING" => q.stx_string = Some(v.to_owned()),
             "SRX_STRING" => q.srx_string = Some(v.to_owned()),
             "STATE" => q.state = Some(v.to_owned()),
+            "CNTY" => q.cnty = Some(v.to_owned()),
             // Imię i QTH korespondenta: kolumny QSO (add-callbook-lookup D1).
             "NAME" => q.name = Some(v.to_owned()),
             "QTH" => q.qth = Some(v.to_owned()),
@@ -227,7 +230,6 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
                 q.dxcc.dxcc = int_in(v, 1, 999).map(|n| n as u16);
                 keep(q.dxcc.dxcc.is_some());
             }
-            "COUNTRY" => q.dxcc.country = Some(v.to_owned()),
             "CONT" => {
                 let c = up();
                 let ok = CONTINENTS.contains(&c.as_str());
@@ -369,6 +371,7 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "STX_STRING", q.stx_string.clone());
     push(&mut out, "SRX_STRING", q.srx_string.clone());
     push(&mut out, "STATE", q.state.clone());
+    push(&mut out, "CNTY", q.cnty.clone());
     push(&mut out, "GRIDSQUARE", q.grid.clone());
     push(&mut out, "NAME", q.name.clone());
     push(&mut out, "QTH", q.qth.clone());
@@ -381,9 +384,8 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "POTA_REF", pota_ref.clone());
     push(&mut out, "WWFF_REF", wwff_ref.clone());
     push(&mut out, "IOTA", iota.clone());
-    let DxccFields { dxcc, country, cont, cqz, ituz } = &q.dxcc;
+    let DxccFields { dxcc, cont, cqz, ituz } = &q.dxcc;
     push(&mut out, "DXCC", dxcc.map(|n| n.to_string()));
-    push(&mut out, "COUNTRY", country.clone());
     push(&mut out, "CONT", cont.clone());
     push(&mut out, "CQZ", cqz.map(|n| n.to_string()));
     push(&mut out, "ITUZ", ituz.map(|n| n.to_string()));
@@ -449,6 +451,7 @@ mod tests {
             stx: i.qso.stx,
             srx: i.qso.srx,
             state: i.qso.state.clone(),
+            cnty: i.qso.cnty.clone(),
             grid: i.qso.grid.clone(),
             name: i.qso.name.clone(),
             qth: i.qso.qth.clone(),
@@ -623,6 +626,22 @@ mod tests {
         assert_eq!(field(&f, "BAND"), Some("20m"));
         let again = to_qso(&f).unwrap();
         assert_eq!(again, q);
+    }
+
+    /// remove-qso-country: `COUNTRY` nie trafia do QSO, pól dodatkowych ani eksportu i nie
+    /// ustala DXCC; numer spoza listy krajów (81) przechodzi do eksportu.
+    #[test]
+    fn country_pomijane() {
+        let r = |fields: &[(&str, &str)]| {
+            let q = to_qso(&base(&[&[("BAND", "20m"), ("MODE", "CW")], fields].concat())).unwrap();
+            assert!(q.extra.is_empty(), "{:?}", q.extra);
+            let f = export_record(&qso_from(&q), encode_fields(&q.extra).as_deref());
+            assert_eq!(field(&f, "COUNTRY"), None);
+            (q.qso.dxcc.dxcc, field(&f, "DXCC").map(str::to_owned))
+        };
+        assert_eq!(r(&[("DXCC", "230"), ("COUNTRY", "GERMANY")]), (Some(230), Some("230".into())));
+        assert_eq!(r(&[("COUNTRY", "GERMANY"), ("COUNTRY", "DL")]), (None, None));
+        assert_eq!(r(&[("DXCC", "81"), ("COUNTRY", "GERMANY")]), (Some(81), Some("81".into())));
     }
 
     #[test]

@@ -47,6 +47,12 @@ async fn kraj_dxcc_z_listy_krajow() {
     // Kraj z rekordu ma pierwszeństwo.
     let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "130000", "<dxcc:3>291 "), None, Some(&cty)).await.unwrap().unwrap().qso;
     assert_eq!(q.dxcc.dxcc, Some(291));
+    // `COUNTRY` z rekordu jest pomijane: kraj daje znak, a w eksporcie pola nie ma (remove-qso-country).
+    let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "131500", "<country:7>GERMANY "), None, Some(&cty)).await.unwrap().unwrap().qso;
+    assert_eq!(q.dxcc.dxcc, Some(339));
+    let mut out = Vec::new();
+    lb.export_adif(Some(&[q.id]), &mut out, None).await.unwrap();
+    assert!(!String::from_utf8(out).unwrap().to_uppercase().contains("COUNTRY"));
 }
 
 #[tokio::test]

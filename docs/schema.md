@@ -37,9 +37,9 @@ Zasady migracji:
 | 1 | `0001_init.sql` | schemat początkowy |
 | 2 | `0002_grid.sql` | kolumna `qso.grid` (lokator korespondenta); widok `qso_effective` odtworzony z tą kolumną |
 | 3 | `0003_contacted_refs.sql` | kolumny `qso.sota_ref`, `qso.pota_ref`, `qso.wwff_ref`, `qso.iota` (referencje korespondenta); widok `qso_effective` odtworzony z tymi kolumnami |
-| 4 | `0004_dxcc_qsl.sql` | kolumny `qso.dxcc`, `country`, `cont`, `cqz`, `ituz` (kraj DXCC korespondenta) i `lotw_qsl_rcvd`, `lotw_qslrdate`, `eqsl_qsl_rcvd`, `eqsl_qslrdate`, `qsl_rcvd`, `qslrdate` (potwierdzenia); indeksy `qso_dxcc_band`, `qso_cqz`; widok `qso_effective` odtworzony |
+| 4 | `0004_dxcc_qsl.sql` | kolumny `qso.dxcc`, `cont`, `cqz`, `ituz` (kraj DXCC korespondenta) i `lotw_qsl_rcvd`, `lotw_qslrdate`, `eqsl_qsl_rcvd`, `eqsl_qslrdate`, `qsl_rcvd`, `qslrdate` (potwierdzenia); indeksy `qso_dxcc_band`, `qso_cqz`; widok `qso_effective` odtworzony |
 | 5 | `0005_exchange.sql` | pola wymiany `stx_string` i `srx_string`, indeks `qso_call_band_profile` oraz aktualizacja widoku `qso_effective` |
-| 6 | `0006_contest.sql` | numery wymiany `stx` i `srx`, region korespondenta `state`, identyfikator zawodów `contest_id` oraz indeks `qso_profile_call` |
+| 6 | `0006_contest.sql` | numery wymiany `stx` i `srx`, region korespondenta `state`, hrabstwo korespondenta `cnty`, identyfikator zawodów `contest_id` oraz indeks `qso_profile_call` |
 | 7 | `0007_profile_contest_id.sql` | `qso_profile.contest_id` oraz dziedziczenie identyfikatora przez QSO. Wspólny identyfikator wszystkich QSO profilu przechodzi do profilu z zachowaniem wartości efektywnych |
 | 8 | `0008_adif_extra.sql` | kolumna `qso.adif_extra` (dodatkowe pola ADIF z importu); widok `qso_effective` odtworzony z tą kolumną |
 
@@ -77,6 +77,7 @@ Zasady migracji:
 | `stx_string`, `srx_string` | `TEXT` | Wymiana nadana i odebrana. Od wersji 5 |
 | `stx`, `srx` | `INTEGER` | Dodatnie numery nadany i odebrany. Od wersji 6 |
 | `state` | `TEXT` | Region korespondenta. Od wersji 6 |
+| `cnty` | `TEXT` | hrabstwo korespondenta (ADIF `CNTY`), np. `CT,HARTFORD`, bez spacji na brzegach; NULL = brak. Od wersji 6 |
 | `operator` | `TEXT` | operator; NULL = brak operatora (ADIF: operatorem jest stacja) |
 | `grid` | `TEXT` | lokator korespondenta (ADIF `GRIDSQUARE`): Maidenhead, 2, 4, 6 albo 8 znaków, wielkimi literami; NULL = brak. Od wersji 2 |
 | `name` | `TEXT` | imię korespondenta (ADIF `NAME`), bez spacji na brzegach; NULL = brak |
@@ -89,8 +90,7 @@ Zasady migracji:
 | `pota_ref` | `TEXT` | referencje POTA korespondenta (ADIF `POTA_REF`), np. `SP-0001`, kilka po przecinku bez spacji; NULL = brak. Od wersji 3 |
 | `wwff_ref` | `TEXT` | referencja WWFF korespondenta (ADIF `WWFF_REF`), np. `SPFF-0001`; NULL = brak. Od wersji 3 |
 | `iota` | `TEXT` | referencja IOTA korespondenta (ADIF `IOTA`), np. `EU-024`; NULL = brak. Od wersji 3 |
-| `dxcc` | `INTEGER` | kraj DXCC korespondenta (ADIF `DXCC`), numer 1–999, np. 230 = Niemcy; NULL = nieustalony. Od wersji 4 |
-| `country` | `TEXT` | nazwa kraju (ADIF `COUNTRY`) z listy krajów w chwili zapisu; NULL = brak. Od wersji 4 |
+| `dxcc` | `INTEGER` | kraj DXCC korespondenta (ADIF `DXCC`), numer 1–999, np. 230 = Niemcy; NULL = nieustalony. Nazwy kraju baza nie przechowuje: daje ją lista krajów, a pole ADIF `COUNTRY` jest pomijane w imporcie i eksporcie. Od wersji 4 |
 | `cont` | `TEXT` | kontynent (ADIF `CONT`): `AF`, `AN`, `AS`, `EU`, `NA`, `OC`, `SA`; NULL = brak. Od wersji 4 |
 | `cqz` | `INTEGER` | strefa CQ (ADIF `CQZ`), 1–40; NULL = brak. Od wersji 4 |
 | `ituz` | `INTEGER` | strefa ITU (ADIF `ITUZ`), 1–90; NULL = brak. Od wersji 4 |

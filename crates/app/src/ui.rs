@@ -1378,6 +1378,7 @@ impl App {
             (tr!("entry-exchange-sent"), &edit.stx_string, EditField::SentText),
             (tr!("entry-exchange-received"), &edit.srx_string, EditField::ReceivedText),
             (tr!("contest-region"), &edit.state, EditField::State),
+            (field_label("cnty"), &edit.cnty, EditField::Cnty),
             (field_label(oxilog_core::field::GRID), &edit.grid, EditField::Grid),
             (field_label(oxilog_core::field::NAME), &edit.name, EditField::Name),
             (field_label(oxilog_core::field::QTH), &edit.qth, EditField::Qth),
@@ -1403,16 +1404,23 @@ impl App {
         form = form.push(rule::horizontal(1)).push(weak(tr!("edit-dxcc-hint")));
         for (column, value, f, hint) in [
             (oxilog_core::field::DXCC, &edit.dxcc.dxcc, EditField::Dxcc, "230"),
-            ("country", &edit.dxcc.country, EditField::Country, ""),
             (oxilog_core::field::CONT, &edit.dxcc.cont, EditField::Cont, "EU"),
             (oxilog_core::field::CQZ, &edit.dxcc.cqz, EditField::Cqz, "14"),
             (oxilog_core::field::ITUZ, &edit.dxcc.ituz, EditField::Ituz, "28"),
         ] {
-            form = form.push(
-                row![container(label(field_label(column))).width(150), input(hint, value, 200.0, move |s| Message::Edit(f, s))]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-            );
+            let mut line = row![container(label(field_label(column))).width(150), input(hint, value, 200.0, move |s| Message::Edit(f, s))]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            // Nazwa kraju wynika z numeru i listy krajów, QSO jej nie przechowuje (remove-qso-country).
+            if f == EditField::Dxcc
+                && let Some(entity) = edit.dxcc.entity(self.dxcc_list().map(|l| &**l))
+            {
+                line = line.push(weak(match entity {
+                    crate::state::DxccEntity::Name(name) => name.to_owned(),
+                    crate::state::DxccEntity::NotOnList => tr!("edit-dxcc-not-on-list"),
+                }));
+            }
+            form = form.push(line);
         }
         // Potwierdzenia: otrzymane i data; pusta data = dzisiejsza przy zapisie.
         form = form.push(rule::horizontal(1)).push(weak(tr!("edit-qsl-hint")));

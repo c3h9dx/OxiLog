@@ -63,8 +63,8 @@ pub enum Request {
     GetSession,
     /// Uzupełnia kraj DXCC w QSO bez kraju według podanej listy (add-dxcc D3).
     RecalcDxcc(std::sync::Arc<crate::dxcc::CtyList>),
-    /// Import potwierdzeń z zawartości pliku ADIF (add-dxcc D5).
-    ImportConfirmations { source: crate::qsl::QslSource, data: Vec<u8> },
+    /// Import potwierdzeń z zawartości pliku ADIF (add-dxcc D5); `cty`: lista krajów dla danych z LoTW.
+    ImportConfirmations { source: crate::qsl::QslSource, data: Vec<u8>, cty: Option<Arc<crate::dxcc::CtyList>> },
     /// QSO do wysłania do serwisu `key` ze znakiem stacji konta (add-online-services D8).
     /// `station_call: None`: QSO wszystkich znaków stacji (add-clublog-upload D8).
     PendingUploads { key: String, service: crate::model::UploadService, station_call: Option<String> },
@@ -73,7 +73,7 @@ pub enum Request {
     /// Data ostatniego udanego pobrania potwierdzeń z serwisu `key`.
     LastDownload { key: String },
     /// Potwierdzenia pobrane z serwisu `key` z datą pobrania `at` (`YYYYMMDD`).
-    ApplyDownload { key: String, source: crate::qsl::QslSource, data: Vec<u8>, at: String },
+    ApplyDownload { key: String, source: crate::qsl::QslSource, data: Vec<u8>, at: String, cty: Option<Arc<crate::dxcc::CtyList>> },
     /// Zestawienie „zrobione/potwierdzone” (add-dxcc D4).
     WorkedSummary,
     /// Import odczytanego pliku ADIF do Profilu QSO (add-adif-exchange D4); `progress`
@@ -264,14 +264,14 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 }
                 R::GetSession => Ok(Reply::Session(b.session().clone())),
                 R::WorkedSummary => Ok(Reply::Worked(b.worked_summary().await?)),
-                R::ImportConfirmations { source, data } => Ok(Reply::Imported(b.import_confirmations(source, &data).await?)),
+                R::ImportConfirmations { source, data, cty } => Ok(Reply::Imported(b.import_confirmations(source, &data, cty.as_deref()).await?)),
                 R::PendingUploads { key, service, station_call } => {
                     Ok(Reply::PendingUploads { pending: b.pending_uploads(service, station_call.as_deref()).await?, key })
                 }
                 R::MarkUploaded { service, ids, date } => Ok(Reply::Count(b.mark_uploaded(service, &ids, &date).await?)),
                 R::LastDownload { key } => Ok(Reply::LastDownload { last: b.last_download(&key).await?, key }),
-                R::ApplyDownload { key, source, data, at } => {
-                    Ok(Reply::Downloaded { report: b.import_downloaded_confirmations(source, &key, &data, &at).await?, key })
+                R::ApplyDownload { key, source, data, at, cty } => {
+                    Ok(Reply::Downloaded { report: b.import_downloaded_confirmations(source, &key, &data, &at, cty.as_deref()).await?, key })
                 }
                 R::ImportAdif { adif, profile, progress } => Ok(Reply::AdifImported(b.import_adif(&adif, profile, Some(&progress)).await?)),
                 R::ExportAdif { ids, path, progress } => {

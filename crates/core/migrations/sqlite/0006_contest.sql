@@ -1,6 +1,8 @@
 ALTER TABLE qso ADD COLUMN stx INTEGER CHECK (stx > 0);
 ALTER TABLE qso ADD COLUMN srx INTEGER CHECK (srx > 0);
 ALTER TABLE qso ADD COLUMN state TEXT;
+-- Hrabstwo korespondenta (ADIF CNTY), np. CT,HARTFORD.
+ALTER TABLE qso ADD COLUMN cnty TEXT;
 ALTER TABLE qso ADD COLUMN contest_id TEXT;
 CREATE INDEX qso_profile_call ON qso (profile_id, call);
 
@@ -30,7 +32,6 @@ SELECT
     q.wwff_ref,
     q.iota,
     q.dxcc,
-    q.country,
     q.cont,
     q.cqz,
     q.ituz,

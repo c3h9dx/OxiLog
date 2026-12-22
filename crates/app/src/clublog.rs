@@ -516,6 +516,7 @@ pub mod tests {
             stx: None,
             srx: None,
             state: None,
+            cnty: None,
             grid: Some("JO62".to_owned()),
             name: Some("Hans".to_owned()),
             qth: Some("Berlin".to_owned()),
@@ -537,12 +538,12 @@ pub mod tests {
     fn qso_z_imieniem() {
         let mut q = qso("DL1ABC");
         q.qsl.lotw = Confirmation { rcvd: true, date: Some("20261201".into()) };
-        q.dxcc.country = Some("Germany".into());
+        q.dxcc.dxcc = Some(230);
         let r = record(&q);
         for want in ["<CALL:6>DL1ABC", "<QSO_DATE:8>20261220", "<TIME_ON:6>140300", "<BAND:3>20m", "<MODE:2>CW", "<RST_SENT:3>599", "<RST_RCVD:3>579", "<GRIDSQUARE:4>JO62", "<LOTW_QSL_RCVD:1>Y", "<LOTW_QSLRDATE:8>20261201"] {
             assert!(r.contains(want), "{want}: {r}");
         }
-        for unwanted in ["NAME", "QTH", "OPERATOR", "COUNTRY", "CLUBLOG"] {
+        for unwanted in ["NAME", "QTH", "OPERATOR", "DXCC", "CLUBLOG"] {
             assert!(!r.contains(unwanted), "{unwanted}: {r}");
         }
         assert!(r.ends_with("<EOR>"), "{r}");

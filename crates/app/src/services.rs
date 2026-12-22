@@ -459,6 +459,13 @@ pub fn download_outcome(r: &ImportReport) -> Outcome {
     Outcome::Downloaded { records: r.records, confirmed: r.confirmed as u64 }
 }
 
+/// Wpisy WARN o wartościach QSO zastąpionych danymi z LoTW (add-lotw-qso-details D3), po
+/// angielsku i tylko do Dziennika, przy pobraniu i przy imporcie z pliku.
+pub fn overwrite_entries(r: &ImportReport) -> Vec<LogEntry> {
+    let text = |o: &oxilog_core::qsl::Overwrite| format!("LoTW: {} {} UTC: {} {} -> {}", o.call, o.time, o.field, o.old, o.new);
+    r.overwritten.iter().map(|o| LogEntry::new(Level::Warn, text(o))).collect()
+}
+
 /// Wynik kroku działania serwisu z kolejki rdzenia, obsługiwany w `App`.
 #[derive(Debug, Clone)]
 pub enum ServiceEvent {

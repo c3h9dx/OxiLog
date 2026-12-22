@@ -9,6 +9,7 @@
 
 mod map;
 
+pub(crate) use map::int_in;
 pub use map::{ImportedQso, Reject, decode_fields, encode_fields, export_record, from_qso, to_qso};
 
 /// Pole ADIF: nazwa wielkimi literami i wartość.

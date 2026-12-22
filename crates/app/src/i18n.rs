@@ -275,7 +275,7 @@ mod tests {
             oxilog_core::field::BAND_OR_FREQ,
             oxilog_core::field::MODE,
             oxilog_core::field::DXCC,
-            "country",
+            "cnty",
             oxilog_core::field::CONT,
             oxilog_core::field::CQZ,
             oxilog_core::field::ITUZ,

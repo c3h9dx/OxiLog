@@ -206,6 +206,7 @@ mod tests {
             stx: None,
             srx: None,
             state: None,
+            cnty: None,
             grid: None,
             name: None,
             qth: None,

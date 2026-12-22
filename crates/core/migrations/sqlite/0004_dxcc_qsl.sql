@@ -4,7 +4,6 @@
 -- Nazwy kolumn jak pola ADIF; NULL = brak.
 -- Kraj DXCC według numeru ADIF (np. 230 = Niemcy), nazwa z listy krajów w chwili zapisu.
 ALTER TABLE qso ADD COLUMN dxcc INTEGER;
-ALTER TABLE qso ADD COLUMN country TEXT;
 -- Kontynent: AF, AN, AS, EU, NA, OC, SA.
 ALTER TABLE qso ADD COLUMN cont TEXT;
 ALTER TABLE qso ADD COLUMN cqz INTEGER;
@@ -43,7 +42,6 @@ SELECT
     q.wwff_ref,
     q.iota,
     q.dxcc,
-    q.country,
     q.cont,
     q.cqz,
     q.ituz,

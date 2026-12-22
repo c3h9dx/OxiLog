@@ -266,11 +266,17 @@ pub struct QslField {
     pub date: String,
 }
 
+/// Kraj pokazywany w Edycji QSO przy numerze DXCC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DxccEntity<'a> {
+    Name(&'a str),
+    NotOnList,
+}
+
 /// Kraj DXCC w formularzu Edycji QSO; liczby jako tekst, sprawdzane przy zapisie.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DxccForm {
     pub dxcc: String,
-    pub country: String,
     pub cont: String,
     pub cqz: String,
     pub ituz: String,
@@ -281,11 +287,17 @@ impl DxccForm {
         let n = |v: Option<u16>| v.map(|v| v.to_string()).unwrap_or_default();
         Self {
             dxcc: n(d.dxcc),
-            country: d.country.clone().unwrap_or_default(),
             cont: d.cont.clone().unwrap_or_default(),
             cqz: n(d.cqz.map(u16::from)),
             ituz: n(d.ituz.map(u16::from)),
         }
+    }
+
+    /// Kraj wpisanego numeru według listy krajów (remove-qso-country D3). `None`, gdy numer jest
+    /// pusty albo niepoprawny lub gdy nie ma listy; numer spoza listy to np. kraj skreślony.
+    pub fn entity<'a>(&self, list: Option<&'a oxilog_core::dxcc::CtyList>) -> Option<DxccEntity<'a>> {
+        let dxcc = self.dxcc.trim().parse::<u16>().ok().filter(|n| (1..=999).contains(n))?;
+        Some(list?.name(dxcc).map_or(DxccEntity::NotOnList, DxccEntity::Name))
     }
 
     /// Pola do zapisu; niepoprawna liczba wskazuje swoje pole.
@@ -297,7 +309,6 @@ impl DxccForm {
         use oxilog_core::field;
         Ok(oxilog_core::model::DxccFields {
             dxcc: num(&self.dxcc, field::DXCC)?,
-            country: Some(self.country.clone()),
             cont: Some(self.cont.clone()),
             cqz: num(&self.cqz, field::CQZ)?,
             ituz: num(&self.ituz, field::ITUZ)?,
@@ -352,6 +363,7 @@ pub struct EditQso {
     pub stx_string: String,
     pub srx_string: String,
     pub state: String,
+    pub cnty: String,
     pub grid: String,
     pub name: String,
     pub qth: String,
@@ -386,6 +398,7 @@ impl EditQso {
             stx_string: String::new(),
             srx_string: String::new(),
             state: String::new(),
+            cnty: String::new(),
             grid: String::new(),
             name: String::new(),
             qth: String::new(),
@@ -415,6 +428,7 @@ impl EditQso {
         self.stx_string = q.stx_string.clone().unwrap_or_default();
         self.srx_string = q.srx_string.clone().unwrap_or_default();
         self.state = q.state.clone().unwrap_or_default();
+        self.cnty = q.cnty.clone().unwrap_or_default();
         self.grid = q.grid.clone().unwrap_or_default();
         self.name = q.name.clone().unwrap_or_default();
         self.qth = q.qth.clone().unwrap_or_default();
@@ -847,6 +861,10 @@ fn qsl_report_lines(r: &oxilog_core::qsl::ImportReport) -> Vec<String> {
     if r.not_confirmations > 0 {
         lines.push(tr!("report-qsl-not-confirmations", count = r.not_confirmations));
     }
+    // Tylko LoTW podaje dane korespondenta.
+    if let Some(count) = r.details_changed {
+        lines.push(tr!("report-qsl-details", count = count));
+    }
     lines.push(tr!("report-qsl-unmatched", count = r.unmatched.len()));
     const SHOWN: usize = 200;
     lines.extend(r.unmatched.iter().take(SHOWN).map(|u| format!("  {u}")));
@@ -869,6 +887,16 @@ pub struct Core {
 }
 
 impl Core {
+    /// Po zapisie potwierdzeń (z pliku i z serwisu): nadpisane dane w Dzienniku, nowe zestawienie
+    /// DXCC, a po zmianie danych korespondenta także lista QSO (lokator, stan).
+    fn confirmations_applied(&mut self, r: &oxilog_core::qsl::ImportReport) {
+        crate::services::log(&crate::services::overwrite_entries(r));
+        if r.details_changed.is_some_and(|n| n > 0) {
+            self.send(Request::ListQsoRows, Kind::Load);
+        }
+        self.send(Request::WorkedSummary, Kind::Load);
+    }
+
     pub fn new(svc: oxilog_core::Service) -> Self {
         Self { svc, pending: HashMap::new(), log: None, start: Start::default(), status: None, last_log: None, count_eqsl: false }
     }
@@ -1014,7 +1042,7 @@ impl Core {
             }
             Reply::Imported(r) => {
                 self.info(tr!("msg-qsl-import-done", count = r.confirmed));
-                self.send(Request::WorkedSummary, Kind::Load);
+                self.confirmations_applied(&r);
                 if let Some(log) = &mut self.log {
                     log.report = Some((tr!("report-qsl-title"), qsl_report_lines(&r)));
                 }
@@ -1030,7 +1058,7 @@ impl Core {
                 }
             }
             Reply::Downloaded { key, report } => {
-                self.send(Request::WorkedSummary, Kind::Load);
+                self.confirmations_applied(&report);
                 if let Some(id) = crate::services::ServiceId::from_key(&key) {
                     if let Some(log) = &mut self.log {
                         log.report = Some((tr!("report-download-title", service = id.name()), qsl_report_lines(&report)));
@@ -1338,6 +1366,25 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// remove-qso-country D3: nazwa nadąża za numerem; kraj skreślony (81) jest spoza listy.
+    #[test]
+    fn nazwa_kraju_przy_numerze_dxcc() {
+        let cty = oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
+        let entity = |dxcc: &str| DxccForm { dxcc: dxcc.into(), ..Default::default() }.entity(Some(&cty));
+        assert_eq!(entity("230"), Some(DxccEntity::Name("Fed. Rep. of Germany")));
+        assert_eq!(entity(" 291 "), Some(DxccEntity::Name("United States")));
+        assert_eq!(entity("24"), Some(DxccEntity::Name("Bouvet")));
+        assert_eq!(entity("81"), Some(DxccEntity::NotOnList));
+        for bad in ["", "0", "1000", "DL"] {
+            assert_eq!(entity(bad), None, "{bad:?}");
+        }
+        for dxcc in ["230", "81"] {
+            assert_eq!(DxccForm { dxcc: dxcc.into(), ..Default::default() }.entity(None), None, "bez listy krajów");
+        }
+        // Numer spoza listy nie blokuje zapisu.
+        assert_eq!(DxccForm { dxcc: "81".into(), ..Default::default() }.to_fields().unwrap().dxcc, Some(81));
+    }
 
     #[test]
     fn operator_highlight_follows_visible_options() {

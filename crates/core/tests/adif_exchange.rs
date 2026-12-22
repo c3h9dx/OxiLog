@@ -381,3 +381,35 @@ async fn pogoda_kosmiczna_w_imporcie_eksporcie_i_edycji() {
     assert_eq!(q.name.as_deref(), Some("Hans"));
     assert_eq!(q.solar, SolarIndices { sfi: Some(145), k_index: Some(3), a_index: Some(12) }, "Edycja QSO zachowuje wartości");
 }
+
+// ---- COUNTRY (remove-qso-country 1.3) ----
+
+/// Rekordy z `COUNTRY`: z numerem DXCC, bez niego i z numerem kraju skreślonego (81).
+#[tokio::test]
+async fn country_pomijane_w_imporcie_i_eksporcie() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let rec = |call: &str, extra: &str| format!("<CALL:6>{call}<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW{extra}<COUNTRY:7>GERMANY<EOR>\n");
+    let r = import(&lb, &p, &[rec("DL1ABC", "<DXCC:3>230"), rec("DL2ABC", ""), rec("DL3ABC", "<DXCC:2>81")].concat()).await;
+    assert_eq!(r.imported, 3);
+    assert!(r.extra_fields.is_empty(), "raport nie wymienia COUNTRY: {:?}", r.extra_fields);
+    let dxcc = |a: &oxilog_core::adif::Adif| a.records.iter().map(|r| get(r, "DXCC").map(str::to_owned)).collect::<Vec<_>>();
+    let a = export(&lb, None).await;
+    assert_eq!(dxcc(&a), [Some("230".into()), None, Some("81".into())]);
+    assert!(a.records.iter().all(|r| get(r, "COUNTRY").is_none()));
+    // Przeliczenie uzupełnia kraj ze znaku tylko tam, gdzie numeru nie było.
+    let cty = oxilog_core::dxcc::CtyList::parse(include_str!("../testdata/cty.csv")).unwrap();
+    assert_eq!(lb.recalc_dxcc(&cty).await.unwrap().filled, 1);
+    assert_eq!(dxcc(&export(&lb, None).await), [Some("230".into()), Some("230".into()), Some("81".into())]);
+}
+
+/// add-lotw-qso-details 1.2: `CNTY` z kolumny QSO, nie z pól dodatkowych.
+#[tokio::test]
+async fn hrabstwo_w_imporcie_i_eksporcie() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let r = import(&lb, &p, "<CALL:4>W1AW<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<CNTY:11>CT,HARTFORD<EOR>\n<CALL:5>K1ABC<QSO_DATE:8>20240501<TIME_ON:4>1831<BAND:3>20m<MODE:2>CW<EOR>").await;
+    assert!(r.extra_fields.is_empty(), "{:?}", r.extra_fields);
+    let qsos = lb.qsos().await.unwrap();
+    assert_eq!((qsos[0].cnty.as_deref(), qsos[1].cnty.as_deref()), (Some("CT,HARTFORD"), None));
+    let a = export(&lb, None).await;
+    assert_eq!((get(&a.records[0], "CNTY"), get(&a.records[1], "CNTY")), (Some("CT,HARTFORD"), None));
+}

@@ -379,12 +379,12 @@ async fn pobranie_potwierdzen_z_data() {
     let id = z_stanem(&lb, &p, "DL1ABC", 34, UploadStatus::default()).await;
     assert_eq!(lb.last_download("eqsl").await.unwrap(), None);
     let adif = b"<CALL:6>DL1ABC<QSO_DATE:8>20261201<TIME_ON:4>1034<BAND:3>20m<MODE:2>CW<QSL_RCVD:1>Y<EOR>";
-    let r = lb.import_downloaded_confirmations(QslSource::Eqsl, "eqsl", b"<EOH>", "20261210").await.unwrap();
+    let r = lb.import_downloaded_confirmations(QslSource::Eqsl, "eqsl", b"<EOH>", "20261210", None).await.unwrap();
     assert_eq!((r.records, r.confirmed), (0, 0));
     assert_eq!(lb.last_download("eqsl").await.unwrap().as_deref(), Some("20261210"));
-    assert!(lb.import_downloaded_confirmations(QslSource::Eqsl, "eqsl", b"to nie ADIF", "20261215").await.is_err());
+    assert!(lb.import_downloaded_confirmations(QslSource::Eqsl, "eqsl", b"to nie ADIF", "20261215", None).await.is_err());
     assert_eq!(lb.last_download("eqsl").await.unwrap().as_deref(), Some("20261210"), "nieudane pobranie");
-    let r = lb.import_downloaded_confirmations(QslSource::Eqsl, "eqsl", adif, "20261220").await.unwrap();
+    let r = lb.import_downloaded_confirmations(QslSource::Eqsl, "eqsl", adif, "20261220", None).await.unwrap();
     assert_eq!((r.records, r.confirmed), (1, 1));
     assert_eq!(lb.qso(id).await.unwrap().qsl.eqsl.date.as_deref(), Some("20261220"));
     assert_eq!(lb.last_download("eqsl").await.unwrap().as_deref(), Some("20261220"));

@@ -1,5 +1,7 @@
 # tqsllib w OxiLog: notatka ze spike'u (add-lotw-sync, grupa 1)
 
+Opis danych wysyłanych do LoTW, podpisu QSO i pól raportu potwierdzeń: `docs/lotw.md`.
+
 Spike: `spikes/tqsl/main.c`. To program w C, który ładuje tqsllib przez `dlopen` i ma dwa polecenia:
 - `list`: wersja, lokalizacje stacji i certyfikaty;
 - `sign`: podpis pliku ADIF z bazą duplikatów, zakończony `commit` albo `rollback`.

@@ -31,12 +31,12 @@ pub struct ContactedRefs {
     pub iota: Option<String>,
 }
 
-/// Kraj DXCC korespondenta zapisany w QSO (kolumny ADIF `DXCC`, `COUNTRY`, `CONT`, `CQZ`,
-/// `ITUZ`; add-dxcc D3). Ustala go aplikacja z listy krajów w chwili zapisu.
+/// Kraj DXCC korespondenta zapisany w QSO (kolumny ADIF `DXCC`, `CONT`, `CQZ`, `ITUZ`;
+/// add-dxcc D3). Ustala go aplikacja z listy krajów w chwili zapisu. Nazwę kraju daje
+/// [`crate::dxcc::CtyList::name`] z numeru.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DxccFields {
     pub dxcc: Option<u16>,
-    pub country: Option<String>,
     pub cont: Option<String>,
     pub cqz: Option<u8>,
     pub ituz: Option<u8>,
@@ -45,7 +45,7 @@ pub struct DxccFields {
 impl DxccFields {
     /// Pola z wyniku wyszukiwania kraju ze znaku.
     pub fn from_info(i: &crate::dxcc::DxccInfo) -> Self {
-        Self { dxcc: Some(i.dxcc), country: Some(i.name.clone()), cont: Some(i.cont.clone()), cqz: Some(i.cqz), ituz: Some(i.ituz) }
+        Self { dxcc: Some(i.dxcc), cont: Some(i.cont.clone()), cqz: Some(i.cqz), ituz: Some(i.ituz) }
     }
 }
 
@@ -269,6 +269,8 @@ pub struct NewQso {
     pub stx: Option<i64>,
     pub srx: Option<i64>,
     pub state: Option<String>,
+    /// Hrabstwo korespondenta (ADIF `CNTY`), np. `CT,HARTFORD`.
+    pub cnty: Option<String>,
     /// Lokator korespondenta (Maidenhead).
     pub grid: Option<String>,
     /// Imię korespondenta (ADIF `NAME`).
@@ -302,6 +304,8 @@ pub struct QsoEdit {
     pub stx: Option<i64>,
     pub srx: Option<i64>,
     pub state: Option<String>,
+    /// Hrabstwo korespondenta (ADIF `CNTY`), np. `CT,HARTFORD`.
+    pub cnty: Option<String>,
     pub grid: Option<String>,
     pub name: Option<String>,
     pub qth: Option<String>,
@@ -426,6 +430,8 @@ pub struct Qso {
     pub stx: Option<i64>,
     pub srx: Option<i64>,
     pub state: Option<String>,
+    /// Hrabstwo korespondenta (ADIF `CNTY`), np. `CT,HARTFORD`.
+    pub cnty: Option<String>,
     pub grid: Option<String>,
     pub name: Option<String>,
     pub qth: Option<String>,
@@ -462,6 +468,7 @@ impl Qso {
             stx: self.stx,
             srx: self.srx,
             state: self.state.clone(),
+            cnty: self.cnty.clone(),
             grid: self.grid.clone(),
             name: self.name.clone(),
             qth: self.qth.clone(),

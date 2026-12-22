@@ -24,7 +24,6 @@ async fn zapis_qso_z_krajem() {
     let q = lb.save_qso(NewQso { dxcc: d, ..qso("DL1ABC") }).await.unwrap();
     let r = lb.qso(q.id).await.unwrap();
     assert_eq!(r.dxcc.dxcc, Some(230));
-    assert_eq!(r.dxcc.country.as_deref(), Some("Fed. Rep. of Germany"));
     assert_eq!((r.dxcc.cont.as_deref(), r.dxcc.cqz, r.dxcc.ituz), (Some("EU"), Some(14), Some(28)));
 }
 
@@ -103,10 +102,20 @@ async fn przeliczenie_starego_logu() {
 async fn przeliczenie_nie_zmienia_recznej_poprawki() {
     let lb = z_profilem().await;
     let q = save(&lb, "W1ABC").await;
-    let dxcc = DxccFields { dxcc: Some(291), cqz: Some(4), ituz: Some(7), cont: Some("NA".into()), country: Some("USA".into()) };
+    let dxcc = DxccFields { dxcc: Some(291), cqz: Some(4), ituz: Some(7), cont: Some("NA".into()) };
     lb.edit_qso(q.id, QsoEdit { dxcc: dxcc.clone(), ..q.to_edit() }).await.unwrap();
     let r = lb.recalc_dxcc(&cty()).await.unwrap();
     assert_eq!(r.filled, 0);
+    assert_eq!(lb.qso(q.id).await.unwrap().dxcc, dxcc);
+}
+
+/// remove-qso-country: numer kraju skreślonego (spoza listy) zostaje po edycji innego pola.
+#[tokio::test]
+async fn kraj_skreslony_zostaje_po_edycji() {
+    let lb = z_profilem().await;
+    let dxcc = DxccFields { dxcc: Some(81), ..Default::default() };
+    let q = lb.save_qso(NewQso { dxcc: dxcc.clone(), ..qso("DL1ABC") }).await.unwrap();
+    lb.edit_qso(q.id, QsoEdit { rst_rcvd: Some("579".into()), ..q.to_edit() }).await.unwrap();
     assert_eq!(lb.qso(q.id).await.unwrap().dxcc, dxcc);
 }
 
@@ -143,15 +152,50 @@ async fn import_raportu_lotw_zmienia_tylko_potwierdzenie() {
     let q = qso_o(&lb, "DL1ABC", "2026-12-01T12:34:00Z", "20M", "CW").await;
     let before = lb.qso(q.id).await.unwrap();
     let f = b"<eoh><CALL:6>DL1ABC<BAND:3>20M<MODE:2>CW<QSO_DATE:8>20261201<TIME_ON:4>1240<QSL_RCVD:1>Y<QSLRDATE:8>20261210<EOR>";
-    let r = lb.import_confirmations(QslSource::Lotw, f).await.unwrap();
+    let r = lb.import_confirmations(QslSource::Lotw, f, None).await.unwrap();
     assert_eq!((r.records, r.confirmed, r.already), (1, 1, 0));
     let after = lb.qso(q.id).await.unwrap();
     assert_eq!(after.qsl.lotw, Confirmation { rcvd: true, date: Some("20261210".into()) });
     assert_eq!(after.qsl.eqsl, Confirmation::default());
     assert_eq!(QsoEdit { qsl: before.qsl.clone(), ..after.to_edit() }, before.to_edit(), "inne pola bez zmian");
     // Ponowny import: rekord już potwierdzony.
-    let r = lb.import_confirmations(QslSource::Lotw, f).await.unwrap();
+    let r = lb.import_confirmations(QslSource::Lotw, f, None).await.unwrap();
     assert_eq!((r.confirmed, r.already), (0, 1));
+}
+
+/// add-lotw-qso-details 2.2, scenariusz „Dane z LoTW w raporcie”: dane korespondenta zapisane
+/// razem z potwierdzeniem, stany wysłania bez zmian, ponowny import bez zmian.
+#[tokio::test]
+async fn dane_korespondenta_z_raportu_lotw() {
+    use oxilog_core::model::UploadService;
+    let lb = z_profilem().await;
+    let dxcc = DxccFields { dxcc: Some(96), cont: Some("SA".into()), cqz: Some(9), ituz: None };
+    let a = qso_o(&lb, "J61SY", "2026-11-10T22:15:00Z", "160M", "FT8").await;
+    let a = lb.edit_qso(a.id, QsoEdit { dxcc, state: Some("XX".into()), grid: None, ..a.to_edit() }).await.unwrap();
+    let b = qso_o(&lb, "DL1ABC", "2026-12-01T12:34:00Z", "20M", "CW").await;
+    lb.mark_uploaded(UploadService::ClubLog, &[a.id, b.id], "20261202").await.unwrap();
+    let b = lb.qso(b.id).await.unwrap();
+    let f = b"<eoh><CALL:5>J61SY<BAND:4>160M<MODE:3>FT8<QSO_DATE:8>20261110<TIME_ON:6>221500<QSL_RCVD:1>Y<QSLRDATE:8>20261220\
+        <DXCC:3>097<COUNTRY:9>ST. LUCIA<CQZ:2>08<ITUZ:2>11<GRIDSQUARE:4>FK93<STATE:2>YY<CNTY:3>ABC<IOTA:6>NA-108<EOR>\
+        <CALL:6>DL1ABC<BAND:3>20M<MODE:2>CW<QSO_DATE:8>20261201<TIME_ON:4>1234<QSL_RCVD:1>Y<QSLRDATE:8>20261220<EOR>";
+    let r = lb.import_downloaded_confirmations(QslSource::Lotw, "lotw", f, "20261221", Some(&cty())).await.unwrap();
+    assert_eq!((r.confirmed, r.details_changed), (2, Some(1)));
+    let after = lb.qso(a.id).await.unwrap();
+    assert_eq!(after.dxcc, DxccFields { dxcc: Some(97), cont: Some("NA".into()), cqz: Some(8), ituz: Some(11) });
+    assert_eq!((after.grid.as_deref(), after.state.as_deref(), after.cnty.as_deref(), after.refs.iota.as_deref()), (Some("FK93"), Some("XX"), Some("ABC"), Some("NA-108")));
+    assert_eq!(after.qsl.lotw, Confirmation { rcvd: true, date: Some("20261220".into()) });
+    let b2 = lb.qso(b.id).await.unwrap();
+    assert_eq!(QsoEdit { qsl: b.qsl.clone(), ..b2.to_edit() }, b.to_edit(), "rekord bez danych korespondenta");
+    assert!([&after, &b2].iter().all(|q| q.upload == b.upload && q.upload.clublog.code == Some('Y')));
+    // Ten sam plik jeszcze raz: nic nowego.
+    let r = lb.import_confirmations(QslSource::Lotw, f, Some(&cty())).await.unwrap();
+    assert_eq!((r.confirmed, r.already, r.details_changed, r.overwritten.len()), (0, 2, Some(0), 0));
+    assert_eq!(lb.qso(a.id).await.unwrap(), after);
+    // DXCC spoza listy: nowy numer i pusty kontynent.
+    let g = String::from_utf8_lossy(f).replace("<DXCC:3>097", "<DXCC:3>081");
+    lb.import_confirmations(QslSource::Lotw, g.as_bytes(), Some(&cty())).await.unwrap();
+    let d = lb.qso(a.id).await.unwrap().dxcc;
+    assert_eq!((d.dxcc, d.cont, d.cqz), (Some(81), None, Some(8)));
 }
 
 #[tokio::test]
@@ -159,10 +203,10 @@ async fn import_bez_pasujacego_qso_i_plik_innego_rodzaju() {
     let lb = z_profilem().await;
     let q = qso_o(&lb, "DL1ABC", "2026-12-01T12:34:00Z", "20M", "CW").await;
     let f = b"<CALL:6>OK1XYZ<BAND:3>40M<MODE:3>SSB<QSO_DATE:8>20261201<TIME_ON:4>0815<EOR>";
-    let r = lb.import_confirmations(QslSource::Eqsl, f).await.unwrap();
+    let r = lb.import_confirmations(QslSource::Eqsl, f, None).await.unwrap();
     assert_eq!(r.unmatched, vec!["OK1XYZ 40M SSB 2026-12-01 08:15".to_owned()]);
     assert_eq!(lb.qso(q.id).await.unwrap().qsl, Confirmations::default());
-    let err = lb.import_confirmations(QslSource::Lotw, b"zwykly tekst, nie ADIF").await.unwrap_err();
+    let err = lb.import_confirmations(QslSource::Lotw, b"zwykly tekst, nie ADIF", None).await.unwrap_err();
     assert!(matches!(err, Error::NotAdif), "{err:?}");
     assert_eq!(lb.qso(q.id).await.unwrap().qsl, Confirmations::default());
 }
@@ -183,7 +227,7 @@ async fn pomiar_importu_20k_na_logu_100k() {
     }
     eprintln!("100 000 QSO zapisane w {:?}", t.elapsed());
     let t = std::time::Instant::now();
-    let r = lb.import_confirmations(QslSource::Lotw, adi.as_bytes()).await.unwrap();
+    let r = lb.import_confirmations(QslSource::Lotw, adi.as_bytes(), None).await.unwrap();
     eprintln!("import 20 000 rekordów: {:?}, potwierdzone {}, bez QSO {}", t.elapsed(), r.confirmed, r.unmatched.len());
     assert_eq!(r.records, 20_000);
 }

@@ -155,7 +155,7 @@ pub struct QsoEdited {
 }
 
 /// Czy edycja zmienia pola łączności (znak, czas, częstotliwość, pasmo, emisja, raporty,
-/// lokator, referencje, wymiana); potwierdzenia, stany wysłania i DXCC się nie liczą.
+/// lokator, referencje, wymiana); potwierdzenia, stany wysłania, DXCC i hrabstwo się nie liczą.
 fn contact_changed(before: &QsoEdit, after: &QsoEdit) -> bool {
     (&before.call, &before.qso_time, before.freq_hz, &before.band, &before.mode, &before.rst_sent, &before.rst_rcvd)
         != (&after.call, &after.qso_time, after.freq_hz, &after.band, &after.mode, &after.rst_sent, &after.rst_rcvd)
@@ -183,7 +183,7 @@ fn validate_dxcc(d: &DxccFields) -> Result<DxccFields> {
     range(d.ituz.is_none_or(|v| (1..=90).contains(&v)), field::ITUZ)?;
     let cont = optional(d.cont.as_deref(), true);
     range(cont.as_deref().is_none_or(|c| CONTINENTS.contains(&c)), field::CONT)?;
-    Ok(DxccFields { dxcc: d.dxcc, country: optional(d.country.as_deref(), false), cont, cqz: d.cqz, ituz: d.ituz })
+    Ok(DxccFields { dxcc: d.dxcc, cont, cqz: d.cqz, ituz: d.ituz })
 }
 
 /// Potwierdzenie otrzymane bez daty dostaje dzisiejszą datę UTC; nieotrzymane nie ma daty.
@@ -255,6 +255,7 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         stx: q.stx,
         srx: q.srx,
         state: q.state,
+        cnty: optional(q.cnty.as_deref(), false),
         grid: validate_grid(q.grid.as_deref())?,
         name: optional(q.name.as_deref(), false),
         qth: optional(q.qth.as_deref(), false),
@@ -293,6 +294,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         stx: e.stx,
         srx: e.srx,
         state: e.state,
+        cnty: e.cnty,
         grid: e.grid,
         name: e.name,
         qth: e.qth,
@@ -317,6 +319,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         stx: q.stx,
         srx: q.srx,
         state: q.state,
+        cnty: q.cnty,
         grid: q.grid,
         name: q.name,
         qth: q.qth,
@@ -571,20 +574,28 @@ impl Logbook {
     }
 
     /// Import potwierdzeń LoTW albo eQSL z pliku ADIF (add-dxcc D5). Plik bez rekordów ADIF
-    /// jest odrzucany bez zmian w logu; zmienia się tylko potwierdzenie danego rodzaju.
-    pub async fn import_confirmations(&self, source: QslSource, data: &[u8]) -> Result<ImportReport> {
+    /// jest odrzucany bez zmian w logu; zmienia się tylko potwierdzenie danego rodzaju, a z LoTW
+    /// także dane korespondenta (add-lotw-qso-details), z kontynentem nowego DXCC z listy `cty`.
+    pub async fn import_confirmations(&self, source: QslSource, data: &[u8], cty: Option<&crate::dxcc::CtyList>) -> Result<ImportReport> {
         let adif = crate::adif::parse(data).map_err(|_| Error::NotAdif)?;
         let rows = self.log.store().qso_match_rows(source).await?;
-        let (items, report) = crate::qsl::plan(source, &adif, &rows, &crate::time::today_adif());
-        self.log.store().set_confirmations(source, &items, None).await?;
-        Ok(report)
+        let plan = crate::qsl::plan(source, &adif, &rows, &crate::time::today_adif(), cty);
+        self.log.store().set_confirmations(source, &plan.confirmations, &plan.details, None).await?;
+        Ok(plan.report)
     }
 
     /// Potwierdzenia pobrane z serwisu `service` (add-online-services D8): te same zasady
     /// i raport co import z pliku, a w tej samej transakcji data pobrania `at` (`YYYYMMDD`).
     /// Odpowiedź, która nie jest ADIF, nie zmienia logu ani daty pobrania; sam nagłówek
     /// (`<EOH>` bez rekordów) to poprawna odpowiedź „brak nowych potwierdzeń”.
-    pub async fn import_downloaded_confirmations(&self, source: QslSource, service: &str, data: &[u8], at: &str) -> Result<ImportReport> {
+    pub async fn import_downloaded_confirmations(
+        &self,
+        source: QslSource,
+        service: &str,
+        data: &[u8],
+        at: &str,
+        cty: Option<&crate::dxcc::CtyList>,
+    ) -> Result<ImportReport> {
         let header_only = String::from_utf8_lossy(data).to_ascii_uppercase().contains("<EOH>");
         let adif = match crate::adif::parse(data) {
             Ok(adif) => adif,
@@ -592,9 +603,9 @@ impl Logbook {
             Err(_) => return Err(Error::NotAdif),
         };
         let rows = self.log.store().qso_match_rows(source).await?;
-        let (items, report) = crate::qsl::plan(source, &adif, &rows, at);
-        self.log.store().set_confirmations(source, &items, Some((service, at))).await?;
-        Ok(report)
+        let plan = crate::qsl::plan(source, &adif, &rows, at, cty);
+        self.log.store().set_confirmations(source, &plan.confirmations, &plan.details, Some((service, at))).await?;
+        Ok(plan.report)
     }
 
     /// Data ostatniego udanego pobrania potwierdzeń z serwisu (`YYYYMMDD`).

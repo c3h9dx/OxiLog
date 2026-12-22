@@ -46,7 +46,7 @@
   - usunięcie `exe_dir/lib/libhamlib.so.4` z `candidates()` (archiwum Linuksa znika).
 
   Weryfikacja: pobrane artefakty uruchomione na systemie bez Hamlib (macOS bez Homebrew i MacPorts w ścieżce szukania, Windows, Linux) łączą się z modelem Dummy, a wpis `Hamlib library loaded` wskazuje bibliotekę z artefaktu.
-- [ ] 3.3 Dodać przygotowanie Hamlib i `OXILOG_HAMLIB` do testów w `ci.yml` na trzech systemach (D5; macierz z zadania 1.2 zmiany `add-platforms`). Weryfikacja: w logu przebiegu na każdym systemie nie ma komunikatu „pominięte: brak biblioteki Hamlib w systemie”, a przebieg kończy się sukcesem.
+- [x] 3.3 Dodać przygotowanie Hamlib i `OXILOG_HAMLIB` do testów w `ci.yml` na trzech systemach (D5; macierz z zadania 1.2 zmiany `add-platforms`). Weryfikacja: w logu przebiegu na każdym systemie nie ma komunikatu „pominięte: brak biblioteki Hamlib w systemie”, a przebieg kończy się sukcesem. Wynik: przebieg CI 50931063992 (commit `5820919`) zielony na trzech systemach, `prawdziwa_biblioteka` bez pominięcia.
 
 ## 4. Dokumentacja
 

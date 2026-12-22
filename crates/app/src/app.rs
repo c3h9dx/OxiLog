@@ -110,13 +110,13 @@ pub enum EditField {
     SentText,
     ReceivedText,
     State,
+    Cnty,
     Grid,
     Name,
     Qth,
     Comment,
     /// Kraj DXCC i strefy (add-dxcc 2.3).
     Dxcc,
-    Country,
     Cont,
     Cqz,
     Ituz,
@@ -1161,7 +1161,8 @@ impl App {
                     match (source, self.core.log.is_some()) {
                         (Some(source), true) => {
                             let at = oxilog_core::time::today_adif();
-                            self.core.send(Request::ApplyDownload { key: id.key().to_owned(), source, data, at }, Kind::Service(id));
+                            let cty = self.dxcc_list().cloned();
+                            self.core.send(Request::ApplyDownload { key: id.key().to_owned(), source, data, at, cty }, Kind::Service(id));
                         }
                         _ => self.service_done(id, Err(crate::services::ServiceError::Protocol(tr!("service-log-closed")))),
                     }
@@ -1304,12 +1305,12 @@ impl App {
                         EditField::SentText => &mut e.stx_string,
                         EditField::ReceivedText => &mut e.srx_string,
                         EditField::State => &mut e.state,
+                        EditField::Cnty => &mut e.cnty,
                         EditField::Grid => &mut e.grid,
                         EditField::Name => &mut e.name,
                         EditField::Qth => &mut e.qth,
                         EditField::Comment => &mut e.comment,
                         EditField::Dxcc => &mut e.dxcc.dxcc,
-                        EditField::Country => &mut e.dxcc.country,
                         EditField::Cont => &mut e.dxcc.cont,
                         EditField::Cqz => &mut e.dxcc.cqz,
                         EditField::Ituz => &mut e.dxcc.ituz,
@@ -1409,7 +1410,8 @@ impl App {
                 match std::fs::read(&path) {
                     Ok(data) => {
                         self.core.info(tr!("msg-qsl-import-running"));
-                        self.core.send(Request::ImportConfirmations { source, data }, Kind::Load);
+                        let cty = self.dxcc_list().cloned();
+                        self.core.send(Request::ImportConfirmations { source, data, cty }, Kind::Load);
                     }
                     Err(e) => self.core.error(tr!("error-read-file", path = path.display().to_string(), detail = e.to_string())),
                 }
@@ -1922,6 +1924,7 @@ impl App {
                 stx: None,
                 srx: None,
                 state: None,
+                cnty: None,
                 grid: Some(e.grid.clone()),
                 name: Some(e.name.clone()),
                 qth: Some(e.qth.clone()),
@@ -2026,6 +2029,7 @@ impl App {
                 stx: parse_contest_serial(&edit.stx, "STX")?,
                 srx: parse_contest_serial(&edit.srx, "SRX")?,
                 state: contest_text(&edit.state),
+                cnty: Some(edit.cnty.clone()),
                 grid: Some(edit.grid.clone()),
                 name: Some(edit.name.clone()),
                 qth: Some(edit.qth.clone()),
@@ -3376,7 +3380,7 @@ mod integration {
             ids.push(id);
         }
         if let Some(at) = last_download {
-            book.import_downloaded_confirmations(oxilog_core::qsl::QslSource::Eqsl, "test", b"<EOH>", at).await.unwrap();
+            book.import_downloaded_confirmations(oxilog_core::qsl::QslSource::Eqsl, "test", b"<EOH>", at, None).await.unwrap();
         }
         book.close().await;
         (path, ids)
@@ -4659,6 +4663,65 @@ mod integration {
         assert_eq!(q.upload.lotw, SentState::default());
         assert_eq!(q.upload.clublog.code, Some('M'));
         book.close().await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// add-lotw-qso-details 1.3, 2.3, 3.1: hrabstwo w Edycji QSO oraz import pliku LoTW z danymi
+    /// korespondenta: raport, WARN o nadpisanym DXCC i odświeżona lista QSO.
+    #[tokio::test]
+    async fn hrabstwo_i_dane_korespondenta_z_lotw() {
+        use crate::applog::Level::Warn;
+        use oxilog_core::model::{DxccFields, QsoRecord};
+        use oxilog_core::qsl::QslSource;
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let id = Uuid::now_v7();
+        let dxcc = DxccFields { dxcc: Some(96), ..Default::default() };
+        let qso = oxilog_core::NewQso { call: "J61SY".into(), band: Some("160M".into()), mode: "FT8".into(), dxcc, ..Default::default() };
+        let record = QsoRecord { id, profile_id: Some(profile), qso_time: "2026-11-10T22:15:00Z".into(), operator: None, qso, qsl: Default::default(), upload: Default::default(), adif_extra: None };
+        book.import_qsos(vec![record], None).await.unwrap();
+        book.close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 1)).await;
+
+        // Wpisanie hrabstwa (ze spacją na końcu) i wyczyszczenie.
+        for (typed, saved) in [("CT,Hartford ", Some("CT,Hartford")), ("", None)] {
+            let _task = app.open_edit(id);
+            until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+            let _task = app.handle(Message::Edit(EditField::Cnty, typed.into()));
+            drop(app.view(app.main_id));
+            let _task = app.handle(Message::EditSave);
+            until(&mut app, |app| app.core.log.as_ref().unwrap().edit.is_none()).await;
+            let _task = app.open_edit(id);
+            until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+            assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().cnty, saved.unwrap_or_default());
+            assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().qso.as_ref().unwrap().cnty.as_deref(), saved);
+            let _task = app.handle(Message::Close(WindowKind::EditQso));
+            app.core.log.as_mut().unwrap().edit = None;
+        }
+
+        let text = "LoTW: J61SY 2026-11-10 22:15 UTC: DXCC 96 -> 97";
+        let data = |source: &str| format!("<eoh><CALL:5>J61SY<BAND:4>160M<MODE:3>FT8<QSO_DATE:8>20261110<TIME_ON:6>221500<QSL_RCVD:1>Y<DXCC:3>097<CQZ:2>08<GRIDSQUARE:4>FK93<NOTES:{}>{source}<EOR>", source.len()).into_bytes();
+        let line = |n: usize| tr!("report-qsl-details", count = n);
+        // eQSL: bez wiersza raportu o danych korespondenta i bez zmian.
+        app.core.send(Request::ImportConfirmations { source: QslSource::Eqsl, data: data("eqsl"), cty: None }, Kind::Load);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().report.is_some()).await;
+        let report = app.core.log.as_mut().unwrap().report.take().unwrap().1;
+        assert!(!report.contains(&line(0)) && !report.contains(&line(1)), "{report:?}");
+        assert_eq!(log_count(Warn, "services", &[text]), 0);
+        // LoTW: WARN o DXCC, bez WARN o strefie wpisanej w puste pole.
+        app.core.send(Request::ImportConfirmations { source: QslSource::Lotw, data: data("lotw"), cty: None }, Kind::Load);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows[0].grid.as_deref() == Some("FK93")).await;
+        let report = app.core.log.as_mut().unwrap().report.take().unwrap().1;
+        assert!(report.contains(&line(1)), "{report:?}");
+        assert_eq!(log_count(Warn, "services", &[text]), 1);
+        assert_eq!(log_count(Warn, "services", &["LoTW: J61SY", "CQZ"]), 0);
+        // Te same wartości ponownie: bez nowych wpisów.
+        app.core.send(Request::ImportConfirmations { source: QslSource::Lotw, data: data("lotw"), cty: None }, Kind::Load);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().report.is_some()).await;
+        assert!(app.core.log.as_ref().unwrap().report.as_ref().unwrap().1.contains(&line(0)));
+        assert_eq!(log_count(Warn, "services", &[text]), 1);
+        drop(app);
         let _ = std::fs::remove_file(&path);
     }
 

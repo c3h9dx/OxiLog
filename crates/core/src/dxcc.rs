@@ -204,6 +204,21 @@ impl CtyList {
         self.lookup(&e.prefix).filter(|info| info.dxcc == dxcc)
     }
 
+    /// Nazwa kraju o podanym numerze DXCC; `None` dla numeru spoza listy (np. kraju skreślonego).
+    /// W odróżnieniu od [`CtyList::entity`] działa też dla krajów bez zwykłego prefiksu (`3Y/b`).
+    pub fn name(&self, dxcc: u16) -> Option<&str> {
+        self.by_number(dxcc).map(|e| e.name.as_str())
+    }
+
+    /// Kontynent kraju o podanym numerze DXCC (z wiersza kraju, bez nadpisań prefiksów).
+    pub fn cont(&self, dxcc: u16) -> Option<String> {
+        self.by_number(dxcc).map(|e| self.info(e.base).cont)
+    }
+
+    fn by_number(&self, dxcc: u16) -> Option<&Entity> {
+        self.entities.iter().find(|e| e.dxcc == dxcc)
+    }
+
     fn info(&self, h: Hit) -> DxccInfo {
         let e = &self.entities[h.entity as usize];
         DxccInfo {
@@ -360,6 +375,16 @@ zly wiersz
         // Sycylia (WAE) należy do Włoch.
         assert_eq!(l.lookup("IT9ABC").unwrap().dxcc, 248);
         assert!(l.lookup("VERSION").is_none_or(|i| i.dxcc != 190));
+    }
+
+    /// remove-qso-country D2: nazwa po numerze, także dla `3Y/b`, i brak kraju skreślonego.
+    #[test]
+    fn nazwa_po_numerze() {
+        let l = full();
+        assert_eq!(l.name(230), Some("Fed. Rep. of Germany"));
+        assert_eq!(l.name(24), Some("Bouvet"));
+        assert_eq!(l.name(81), None);
+        assert_eq!((l.cont(230).as_deref(), l.cont(24).as_deref(), l.cont(81)), (Some("EU"), Some("AF"), None));
     }
 
     #[test]

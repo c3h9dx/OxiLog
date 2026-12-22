@@ -24,7 +24,6 @@ SELECT
     q.wwff_ref,
     q.iota,
     q.dxcc,
-    q.country,
     q.cont,
     q.cqz,
     q.ituz,
