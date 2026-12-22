@@ -407,6 +407,7 @@ pub struct App {
     /// Callbooki: sesje i pamięć podręczna (add-callbook-lookup).
     pub(crate) callbook: crate::callbook::Runtime,
     pub settings: Settings,
+    pub(crate) contest_dirs: contest_app::ContestDirs,
     pub(crate) contest_catalog: oxilog_core::contest::Catalog,
     pub(crate) contest_picker: Option<contest_app::ContestPicker>,
     contest_pending: Option<(Uuid, crate::settings::ContestSession)>,
@@ -634,12 +635,14 @@ impl App {
         let menu_bar = cfg!(not(target_os = "macos")) || std::env::var_os("OXILOG_MENU_BAR").is_some_and(|v| v == "1");
         // Punkt odniesienia wpisu o zmianie źródła DXCC: tryb z chwili startu.
         let dxcc_source_seen = crate::cty::Source::for_mode(settings.work_mode);
+        let contest_dirs = contest_app::ContestDirs::find();
         let mut app = Self {
             core,
             saved: crate::store::exists().then(|| settings.clone()),
             save_pending: false,
             settings,
-            contest_catalog: oxilog_core::contest::Catalog::read(&contest_app::path()),
+            contest_catalog: contest_app::load_catalog(&contest_dirs),
+            contest_dirs,
             contest_picker: None,
             contest_pending: None,
             active_contest: None,
@@ -6292,6 +6295,38 @@ mod integration {
         assert!(![home.id, cw.id].contains(&created.id));
         assert_eq!(created.station.text("contest_id"), Some("SP-DX"));
         drop(app);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// add-bundled-contests: wejście w Contest wczytuje paczkę i katalog użytkownika od nowa,
+    /// więc widać plik dodany po starcie; bez definicji program zostaje w trybie Standard.
+    #[tokio::test]
+    async fn definicje_z_paczki_i_uzytkownika_przy_wejsciu_w_contest() {
+        let (path, _, _) = log_with_profile("Dom").await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        let user = std::env::temp_dir().join(format!("oxilog-user-contests-{}", Uuid::now_v7()));
+        app.contest_dirs = contest_app::ContestDirs { package: None, user: user.clone() };
+        app.toggle_contest();
+        assert!(app.contest_picker.is_some() && app.contest_catalog.definitions.is_empty());
+        assert_eq!(app.settings.work_mode, WorkMode::Standard);
+        drop(app.view(app.main_id));
+        app.cancel_contest();
+
+        let package = test_contests();
+        app.contest_dirs.package = Some(package.clone());
+        app.toggle_contest();
+        assert_eq!(app.contest_catalog.definitions.len(), 3);
+        app.cancel_contest();
+        std::fs::create_dir(&user).unwrap();
+        std::fs::copy(package.join("test-ssb.ron"), user.join("sp9-sprint.ron")).unwrap();
+        app.toggle_contest();
+        assert_eq!(app.contest_catalog.definitions.len(), 4);
+        assert!(app.contest_catalog.definitions.contains_key("sp9-sprint"));
+        drop(app);
+        for dir in [package, user] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
         std::fs::remove_file(path).unwrap();
     }
 

@@ -397,6 +397,20 @@ impl Catalog {
         catalog.errors.sort();
         catalog
     }
+
+    /// Nakłada definicje użytkownika na definicje z paczki (add-bundled-contests D3): plik
+    /// o tej samej nazwie zastępuje całą definicję, a plik z błędem niczego nie zmienia, bo nie
+    /// ma go w `definitions`. Zwraca posortowane nazwy zastąpionych definicji.
+    pub fn overlay(&mut self, user: Catalog) -> Vec<String> {
+        let mut replaced = Vec::new();
+        for (id, definition) in user.definitions {
+            if self.definitions.insert(id.clone(), definition).is_some() {
+                replaced.push(id);
+            }
+        }
+        self.errors.extend(user.errors);
+        replaced
+    }
 }
 
 pub mod group;
@@ -533,6 +547,49 @@ mod tests {
         assert!(error.contains("scoring[0]"), "{error}");
         assert!(with("[(when: [Exchange(\"hq\")], points: 1)]").is_err());
         assert!(with("[(points: -1)]").is_err());
+    }
+
+    /// add-bundled-contests: plik użytkownika zastępuje definicję z paczki o tej samej nazwie,
+    /// nowy plik dodaje zawody, a błędny albo usunięty zostawia definicję z paczki.
+    #[test]
+    fn definicje_uzytkownika_nakladane_na_paczke() {
+        let user = std::env::temp_dir().join(format!("oxilog-overlay-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&user).unwrap();
+        let sp_dx = fs::read_to_string(repo().join("sp-dx.ron")).unwrap();
+        let packaged = Catalog::read(&repo());
+        let name = packaged.definitions["sp-dx"].name.clone();
+        let renamed = |new: &str| sp_dx.replacen(&format!("\"{name}\""), &format!("\"{new}\""), 1);
+        let read = || {
+            let mut catalog = Catalog::read(&repo());
+            let replaced = catalog.overlay(Catalog::read(&user));
+            (catalog, replaced)
+        };
+        let count = packaged.definitions.len();
+
+        fs::write(user.join("sp-dx.ron"), renamed("SP DX klubowy")).unwrap();
+        fs::write(user.join("sp9-sprint.ron"), renamed("SP9 Sprint")).unwrap();
+        let (catalog, replaced) = read();
+        assert_eq!(replaced, ["sp-dx"]);
+        assert_eq!(catalog.definitions.len(), count + 1);
+        assert_eq!(catalog.definitions["sp-dx"].name, "SP DX klubowy");
+        assert_eq!(catalog.definitions["sp9-sprint"].name, "SP9 Sprint");
+        assert!(catalog.definitions.values().all(|d| d.name != name));
+        for (id, definition) in packaged.definitions.iter().filter(|(id, _)| *id != "sp-dx") {
+            assert_eq!(catalog.definitions[id].name, definition.name);
+        }
+
+        fs::write(user.join("sp-dx.ron"), "???").unwrap();
+        let (catalog, replaced) = read();
+        assert!(replaced.is_empty());
+        assert_eq!(catalog.definitions["sp-dx"].name, name);
+        assert!(catalog.errors.len() == 1 && catalog.errors[0].starts_with("sp-dx.ron:"), "{:?}", catalog.errors);
+
+        fs::remove_file(user.join("sp-dx.ron")).unwrap();
+        let (catalog, replaced) = read();
+        assert!(replaced.is_empty() && catalog.errors.is_empty());
+        assert_eq!(catalog.definitions["sp-dx"].name, name);
+        assert_eq!(fs::read_dir(&user).unwrap().count(), 1, "katalog użytkownika bez nowych plików");
+        fs::remove_dir_all(user).unwrap();
     }
 
     #[test]

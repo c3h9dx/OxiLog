@@ -71,6 +71,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           cargo packager --release -p oxilog-app
+          scripts/check-contests.sh target/release/OxiLog.app/Contents/Resources/contests
           tar -czf "${{ steps.name.outputs.name }}.tar.gz" -C target/release OxiLog.app
 
       # Hak z packager-linux.toml buduje Hamlib 4.7.2 do usr/lib w AppImage.
@@ -79,6 +80,19 @@ jobs:
         run: |
           cargo packager --release --config crates/app/packager-linux.toml
           mv target/release/oxilog_*.AppImage "${{ steps.name.outputs.name }}.AppImage"
+
+      # Zawartość gotowego pliku (add-bundled-contests D5, D6); rozpakowanie nie wymaga FUSE.
+      - name: Zawartość AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          appimage="$PWD/${{ steps.name.outputs.name }}.AppImage"
+          chmod +x "$appimage"
+          mkdir -p target/appimage-check
+          (cd target/appimage-check && "$appimage" --appimage-extract > /dev/null)
+          share=target/appimage-check/squashfs-root/usr/share
+          scripts/check-contests.sh "$share/oxilog/contests"
+          test -s "$share/doc/oxilog/LICENSES/hamlib-COPYING.LIB"
+          test -s "$share/doc/oxilog/LICENSES/libusb-copyright"
 
       # Windows: archiwum z DLL Hamlib obok programu (add-hamlib-platforms D3, D7).
       - name: Hamlib z pamięci podręcznej (Windows)
@@ -99,8 +113,15 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/oxilog.exe, target/hamlib-bundle/*.dll dist/
           Copy-Item -Recurse target/hamlib-bundle/LICENSES dist/
+          New-Item -ItemType Directory dist/contests | Out-Null
+          Copy-Item contests/*.ron dist/contests/
           Get-ChildItem -Recurse dist | Select-Object FullName, Length
           Compress-Archive -Path dist/* -DestinationPath "${{ steps.name.outputs.name }}.zip"
+          Expand-Archive "${{ steps.name.outputs.name }}.zip" -DestinationPath target/zip-check
+      - name: Zawartość archiwum (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: scripts/check-contests.sh target/zip-check/contests
 
       - uses: actions/upload-artifact@v4
         with:

@@ -25,9 +25,12 @@ out-dir = "../../target/release"
 binaries = [{ path = "oxilog", main = true }]
 formats = ["appimage"]
 icons = ["../../assets/icon-256.png"]
-# Licencje Hamlib i libusb w usr/lib/oxilog/LICENSES (D7).
-resources = [{ src = "../../target/hamlib-bundle/LICENSES/*", target = "LICENSES" }]
 
+[appimage.files]
 # Hamlib w usr/lib: program w usr/bin szuka jej w ../lib (D3).
-[appimage]
-files = { "../../target/hamlib-bundle/libhamlib.so.4" = "usr/lib/libhamlib.so.4", "../../target/hamlib-bundle/libusb-1.0.so.0" = "usr/lib/libusb-1.0.so.0" }
+"../../target/hamlib-bundle/libhamlib.so.4" = "usr/lib/libhamlib.so.4"
+"../../target/hamlib-bundle/libusb-1.0.so.0" = "usr/lib/libusb-1.0.so.0"
+# Licencje Hamlib i libusb (add-bundled-contests D6).
+"../../target/hamlib-bundle/LICENSES" = "usr/share/doc/oxilog/LICENSES"
+# Definicje zawodów: program szuka ich w ../share/oxilog/contests (add-bundled-contests D2, D5).
+"../../contests" = "usr/share/oxilog/contests"

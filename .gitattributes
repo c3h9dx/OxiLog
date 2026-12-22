@@ -1,0 +1,2 @@
+# Skrypty sh działają też w Git Bash na Windows, gdzie checkout zamienia końce linii na CRLF.
+*.sh text eol=lf

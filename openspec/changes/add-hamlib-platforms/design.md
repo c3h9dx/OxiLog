@@ -109,7 +109,7 @@ Nowych wpisów nie ma. Istniejący wpis INFO `Hamlib library loaded: <wersja> (<
 
 ### D7. Licencja
 
-- Do `.msi`, AppImage i archiwum Windows trafia plik `LICENSES/hamlib-COPYING.LIB` (LGPL 2.1) i licencja `libusb`.
+- Do `.msi`, AppImage i archiwum Windows trafia plik `LICENSES/hamlib-COPYING.LIB` (LGPL 2.1) i licencja `libusb`. W paczkach dla Windows katalog `LICENSES` leży obok programu, a w AppImage w `usr/share/doc/oxilog` (`add-bundled-contests` D6).
 - README opisuje, jak podmienić bibliotekę: plik obok programu albo `OXILOG_HAMLIB`.
 
 ### D8. Artefakty `build.yml`

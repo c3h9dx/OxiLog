@@ -15,8 +15,10 @@ out-dir = "../../target/release"
 binaries = [{ path = "oxilog", main = true }]
 formats = ["wix"]
 icons = ["../../assets/icon.ico", "../../assets/icon-256.png"]
-# DLL Hamlib obok oxilog.exe (D3) i licencje w LICENSES (D7).
+# Obok oxilog.exe: DLL Hamlib (D3), licencje w LICENSES (D7) i definicje zawodów w contests
+# (add-bundled-contests D5).
 resources = [
     "../../target/hamlib-bundle/*.dll",
     { src = "../../target/hamlib-bundle/LICENSES/*", target = "LICENSES" },
+    { src = "../../contests/*.ron", target = "contests" },
 ]

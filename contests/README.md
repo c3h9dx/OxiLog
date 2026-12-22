@@ -1,6 +1,6 @@
 # Definicje zawodów OxiLog
 
-Pliki skopiuj do katalogu danych OxiLog pod ścieżką `cache/contests/`. Edytuj kopie lokalne, aby dostosować definicję.
+Te pliki są dołączone do paczek programu. Aby zmienić definicję, skopiuj plik pod tą samą nazwą do katalogu `contests` w katalogu danych OxiLog i zmień kopię: zastąpi ona definicję z paczki. Plik o nowej nazwie dodaje zawody. Ścieżki dla macOS, Windows i Linuksa podaje `README.md` programu.
 
 - SP DX: [regulamin 2026](https://spdxcontest.pzk.org.pl/2026/rules.php), w tym kody 16 województw.
 - CQ WW: [regulamin 2026](https://cqww.com/rules/rules_cs_2026.pdf), w tym kraje WAE oraz IG9/IH9.

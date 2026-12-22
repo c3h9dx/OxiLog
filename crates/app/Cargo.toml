@@ -70,6 +70,8 @@ out-dir = "../../target/release"
 binaries = [{ path = "oxilog", main = true }]
 formats = ["app"]
 icons = ["../../assets/icon.icns", "../../assets/icon-256.png"]
+# Definicje zawodów w Contents/Resources/contests (add-bundled-contests D5).
+resources = [{ src = "../../contests/*.ron", target = "contests" }]
 
 [package.metadata.packager.macos]
 # Podpis całej paczki (program, biblioteki z Frameworks, paczka): bez niego macOS nie daje

@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use oxilog_core::{QsoProfile, Request};
 use oxilog_core::contest::{Catalog, ContestQso, ContestState, Definition, Field, SpotMark, Summary};
 use uuid::Uuid;
 
 use super::App;
+use crate::hamlib::{OS, Os};
 use crate::settings::{ContestSession, WorkMode};
 use crate::state::{Effects, Kind};
 use crate::ui::contest_field_label;
@@ -69,10 +70,61 @@ pub(crate) fn auto_contest(catalog: &Catalog, profile: Option<&QsoProfile>) -> O
     }
 }
 
-pub(crate) fn path() -> PathBuf {
-    crate::online::cache_dir()
-        .unwrap_or_else(|| PathBuf::from("cache"))
-        .join("contests")
+/// Katalogi definicji zawodów (add-bundled-contests D1, D2): najpierw z paczki programu,
+/// potem katalog użytkownika.
+pub(crate) struct ContestDirs {
+    /// `None`: położenie pliku programu jest nieznane.
+    pub package: Option<PathBuf>,
+    pub user: PathBuf,
+}
+
+impl ContestDirs {
+    pub fn find() -> Self {
+        let exe = std::env::current_exe().ok();
+        Self {
+            package: exe.as_deref().and_then(|exe| package_dir_for(OS, exe)),
+            user: user_dir(),
+        }
+    }
+}
+
+/// Katalog użytkownika: `<katalog danych>/oxilog/contests`, poza kopiami z internetu w `cache`.
+fn user_dir() -> PathBuf {
+    crate::store::dir().unwrap_or_default().join("contests")
+}
+
+/// Definicje dołączone do paczki, względem pliku programu. Miejsca wynikają z konfiguracji
+/// pakowania: `Contents/Resources` w `.app`, `usr/share/oxilog` w AppImage, a na Windows
+/// katalog programu.
+fn package_dir_for(os: Os, exe: &Path) -> Option<PathBuf> {
+    let relative = match os {
+        Os::Mac => "../Resources/contests",
+        Os::Linux => "../share/oxilog/contests",
+        Os::Windows => "contests",
+    };
+    exe.parent().map(|dir| dir.join(relative))
+}
+
+/// Wczytuje definicje z paczki i nakłada na nie definicje użytkownika (D3, D4). Wpis INFO
+/// podaje obie ścieżki także przy braku definicji: widać wtedy, gdzie program szukał.
+pub(crate) fn load_catalog(dirs: &ContestDirs) -> Catalog {
+    let mut catalog = dirs.package.as_deref().map(Catalog::read).unwrap_or_default();
+    let user = Catalog::read(&dirs.user);
+    let (packaged, own) = (catalog.definitions.len(), user.definitions.len());
+    let replaced = catalog.overlay(user);
+    let package = dirs.package.as_ref().map_or_else(|| "unknown".to_owned(), |p| p.display().to_string());
+    let mut text = format!(
+        "Contest definitions: {packaged} from the package ({package}), {own} from the user directory ({})",
+        dirs.user.display()
+    );
+    if !replaced.is_empty() {
+        text.push_str(&format!("; replaced: {}", replaced.join(", ")));
+    }
+    crate::applog::info("contest", text);
+    for error in &catalog.errors {
+        crate::applog::warn("contest", error.clone());
+    }
+    catalog
 }
 
 impl App {
@@ -80,7 +132,7 @@ impl App {
         if self.settings.work_mode == WorkMode::Contest {
             self.leave_contest();
         } else if self.core.log.is_some() && self.contest_pending.is_none() {
-            self.contest_catalog = Catalog::read(&path());
+            self.contest_catalog = load_catalog(&self.contest_dirs);
             self.select_contest();
         }
     }
@@ -630,6 +682,69 @@ mod tests {
             station = station.with("contest_id", id).unwrap();
         }
         QsoProfile { id: Uuid::now_v7(), name: name.into(), locked: false, station }
+    }
+
+    #[test]
+    fn katalogi_definicji() {
+        let dir = |os, exe: &str| package_dir_for(os, Path::new(exe)).unwrap();
+        assert_eq!(
+            dir(Os::Mac, "/Applications/OxiLog.app/Contents/MacOS/oxilog"),
+            Path::new("/Applications/OxiLog.app/Contents/MacOS/../Resources/contests")
+        );
+        assert_eq!(dir(Os::Linux, "/tmp/.mount_x/usr/bin/oxilog"), Path::new("/tmp/.mount_x/usr/bin/../share/oxilog/contests"));
+        assert_eq!(dir(Os::Windows, "/OxiLog/oxilog.exe"), Path::new("/OxiLog/contests"));
+        if let (Some(data), Some(cache)) = (crate::store::dir(), crate::online::cache_dir()) {
+            assert_eq!(user_dir(), data.join("contests"));
+            assert!(!user_dir().starts_with(cache));
+        }
+    }
+
+    /// Wpisy Dziennika ze źródła `contest`, których treść zawiera `text`.
+    fn logged(text: &str) -> Vec<(crate::applog::Level, String)> {
+        crate::applog::with(|l| {
+            l.shown(crate::applog::Level::Debug)
+                .filter(|e| e.source == "contest" && e.text.contains(text))
+                .map(|e| (e.level, e.text.clone()))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn wczytanie_definicji_w_dzienniku() {
+        use crate::applog::Level;
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
+        let count = catalog().definitions.len();
+        let user = std::env::temp_dir().join(format!("oxilog-user-contests-{}", Uuid::now_v7()));
+        let shown = user.display().to_string();
+        let dirs = ContestDirs { package: Some(repo.clone()), user: user.clone() };
+
+        // Brak katalogu użytkownika: INFO z zerem, bez WARN i bez tworzenia katalogu.
+        let loaded = load_catalog(&dirs);
+        assert_eq!((loaded.definitions.len(), loaded.errors.len()), (count, 0));
+        let info = |own: usize, end: &str| {
+            let package = repo.display();
+            (Level::Info, format!("Contest definitions: {count} from the package ({package}), {own} from the user directory ({shown}){end}"))
+        };
+        assert_eq!(logged(&shown), [info(0, "")]);
+        assert!(!user.exists());
+
+        std::fs::create_dir(&user).unwrap();
+        for name in ["sp-dx.ron", "sp9-sprint.ron"] {
+            std::fs::copy(repo.join("sp-dx.ron"), user.join(name)).unwrap();
+        }
+        let bad = format!("bad-{}.ron", Uuid::now_v7());
+        std::fs::write(user.join(&bad), "???").unwrap();
+        let loaded = load_catalog(&dirs);
+        assert_eq!(loaded.definitions.len(), count + 1);
+        assert_eq!(logged(&shown).last(), Some(&info(2, "; replaced: sp-dx")));
+        // WARN o tej samej treści co w oknie „Zawody”.
+        assert_eq!(logged(&bad), [(Level::Warn, loaded.errors[0].clone())]);
+        std::fs::remove_dir_all(&user).unwrap();
+
+        // Program bez paczki i bez katalogu użytkownika: pusta lista bez błędów.
+        let none = load_catalog(&ContestDirs { package: None, user });
+        assert!(none.definitions.is_empty() && none.errors.is_empty());
+        assert!(logged(&shown).last().unwrap().1.starts_with("Contest definitions: 0 from the package (unknown), 0 from"));
     }
 
     #[test]

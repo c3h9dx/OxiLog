@@ -363,7 +363,7 @@ impl App {
             body = body.push(warn(diagnostic.clone()));
         }
         if options.is_empty() {
-            let path = crate::app::contest_app::path().display().to_string();
+            let path = self.contest_dirs.user.display().to_string();
             body = body.push(label(tr!("contest-no-definitions", path = path)));
         } else {
             body = body.push(pick_list(options, selection, |item| Message::ContestChoose(item.value)).placeholder(tr!("contest-select-title")));

@@ -25,32 +25,45 @@ Do nadawania CW potrzebne jest sterowanie radiem (przez `rigctld` albo bezpośre
 
 ### Definicje zawodów
 
-Skopiuj repozytoryjne pliki `contests/*.ron` do katalogu pokazanego w oknie **Zawody**. Typowe ścieżki:
+Paczki programu (`OxiLog.app`, AppImage, `.zip` i `.msi`) zawierają definicje SP DX, CQ WW DX (CW i SSB), ARRL DX (CW i SSB) i IARU HF, więc zawody można wybrać od razu po instalacji. Program czyta najpierw definicje z paczki, a potem z katalogu użytkownika:
 
-- macOS — `~/Library/Application Support/oxilog/cache/contests`
-- Windows — `%APPDATA%\oxilog\cache\contests`
-- Linux — `${XDG_DATA_HOME:-$HOME/.local/share}/oxilog/cache/contests`
+- macOS — `~/Library/Application Support/oxilog/contests`
+- Windows — `%APPDATA%\oxilog\contests`
+- Linux — `${XDG_DATA_HOME:-$HOME/.local/share}/oxilog/contests`
 
-Na macOS i Linuksie skopiuj pliki z katalogu repozytorium poleceniami:
+Katalog trzeba utworzyć samemu; program niczego w nim nie zapisuje. O tym, co się stanie, decyduje nazwa pliku:
+
+- **Ta sama nazwa co w paczce** (np. `sp-dx.ron`): plik użytkownika zastępuje całą definicję z paczki. Po jego usunięciu wraca definicja z paczki.
+- **Nowa nazwa** (np. `sp9-sprint.ron`): na liście pojawiają się dodatkowe zawody.
+- **Plik z błędem** jest pomijany z komunikatem, a definicja z paczki zostaje.
+
+Kopiuj tylko te pliki, które chcesz zmienić: kopia zasłania też poprawki z nowszych wersji programu. Plików wewnątrz `OxiLog.app` nie zmieniaj, bo psuje to podpis paczki. Które definicje program wczytał, skąd i które zostały zastąpione, podaje wpis `Contest definitions: …` w Dzienniku przy starcie i przy wejściu w Contest.
+
+Przykład zmiany SP DX, uruchamiany w katalogu repozytorium:
 
 ```sh
 # macOS
-oxilog_contest_dir="$HOME/Library/Application Support/oxilog/cache/contests"
+oxilog_contest_dir="$HOME/Library/Application Support/oxilog/contests"
 # Linux — zamiast powyższej ścieżki
-# oxilog_contest_dir="${XDG_DATA_HOME:-$HOME/.local/share}/oxilog/cache/contests"
+# oxilog_contest_dir="${XDG_DATA_HOME:-$HOME/.local/share}/oxilog/contests"
 mkdir -p "$oxilog_contest_dir"
-cp contests/*.ron "$oxilog_contest_dir/"
+cp contests/sp-dx.ron "$oxilog_contest_dir/"
 ```
 
 W PowerShellu na Windows:
 
 ```powershell
-$ContestDir = Join-Path $env:APPDATA 'oxilog\cache\contests'
+$ContestDir = Join-Path $env:APPDATA 'oxilog\contests'
 New-Item -ItemType Directory -Force $ContestDir | Out-Null
-Get-ChildItem contests -Filter *.ron | ForEach-Object {
-    $Target = Join-Path $ContestDir $_.Name
-    if (-not (Test-Path $Target)) { Copy-Item $_.FullName $Target }
-}
+Copy-Item contests\sp-dx.ron $ContestDir
+```
+
+Program uruchomiony bez paczki (np. `cargo run`) zna tylko katalog użytkownika. Skopiuj wtedy do niego wszystkie pliki: `cp contests/*.ron "$oxilog_contest_dir/"`.
+
+Wcześniejsze wersje czytały definicje z katalogu `cache/contests`. Program już do niego nie zagląda, więc własne pliki przenieś raz do nowego miejsca (macOS i Linux, po ustawieniu `oxilog_contest_dir` jak wyżej):
+
+```sh
+mv "$oxilog_contest_dir/../cache/contests/"*.ron "$oxilog_contest_dir/"
 ```
 
 Jeśli aktywny Profil QSO ma identyfikator zawodów (`CONTEST_ID`) i pasuje do niego dokładnie jedna definicja, przełączenie na tryb Contest od razu wchodzi w te zawody z tym profilem. Wielkość liter nie ma znaczenia. Okno **Zawody** pojawia się, gdy profil nie ma identyfikatora, żadna definicja do niego nie pasuje albo pasuje kilka. Po powrocie do trybu Standard aktywny pozostaje ten sam profil, a Log wraca do wcześniejszego filtra. W trybie Contest okno Log pokazuje tylko QSO profilu zawodów, a filtr profilu jest zablokowany. **Wyczyść filtry** czyści wtedy pozostałe filtry i wyszukiwanie, ale profil zostawia.
@@ -396,9 +409,11 @@ cargo packager --release --config crates/app/packager-linux.toml           # Lin
 
 Konfiguracja paczki macOS jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`), a paczek Windows i Linuksa w osobnych plikach `crates/app/packager-windows.toml` i `crates/app/packager-linux.toml`. Plik podany w `--config` zastępuje konfigurację z `Cargo.toml`, więc powtarza wspólne pola. Wersję programu trzeba w nim poprawić razem z `Cargo.toml`. Przed pakowaniem każda konfiguracja buduje program w wersji release i przygotowuje Hamlib w `target/hamlib-bundle` skryptem dla swojego systemu (opis niżej). Na Windows `cargo packager` pobiera przy pierwszym użyciu WiX Toolset, a na Linuksie linuxdeploy i appimagetool (do `~/.cache/.cargo-packager`). Do pakowania na Linuksie potrzebne są też pakiety `libusb-1.0-0-dev` i `patchelf`. Konfiguracja Linuksa ustawia też prawa 0755 pobranego pliku `AppRun`: cargo-packager 0.11.8 zapisuje go z prawami 0764, a appimagetool odrzuca wtedy paczkę.
 
-- **`.msi`**: instaluje `oxilog.exe` z `libhamlib-4.dll`, `libusb-1.0.dll` i `libwinpthread-1.dll` w tym samym katalogu oraz z licencjami w `LICENSES`.
-- **AppImage**: program jest w `usr/bin`, Hamlib i `libusb` w `usr/lib`, licencje w `usr/lib/oxilog/LICENSES`. Plik uruchamia się bez instalacji (`chmod +x oxilog_*.AppImage && ./oxilog_*.AppImage`). Systemowa Hamlib nie jest potrzebna.
-- **`.app`**: opis niżej.
+- **`.msi`**: instaluje `oxilog.exe` z `libhamlib-4.dll`, `libusb-1.0.dll` i `libwinpthread-1.dll` w tym samym katalogu, z licencjami w `LICENSES` i definicjami zawodów w `contests`.
+- **AppImage**: program jest w `usr/bin`, Hamlib i `libusb` w `usr/lib`, licencje w `usr/share/doc/oxilog/LICENSES`, a definicje zawodów w `usr/share/oxilog/contests`. Plik uruchamia się bez instalacji (`chmod +x oxilog_*.AppImage && ./oxilog_*.AppImage`). Systemowa Hamlib nie jest potrzebna.
+- **`.app`**: definicje zawodów są w `Contents/Resources/contests`; Hamlib i podpis opisano niżej.
+
+Definicje pochodzą z katalogu `contests` repozytorium, więc nowy plik `.ron` trafia do paczek bez zmiany konfiguracji. `scripts/check-contests.sh <katalog definicji w paczce>` porównuje je z repozytorium; przebieg „Build” uruchamia go dla każdej paczki.
 
 Tylko w paczce `.app` menu aplikacji ma nazwę programu (OxiLog).
 
@@ -414,7 +429,7 @@ Sprawdzenie z prawdziwą biblioteką: `OXILOG_HAMLIB=target/hamlib-bundle/libham
 
 **Sieć lokalna.** `crates/app/macos/Info.plist` dodaje do paczki opis `NSLocalNetworkUsageDescription`. Bez niego macOS bez pytania blokuje połączenia `OxiLog.app` z adresami w sieci lokalnej (radio sieciowe, `rigctld` na innym komputerze); program uruchomiony z Terminala korzysta z uprawnień Terminala, więc tam problemu nie widać. Przy pierwszym połączeniu system pyta o zgodę; zmienia się ją w Ustawienia systemowe → Prywatność i ochrona → Sieć lokalna.
 
-**Licencja Hamlib.** Biblioteka Hamlib jest objęta licencją GNU LGPL 2.1 lub nowszą (źródła: <https://github.com/Hamlib/Hamlib>), podobnie jak dołączona `libusb` (<https://github.com/libusb/libusb>). OxiLog ładuje ją dynamicznie w czasie działania, nie linkuje jej. Bibliotekę można podmienić na własną wersję: zastąp `OxiLog.app/Contents/Frameworks/libhamlib.4.dylib` (po zmianie podpisz paczkę ponownie, np. `codesign --force --deep -s - OxiLog.app`) albo uruchom program ze zmienną `OXILOG_HAMLIB=/ścieżka/libhamlib.4.dylib`. Na Windows wystarczy podmienić `libhamlib-4.dll` obok programu, a na Linuksie (AppImage) wskazać własną bibliotekę zmienną `OXILOG_HAMLIB`. Teksty licencji Hamlib i `libusb` są w katalogu `LICENSES` obok programu (Windows) albo w `usr/lib/oxilog/LICENSES` w AppImage.
+**Licencja Hamlib.** Biblioteka Hamlib jest objęta licencją GNU LGPL 2.1 lub nowszą (źródła: <https://github.com/Hamlib/Hamlib>), podobnie jak dołączona `libusb` (<https://github.com/libusb/libusb>). OxiLog ładuje ją dynamicznie w czasie działania, nie linkuje jej. Bibliotekę można podmienić na własną wersję: zastąp `OxiLog.app/Contents/Frameworks/libhamlib.4.dylib` (po zmianie podpisz paczkę ponownie, np. `codesign --force --deep -s - OxiLog.app`) albo uruchom program ze zmienną `OXILOG_HAMLIB=/ścieżka/libhamlib.4.dylib`. Na Windows wystarczy podmienić `libhamlib-4.dll` obok programu, a na Linuksie (AppImage) wskazać własną bibliotekę zmienną `OXILOG_HAMLIB`. Teksty licencji Hamlib i `libusb` są w katalogu `LICENSES` obok programu (Windows) albo w `usr/share/doc/oxilog/LICENSES` w AppImage.
 
 Przy ręcznej podmianie pliku programu w gotowej paczce najpierw usuń stary plik (`rm`), potem skopiuj nowy. Nadpisanie pliku w miejscu kończy się przy starcie zabiciem procesu przez macOS (`Killed: 9`), bo system pamięta podpis starego pliku.
 
@@ -424,9 +439,9 @@ Po każdym wysłaniu kodu na gałąź `dev` przebieg GitHub Actions „Build” 
 
 | Artefakt | System | Zawartość |
 |---|---|---|
-| `oxilog-<wersja>-<commit>-macos-arm64` | macOS 11 lub nowszy, Apple Silicon | `.tar.gz` z paczką `OxiLog.app` (Hamlib w `Contents/Frameworks`) |
-| `oxilog-<wersja>-<commit>-windows-x64` | Windows 10 lub nowszy, x64 | `.zip` z plikiem `oxilog.exe`, bibliotekami Hamlib (`libhamlib-4.dll`, `libusb-1.0.dll`, `libwinpthread-1.dll`) i licencjami w `LICENSES` |
-| `oxilog-<wersja>-<commit>-linux-x64` | Linux x64 z glibc 2.35 lub nowszą (np. Ubuntu 22.04, Debian 12) | AppImage (Hamlib w `usr/lib`) |
+| `oxilog-<wersja>-<commit>-macos-arm64` | macOS 11 lub nowszy, Apple Silicon | `.tar.gz` z paczką `OxiLog.app` (Hamlib w `Contents/Frameworks`, definicje zawodów w `Contents/Resources/contests`) |
+| `oxilog-<wersja>-<commit>-windows-x64` | Windows 10 lub nowszy, x64 | `.zip` z plikiem `oxilog.exe`, bibliotekami Hamlib (`libhamlib-4.dll`, `libusb-1.0.dll`, `libwinpthread-1.dll`), licencjami w `LICENSES` i definicjami zawodów w `contests` |
+| `oxilog-<wersja>-<commit>-linux-x64` | Linux x64 z glibc 2.35 lub nowszą (np. Ubuntu 22.04, Debian 12) | AppImage (Hamlib w `usr/lib`, definicje zawodów w `usr/share/oxilog/contests`) |
 
 GitHub pakuje każdy artefakt w zip, więc pobrany plik to zip z paczką albo archiwum w środku. Każdy artefakt ma bibliotekę Hamlib do połączenia bezpośredniego z radiem; ikony, grafiki i tłumaczenia są wbudowane, a dane z internetu program pobiera sam. Paczki nie są podpisane certyfikatem wydawcy, dlatego system ostrzega przy pierwszym uruchomieniu.
 

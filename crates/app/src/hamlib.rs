@@ -128,13 +128,13 @@ impl Model {
 
 /// System, dla którego liczona jest kolejność ścieżek (testy sprawdzają każdy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Os {
+pub(crate) enum Os {
     Mac,
     Windows,
     Linux,
 }
 
-const OS: Os = if cfg!(target_os = "macos") {
+pub(crate) const OS: Os = if cfg!(target_os = "macos") {
     Os::Mac
 } else if cfg!(windows) {
     Os::Windows
