@@ -454,3 +454,28 @@ async fn wybor_bez_znaku_konta() {
     let pending = lb.pending_uploads(UploadService::ClubLog, None).await.unwrap();
     assert_eq!((ids(&pending), pending.other_station, pending.no_station), (vec![home, portable], 0, 1));
 }
+
+/// add-qso-edit-profile-picker 1.2: inny znak stacji po zmianie profilu daje w Club Log `M`,
+/// ten sam znak i ręcznie ustawiony stan nie; LoTW i eQSL bez zmian.
+#[tokio::test]
+async fn zmiana_profilu_po_wyslaniu() {
+    let (lb, home) = z_profilem().await;
+    let same = profile(&lb, "Dom 2", &[("station_call", "sp9abc"), ("my_grid", "JO91")]).await;
+    let portable = profile(&lb, "Teren", &[("station_call", "SP9ABC/P")]).await;
+    let (q, _) = import(&lb, &home, "<LOTW_QSL_SENT:1>Y<EQSL_QSL_SENT:1>Y<CLUBLOG_QSO_UPLOAD_STATUS:1>Y<CLUBLOG_QSO_UPLOAD_DATE:8>20261201").await;
+
+    let r = lb.edit_qso_checked(q.id, QsoEdit { profile_id: Some(same.id), ..q.to_edit() }).await.unwrap();
+    assert!(!r.clublog_modified);
+    assert_eq!(r.qso.upload, q.upload);
+
+    let r = lb.edit_qso_checked(q.id, QsoEdit { profile_id: Some(portable.id), ..q.to_edit() }).await.unwrap();
+    assert!(r.clublog_modified);
+    assert_eq!(r.qso.upload.clublog, sent(Some('M'), Some("20261201")));
+    assert_eq!((&r.qso.upload.lotw, &r.qso.upload.eqsl), (&q.upload.lotw, &q.upload.eqsl));
+
+    let mut e = QsoEdit { profile_id: Some(home.id), ..q.to_edit() };
+    e.upload.clublog = change(SentView::Sent, Some("20261210"));
+    let r = lb.edit_qso_checked(q.id, e).await.unwrap();
+    assert!(!r.clublog_modified);
+    assert_eq!(r.qso.upload.clublog, sent(Some('Y'), Some("20261210")));
+}

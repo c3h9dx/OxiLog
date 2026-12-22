@@ -160,7 +160,8 @@ pub fn category(c: Contact) -> Option<usize> {
 
 // ---- Zliczanie (design D7) --------------------------------------------------------------------
 
-/// Lekki wiersz QSO do VUCC; `my_grid` jest wartością efektywną (nadpisanie albo profil).
+/// Lekki wiersz QSO do VUCC; `my_grid` i `my_vucc_grids` są wartościami efektywnymi
+/// (nadpisanie albo profil).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VuccRow {
     pub id: Uuid,
@@ -192,7 +193,7 @@ impl From<&Qso> for VuccRow {
             grid: q.grid.clone(),
             vucc_grids: q.prop.vucc_grids.clone(),
             my_grid: q.station.text("my_grid").map(str::to_owned),
-            my_vucc_grids: q.prop.my_vucc_grids.clone(),
+            my_vucc_grids: q.station.text("my_vucc_grids").map(str::to_owned),
             profile_id: q.profile_id,
             confirmed: q.qsl.lotw.rcvd || q.qsl.card.rcvd,
         }

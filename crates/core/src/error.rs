@@ -23,6 +23,12 @@ pub enum Invalid {
     ProtectedByProfile,
     /// Wartość nie jest lokatorem Maidenhead o długości 2, 4, 6 albo 8 znaków.
     NotAGrid,
+    /// Lista graniczna nie ma dwóch pól o wspólnej krawędzi ani czterech o wspólnym narożniku.
+    NotAGridList,
+    /// Lista graniczna nie zawiera pola lokatora tej samej stacji.
+    GridNotInList,
+    /// Częstotliwość odbioru leży w innym paśmie niż podane pasmo odbioru.
+    OutsideBand,
     /// Czas nie jest poprawnym czasem UTC w formacie `YYYY-MM-DDTHH:MM:SSZ`.
     NotAUtcTime,
     /// Referencja programu dyplomowego (SOTA, POTA, WWFF, IOTA) w niepoprawnym formacie.
@@ -57,7 +63,6 @@ pub mod field {
     pub const BAND_RX: &str = "band_rx";
     pub const FREQ_RX: &str = "freq_rx";
     pub const VUCC_GRIDS: &str = "vucc_grids";
-    pub const MY_VUCC_GRIDS: &str = "my_vucc_grids";
     /// Referencje korespondenta (kolumny `qso.sota_ref`, `qso.pota_ref`, `qso.wwff_ref`, `qso.iota`).
     pub const SOTA_REF: &str = "sota_ref";
     pub const POTA_REF: &str = "pota_ref";

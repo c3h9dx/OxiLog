@@ -133,17 +133,22 @@ Eksport SHALL zapisywać stan wysłania każdego serwisu w polach ADIF ze stanó
 - **THEN** rekord ma `LOTW_QSL_SENT` Q
 
 ### Requirement: Dopasowanie profilu w trybie Auto
-Auto SHALL dopasować osobno dla każdego przyjmowanego QSO profil w otwartym logu według dokładnej zgodności wszystkich 13 chronionych pól własnej stacji z wymagania „Nadpisanie danych stacji w pojedynczym QSO”. Brak pola MUST być porównywany jak pusta wartość. Gdy nie ma dopasowania, program MUST utworzyć profil z tym zestawem i używać go ponownie dla tego samego zestawu. Pozostałe pola nie uczestniczą w porównaniu.
+Auto SHALL dopasować osobno dla każdego przyjmowanego QSO profil w otwartym logu według dokładnej zgodności wszystkich 14 chronionych pól własnej stacji z wymagania „Nadpisanie danych stacji w pojedynczym QSO”. Brak pola MUST być porównywany jak pusta wartość. Gdy nie ma dopasowania, program MUST utworzyć profil z tym zestawem i używać go ponownie dla tego samego zestawu. Pozostałe pola nie uczestniczą w porównaniu.
 
 #### Scenario: Brak referencji ma znaczenie
-- **GIVEN** istnieje profil z referencją MY_POTA_REF, a w pliku dwa różne QSO bez tej referencji i z pozostałymi 12 polami zgodnymi z profilem
+- **GIVEN** istnieje profil z referencją MY_POTA_REF, a w pliku dwa różne QSO bez tej referencji i z pozostałymi 13 polami zgodnymi z profilem
 - **WHEN** operator wybiera Auto i nie ma innego dopasowania
 - **THEN** powstaje jeden profil z pustą referencją, oba QSO dziedziczą jego dane, a istniejący profil zachowuje swoją referencję
 
 #### Scenario: Zgodny profil mimo różnej mocy
-- **GIVEN** profil pasuje we wszystkich 13 polach, a moc nadana w rekordzie różni się od mocy profilu
+- **GIVEN** profil pasuje we wszystkich 14 polach, a moc nadana w rekordzie różni się od mocy profilu
 - **WHEN** operator importuje rekord w Auto
 - **THEN** QSO korzysta z istniejącego profilu i zachowuje moc z rekordu
+
+#### Scenario: Różne własne lokatory graniczne
+- **GIVEN** plik ma dwa QSO z tymi samymi danymi stacji, z których tylko jedno ma `MY_VUCC_GRIDS` KN09,KN19
+- **WHEN** operator importuje plik w Auto do logu bez profili
+- **THEN** powstają dwa profile, a lokatory graniczne KN09,KN19 ma tylko jeden z nich
 
 ### Requirement: Brak znaku stacji w Auto odrzuca cały plik
 Przed przyjęciem pliku Auto MUST sprawdzić STATION_CALLSIGN we wszystkich rekordach, również pomijanych później jako duplikaty. Brak lub pusty znak w dowolnym rekordzie MUST odrzucić cały import z informacją o polu i numerze rekordu. Odmowa i błąd zapisu MUST pozostawić liczbę QSO i profili bez zmian.
@@ -230,7 +235,7 @@ Import SHALL przyjmować `CNTY` jako hrabstwo korespondenta w QSO, a eksport MUS
 - **THEN** pierwszy rekord ma `CNTY` CT,HARTFORD, a drugi nie ma pola `CNTY`
 
 ### Requirement: Propagacja, satelita i pola VUCC w ADIF
-Import SHALL przyjmować `PROP_MODE`, `SAT_NAME`, `VUCC_GRIDS`, `MY_VUCC_GRIDS`, `BAND_RX` i `FREQ_RX` jako pola QSO, a eksport MUST zapisywać je z wartości QSO, gdy nie są puste. Raport importu MUST NOT wymieniać przyjętych pól jako dodatkowych. Wartość niepoprawna, np. lista lokatorów niesąsiadujących albo nieznany `PROP_MODE`, MUST być zachowana jako pole dodatkowe.
+Import SHALL przyjmować `PROP_MODE`, `SAT_NAME`, `VUCC_GRIDS`, `MY_VUCC_GRIDS`, `BAND_RX` i `FREQ_RX`, a eksport MUST zapisywać je z wartości efektywnych QSO, gdy nie są puste. `MY_VUCC_GRIDS` MUST być traktowane jak pozostałe dane własnej stacji. Raport importu MUST NOT wymieniać przyjętych pól jako dodatkowych. Wartość niepoprawna, np. lista lokatorów niesąsiadujących albo nieznany `PROP_MODE`, MUST być zachowana jako pole dodatkowe.
 
 #### Scenario: Łączność satelitarna z pliku
 - **WHEN** użytkownik importuje rekord z `PROP_MODE` SAT, `SAT_NAME` RS-44 i `VUCC_GRIDS` JO90,JO91
@@ -245,8 +250,18 @@ Import SHALL przyjmować `PROP_MODE`, `SAT_NAME`, `VUCC_GRIDS`, `MY_VUCC_GRIDS`,
 - **WHEN** użytkownik eksportuje log
 - **THEN** rekord ma `PROP_MODE` SAT, `SAT_NAME` RS-44 i `BAND_RX` 70cm
 
+#### Scenario: Eksport własnych lokatorów granicznych z profilu
+- **GIVEN** QSO bez nadpisań, powiązane z profilem o lokatorach granicznych KN09,KN19
+- **WHEN** użytkownik eksportuje log
+- **THEN** rekord ma `MY_VUCC_GRIDS` KN09,KN19
+
+#### Scenario: Własne lokatory graniczne inne niż w profilu
+- **GIVEN** Profil QSO „Dom” bez lokatorów granicznych
+- **WHEN** użytkownik importuje do niego jako pierwszy rekord z `MY_VUCC_GRIDS` KN09,KN19
+- **THEN** QSO ma nadpisane własne lokatory graniczne KN09,KN19, a Dziennik ma wpis WARN `ADIF import: record 1, profile Dom, MY_VUCC_GRIDS: profile none, imported KN09,KN19`
+
 ### Requirement: Sprzeczne pola w rekordzie ADIF
-Gdy `FREQ_RX` leży w innym paśmie niż podane w rekordzie `BAND_RX`, import SHALL przyjąć `BAND_RX`, a `FREQ_RX` MUST zachować jako pole dodatkowe. Gdy `VUCC_GRIDS` nie zawiera pierwszych czterech znaków `GRIDSQUARE` z rekordu, import SHALL przyjąć `GRIDSQUARE`, a `VUCC_GRIDS` MUST zachować jako pole dodatkowe.
+Gdy `FREQ_RX` leży w innym paśmie niż podane w rekordzie `BAND_RX`, import SHALL przyjąć `BAND_RX`, a `FREQ_RX` MUST zachować jako pole dodatkowe. Gdy `VUCC_GRIDS` nie zawiera pierwszych czterech znaków `GRIDSQUARE` z rekordu, import SHALL przyjąć `GRIDSQUARE`, a `VUCC_GRIDS` MUST zachować jako pole dodatkowe. Tak samo MUST działać dla pary `MY_GRIDSQUARE` i `MY_VUCC_GRIDS`.
 
 #### Scenario: Częstotliwość odbioru spoza pasma
 - **WHEN** użytkownik importuje rekord z `BAND_RX` 70CM i `FREQ_RX` 145.950
@@ -255,3 +270,37 @@ Gdy `FREQ_RX` leży w innym paśmie niż podane w rekordzie `BAND_RX`, import SH
 #### Scenario: Lokator spoza listy granicznej
 - **WHEN** użytkownik importuje rekord z `GRIDSQUARE` JO80 i `VUCC_GRIDS` JO90,JO91
 - **THEN** QSO ma lokator JO80 bez lokatorów granicznych, a `VUCC_GRIDS` JO90,JO91 jest polem dodatkowym
+
+#### Scenario: Własny lokator spoza listy granicznej
+- **WHEN** użytkownik importuje rekord z `MY_GRIDSQUARE` JO90 i `MY_VUCC_GRIDS` KN09,KN19
+- **THEN** QSO ma własny lokator JO90, a `MY_VUCC_GRIDS` KN09,KN19 jest polem dodatkowym
+
+### Requirement: Nazwa profilu tworzonego w trybie Auto
+Profil tworzony przez Auto dla QSO z `CONTEST_ID` SHALL dostać nazwę zawodów z jedynej wczytanej definicji o tym identyfikatorze, bez rozróżniania wielkości liter. Gdy takiej definicji nie ma albo jest ich kilka, nazwą MUST być sam identyfikator. Profil dla QSO bez `CONTEST_ID` MUST dostać nazwę ze znaku stacji i lokatora. Nazwa MUST NOT wpływać na dopasowanie profilu.
+
+#### Scenario: Zawody ze znaną definicją
+- **GIVEN** wczytana definicja „CQ WW DX CW” z identyfikatorem CQ-WW-CW i log bez profili
+- **WHEN** użytkownik importuje w Auto QSO z `CONTEST_ID` cq-ww-cw
+- **THEN** powstaje profil „CQ WW DX CW” z identyfikatorem CQ-WW-CW
+
+#### Scenario: Zawody bez definicji
+- **GIVEN** żadna wczytana definicja nie ma identyfikatora SAC-CW
+- **WHEN** użytkownik importuje w Auto QSO z `CONTEST_ID` SAC-CW
+- **THEN** powstaje profil „SAC-CW”
+
+#### Scenario: QSO spoza zawodów
+- **WHEN** użytkownik importuje w Auto QSO bez `CONTEST_ID`, ze znakiem SP9ABC i lokatorem JO90
+- **THEN** nowy profil ma nazwę „SP9ABC JO90”
+
+### Requirement: Zajęta nazwa profilu w trybie Auto
+Gdy nazwa zawodów jest zajęta, Auto SHALL dopisać do niej znak stacji i lokator. Gdy zajęta jest nazwa ze znakiem i lokatorem, program MUST dopisać kolejny wolny numer od 2. Import MUST NOT zmieniać nazw istniejących profili.
+
+#### Scenario: Te same zawody z innego miejsca
+- **GIVEN** log z profilem „CQ WW DX CW”
+- **WHEN** użytkownik importuje w Auto QSO z tych zawodów ze znakiem SP9ABC/P i lokatorem JO91, które nie pasują do tego profilu
+- **THEN** powstaje profil „CQ WW DX CW SP9ABC/P JO91”
+
+#### Scenario: Zajęta także nazwa ze znakiem i lokatorem
+- **GIVEN** log z profilami „CQ WW DX CW” i „CQ WW DX CW SP9ABC JO90”
+- **WHEN** Auto tworzy kolejny profil tych zawodów dla znaku SP9ABC i lokatora JO90
+- **THEN** profil ma nazwę „CQ WW DX CW SP9ABC JO90 2”

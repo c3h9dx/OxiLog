@@ -353,6 +353,8 @@ impl SentField {
 pub struct EditQso {
     pub id: Uuid,
     pub qso: Option<Qso>,
+    /// Profil wybrany w formularzu; `None`: QSO bez profilu (add-qso-edit-profile-picker D3).
+    pub profile: Option<Uuid>,
     pub call: String,
     pub qso_time: String,
     pub freq_khz: String,
@@ -373,6 +375,9 @@ pub struct EditQso {
     /// Kod propagacji ADIF; pusty = brak.
     pub prop_mode: String,
     pub sat_name: String,
+    pub freq_rx_khz: String,
+    pub band_rx: String,
+    pub vucc_grids: String,
     pub refs: RefFields,
     pub dxcc: DxccForm,
     /// Potwierdzenia w kolejności [`QslKind::ALL`].
@@ -391,6 +396,7 @@ impl EditQso {
         Self {
             id,
             qso: None,
+            profile: None,
             call: String::new(),
             qso_time: String::new(),
             freq_khz: String::new(),
@@ -410,6 +416,9 @@ impl EditQso {
             comment: String::new(),
             prop_mode: String::new(),
             sat_name: String::new(),
+            freq_rx_khz: String::new(),
+            band_rx: String::new(),
+            vucc_grids: String::new(),
             refs: RefFields::default(),
             dxcc: DxccForm::default(),
             qsl: Default::default(),
@@ -423,6 +432,7 @@ impl EditQso {
     }
 
     pub fn load(&mut self, q: Qso) {
+        self.profile = q.profile_id;
         self.call = q.call.clone();
         self.qso_time = q.qso_time.clone();
         self.freq_khz = crate::fields::format_khz(q.freq_hz);
@@ -442,6 +452,9 @@ impl EditQso {
         self.comment = q.comment.clone().unwrap_or_default();
         self.prop_mode = q.prop.prop_mode.clone().unwrap_or_default();
         self.sat_name = q.prop.sat_name.clone().unwrap_or_default();
+        self.freq_rx_khz = crate::fields::format_khz(q.prop.freq_rx);
+        self.band_rx = q.prop.band_rx.clone().unwrap_or_default();
+        self.vucc_grids = q.prop.vucc_grids.clone().unwrap_or_default();
         self.refs = RefFields::from_refs(&q.refs);
         self.dxcc = DxccForm::from_fields(&q.dxcc);
         self.qsl = QslKind::ALL.map(|k| {
@@ -456,9 +469,24 @@ impl EditQso {
         self.qso = Some(q);
     }
 
-    /// Edytowane QSO jest powiązane z Profilem QSO (pola chronione tylko do odczytu).
+    /// W formularzu jest wybrany Profil QSO (pola chronione tylko do odczytu).
     pub fn has_profile(&self) -> bool {
-        self.qso.as_ref().is_some_and(|q| q.profile_id.is_some())
+        self.profile.is_some()
+    }
+
+    /// Profil do zapisu, gdy użytkownik wybrał inny niż zapisany w QSO.
+    pub fn new_profile(&self) -> Option<Uuid> {
+        self.profile.filter(|p| self.qso.as_ref().is_some_and(|q| q.profile_id != Some(*p)))
+    }
+
+    /// Wartość pola stacji zapisana w QSO i czy jest jego nadpisaniem; po wyborze innego
+    /// profilu wartość z tego profilu.
+    pub fn station_value(&self, profiles: &[QsoProfile], column: &str) -> (String, bool) {
+        if let Some(id) = self.new_profile() {
+            let value = profiles.iter().find(|p| p.id == id).and_then(|p| p.station.get(column));
+            return (format_value(value), false);
+        }
+        self.qso.as_ref().map_or_else(Default::default, |q| (format_value(q.station.get(column)), q.is_overridden(column)))
     }
 
     /// Potwierdzenia do zapisu (data w formacie ADIF).
@@ -544,6 +572,15 @@ pub struct Entry {
     /// Komentarz do QSO; tylko w układzie Standard (add-sota-csv-export).
     pub comment: String,
     pub refs: RefFields,
+    /// Propagacja i odbiór (add-qso-propagation-entry D5): zostają po zapisie QSO, znikają po
+    /// wybraniu spotu. Tylko w układzie Standard.
+    pub prop_mode: String,
+    pub sat_name: String,
+    pub freq_rx_khz: String,
+    pub band_rx: String,
+    /// Lokatory graniczne korespondenta; czyszczone jak lokator.
+    pub vucc_grids: String,
+    pub show_propagation: bool,
     pub overrides: BTreeMap<&'static str, String>,
     pub show_station: bool,
     pub focus_call: bool,
@@ -592,6 +629,36 @@ impl Entry {
         self.freq_khz = khz;
     }
 
+    /// Wpis częstotliwości odbioru; pasmo odbioru według tej samej reguły co [`Self::set_freq`].
+    pub fn set_freq_rx(&mut self, khz: String) {
+        if let Some(band) = crate::fields::parse_khz(&khz).ok().flatten().and_then(oxilog_core::band::band_for_freq) {
+            self.band_rx = band.to_owned();
+        }
+        self.freq_rx_khz = khz;
+    }
+
+    /// Propagacja i odbiór do zapisu; kody i listy sprawdza rdzeń.
+    pub fn propagation(&self) -> Result<oxilog_core::model::Propagation, String> {
+        Ok(oxilog_core::model::Propagation {
+            prop_mode: Some(self.prop_mode.clone()),
+            sat_name: Some(self.sat_name.clone()),
+            band_rx: Some(self.band_rx.clone()),
+            freq_rx: crate::fields::parse_rx_khz(&self.freq_rx_khz)?,
+            vucc_grids: Some(self.vucc_grids.clone()),
+        })
+    }
+
+    /// Niepuste wartości propagacji i odbioru do nagłówka zwiniętej sekcji.
+    pub fn propagation_summary(&self) -> String {
+        let freq = self.freq_rx_khz.trim();
+        let freq = if freq.is_empty() { String::new() } else { format!("{freq} kHz") };
+        [self.prop_mode.trim(), self.sat_name.trim(), &freq, self.band_rx.trim(), self.vucc_grids.trim()]
+            .into_iter()
+            .filter(|v| !v.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
     /// Nowy stan radia według reguły „ostatniej wartości z radia” (add-rig-control D3):
     /// pole zmienia się tylko, gdy w radiu zmieniła się odpowiadająca mu wartość, więc ręczny
     /// wpis przetrwa kolejne odczyty bez zmiany. Emisje cyfrowe radia nie zmieniają emisji.
@@ -606,11 +673,14 @@ impl Entry {
         }
     }
 
-    /// Czyści pola łączności tak jak po zapisie QSO: częstotliwość, pasmo i emisja zostają.
-    /// Spot z okna Cluster (D5): pola łączności od nowa, potem znak, częstotliwość, pasmo,
+    /// Spot z okna Cluster (D5): pola łączności, propagacja i odbiór od nowa, potem znak, częstotliwość, pasmo,
     /// emisja (gdy znana) i referencja SOTA (gdy jest); kursor w polu znaku.
     pub fn apply_spot(&mut self, s: &oxilog_core::spot::Spot) {
         self.clear_contact();
+        // Spot to inna łączność: SAT i pasmo odbioru poprzedniej byłyby błędem.
+        for field in [&mut self.prop_mode, &mut self.sat_name, &mut self.freq_rx_khz, &mut self.band_rx] {
+            field.clear();
+        }
         self.call = s.dx_call.chars().take(15).collect();
         self.band = s.band.unwrap_or_default().to_owned();
         self.set_freq(crate::fields::format_khz(Some(s.freq_hz)));
@@ -632,11 +702,18 @@ impl Entry {
         }
     }
 
+    /// Czyści pola łączności tak jak po zapisie QSO: częstotliwość, pasmo, emisja, propagacja,
+    /// satelita i dane odbioru zostają.
     pub fn clear_contact(&mut self) {
         *self = Entry {
             freq_khz: std::mem::take(&mut self.freq_khz),
             band: std::mem::take(&mut self.band),
             mode: std::mem::take(&mut self.mode),
+            prop_mode: std::mem::take(&mut self.prop_mode),
+            sat_name: std::mem::take(&mut self.sat_name),
+            freq_rx_khz: std::mem::take(&mut self.freq_rx_khz),
+            band_rx: std::mem::take(&mut self.band_rx),
+            show_propagation: self.show_propagation,
             show_station: self.show_station,
             generation: self.generation + 1,
             ..Entry::default()
@@ -659,6 +736,12 @@ impl Default for Entry {
             qth: String::new(),
             comment: String::new(),
             refs: RefFields::default(),
+            prop_mode: String::new(),
+            sat_name: String::new(),
+            freq_rx_khz: String::new(),
+            band_rx: String::new(),
+            vucc_grids: String::new(),
+            show_propagation: false,
             overrides: empty_fields(),
             show_station: false,
             focus_call: true,
@@ -1605,6 +1688,29 @@ mod tests {
         assert_eq!((e.freq_khz.as_str(), e.band.as_str(), e.mode.as_str()), ("14062", "20M", "CW"));
         assert_eq!((e.call.as_str(), e.rst_sent.as_str(), e.grid.as_str()), ("", "", ""));
         assert_eq!(e.refs, RefFields::default(), "referencja nie przechodzi na kolejne QSO");
+    }
+
+    /// add-qso-propagation-entry 3.1: pasmo odbioru z częstotliwości, zachowanie po zapisie
+    /// i Esc (oba czyszczą przez `clear_contact`) oraz czyszczenie po spocie.
+    #[test]
+    fn propagacja_i_odbior_w_new_qso() {
+        let mut e = Entry { prop_mode: "SAT".into(), sat_name: "RS-44".into(), vucc_grids: "JO90,JO91".into(), show_propagation: true, ..Default::default() };
+        e.set_freq("145950".into());
+        e.set_freq_rx("435640".into());
+        assert_eq!((e.freq_khz.as_str(), e.band.as_str(), e.band_rx.as_str()), ("145950", "2M", "70CM"));
+        assert_eq!(e.propagation_summary(), "SAT · RS-44 · 435640 kHz · 70CM · JO90,JO91");
+        e.set_freq_rx("27000".into());
+        assert_eq!(e.band_rx, "70CM", "częstotliwość poza pasmami zostawia pasmo");
+        e.set_freq_rx("435640".into());
+        e.clear_contact();
+        assert_eq!(e.propagation_summary(), "SAT · RS-44 · 435640 kHz · 70CM", "lokatory graniczne wyczyszczone");
+        assert!(e.show_propagation);
+
+        e.vucc_grids = "JO90,JO91".into();
+        let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14025.0  JA1ABC  CW  1244Z", 1_797_000_000).unwrap();
+        e.apply_spot(&spot);
+        assert_eq!(e.propagation_summary(), "");
+        assert!(e.show_propagation, "spot nie zwija sekcji");
     }
 
     #[test]

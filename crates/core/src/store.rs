@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::qsl::{ContactDetails, DetailsUpdate, MatchRow, QslSource};
+use crate::contest::ContestNames;
 use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, Propagation, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, UploadService, UploadStatus, WorkedRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
@@ -58,7 +59,7 @@ pub trait QsoRepository {
     /// Zapis importu w jednej transakcji z blokadą zapisu (enforce-qso-profile-fields):
     /// rekordy Auto dostają pierwszy w kolejności identyfikatora profil o tych samych polach
     /// chronionych albo nowy profil z tymi polami; błąd wycofuje profile i QSO.
-    fn insert_import(&self, items: &[ImportItem], progress: Option<&AtomicU64>) -> impl Future<Output = Result<ImportWrite>> + Send;
+    fn insert_import(&self, items: &[ImportItem], contests: &ContestNames, progress: Option<&AtomicU64>) -> impl Future<Output = Result<ImportWrite>> + Send;
     /// Wstawia QSO, jeśli w logu nie ma QSO z tym samym znakiem, czasem, pasmem i emisją
     /// (wielkość liter bez znaczenia); sprawdzenie i wstawienie w jednej transakcji
     /// (add-wsjt-x-udp D6). Zwraca, czy QSO zostało wstawione.
@@ -258,7 +259,6 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
             band_rx: row.try_get("band_rx")?,
             freq_rx: row.try_get("freq_rx")?,
             vucc_grids: row.try_get("vucc_grids")?,
-            my_vucc_grids: row.try_get("my_vucc_grids")?,
         },
         refs: ContactedRefs {
             sota_ref: row.try_get("sota_ref")?,
@@ -358,11 +358,16 @@ fn profile_insert_query(p: &QsoProfile) -> Q<'_> {
     bind_station(q, &p.station)
 }
 
-/// Nazwa profilu tworzonego przez import Auto: znak i lokator, z kolejnym wolnym
-/// sufiksem liczbowym przy kolizji nazw.
-fn auto_profile_name(station: &StationValues, taken: &[QsoProfile]) -> String {
-    let base = [station.text("station_call"), station.text("my_grid")].into_iter().flatten().collect::<Vec<_>>().join(" ");
+/// Nazwa profilu tworzonego przez import Auto (name-import-profiles-by-contest D2): nazwa
+/// zawodów albo ich identyfikator, a gdy jest zajęta, z dopisanym znakiem i lokatorem. Bez
+/// zawodów sam znak i lokator. Ostatnia próba dodaje kolejny wolny numer.
+fn auto_profile_name(station: &StationValues, taken: &[QsoProfile], contests: &ContestNames) -> String {
     let free = |name: &str| !taken.iter().any(|p| p.name == name);
+    let contest = station.text("contest_id").map(|id| contests.get(id).map_or(id, String::as_str));
+    if let Some(name) = contest.filter(|name| free(name)) {
+        return name.to_owned();
+    }
+    let base = [contest, station.text("station_call"), station.text("my_grid")].into_iter().flatten().collect::<Vec<_>>().join(" ");
     if free(&base) {
         return base;
     }
@@ -372,12 +377,12 @@ fn auto_profile_name(station: &StationValues, taken: &[QsoProfile]) -> String {
 fn insert_query(r: &QsoRecord) -> Q<'_> {
     let sql = format!(
         "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth, comment, sfi, k_index, a_index,
-             prop_mode, sat_name, band_rx, freq_rx, vucc_grids, my_vucc_grids,
+             prop_mode, sat_name, band_rx, freq_rx, vucc_grids,
              sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, stx_string, srx_string, stx, srx, state, cnty, operator,
              lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate,
              lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date,
              adif_extra, {})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
         cols(""),
         ", ?".repeat(STATION_FIELDS.len())
     );
@@ -403,7 +408,6 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.qso.prop.band_rx.clone())
         .bind(r.qso.prop.freq_rx)
         .bind(r.qso.prop.vucc_grids.clone())
-        .bind(r.qso.prop.my_vucc_grids.clone())
         .bind(r.qso.refs.sota_ref.clone())
         .bind(r.qso.refs.pota_ref.clone())
         .bind(r.qso.refs.wwff_ref.clone())
@@ -878,7 +882,7 @@ impl QsoRepository for SqliteStore {
         Ok(records.len() as u64)
     }
 
-    async fn insert_import(&self, items: &[ImportItem], progress: Option<&AtomicU64>) -> Result<ImportWrite> {
+    async fn insert_import(&self, items: &[ImportItem], contests: &ContestNames, progress: Option<&AtomicU64>) -> Result<ImportWrite> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         // Profile czytane w transakcji: równoległy import czeka na blokadę i widzi profile
         // utworzone tutaj.
@@ -896,7 +900,7 @@ impl QsoRepository for SqliteStore {
                 let profile = match profiles.iter().find(|p| p.station.same_protected(&key)) {
                     Some(p) => p.clone(),
                     None => {
-                        let p = QsoProfile { id: crate::model::new_id(), name: auto_profile_name(&key, &profiles), locked: false, station: key };
+                        let p = QsoProfile { id: crate::model::new_id(), name: auto_profile_name(&key, &profiles, contests), locked: false, station: key };
                         profile_insert_query(&p).execute(&mut *tx).await?;
                         out.profiles_created += 1;
                         profiles.push(p.clone());
@@ -976,17 +980,29 @@ impl QsoRepository for SqliteStore {
     }
 
     async fn update_qso(&self, id: Uuid, e: &QsoEdit, upload: &UploadStatus, adif_extra: Option<Option<String>>) -> Result<bool> {
-        let r = sqlx::query(
-            "UPDATE qso SET call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?, comment = ?,
-                 prop_mode = ?, sat_name = ?,
+        // Nowy profil: pola chronione tracą wyjątki i dziedziczą jego wartości.
+        let profile = if e.profile_id.is_some() {
+            let inherit: String = crate::station_fields::protected().map(|f| format!(", {} = NULL", f.column)).collect();
+            format!("profile_id = ?{inherit}, ")
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "UPDATE qso SET {profile}call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?, comment = ?,
+                 prop_mode = ?, sat_name = ?, band_rx = ?, freq_rx = ?, vucc_grids = ?,
                  sota_ref = ?, pota_ref = ?, wwff_ref = ?, iota = ?,
                  dxcc = ?, cont = ?, cqz = ?, ituz = ?, stx_string = ?, srx_string = ?, stx = ?, srx = ?, state = ?, cnty = ?,
                  lotw_qsl_rcvd = ?, lotw_qslrdate = ?, eqsl_qsl_rcvd = ?, eqsl_qslrdate = ?, qsl_rcvd = ?, qslrdate = ?,
                  lotw_qsl_sent = ?, lotw_qslsdate = ?, eqsl_qsl_sent = ?, eqsl_qslsdate = ?,
                  clublog_qso_upload_status = ?, clublog_qso_upload_date = ?,
                  adif_extra = CASE WHEN ? THEN ? ELSE adif_extra END
-             WHERE id = ?",
-        )
+             WHERE id = ?"
+        );
+        let mut q = sqlx::query(AssertSqlSafe(sql));
+        if let Some(profile) = e.profile_id {
+            q = q.bind(profile.to_string());
+        }
+        let r = q
         .bind(e.call.clone())
         .bind(e.qso_time.clone())
         .bind(e.freq_hz)
@@ -1000,6 +1016,9 @@ impl QsoRepository for SqliteStore {
         .bind(e.comment.clone())
         .bind(e.prop_mode.clone())
         .bind(e.sat_name.clone())
+        .bind(e.band_rx.clone())
+        .bind(e.freq_rx)
+        .bind(e.vucc_grids.clone())
         .bind(e.refs.sota_ref.clone())
         .bind(e.refs.pota_ref.clone())
         .bind(e.refs.wwff_ref.clone())

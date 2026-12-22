@@ -94,3 +94,16 @@ OxiLog SHALL dodawać wpis DEBUG przed każdą paczką z jej numerem, liczbą pa
 - **GIVEN** uruchomienie z `--debug` i 150 QSO do wysłania
 - **WHEN** Club Log przyjmuje obie paczki
 - **THEN** Dziennik ma wpisy DEBUG `Club Log: batch 1/2, 100 QSO(s)` i `Club Log: batch 2/2, 50 QSO(s)`, wpisy DEBUG z zapytaniem każdej paczki, z nagłówkiem `Authorization: Bearer <hidden>` i treścią wysłaną do Club Log, wpisy DEBUG z kodem HTTP i wynikami każdej paczki, a żaden wpis nie zawiera tokenu
+
+### Requirement: Zmiana profilu QSO wysłanego do Club Log
+Gdy użytkownik wybierze w Edycji QSO inny Profil QSO, a efektywny znak stacji QSO ze stanem Club Log „wysłane” się przez to zmieni, program SHALL zapisać stan „zmienione po wysłaniu” i dodać wpis INFO jak przy zmianie pola łączności. Zmiana profilu bez zmiany znaku stacji MUST NOT zmieniać stanu Club Log. Stan Club Log ustawiony przez użytkownika w tej samej edycji MUST mieć pierwszeństwo. Stany LoTW i eQSL MUST pozostać bez zmian.
+
+#### Scenario: Profil z innym znakiem
+- **GIVEN** QSO z DL1ABC o 12:34 UTC 2026-12-01 ze stanem Club Log „wysłane”, w profilu ze znakiem SP9ABC
+- **WHEN** użytkownik przenosi je do profilu ze znakiem SP9ABC/P
+- **THEN** QSO ma stan Club Log „zmienione po wysłaniu”, a Dziennik ma wpis INFO `QSO with DL1ABC at 2026-12-01 12:34 UTC was changed after upload to Club Log`
+
+#### Scenario: Profil z tym samym znakiem
+- **GIVEN** QSO ze stanem Club Log „wysłane” w profilu ze znakiem SP9ABC
+- **WHEN** użytkownik przenosi je do innego profilu ze znakiem SP9ABC
+- **THEN** QSO ma nadal stan Club Log „wysłane”

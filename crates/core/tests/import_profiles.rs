@@ -6,11 +6,12 @@ use oxilog_core::adif::{get, parse};
 use oxilog_core::model::{ImportItem, QsoRecord};
 use oxilog_core::{Error, ImportProfile, Logbook, NewQso};
 
-/// 13 pól chronionych: pole ADIF, wartość bazowa i wartość różna.
-const PROTECTED: [(&str, &str, &str); 13] = [
+/// 14 pól chronionych: pole ADIF, wartość bazowa i wartość różna.
+const PROTECTED: [(&str, &str, &str); 14] = [
     ("STATION_CALLSIGN", "SP9XYZ", "SP9XYZ/P"),
     ("CONTEST_ID", "SP-DX", "CQ-WW-CW"),
     ("MY_GRIDSQUARE", "JO90", "JO91"),
+    ("MY_VUCC_GRIDS", "JO90,JO91", "JO90,JO91,KO00,KO01"),
     ("MY_CITY", "Krakow", "Tarnow"),
     ("MY_DXCC", "269", "230"),
     ("MY_CQ_ZONE", "15", "14"),
@@ -45,10 +46,10 @@ async fn counts(lb: &Logbook) -> (usize, usize) {
     (lb.profiles().await.unwrap().len(), lb.qsos().await.unwrap().len())
 }
 
-/// 3.1 i 3.2: Auto w logu bez profili; każde z 13 pól różnicuje profil, rekordy z tym samym
+/// 3.1 i 3.2: Auto w logu bez profili; każde z 14 pól różnicuje profil, rekordy z tym samym
 /// nowym kluczem dzielą jeden profil, a duplikat i ponowienie niczego nie tworzą.
 #[tokio::test]
-async fn auto_dopasowanie_po_13_polach() {
+async fn auto_dopasowanie_po_14_polach() {
     let lb = logbook().await;
     let mut text = record("DL0ABC", 0, &base());
     for (i, (name, _, other)) in PROTECTED.iter().enumerate() {
@@ -59,20 +60,20 @@ async fn auto_dopasowanie_po_13_polach() {
     text.push_str(&record("OK1ABC", 30, &base()));
     text.push_str(&record("DL0ABC", 0, &base()));
     let r = import(&lb, ImportProfile::Auto, &text).await.unwrap();
-    assert_eq!((r.imported, r.duplicates, r.profiles_created, r.auto), (15, 1, 14, true));
+    assert_eq!((r.imported, r.duplicates, r.profiles_created, r.auto), (16, 1, 15, true));
     assert!(r.warnings.is_empty());
-    assert_eq!(counts(&lb).await, (14, 15));
+    assert_eq!(counts(&lb).await, (15, 16));
 
     let profiles = lb.profiles().await.unwrap();
     let names: Vec<_> = profiles.iter().map(|p| p.name.as_str()).collect();
-    assert!(names.contains(&"SP9XYZ JO90") && names.contains(&"SP9XYZ JO90 2") && names.contains(&"SP9XYZ/P JO90"), "{names:?}");
+    assert!(["SP-DX", "SP-DX SP9XYZ JO90 2", "SP-DX SP9XYZ/P JO90", "CQ-WW-CW"].iter().all(|n| names.contains(n)), "{names:?}");
     for q in lb.qsos().await.unwrap() {
         assert!(q.profile_id.is_some() && q.overridden.is_empty(), "{} dziedziczy z profilu: {:?}", q.call, q.overridden);
     }
     // Ponowienie importu: same duplikaty, bez nowych profili.
     let r = import(&lb, ImportProfile::Auto, &text).await.unwrap();
     assert_eq!((r.imported, r.profiles_created), (0, 0));
-    assert_eq!(counts(&lb).await, (14, 15));
+    assert_eq!(counts(&lb).await, (15, 16));
 }
 
 /// 3.2: brak pola ma znaczenie (brak kontra wartość, brak kontra brak), moc nie uczestniczy
@@ -178,4 +179,40 @@ async fn wskazany_profil_zapisuje_roznice() {
     let exported = parse(&out).unwrap();
     let grids: Vec<_> = exported.records.iter().map(|r| (get(r, "CALL").unwrap(), get(r, "MY_GRIDSQUARE").unwrap())).collect();
     assert!(grids.contains(&("DL1ABC", "JO90")) && grids.contains(&("DL2ABC", "JO83")), "{grids:?}");
+}
+
+/// name-import-profiles-by-contest 1.1: nazwa zawodów z definicji albo sam identyfikator,
+/// przy zajętej nazwie znak i lokator, na końcu numer; QSO spoza zawodów jak dotąd.
+#[tokio::test]
+async fn nazwa_profilu_z_zawodow() {
+    let lb = logbook().await;
+    let names = [("CQ-WW-CW".to_owned(), "CQ WW DX CW".to_owned())].into();
+    let home = [("STATION_CALLSIGN", "SP9ABC"), ("MY_GRIDSQUARE", "JO90")];
+    let away = [("STATION_CALLSIGN", "SP9ABC/P"), ("MY_GRIDSQUARE", "JO91")];
+    let with = |station: &[(&'static str, &'static str)], more: &[(&'static str, &'static str)]| [station, more].concat();
+    let text = [
+        with(&home, &[("CONTEST_ID", "cq-ww-cw")]),
+        with(&home, &[("CONTEST_ID", "SAC-CW")]),
+        with(&away, &[("CONTEST_ID", "CQ-WW-CW")]),
+        with(&home, &[("CONTEST_ID", "CQ-WW-CW"), ("MY_CITY", "Krakow")]),
+        with(&home, &[("CONTEST_ID", "CQ-WW-CW"), ("MY_CITY", "Tarnow")]),
+        with(&home, &[]),
+        // Ten sam zestaw co pierwszy: bez nowego profilu.
+        with(&home, &[("CONTEST_ID", "CQ-WW-CW")]),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, fields)| record(&format!("DL{i}ABC"), i as u32, fields))
+    .collect::<String>();
+    let r = lb.import_adif_named(&parse(text.as_bytes()).unwrap(), ImportProfile::Auto, &names, None).await.unwrap();
+    assert_eq!((r.imported, r.profiles_created), (7, 6));
+    let mut profiles: Vec<_> = lb.profiles().await.unwrap().into_iter().map(|p| p.name).collect();
+    profiles.sort();
+    assert_eq!(
+        profiles,
+        ["CQ WW DX CW", "CQ WW DX CW SP9ABC JO90", "CQ WW DX CW SP9ABC JO90 2", "CQ WW DX CW SP9ABC/P JO91", "SAC-CW", "SP9ABC JO90"]
+    );
+    let first = lb.qsos().await.unwrap().into_iter().find(|q| q.call == "DL0ABC").unwrap();
+    let named = lb.profile(first.profile_id.unwrap()).await.unwrap();
+    assert_eq!((named.name.as_str(), first.station.text("contest_id")), ("CQ WW DX CW", Some("CQ-WW-CW")));
 }

@@ -561,7 +561,6 @@ pub mod tests {
             band_rx: Some("70CM".into()),
             freq_rx: Some(435_650_000),
             vucc_grids: Some("JO90,JO91".into()),
-            my_vucc_grids: Some("KN09,KN19".into()),
         };
         assert_eq!(record(&q), before);
     }

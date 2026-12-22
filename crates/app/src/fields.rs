@@ -62,6 +62,11 @@ pub fn parse_khz(text: &str) -> Result<Option<i64>, String> {
         .ok_or_else(|| tr!("error-freq"))
 }
 
+/// Częstotliwość odbioru w kHz jako liczba Hz; błąd wskazuje pole odbioru.
+pub fn parse_rx_khz(text: &str) -> Result<Option<i64>, String> {
+    parse_khz(text).map_err(|_| tr!("error-number", field = crate::i18n::field_label(oxilog_core::field::FREQ_RX)))
+}
+
 /// Częstotliwość w Hz jako tekst w kHz.
 pub fn format_khz(hz: Option<i64>) -> String {
     hz.map(|hz| {

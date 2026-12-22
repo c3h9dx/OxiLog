@@ -5,10 +5,10 @@
 //! rysuje skalę z podziałkami w pamięci podręcznej, a spoty i znacznik przy każdym rysowaniu.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke};
-use iced::widget::{container, text};
+use iced::widget::{Space, button, column, container, mouse_area, opaque, pin, stack, text};
 use iced::{Color, Element, Fill, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse};
 use serde::{Deserialize, Serialize};
 
@@ -146,28 +146,46 @@ fn tick_text(hz: i64, step: i64, lang_pl: bool) -> String {
     if lang_pl { s.replace('.', ",") } else { s }
 }
 
-/// Okno Band Map: płótno albo informacja, gdy częstotliwość jest nieznana lub poza pasmami.
-/// Spoty do narysowania (bandmap-latest-spot D1–D4): z pasma `band`, najnowszy dla każdej
-/// pary znak i emisja (`spots` są od najnowszych), a dopiero potem z widocznego zakresu,
-/// żeby najnowszy spot poza zakresem ukrywał starsze. Pozostałe nie są rysowane ani liczone
-/// jako pominięte (add-band-map D2).
-pub fn visible_spots<'a>(spots: &'a [Spot], band: &str, range: Range) -> Vec<&'a Spot> {
-    let mut seen = std::collections::HashSet::new();
-    spots
-        .iter()
-        .filter(|s| s.band == Some(band))
-        .filter(|s| seen.insert((s.dx_call.as_str(), s.mode)))
-        .filter(|s| (range.lo..=range.hi).contains(&s.freq_hz))
-        .collect()
+/// Spoty Band Mapy ze wszystkich pasm (bandmap-latest-spot D1–D4): najnowszy dla każdego
+/// pasma, znaku i emisji (`spots` są od najnowszych), bez wyczyszczonych. Wyczyszczone odpadają
+/// dopiero po wyborze najnowszego, żeby w ich miejsce nie wszedł starszy spot tej samej
+/// stacji (add-bandmap-clear-menu D2).
+pub fn shown_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>) -> impl Iterator<Item = &'a Spot> {
+    let mut seen = HashSet::new();
+    spots.iter().filter(move |s| seen.insert((s.band, s.dx_call.as_str(), s.mode))).filter(|s| !hidden.contains(&s.id))
 }
 
+/// Spoty do narysowania: z pasma `band` i widocznego zakresu. Zakres jest sprawdzany na końcu,
+/// żeby najnowszy spot poza zakresem ukrywał starsze. Pozostałe nie są rysowane ani liczone
+/// jako pominięte (add-band-map D2).
+pub fn visible_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>, band: &str, range: Range) -> Vec<&'a Spot> {
+    shown_spots(spots, hidden).filter(|s| s.band == Some(band) && (range.lo..=range.hi).contains(&s.freq_hz)).collect()
+}
+
+/// Czy spot jest rysowany bledziej; takie spoty usuwa „Wyczyść starsze niż 15 min”
+/// (add-bandmap-clear-menu D3).
+fn is_old(s: &Spot, now: i64) -> bool {
+    now - s.time > FADE_AFTER
+}
+
+/// Numery spotów pasma `band` do ukrycia przez „Wyczyść starsze niż 15 min”.
+pub fn old_ids(spots: &[Spot], band: &str, now: i64) -> impl Iterator<Item = u64> {
+    spots.iter().filter(move |s| s.band == Some(band) && is_old(s, now)).map(|s| s.id)
+}
+
+/// Czy „Wyczyść starsze niż 15 min” usunęłoby coś ze skali pasma `band`.
+pub fn can_clear_old(spots: &[Spot], hidden: &HashSet<u64>, band: &str, now: i64) -> bool {
+    shown_spots(spots, hidden).any(|s| s.band == Some(band) && is_old(s, now))
+}
+
+/// Okno Band Map: płótno albo informacja, gdy częstotliwość jest nieznana lub poza pasmami.
 pub fn band_map_window(app: &App) -> Element<'_, Message> {
     let Some(freq) = my_freq(app) else { return info(tr!("bandmap-no-freq")) };
     let Some((_, band, span)) = band_of(app, freq) else { return info(tr!("bandmap-no-band")) };
     let range = scale_range(freq, span, band);
     let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
     let band_name = oxilog_core::band::band_for_freq(freq).unwrap_or_default();
-    let current = visible_spots(app.spots.spots(), band_name, range);
+    let current = visible_spots(app.spots.spots(), &app.bandmap_hidden, band_name, range);
     let marks = current.iter().map(|s| {
         if let Some(mark) = app.contest_spot(s) {
             if mark.multiplier { Some(crate::dxcc_state::Mark::New) }
@@ -176,7 +194,7 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
             app.spot_marks.get(&s.id).and_then(|m| m.strongest())
         }
     }).collect();
-    canvas::Canvas::new(BandMapCanvas {
+    let scale = canvas::Canvas::new(BandMapCanvas {
         cache: &app.bandmap_cache,
         key: &app.bandmap_key,
         freq,
@@ -188,8 +206,56 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
         selected: app.spot_selected,
     })
     .width(Fill)
-    .height(Fill)
-    .into()
+    .height(Fill);
+    with_menu(app, scale.into(), band_name)
+}
+
+/// Szerokość menu podręcznego; w węższym oknie menu zwęża się do szerokości okna.
+const MENU_W: f32 = 230.0;
+const MENU_ROW_H: f32 = 26.0;
+const MENU_PAD: f32 = 4.0;
+/// Dwa polecenia i margines ramki.
+const MENU_H: f32 = 2.0 * MENU_ROW_H + 2.0 * MENU_PAD;
+
+/// Miejsce otwartego menu podręcznego w oknie Band Map.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuPlace {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+}
+
+/// Menu przy kursorze, a przy prawej i dolnej krawędzi przesunięte tak, żeby mieściło się
+/// w oknie (add-bandmap-clear-menu D4).
+pub fn menu_place(at: Point, bounds: Size) -> MenuPlace {
+    let width = MENU_W.min(bounds.width);
+    MenuPlace { x: at.x.min(bounds.width - width).max(0.0), y: at.y.min(bounds.height - MENU_H).max(0.0), width }
+}
+
+/// Skala z menu podręcznym nad nią. Stos jest także przy zamkniętym menu, żeby otwarcie nie
+/// przebudowywało płótna. Warstwa pod menu zamyka je kliknięciem i zasłania skalę przed myszą.
+fn with_menu<'a>(app: &App, scale: Element<'a, Message>, band: &'static str) -> Element<'a, Message> {
+    let Some(place) = app.bandmap_menu else { return stack![scale, Space::new()].into() };
+    let (spots, hidden) = (app.spots.spots(), &app.bandmap_hidden);
+    let item = |label: String, enabled: bool, msg: Message| {
+        button(text(label).size(13).wrapping(text::Wrapping::None))
+            .width(Fill)
+            .height(MENU_ROW_H)
+            .padding([4, 10])
+            .clip(true)
+            .style(button::text)
+            .on_press_maybe(enabled.then_some(msg))
+    };
+    let menu = container(column![
+        item(tr!("bandmap-clear-old", band = band), can_clear_old(spots, hidden, band, unix_now()), Message::BandMapClearOld(band)),
+        item(tr!("bandmap-clear-all"), shown_spots(spots, hidden).next().is_some(), Message::BandMapClearAll),
+    ])
+    .width(place.width)
+    .padding(MENU_PAD)
+    .style(crate::style::menu);
+    let close = Message::BandMapMenu(None);
+    let catcher = mouse_area(Space::new().width(Fill).height(Fill)).on_press(close.clone()).on_right_press(close);
+    stack![scale, opaque(catcher), pin(opaque(menu)).x(place.x).y(place.y)].into()
 }
 
 fn info(s: String) -> Element<'static, Message> {
@@ -306,6 +372,9 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
                 };
                 Some(canvas::Action::publish(msg).and_capture())
             }
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                Some(canvas::Action::publish(Message::BandMapMenu(Some(menu_place(p, bounds.size())))).and_capture())
+            }
             _ => None,
         }
     }
@@ -347,7 +416,7 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
         // Spoty: punkt na osi, linia do podpisu, znak stacji; starsze bledsze.
         for &(i, y, top) in &scene.labels {
             let s = self.spots[i];
-            let old = self.now - s.time > FADE_AFTER;
+            let old = is_old(s, self.now);
             let selected = self.selected == Some(s.id);
             // Kolor podpisu według nowości, bez tła, żeby skala pozostała czytelna (D7).
             let base = self.marks[i].map_or(text_c, |m| crate::style::mark_colors(theme, m).0);
@@ -407,7 +476,7 @@ mod tests {
     }
 
     fn shown(spots: &[Spot], range: Range) -> Vec<(String, i64)> {
-        visible_spots(spots, "20M", range).iter().map(|s| (s.dx_call.clone(), s.freq_hz)).collect()
+        visible_spots(spots, &HashSet::new(), "20M", range).iter().map(|s| (s.dx_call.clone(), s.freq_hz)).collect()
     }
 
     #[test]
@@ -431,6 +500,43 @@ mod tests {
         // Spot z innego pasma nie wpływa na bieżące.
         let other = [spot("DL1ABC", 7_025.0, Some("CW"), 120), spot("DL1ABC", 14_025.0, Some("CW"), 60)];
         assert_eq!(shown(&other, all), vec![("DL1ABC".into(), 14_025_000)]);
+    }
+
+    /// add-bandmap-clear-menu 1.1: wyczyszczona stacja wraca tylko z nowszym spotem.
+    #[test]
+    fn powrot_wyczyszczonej_stacji() {
+        use oxilog_core::spot::{SpotList, SpotSource};
+        let now = 1_000_000;
+        let all = Range { lo: 14_000_000, hi: 14_350_000 };
+        let from = |server: u32, s: Spot| Spot { sources: vec![SpotSource::Server(server)], ..s };
+        let shown = |list: &SpotList, hidden: &HashSet<u64>| -> Vec<i64> {
+            visible_spots(list.spots(), hidden, "20M", all).iter().map(|s| s.freq_hz).collect()
+        };
+        let mut list = SpotList::default();
+        let cleared = from(1, spot("DL1ABC", 14_031.0, Some("CW"), now - 960));
+        list.add(cleared.clone(), now);
+        let hidden: HashSet<u64> = list.spots().iter().map(|s| s.id).collect();
+        assert!(shown(&list, &hidden).is_empty());
+
+        assert!(list.add(from(2, cleared), now), "ten sam spot z drugiego serwera");
+        assert!(shown(&list, &hidden).is_empty());
+
+        list.add(from(1, spot("DL1ABC", 14_025.0, Some("CW"), now - 1800)), now);
+        assert_eq!(list.spots().len(), 2, "starszy spot z sh/dx jest na liście Clustera");
+        assert!(shown(&list, &hidden).is_empty(), "ale nie na skali");
+
+        list.add(from(1, spot("DL1ABC", 14_025.0, Some("CW"), now)), now);
+        assert_eq!(shown(&list, &hidden), [14_025_000], "nowszy spot przywraca stację");
+    }
+
+    #[test]
+    fn miejsce_menu() {
+        let bounds = Size::new(400.0, 500.0);
+        assert_eq!(menu_place(Point::new(50.0, 100.0), bounds), MenuPlace { x: 50.0, y: 100.0, width: MENU_W }, "przy kursorze");
+        let corner = menu_place(Point::new(399.0, 499.0), bounds);
+        assert_eq!((corner.x + corner.width, corner.y + MENU_H), (400.0, 500.0), "prawy dolny róg");
+        let narrow = menu_place(Point::new(90.0, 100.0), Size::new(120.0, 500.0));
+        assert_eq!(narrow, MenuPlace { x: 0.0, y: 100.0, width: 120.0 }, "okno węższe niż menu");
     }
 
     #[test]

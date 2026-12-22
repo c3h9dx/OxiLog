@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Invalid, Result};
 use crate::station_fields::{FieldType, STATION_FIELDS, StationField, by_column};
 
 /// Wartość pola stacji.
@@ -151,6 +151,10 @@ fn normalize(field: &'static StationField, value: Value) -> Result<Option<Value>
             let s = s.trim();
             if s.is_empty() {
                 None
+            } else if field.column == "my_vucc_grids" {
+                // Lista graniczna w zapisie kolumny (add-qso-propagation-entry D2).
+                let list = crate::vucc::parse_grid_list(s).ok_or(Error::Validation { field: field.column, kind: Invalid::NotAGridList })?;
+                Some(Value::Text(list))
             } else if field.uppercase {
                 Some(Value::Text(s.to_uppercase()))
             } else {

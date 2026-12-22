@@ -6,7 +6,7 @@ use oxilog_core::adif::{Adif, get, parse};
 use oxilog_core::model::{Confirmation, Confirmations, Propagation, UploadService};
 use oxilog_core::qsl::QslSource;
 use oxilog_core::vucc::{CATEGORIES, VuccState};
-use oxilog_core::{Error, ImportProfile, Invalid, Logbook, Qso, QsoEdit, QsoProfile, field};
+use oxilog_core::{Confirm, Error, ImportProfile, Invalid, Logbook, Qso, QsoEdit, QsoProfile, field};
 
 async fn z_profilem() -> (Logbook, QsoProfile) {
     let mut lb = logbook().await;
@@ -72,15 +72,16 @@ async fn nowe_pola_w_bazie_i_adif() {
         band_rx: Some("70CM".into()),
         freq_rx: Some(435_650_000),
         vucc_grids: Some("JO90,JO91".into()),
-        my_vucc_grids: Some("KN09,KN19".into()),
     };
     assert_eq!(q.prop, expected);
+    assert_eq!(q.station.text("my_vucc_grids"), Some("KN09,KN19"));
+    assert_eq!(r.warnings, ["ADIF import: record 1, profile Dom, MY_VUCC_GRIDS: profile none, imported KN09,KN19"]);
     assert_eq!(by_call(&lb, "DL2ABC").await.prop, Propagation::default());
     let a = export(&lb).await;
     let got = |r: usize| ["BAND_RX", "FREQ_RX", "PROP_MODE", "SAT_NAME", "VUCC_GRIDS", "MY_VUCC_GRIDS"].map(|f| get(&a.records[r], f));
     assert_eq!(got(0), [Some("70cm"), Some("435.65"), Some("SAT"), Some("RS-44"), Some("JO90,JO91"), Some("KN09,KN19")]);
     assert_eq!(got(1), [None; 6]);
-    // Edycja innego pola nie rusza pól, których Edycja QSO nie ma.
+    // Edycja innego pola nie rusza propagacji, odbioru i lokatorów granicznych.
     let q = lb.edit_qso(q.id, QsoEdit { name: Some("Hans".into()), ..q.to_edit() }).await.unwrap();
     assert_eq!(q.prop, expected);
 }
@@ -206,4 +207,128 @@ async fn inny_lokator_w_lotw() {
     assert_eq!(r.grid_mismatches.len(), 1);
     assert_eq!(list(&state(&lb).await, "144 MHz"), [("JO91".into(), true)]);
     assert_eq!(by_call(&lb, "DL1ABC").await.grid.as_deref(), Some("JO91"));
+}
+
+/// add-qso-propagation-entry 1.1: własna lista graniczna z profilu: dziedziczenie, eksport,
+/// licznik VUCC, przywrócenie danych z profilu i usunięcie profilu z zachowaniem QSO.
+#[tokio::test]
+async fn wlasne_lokatory_graniczne_z_profilu() {
+    let mut lb = logbook().await;
+    let p = profile(&lb, "Granica", &[("station_call", "SP9XYZ"), ("my_vucc_grids", "kn09, kn19")]).await;
+    assert_eq!(p.station.text("my_vucc_grids"), Some("KN09,KN19"));
+    lb.set_active_profile(p.id).await.unwrap();
+    import(&lb, &p, &[("DL1ABC", "<GRIDSQUARE:4>JO90"), ("DL2ABC", "<GRIDSQUARE:4>JO90<MY_VUCC_GRIDS:9>JO90,JO91")]).await;
+    let own = |q: &Qso| (q.station.text("my_vucc_grids").map(str::to_owned), q.is_overridden("my_vucc_grids"));
+    assert_eq!(own(&by_call(&lb, "DL1ABC").await), (Some("KN09,KN19".into()), false));
+    assert_eq!(own(&by_call(&lb, "DL2ABC").await), (Some("JO90,JO91".into()), true));
+    assert_eq!(state(&lb).await.incomplete(), 0, "wystarczy lista z profilu");
+    assert_eq!(get(&export(&lb).await.records[0], "MY_VUCC_GRIDS"), Some("KN09,KN19"));
+
+    let changed = station(&[("station_call", "SP9XYZ"), ("my_vucc_grids", "KN08,KN09")]);
+    lb.edit_profile(p.id, "Granica", changed, Confirm::Yes { affected: 1 }).await.unwrap();
+    assert_eq!(own(&by_call(&lb, "DL1ABC").await).0.as_deref(), Some("KN08,KN09"));
+    assert_eq!(own(&by_call(&lb, "DL2ABC").await).0.as_deref(), Some("JO90,JO91"));
+    lb.restore_profile_data(p.id, Confirm::Yes { affected: 1 }).await.unwrap();
+    assert_eq!(own(&by_call(&lb, "DL2ABC").await), (Some("KN08,KN09".into()), false));
+    lb.delete_profile(p.id, oxilog_core::DeleteMode::KeepQsos, Confirm::Yes { affected: 2 }).await.unwrap();
+    let q = by_call(&lb, "DL1ABC").await;
+    assert_eq!((q.profile_id, own(&q).0.as_deref()), (None, Some("KN08,KN09")));
+
+    // QSO bez profilu: pole edytowalne, ale tylko z poprawną listą.
+    let err = lb.set_qso_override(q.id, "my_vucc_grids", "KN09,KN29").await.unwrap_err();
+    assert!(matches!(err, Error::Validation { field: "my_vucc_grids", kind: Invalid::NotAGridList }), "{err:?}");
+    let q = lb.set_qso_override(q.id, "my_vucc_grids", "kn09,kn19").await.unwrap();
+    assert_eq!(q.station.text("my_vucc_grids"), Some("KN09,KN19"));
+}
+
+/// Scenariusze delty `qso-profiles`.
+#[tokio::test]
+async fn lista_graniczna_w_profilu() {
+    let lb = logbook().await;
+    let ok = profile(&lb, "Dom", &[("station_call", "SP9XYZ"), ("my_grid", "KN09xm"), ("my_vucc_grids", "kn09, kn19")]).await;
+    assert_eq!(ok.station.text("my_vucc_grids"), Some("KN09,KN19"));
+    let err = oxilog_core::StationValues::new().with("my_vucc_grids", "KN09,KN29").unwrap_err();
+    assert!(matches!(err, Error::Validation { field: "my_vucc_grids", kind: Invalid::NotAGridList }), "{err:?}");
+    let other = station(&[("station_call", "SP9XYZ"), ("my_grid", "JO90"), ("my_vucc_grids", "KN09,KN19")]);
+    for err in [
+        lb.create_profile("Inny", other.clone()).await.unwrap_err(),
+        lb.edit_profile(ok.id, "Dom", other, Confirm::No).await.unwrap_err(),
+    ] {
+        assert!(matches!(err, Error::Validation { field: "my_vucc_grids", kind: Invalid::GridNotInList }), "{err:?}");
+    }
+    assert_eq!(lb.profiles().await.unwrap(), [ok]);
+}
+
+/// „Różne własne lokatory graniczne”: Auto tworzy dwa profile.
+#[tokio::test]
+async fn auto_rozroznia_wlasne_listy() {
+    let lb = logbook().await;
+    let rec = |call: &str, f: &str| format!("<CALL:6>{call}<QSO_DATE:8>20261110<TIME_ON:4>2215<MODE:2>CW<BAND:2>2m<STATION_CALLSIGN:6>SP9XYZ{f}<EOR>");
+    let text = rec("DL1ABC", "<MY_VUCC_GRIDS:9>KN09,KN19") + &rec("DL2ABC", "");
+    let r = lb.import_adif(&parse(text.as_bytes()).unwrap(), ImportProfile::Auto, None).await.unwrap();
+    assert_eq!((r.imported, r.profiles_created), (2, 2));
+    let mut lists: Vec<_> = lb.profiles().await.unwrap().iter().map(|p| p.station.text("my_vucc_grids").map(str::to_owned)).collect();
+    lists.sort();
+    assert_eq!(lists, [None, Some("KN09,KN19".to_owned())]);
+}
+
+/// LoggedADIF z WSJT-X przy profilu: lista z profilu, różnica w ostrzeżeniu.
+#[tokio::test]
+async fn wlasna_lista_z_wsjtx() {
+    let lb = logbook().await;
+    let p = profile(&lb, "Dom", &[("station_call", "SP9XYZ"), ("my_vucc_grids", "KN09,KN19")]).await;
+    let adif = "<EOH><call:6>DL1ABC<mode:3>FT8<qso_date:8>20261218<time_on:6>123445<band:2>2m<my_vucc_grids:9>JO90,JO91<EOR>";
+    let saved = lb.save_logged_adif(adif, Some(p.id), None).await.unwrap().unwrap();
+    assert_eq!((saved.qso.station.text("my_vucc_grids"), saved.qso.is_overridden("my_vucc_grids")), (Some("KN09,KN19"), false));
+    assert_eq!(saved.kept_profile.iter().map(|d| d.column).collect::<Vec<_>>(), ["my_vucc_grids"]);
+}
+
+/// add-qso-propagation-entry 2.1: zapis, wyczyszczenie i reguły danych odbioru i lokatorów
+/// granicznych w edycji, pola dodatkowe i stan Club Log.
+#[tokio::test]
+async fn edycja_odbioru_i_lokatorow_granicznych() {
+    let (lb, p) = z_profilem().await;
+    let bad = "<GRIDSQUARE:4>JO90<VUCC_GRIDS:9>JO90,JO92<BAND_RX:3>11m<FREQ_RX:3>abc<QSL_VIA:3>tnx";
+    import(&lb, &p, &[("DL1ABC", bad)]).await;
+    let q = by_call(&lb, "DL1ABC").await;
+    lb.mark_uploaded(UploadService::ClubLog, &[q.id], "20261202").await.unwrap();
+    assert_eq!(list(&state(&lb).await, "144 MHz"), [("JO90".into(), false)]);
+    let names = |f: Vec<oxilog_core::adif::Field>| f.into_iter().map(|f| f.name).collect::<Vec<_>>();
+
+    // „Lokatory graniczne z karty” i „Niepoprawna lista z importu”.
+    let qsl = Confirmations { card: Confirmation { rcvd: true, date: None }, ..Default::default() };
+    let q = lb.edit_qso(q.id, QsoEdit { vucc_grids: Some("jo90, jo91".into()), qsl, ..q.to_edit() }).await.unwrap();
+    assert_eq!(q.prop.vucc_grids.as_deref(), Some("JO90,JO91"));
+    assert_eq!(list(&state(&lb).await, "144 MHz"), [("JO90".into(), true), ("JO91".into(), true)]);
+    assert_eq!(names(lb.adif_extra(q.id).await.unwrap()), ["BAND_RX", "FREQ_RX", "QSL_VIA"]);
+    assert_eq!(get(&export(&lb).await.records[0], "VUCC_GRIDS"), Some("JO90,JO91"));
+
+    // „Inne pasmo odbioru” i „Zmiana po wysłaniu do Club Log”.
+    let edit = QsoEdit { band_rx: Some("70cm".into()), freq_rx: Some(435_640_000), ..q.to_edit() };
+    let e = lb.edit_qso_checked(q.id, edit).await.unwrap();
+    assert!(!e.clublog_modified);
+    let q = e.qso;
+    assert_eq!((q.prop.band_rx.as_deref(), q.prop.freq_rx, q.upload.clublog.code), (Some("70CM"), Some(435_640_000), Some('Y')));
+    assert_eq!(list(&state(&lb).await, "144 MHz"), []);
+    assert_eq!(names(lb.adif_extra(q.id).await.unwrap()), ["QSL_VIA"]);
+
+    for (edit, name, invalid) in [
+        (QsoEdit { vucc_grids: Some("JO90,JO92".into()), ..q.to_edit() }, field::VUCC_GRIDS, Invalid::NotAGridList),
+        (QsoEdit { grid: Some("JO80AB".into()), ..q.to_edit() }, field::VUCC_GRIDS, Invalid::GridNotInList),
+        (QsoEdit { freq_rx: Some(145_950_000), ..q.to_edit() }, field::FREQ_RX, Invalid::OutsideBand),
+        (QsoEdit { freq_rx: Some(0), ..q.to_edit() }, field::FREQ_RX, Invalid::NotPositive),
+        (QsoEdit { band_rx: Some("11m".into()), ..q.to_edit() }, field::BAND_RX, Invalid::OutOfRange),
+    ] {
+        let err = lb.edit_qso(q.id, edit).await.unwrap_err();
+        assert!(matches!(err, Error::Validation { field, kind } if field == name && kind == invalid), "{err:?}");
+    }
+    assert_eq!(lb.qso(q.id).await.unwrap(), q, "odmowa nic nie zmienia");
+
+    // Częstotliwość bez pasma i poza pasmami, potem wszystkie pola puste.
+    for (band_rx, freq) in [(None, 145_950_000), (Some("70CM".to_owned()), 27_000_000)] {
+        let saved = lb.edit_qso(q.id, QsoEdit { band_rx, freq_rx: Some(freq), ..q.to_edit() }).await.unwrap();
+        assert_eq!(saved.prop.freq_rx, Some(freq));
+    }
+    let edit = QsoEdit { band_rx: Some(" ".into()), freq_rx: None, vucc_grids: Some(String::new()), ..q.to_edit() };
+    assert_eq!(lb.edit_qso(q.id, edit).await.unwrap().prop, Propagation::default());
 }

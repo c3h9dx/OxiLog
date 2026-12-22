@@ -256,7 +256,7 @@ impl SolarIndices {
     }
 }
 
-/// Propagacja, odbiór i lokatory graniczne QSO (add-vucc-award D3); `None` = brak wartości.
+/// Propagacja, odbiór i lokatory graniczne korespondenta (add-vucc-award D3); `None` = brak wartości.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Propagation {
     /// Kod propagacji (ADIF `PROP_MODE`), np. `SAT`, `ES`.
@@ -269,8 +269,6 @@ pub struct Propagation {
     pub freq_rx: Option<i64>,
     /// Lokatory korespondenta na granicy pól (ADIF `VUCC_GRIDS`), np. `JO90,JO91`.
     pub vucc_grids: Option<String>,
-    /// Lokatory własnej stacji na granicy pól (ADIF `MY_VUCC_GRIDS`).
-    pub my_vucc_grids: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -309,6 +307,8 @@ pub struct NewQso {
 /// Zmiany w zapisanym QSO: pola łączności bez operatora, profilu i pól stacji.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct QsoEdit {
+    /// Nowy Profil QSO; `None`: bez zmian (add-qso-edit-profile-picker D1).
+    pub profile_id: Option<Uuid>,
     pub call: String,
     /// Czas UTC w formacie `YYYY-MM-DDTHH:MM:SSZ`.
     pub qso_time: String,
@@ -332,6 +332,12 @@ pub struct QsoEdit {
     pub prop_mode: Option<String>,
     /// Nazwa satelity (ADIF `SAT_NAME`).
     pub sat_name: Option<String>,
+    /// Pasmo odbioru (ADIF `BAND_RX`).
+    pub band_rx: Option<String>,
+    /// Częstotliwość odbioru w Hz (ADIF `FREQ_RX`).
+    pub freq_rx: Option<i64>,
+    /// Lokatory graniczne korespondenta (ADIF `VUCC_GRIDS`).
+    pub vucc_grids: Option<String>,
     pub refs: ContactedRefs,
     pub dxcc: DxccFields,
     pub qsl: Confirmations,
@@ -479,6 +485,7 @@ impl Qso {
     /// Pola łączności do edycji.
     pub fn to_edit(&self) -> QsoEdit {
         QsoEdit {
+            profile_id: None,
             call: self.call.clone(),
             qso_time: self.qso_time.clone(),
             freq_hz: self.freq_hz,
@@ -498,6 +505,9 @@ impl Qso {
             comment: self.comment.clone(),
             prop_mode: self.prop.prop_mode.clone(),
             sat_name: self.prop.sat_name.clone(),
+            band_rx: self.prop.band_rx.clone(),
+            freq_rx: self.prop.freq_rx,
+            vucc_grids: self.prop.vucc_grids.clone(),
             refs: self.refs.clone(),
             dxcc: self.dxcc.clone(),
             qsl: self.qsl.clone(),

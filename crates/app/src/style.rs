@@ -1,7 +1,7 @@
 //! Zaokrąglone rogi kontrolek. W iced 0.14 przyciski domyślnie mają promień 0, a pola,
 //! listy rozwijane i pola wyboru 2 px; tu kolory zostają z motywu, zmienia się tylko promień.
 
-use iced::widget::{button, checkbox, pick_list, text_input};
+use iced::widget::{button, checkbox, container, pick_list, text_input};
 use iced::{Theme, border};
 
 /// Promień rogów przycisków, pól i list.
@@ -33,6 +33,14 @@ pub fn pick(t: &Theme, s: pick_list::Status) -> pick_list::Style {
 pub fn check(t: &Theme, s: checkbox::Status) -> checkbox::Style {
     let mut st = checkbox::primary(t, s);
     st.border.radius = 4.0.into();
+    st
+}
+
+/// Ramka rozwiniętego menu: pasek menu w oknie i menu podręczne Band Mapy.
+pub fn menu(t: &Theme) -> container::Style {
+    let mut st = container::bordered_box(t);
+    st.border.radius = RADIUS.into();
+    st.shadow = iced::Shadow { color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.25), offset: iced::Vector::new(0.0, 3.0), blur_radius: 10.0 };
     st
 }
 

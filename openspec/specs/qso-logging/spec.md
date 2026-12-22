@@ -26,7 +26,7 @@ Pola danych stacji w QSO (znak stacji i wszystkie pola stacji Profilu QSO, w tym
 - **THEN** QSO ma referencję SOTA SP/BZ-001 pochodzącą z profilu
 
 ### Requirement: Nadpisanie danych stacji w pojedynczym QSO
-Przy powiązanym profilu New QSO i Edycja QSO MUST pokazywać tylko do odczytu pola własnej stacji: STATION_CALLSIGN, CONTEST_ID, MY_GRIDSQUARE, MY_CITY, MY_DXCC, MY_CQ_ZONE, MY_ITU_ZONE, MY_STATE, MY_CNTY, MY_SOTA_REF, MY_POTA_REF, MY_WWFF_REF i MY_IOTA. Pozostałe pola stacji MAY być nadpisane. Ręczny zapis MUST zachować istniejące wyjątki importu. W QSO bez profilu pola własnej stacji pozostają edytowalne.
+Przy powiązanym profilu New QSO i Edycja QSO MUST pokazywać tylko do odczytu pola własnej stacji: STATION_CALLSIGN, CONTEST_ID, MY_GRIDSQUARE, MY_VUCC_GRIDS, MY_CITY, MY_DXCC, MY_CQ_ZONE, MY_ITU_ZONE, MY_STATE, MY_CNTY, MY_SOTA_REF, MY_POTA_REF, MY_WWFF_REF i MY_IOTA. Pozostałe pola stacji MAY być nadpisane. Ręczny zapis MUST zachować istniejące wyjątki importu. W QSO bez profilu pola własnej stacji pozostają edytowalne.
 
 #### Scenario: Nadpisanie lokatora
 - **GIVEN** aktywny Profil QSO z lokatorem KN09ab
@@ -37,6 +37,16 @@ Przy powiązanym profilu New QSO i Edycja QSO MUST pokazywać tylko do odczytu p
 - **GIVEN** aktywny Profil QSO z mocą 100 W
 - **WHEN** użytkownik zapisuje QSO z mocą 10 W
 - **THEN** QSO ma moc 10 W, a kolejne QSO bez zmiany mocy mają moc 100 W z profilu
+
+#### Scenario: Własne lokatory graniczne z profilu
+- **GIVEN** aktywny Profil QSO z lokatorami granicznymi KN09,KN19
+- **WHEN** użytkownik zapisuje QSO w New QSO i otwiera je w Edycji QSO
+- **THEN** QSO ma własne lokatory graniczne KN09,KN19 dziedziczone z profilu, pokazane tylko do odczytu
+
+#### Scenario: Własne lokatory graniczne w QSO bez profilu
+- **GIVEN** QSO bez powiązanego profilu
+- **WHEN** użytkownik wpisuje w Edycji QSO własne lokatory graniczne KN09,KN29 i zapisuje
+- **THEN** zapis jest zablokowany, a Edycja QSO pokazuje błąd listy granicznej
 
 ### Requirement: Wartość efektywna pola
 Wartością efektywną SHALL być nadpisanie QSO, a przy jego braku wartość profilu. Program MUST odróżniać pochodzenie wartości także dla chronionych pól tylko do odczytu.
@@ -71,7 +81,7 @@ QSO SHALL móc zawierać lokator korespondenta (odpowiednik pola `GRIDSQUARE` w 
 - **THEN** program odmawia zapisu i wskazuje pole lokatora korespondenta
 
 ### Requirement: Edycja zapisanego QSO
-Program SHALL pozwalać zmienić w zapisanym QSO wszystkie pola łączności, między innymi znak korespondenta, datę i czas UTC, częstotliwość, pasmo, emisję, raporty RST, lokator korespondenta i referencje korespondenta. Zmieniane QSO MUST spełniać te same reguły co nowe QSO. Edycja MUST NOT zmieniać operatora ani powiązania z Profilem QSO.
+Program SHALL pozwalać zmienić w zapisanym QSO wszystkie pola łączności, między innymi znak korespondenta, datę i czas UTC, częstotliwość, pasmo, emisję, raporty RST, lokator korespondenta i referencje korespondenta. Zmieniane QSO MUST spełniać te same reguły co nowe QSO. Edycja MUST NOT zmieniać operatora. Powiązanie z Profilem QSO MUST zmieniać się tylko wtedy, gdy użytkownik wybierze inny profil.
 
 #### Scenario: Poprawka znaku
 - **GIVEN** zapisane QSO ze znakiem DL1ABD
@@ -183,7 +193,7 @@ Edycja QSO SHALL pozwalać usunąć otwartą łączność po potwierdzeniu. Prog
 - **THEN** QSO pozostaje w logu, a okno edycji pozostaje otwarte
 
 ### Requirement: Zapis QSO z LoggedADIF
-OxiLog SHALL zapisać poprawne LoggedADIF z czasem ADIF w logu i z profilem aktywnymi w chwili odbioru. Przy profilu 13 chronionych pól MUST dziedziczyć jego wartości, również puste. Pozostałe obecne pola stacji różne od profilu zapisuje się jako nadpisania. Bez profilu program MUST zapisać dane stacji z rekordu i puste powiązanie.
+OxiLog SHALL zapisać poprawne LoggedADIF z czasem ADIF w logu i z profilem aktywnymi w chwili odbioru. Przy profilu 14 chronionych pól MUST dziedziczyć jego wartości, również puste. Pozostałe obecne pola stacji różne od profilu zapisuje się jako nadpisania. Bez profilu program MUST zapisać dane stacji z rekordu i puste powiązanie.
 
 #### Scenario: Zapis z aktywnym profilem
 - **GIVEN** otwarty log i aktywny Profil QSO „Dom”
@@ -306,3 +316,82 @@ QSO SHALL móc zawierać propagację (ADIF `PROP_MODE`, kod z wyliczenia ADIF) i
 - **GIVEN** QSO z zachowanym polem dodatkowym `PROP_MODE` XYZ
 - **WHEN** użytkownik ustawia w Edycji QSO propagację SAT i zapisuje QSO
 - **THEN** QSO ma propagację SAT i nie ma pola dodatkowego `PROP_MODE`
+
+### Requirement: Wybór Profilu QSO w Edycji QSO
+Edycja QSO SHALL mieć listę wszystkich Profili QSO logu, także zablokowanych, z zaznaczonym profilem tego QSO. QSO bez profilu MUST nie mieć zaznaczenia i MAY dostać profil. Lista MUST NOT pozwalać na odpięcie QSO od profilu. Po wyborze innego profilu formularz MUST od razu pokazać dane stacji dziedziczone z tego profilu, a QSO MUST zmienić się dopiero po zapisaniu. Profil i pola łączności MUST zapisać się razem albo wcale.
+
+#### Scenario: Przeniesienie QSO do innego profilu
+- **GIVEN** QSO w profilu „Dom” z lokatorem JO90 i profil „Wakacje” z lokatorem JO82
+- **WHEN** użytkownik wybiera w Edycji QSO profil „Wakacje” i zapisuje QSO
+- **THEN** QSO jest w profilu „Wakacje” z lokatorem stacji JO82, a operator i pola łączności są bez zmian
+
+#### Scenario: Podgląd przed zapisem
+- **GIVEN** otwarta Edycja QSO z profilu „Dom”
+- **WHEN** użytkownik wybiera profil „Wakacje” z lokatorem JO82 i anuluje edycję
+- **THEN** formularz przed anulowaniem pokazywał lokator stacji JO82, a QSO pozostaje w profilu „Dom”
+
+#### Scenario: QSO bez profilu
+- **GIVEN** QSO bez profilu, z własnym znakiem stacji SP9OLD
+- **WHEN** użytkownik wybiera w Edycji QSO profil „Dom” ze znakiem SP9ABC i zapisuje QSO
+- **THEN** QSO jest w profilu „Dom” i ma znak stacji SP9ABC
+
+#### Scenario: Błąd w polu łączności
+- **WHEN** użytkownik wybiera inny profil, czyści emisję i próbuje zapisać QSO
+- **THEN** program odmawia zapisu, a QSO pozostaje w dotychczasowym profilu
+
+#### Scenario: QSO z aktywnych zawodów
+- **GIVEN** aktywny tryb Contest z profilem, w którym jest jedno QSO
+- **WHEN** użytkownik przenosi to QSO do profilu spoza zawodów
+- **THEN** okno Contest pokazuje zero QSO
+
+### Requirement: Dane stacji po zmianie profilu
+Po zapisaniu QSO z innym profilem pola własnej stacji, które przy powiązanym profilu są tylko do odczytu, SHALL pochodzić z nowego profilu. Ich wcześniejsze wyjątki z importu MUST zniknąć: zachowanie wyjątków przy ręcznym zapisie dotyczy tylko zapisu bez zmiany profilu. Nadpisania pozostałych pól stacji MUST zostać, a pola bez nadpisania MUST mieć wartość z nowego profilu.
+
+#### Scenario: Wyjątek z importu
+- **GIVEN** QSO w profilu „Dom” z wyjątkiem lokatora JO91 i profil „Wakacje” z lokatorem JO82
+- **WHEN** użytkownik przenosi QSO do profilu „Wakacje”
+- **THEN** QSO dziedziczy lokator JO82 bez oznaczenia wyjątku
+
+#### Scenario: Nadpisana moc
+- **GIVEN** QSO z mocą nadpisaną na 5 W, bez nadpisania anteny, i profil „Wakacje” z mocą 100 W i anteną GP
+- **WHEN** użytkownik przenosi QSO do profilu „Wakacje”
+- **THEN** QSO ma moc 5 W i antenę GP
+
+### Requirement: Dane odbioru i lokatory graniczne w Edycji QSO
+Edycja QSO SHALL pozwalać ustawić, zmienić i wyczyścić pasmo odbioru (`BAND_RX`), częstotliwość odbioru (`FREQ_RX`, w kHz) i lokatory graniczne korespondenta (`VUCC_GRIDS`). Zapis zmienionego pola MUST usunąć zachowaną w polach dodatkowych niepoprawną wartość tego samego pola ADIF. Zmiana tych pól MUST NOT oznaczać QSO jako zmienionego po wysłaniu do Club Log.
+
+#### Scenario: Lokatory graniczne z karty
+- **GIVEN** QSO na 2M z lokatorem JO90
+- **WHEN** operator wpisuje w Edycji QSO lokatory graniczne „jo90, jo91”, zaznacza otrzymaną kartę QSL i zapisuje
+- **THEN** w VUCC na 144 MHz potwierdzone są JO90 i JO91, a eksport ADIF zawiera `VUCC_GRIDS` JO90,JO91
+
+#### Scenario: Inne pasmo odbioru
+- **GIVEN** QSO na 2M zaliczone w VUCC, bez propagacji
+- **WHEN** operator ustawia w Edycji QSO pasmo odbioru 70CM i zapisuje
+- **THEN** QSO nie liczy się w VUCC
+
+#### Scenario: Niepoprawna lista z importu
+- **GIVEN** QSO z zachowanym polem dodatkowym `VUCC_GRIDS` JO90,JO92
+- **WHEN** operator wpisuje lokatory graniczne JO90,JO91 i zapisuje
+- **THEN** QSO ma lokatory graniczne JO90,JO91 i nie ma pola dodatkowego `VUCC_GRIDS`, a inne pola dodatkowe są bez zmian
+
+#### Scenario: Zmiana po wysłaniu do Club Log
+- **GIVEN** QSO wysłane do Club Log
+- **WHEN** operator zmienia tylko pasmo odbioru i zapisuje
+- **THEN** stan Club Log pozostaje „wysłane”
+
+### Requirement: Poprawność danych odbioru i lokatorów granicznych
+New QSO i Edycja QSO MUST odmówić zapisu i wskazać pole, gdy pasmo odbioru jest nieznane, częstotliwość odbioru leży w innym paśmie niż podane pasmo odbioru, lista graniczna nie składa się z dwóch pól o wspólnej krawędzi albo czterech o wspólnym narożniku lub nie zawiera pola lokatora korespondenta. Sama częstotliwość odbioru bez pasma MUST być dozwolona.
+
+#### Scenario: Niesąsiadujące pola
+- **WHEN** operator wpisuje lokatory graniczne JO90,JO92 i zapisuje
+- **THEN** zapis jest zablokowany, a program wskazuje błąd listy granicznej
+
+#### Scenario: Lista bez lokatora korespondenta
+- **GIVEN** lokator korespondenta JO80AB
+- **WHEN** operator wpisuje lokatory graniczne JO90,JO91 i zapisuje
+- **THEN** zapis jest zablokowany, a program podaje, że lista nie zawiera lokatora korespondenta
+
+#### Scenario: Częstotliwość odbioru spoza pasma
+- **WHEN** operator ustawia pasmo odbioru 70CM i częstotliwość odbioru 145950 kHz i zapisuje
+- **THEN** zapis jest zablokowany, a program wskazuje błąd częstotliwości odbioru

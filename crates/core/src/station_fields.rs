@@ -54,6 +54,7 @@ pub const STATION_FIELDS: &[StationField] = &[
     p(up("station_call", "STATION_CALLSIGN")),
     p(up("contest_id", "CONTEST_ID")),
     p(up("my_grid", "MY_GRIDSQUARE")),
+    p(up("my_vucc_grids", "MY_VUCC_GRIDS")),
     p(f("my_city", "MY_CITY", Text)),
     p(f("my_dxcc", "MY_DXCC", Integer)),
     p(f("my_cq_zone", "MY_CQ_ZONE", Integer)),
@@ -97,6 +98,7 @@ mod tests {
             ("znak stacji", "station_call"),
             ("identyfikator zawodów", "contest_id"),
             ("lokator", "my_grid"),
+            ("lokatory graniczne", "my_vucc_grids"),
             ("QTH", "my_city"),
             ("DXCC", "my_dxcc"),
             ("strefa CQ", "my_cq_zone"),
@@ -122,16 +124,16 @@ mod tests {
         assert_eq!(STATION_FIELDS.len(), spec.len(), "lista ma pola spoza specyfikacji");
     }
 
-    /// enforce-qso-profile-fields 1.1: dokładnie 13 pól własnej stacji jest chronionych;
+    /// enforce-qso-profile-fields 1.1: dokładnie 14 pól własnej stacji jest chronionych;
     /// moc pozostaje nadpisywalna, a GRIDSQUARE korespondenta nie jest polem stacji.
     #[test]
-    fn trzynascie_pol_chronionych() {
+    fn czternascie_pol_chronionych() {
         let names: Vec<_> = protected().map(|f| f.adif).collect();
         assert_eq!(
             names,
             [
-                "STATION_CALLSIGN", "CONTEST_ID", "MY_GRIDSQUARE", "MY_CITY", "MY_DXCC", "MY_CQ_ZONE", "MY_ITU_ZONE",
-                "MY_STATE", "MY_CNTY", "MY_SOTA_REF", "MY_POTA_REF", "MY_WWFF_REF", "MY_IOTA",
+                "STATION_CALLSIGN", "CONTEST_ID", "MY_GRIDSQUARE", "MY_VUCC_GRIDS", "MY_CITY", "MY_DXCC", "MY_CQ_ZONE",
+                "MY_ITU_ZONE", "MY_STATE", "MY_CNTY", "MY_SOTA_REF", "MY_POTA_REF", "MY_WWFF_REF", "MY_IOTA",
             ]
         );
         assert!(!by_column("tx_pwr").unwrap().protected);

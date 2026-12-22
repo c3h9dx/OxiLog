@@ -80,7 +80,8 @@ pub enum Request {
     VuccRows,
     /// Import odczytanego pliku ADIF do Profilu QSO (add-adif-exchange D4); `progress`
     /// dostaje liczbę zapisanych dotąd QSO.
-    ImportAdif { adif: Arc<Adif>, profile: crate::ImportProfile, progress: Arc<AtomicU64> },
+    /// `contests`: nazwy zawodów dla profili tworzonych w trybie Auto.
+    ImportAdif { adif: Arc<Adif>, profile: crate::ImportProfile, contests: crate::contest::ContestNames, progress: Arc<AtomicU64> },
     /// Eksport do pliku ADIF całego logu (`ids` = `None`) albo podanych QSO (D6).
     ExportAdif { ids: Option<Vec<Uuid>>, path: PathBuf, progress: Arc<AtomicU64> },
     /// Eksport QSO SOTA do pliku CSV (add-sota-csv-export).
@@ -277,7 +278,9 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::ApplyDownload { key, source, data, at, cty } => {
                     Ok(Reply::Downloaded { report: b.import_downloaded_confirmations(source, &key, &data, &at, cty.as_deref()).await?, key })
                 }
-                R::ImportAdif { adif, profile, progress } => Ok(Reply::AdifImported(b.import_adif(&adif, profile, Some(&progress)).await?)),
+                R::ImportAdif { adif, profile, contests, progress } => {
+                    Ok(Reply::AdifImported(b.import_adif_named(&adif, profile, &contests, Some(&progress)).await?))
+                },
                 R::ExportAdif { ids, path, progress } => {
                     let count = b.export_adif_file(ids.as_deref(), &path, Some(&progress)).await?;
                     Ok(Reply::AdifExported { path, count })

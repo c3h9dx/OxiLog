@@ -14,6 +14,7 @@ use crate::dxcc::CtyList;
 use crate::qsl::{ImportReport, QslSource};
 use crate::error::{Error, Invalid, Result, field};
 use crate::log::{Log, LogInfo};
+use crate::contest::ContestNames;
 use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, Qso, QsoEdit, ImportItem, QsoProfile, QsoRecord, QsoRow, SentChange, SentState, SentView, UploadEdit, UploadService, UploadStatus, new_id};
 use crate::session::Session;
 use crate::station_fields::by_column;
@@ -71,10 +72,18 @@ fn optional(value: Option<&str>, upper: bool) -> Option<String> {
     value.map(str::trim).filter(|v| !v.is_empty()).map(|v| if upper { v.to_uppercase() } else { v.to_owned() })
 }
 
+/// Znak stacji do porównania, bez rozróżniania wielkości liter.
+fn station_call(station: &StationValues) -> Option<String> {
+    station.text("station_call").map(|c| c.trim().to_uppercase())
+}
+
 fn validate_profile(name: &str, station: &StationValues) -> Result<String> {
     let name = required(name, field::PROFILE_NAME, false)?;
     if station.text("station_call").is_none() {
         return Err(Error::Validation { field: "station_call", kind: Invalid::Required });
+    }
+    if !crate::vucc::list_allows(station.text("my_vucc_grids"), station.text("my_grid")) {
+        return Err(Error::Validation { field: "my_vucc_grids", kind: Invalid::GridNotInList });
     }
     Ok(name)
 }
@@ -244,6 +253,8 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
             return Err(Error::Validation { field, kind: Invalid::NotPositive });
         }
     }
+    let grid = validate_grid(q.grid.as_deref())?;
+    let prop = validate_prop(&q.prop, grid.as_deref())?;
     Ok(NewQso {
         call,
         freq_hz: q.freq_hz,
@@ -257,20 +268,21 @@ fn validate_qso(q: NewQso) -> Result<NewQso> {
         srx: q.srx,
         state: q.state,
         cnty: optional(q.cnty.as_deref(), false),
-        grid: validate_grid(q.grid.as_deref())?,
+        grid,
         name: optional(q.name.as_deref(), false),
         qth: optional(q.qth.as_deref(), false),
         comment: optional(q.comment.as_deref().map(|c| c.replace(['\r', '\n'], " ")).as_deref(), false),
         solar: validate_solar(q.solar)?,
-        prop: validate_prop(&q.prop)?,
+        prop,
         refs: validate_refs(&q.refs)?,
         dxcc: validate_dxcc(&q.dxcc)?,
         overrides: q.overrides,
     })
 }
 
-/// Propagacja, odbiór i lokatory graniczne w zapisie kolumn (add-vucc-award D3).
-fn validate_prop(p: &Propagation) -> Result<Propagation> {
+/// Propagacja, odbiór i lokatory graniczne w zapisie kolumn (add-vucc-award D3), zgodne ze
+/// sobą i z lokatorem korespondenta `grid` (add-qso-propagation-entry D2).
+fn validate_prop(p: &Propagation, grid: Option<&str>) -> Result<Propagation> {
     let check = |value: &Option<String>, field: &'static str, kind: Invalid, ok: fn(&str) -> Option<String>| -> Result<Option<String>> {
         let Some(v) = optional(value.as_deref(), false) else { return Ok(None) };
         ok(&v).map(Some).ok_or(Error::Validation { field, kind })
@@ -278,15 +290,23 @@ fn validate_prop(p: &Propagation) -> Result<Propagation> {
     if p.freq_rx.is_some_and(|f| f <= 0) {
         return Err(Error::Validation { field: field::FREQ_RX, kind: Invalid::NotPositive });
     }
-    let list = crate::vucc::parse_grid_list;
-    Ok(Propagation {
+    let out = Propagation {
         prop_mode: check(&p.prop_mode, field::PROP_MODE, Invalid::OutOfRange, |v| crate::band::prop_mode(v).map(str::to_owned))?,
         sat_name: optional(p.sat_name.as_deref(), false),
         band_rx: check(&p.band_rx, field::BAND_RX, Invalid::OutOfRange, |v| crate::band::band_edges(v).map(|_| v.to_uppercase()))?,
         freq_rx: p.freq_rx,
-        vucc_grids: check(&p.vucc_grids, field::VUCC_GRIDS, Invalid::NotAGrid, list)?,
-        my_vucc_grids: check(&p.my_vucc_grids, field::MY_VUCC_GRIDS, Invalid::NotAGrid, list)?,
-    })
+        vucc_grids: check(&p.vucc_grids, field::VUCC_GRIDS, Invalid::NotAGridList, crate::vucc::parse_grid_list)?,
+    };
+    // Częstotliwość poza wszystkimi pasmami jest dozwolona, tak jak przy imporcie.
+    if let (Some(band), Some(freq_band)) = (&out.band_rx, out.freq_rx.and_then(crate::band::band_for_freq))
+        && band != freq_band
+    {
+        return Err(Error::Validation { field: field::FREQ_RX, kind: Invalid::OutsideBand });
+    }
+    if !crate::vucc::list_allows(out.vucc_grids.as_deref(), grid) {
+        return Err(Error::Validation { field: field::VUCC_GRIDS, kind: Invalid::GridNotInList });
+    }
+    Ok(out)
 }
 
 fn validate_solar(s: crate::model::SolarIndices) -> Result<crate::model::SolarIndices> {
@@ -322,7 +342,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         qth: e.qth,
         comment: e.comment,
         solar: crate::model::SolarIndices::default(),
-        prop: Propagation { prop_mode: e.prop_mode, sat_name: e.sat_name, ..Default::default() },
+        prop: Propagation { prop_mode: e.prop_mode, sat_name: e.sat_name, band_rx: e.band_rx, freq_rx: e.freq_rx, vucc_grids: e.vucc_grids },
         refs: e.refs,
         dxcc: e.dxcc,
         overrides: StationValues::new(),
@@ -330,6 +350,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
     let qsl = validate_qsl(&e.qsl)?;
     let upload = validate_upload(&e.upload)?;
     Ok(QsoEdit {
+        profile_id: e.profile_id,
         call: q.call,
         qso_time,
         freq_hz: q.freq_hz,
@@ -349,6 +370,9 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         comment: q.comment,
         prop_mode: q.prop.prop_mode,
         sat_name: q.prop.sat_name,
+        band_rx: q.prop.band_rx,
+        freq_rx: q.prop.freq_rx,
+        vucc_grids: q.prop.vucc_grids,
         refs: q.refs,
         dxcc: q.dxcc,
         qsl,
@@ -379,7 +403,7 @@ impl Logbook {
 
     /// Zapis gotowych rekordów importu w jednej transakcji, z rozstrzyganiem profili Auto.
     pub async fn import_items(&self, items: Vec<ImportItem>, progress: Option<&AtomicU64>) -> Result<crate::model::ImportWrite> {
-        self.log.store().insert_import(&items, progress).await
+        self.log.store().insert_import(&items, &Default::default(), progress).await
     }
 
     /// Zamyka log.
@@ -416,8 +440,7 @@ impl Logbook {
         let changed = current.station.changed_columns(&station);
         let affected = self.log.store().count_qsos_inheriting(id, &changed).await?;
         check_confirm(affected, confirm)?;
-        let call = |s: &StationValues| s.text("station_call").map(|c| c.trim().to_uppercase());
-        let call_changed = call(&current.station) != call(&station);
+        let call_changed = station_call(&current.station) != station_call(&station);
         let updated = QsoProfile { id, name, locked: false, station };
         let Some(clublog_modified) = self.log.store().update_profile(&updated, call_changed).await? else {
             // Profil zablokowano albo usunięto w międzyczasie (np. w innej kopii programu).
@@ -511,7 +534,7 @@ impl Logbook {
     /// rekord ADIF, czas z `QSO_DATE` i `TIME_ON`, Profil QSO z chwili odbioru komunikatu
     /// (`None`: bez profilu), operator z rekordu albo sesji. Pola stacji z rekordu są
     /// wartościami QSO. Kraj DXCC bez pola `DXCC` w rekordzie pochodzi z listy krajów `cty`.
-    /// Przy profilu 13 pól chronionych dziedziczy jego wartości (także puste), a jawnie
+    /// Przy profilu 14 pól chronionych dziedziczy jego wartości (także puste), a jawnie
     /// otrzymane różne wartości wraca w `kept_profile` (enforce-qso-profile-fields).
     /// `Ok(None)`: to samo QSO jest już w logu.
     pub async fn save_logged_adif(&self, adif: &str, profile: Option<Uuid>, cty: Option<&CtyList>) -> Result<Option<crate::model::LoggedAdifSaved>> {
@@ -686,11 +709,23 @@ impl Logbook {
 
     /// Import rekordów pliku ADIF (add-adif-exchange D2, D4; enforce-qso-profile-fields):
     /// odwzorowanie pól, pominięcie rekordów niekompletnych i duplikatów, zapis w jednej
-    /// transakcji. Auto dopasowuje albo tworzy profil każdego QSO po 13 polach chronionych
+    /// transakcji. Auto dopasowuje albo tworzy profil każdego QSO po 14 polach chronionych
     /// i odrzuca cały plik z rekordem bez STATION_CALLSIGN. Przy wskazanym profilu różne,
     /// podane dane stacji zostają nadpisaniami w QSO, a różnice w polach chronionych trafiają
     /// do `warnings`. `progress` dostaje liczbę zapisanych dotąd QSO.
     pub async fn import_adif(&self, adif: &Adif, target: ImportProfile, progress: Option<&AtomicU64>) -> Result<ImportSummary> {
+        self.import_adif_named(adif, target, &ContestNames::new(), progress).await
+    }
+
+    /// Jak [`Logbook::import_adif`], z nazwami zawodów dla profili tworzonych w trybie Auto
+    /// (name-import-profiles-by-contest D1).
+    pub async fn import_adif_named(
+        &self,
+        adif: &Adif,
+        target: ImportProfile,
+        contests: &ContestNames,
+        progress: Option<&AtomicU64>,
+    ) -> Result<ImportSummary> {
         let chosen = match target {
             ImportProfile::Profile(id) => Some(self.profile(id).await?),
             ImportProfile::Auto => None,
@@ -762,7 +797,7 @@ impl Logbook {
                 adif_extra: crate::adif::encode_fields(&q.extra),
             } });
         }
-        let written = self.log.store().insert_import(&records, progress).await?;
+        let written = self.log.store().insert_import(&records, contests, progress).await?;
         out.imported = written.imported;
         out.profiles_created = written.profiles_created;
         Ok(out)
@@ -859,7 +894,8 @@ impl Logbook {
     }
 
     /// Zmienia pola łączności zapisanego QSO, z walidacją jak przy zapisie.
-    /// Operator, Profil QSO i pola stacji zostają bez zmian.
+    /// Operator zostaje bez zmian. Wskazany w edycji inny Profil QSO zastępuje obecny razem
+    /// z polami chronionymi; pozostałe nadpisania zostają (add-qso-edit-profile-picker).
     pub async fn edit_qso(&self, id: Uuid, edit: QsoEdit) -> Result<Qso> {
         Ok(self.edit_qso_checked(id, edit).await?.qso)
     }
@@ -867,11 +903,16 @@ impl Logbook {
     /// Edycja QSO ze stanami wysłania (add-online-services D5–D7): zmienia tylko stany
     /// przekazane w edycji, a pole łączności zmienione w QSO wysłanym do Club Log (`Y`)
     /// daje stan `M`, gdy użytkownik nie ustawił stanu Club Log sam. Ustawiony stan, a także
-    /// zmieniona propagacja i nazwa satelity (add-vucc-award D9), usuwa z pól dodatkowych
+    /// zmieniona propagacja, satelita, dane odbioru i lokatory graniczne (add-vucc-award D9), usuwa z pól dodatkowych
     /// niepoprawną wartość tego samego pola ADIF.
     pub async fn edit_qso_checked(&self, id: Uuid, edit: QsoEdit) -> Result<QsoEdited> {
-        let edit = validate_edit(edit)?;
+        let mut edit = validate_edit(edit)?;
         let before = self.log.store().get_qso(id).await?.ok_or(Error::QsoNotFound)?;
+        edit.profile_id = edit.profile_id.filter(|p| before.profile_id != Some(*p));
+        let call_changed = match edit.profile_id {
+            Some(p) => station_call(&before.station) != station_call(&self.profile(p).await?.station),
+            None => false,
+        };
         let mut upload = before.upload.clone();
         let mut drop_fields = Vec::new();
         for service in UploadService::ALL {
@@ -883,15 +924,20 @@ impl Logbook {
                 drop_fields.push(date);
             }
         }
-        if edit.prop_mode != before.prop.prop_mode {
-            drop_fields.push("PROP_MODE");
-        }
-        if edit.sat_name != before.prop.sat_name {
-            drop_fields.push("SAT_NAME");
+        for (changed, name) in [
+            (edit.prop_mode != before.prop.prop_mode, "PROP_MODE"),
+            (edit.sat_name != before.prop.sat_name, "SAT_NAME"),
+            (edit.band_rx != before.prop.band_rx, "BAND_RX"),
+            (edit.freq_rx != before.prop.freq_rx, "FREQ_RX"),
+            (edit.vucc_grids != before.prop.vucc_grids, "VUCC_GRIDS"),
+        ] {
+            if changed {
+                drop_fields.push(name);
+            }
         }
         let clublog_modified = edit.upload.clublog.is_none()
             && before.upload.clublog.code == Some('Y')
-            && contact_changed(&before.to_edit(), &edit);
+            && (call_changed || contact_changed(&before.to_edit(), &edit));
         if clublog_modified {
             upload.clublog.code = Some('M');
         }

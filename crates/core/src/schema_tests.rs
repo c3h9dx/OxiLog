@@ -47,7 +47,7 @@ const QSO_BASE: &[&str] = &[
     "sota_ref", "pota_ref", "wwff_ref", "iota", "dxcc", "cont", "cqz", "ituz", "lotw_qsl_rcvd",
     "lotw_qslrdate", "eqsl_qsl_rcvd", "eqsl_qslrdate", "qsl_rcvd", "qslrdate", "stx_string", "srx_string", "stx", "srx", "state", "cnty", "adif_extra",
     "lotw_qsl_sent", "lotw_qslsdate", "eqsl_qsl_sent", "eqsl_qslsdate", "clublog_qso_upload_status", "clublog_qso_upload_date",
-    "prop_mode", "sat_name", "band_rx", "freq_rx", "vucc_grids", "my_vucc_grids",
+    "prop_mode", "sat_name", "band_rx", "freq_rx", "vucc_grids",
 ];
 
 #[tokio::test]

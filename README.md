@@ -73,6 +73,8 @@ Wybierz zawody i profil w oknie **Zawody**. Lista profili pokazuje tylko profile
 
 Tryb Standard i tryb Contest mają osobne układy okien, w każdym z trybów okien: które okna są otwarte, ułożenie ramek oraz położenie i rozmiar okien. Przy przejściu w zawody i powrocie program odtwarza układ zapisany dla danego trybu, a zmiany w jednym trybie nie zmieniają drugiego. Przy pierwszym wejściu w tryb Contest jego układ jest kopią bieżącego układu Standard. Ustawienia, Edycja QSO i okno Dziennik zachowują przy przełączeniu swój stan. Układy Contest są w `settings.ron` w polach `contest_single_layout` i `contest_multi_layout`.
 
+W Edycji QSO lista **Profil QSO** nad danymi stacji przenosi łączność do innego profilu albo przypisuje profil łączności, która go nie ma. Dane własnej stacji (znak, lokator, zawody, referencje i pozostałe pola tylko do odczytu) pochodzą wtedy z nowego profilu, a nadpisana moc, antena i inne edytowalne pola zostają. Formularz pokazuje nowe dane od razu, a QSO zmienia się po **Zapisz zmiany**. Gdy zmienia się znak stacji, QSO wysłane do Club Log dostaje stan „zmienione po wysłaniu”. Łączności nie da się odpiąć od profilu.
+
 W Edycji QSO akcja **Usuń QSO** wymaga potwierdzenia. Po usunięciu łączności z aktywnych zawodów OxiLog przelicza numerację i oznaczenia mnożników.
 
 ### Okno Contest
@@ -253,9 +255,21 @@ V2,SP9ABC/P,SP/BZ-001,20/12/26,1407,7MHz,CW,DL0DAN/P,DM/BW-019,
 
 Wpisy w Dzienniku mają źródło `sota`. Komunikat o zapisie, ostrzeżenie o kilku dniach i błąd zapisu są przetłumaczone, tak jak na pasku stanu. Każde pominięte QSO ma wpis WARN po angielsku, np. `SOTA export skipped QSO with DL1ABC 2026-12-20T12:02:00Z: no station callsign`. Treść notatek nie trafia do Dziennika.
 
-## Potwierdzenia QSL
+## Propagacja, odbiór i lokatory graniczne
 
-W Edycji QSO propagację wybiera się z listy kodów ADIF, a nazwę satelity wpisuje w polu Satelita. Łączność satelitarna potrzebuje obu: propagacji SAT i nazwy satelity. Zmiana tych pól nie oznacza QSO jako zmienionego po wysłaniu do Club Log, bo Club Log ich nie dostaje.
+W New QSO (układ Standard) sekcja „Propagacja i odbiór” ma propagację, satelitę, częstotliwość i pasmo odbioru oraz lokatory graniczne korespondenta. Te same pola są w Edycji QSO.
+
+- **Propagacja:** wybiera się ją z listy kodów ADIF, a w New QSO można też wpisać kod z klawiatury, np. `SAT`. Łączność satelitarna potrzebuje propagacji SAT i nazwy satelity.
+- **Odbiór:** częstotliwość odbioru podaje się w kHz. W New QSO ustawia ona pasmo odbioru. Częstotliwość z innego pasma niż podane pasmo odbioru blokuje zapis.
+- **Lokatory graniczne:** dwa pola o wspólnej krawędzi albo cztery o wspólnym narożniku, po przecinku, np. `JO90,JO91`. Lista musi zawierać lokator korespondenta, jeśli jest wpisany.
+- **Po zapisie QSO** propagacja, satelita, częstotliwość i pasmo odbioru zostają na następną łączność, a lokatory graniczne znikają. Nagłówek zwiniętej sekcji pokazuje ustawione wartości. Wybranie spotu czyści całą sekcję.
+- **W układzie Contest** sekcji nie ma, a jej wartości nie trafiają do QSO.
+
+Lokatory graniczne własnej stacji (`MY_VUCC_GRIDS`) wpisuje się w Profilu QSO. QSO dziedziczą je tak jak własny lokator. Gdy profil ma też lokator, lista musi go zawierać.
+
+Zmiana pól tej sekcji nie oznacza QSO jako zmienionego po wysłaniu do Club Log, bo Club Log ich nie dostaje.
+
+## Potwierdzenia QSL
 
 W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i data (RRRR-MM-DD; pusta oznacza dzisiejszą).
 
@@ -294,10 +308,10 @@ W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i dat
 
 **Log → Importuj ADIF…** dodaje do otwartego logu QSO z pliku `.adi` (`.adif`). Po wyborze pliku okno „Import ADIF” podaje liczbę rekordów i pozwala wybrać **Auto** (domyślnie) albo jeden Profil QSO dla całego pliku.
 
-- **Auto** przypisuje każde QSO do profilu o dokładnie tych samych 13 danych własnej stacji: `STATION_CALLSIGN`, `CONTEST_ID`, `MY_GRIDSQUARE`, `MY_CITY`, `MY_DXCC`, `MY_CQ_ZONE`, `MY_ITU_ZONE`, `MY_STATE`, `MY_CNTY`, `MY_SOTA_REF`, `MY_POTA_REF`, `MY_WWFF_REF` i `MY_IOTA`. Brak pola liczy się jak pusta wartość, więc QSO bez referencji POTA nie trafi do profilu z referencją. Gdy pasującego profilu nie ma, import go tworzy (nazwa: znak i lokator, np. „SP9XYZ JO90”, z numerem przy powtórzeniu nazwy). Pozostałe dane, np. `TX_PWR`, nie wpływają na wybór i zostają w QSO. Auto działa też w logu bez profili, więc pierwszy import do pustego logu sam zakłada profile. Każdy rekord musi mieć `STATION_CALLSIGN`; jeden rekord bez niego odrzuca cały plik bez zmian w logu, z numerem rekordu w komunikacie i w Dzienniku. Taki plik można zaimportować, wybierając profil.
+- **Auto** przypisuje każde QSO do profilu o dokładnie tych samych 14 danych własnej stacji: `STATION_CALLSIGN`, `CONTEST_ID`, `MY_GRIDSQUARE`, `MY_VUCC_GRIDS`, `MY_CITY`, `MY_DXCC`, `MY_CQ_ZONE`, `MY_ITU_ZONE`, `MY_STATE`, `MY_CNTY`, `MY_SOTA_REF`, `MY_POTA_REF`, `MY_WWFF_REF` i `MY_IOTA`. Brak pola liczy się jak pusta wartość, więc QSO bez referencji POTA nie trafi do profilu z referencją. Gdy pasującego profilu nie ma, import go tworzy. Profil dla QSO z `CONTEST_ID` dostaje nazwę zawodów z ich definicji, np. „CQ WW DX CW”, a bez definicji sam identyfikator. Gdy ta nazwa jest zajęta, dochodzi znak i lokator, np. „CQ WW DX CW SP9XYZ/P JO91”. Profil dla pozostałych QSO nazywa się od znaku i lokatora, np. „SP9XYZ JO90”. Przy dalszym powtórzeniu nazwy dochodzi numer. Kolejne lata tych samych zawodów z tego samego miejsca mają te same dane stacji, więc trafiają do jednego profilu. Pozostałe dane, np. `TX_PWR`, nie wpływają na wybór i zostają w QSO. Auto działa też w logu bez profili, więc pierwszy import do pustego logu sam zakłada profile. Każdy rekord musi mieć `STATION_CALLSIGN`; jeden rekord bez niego odrzuca cały plik bez zmian w logu, z numerem rekordu w komunikacie i w Dzienniku. Taki plik można zaimportować, wybierając profil.
 - **Wskazany profil**: QSO dziedziczą dane z tego profilu. Podana w pliku wartość różna od profilu zostaje wyjątkiem w QSO, a dla pól własnej stacji Dziennik dostaje ostrzeżenie WARN, np. `ADIF import: record 1, profile Dom, MY_GRIDSQUARE: profile JO82, imported JO90`. Brak pola w rekordzie oznacza wartość z profilu (także znak stacji).
 
-Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje podsumowanie, np. `ADIF import completed: mode=auto, imported=2, profiles_created=1`. Dane własnej stacji (13 pól wyżej) w QSO powiązanym z profilem są w New QSO i Edycji QSO tylko do odczytu; wyjątek z importu oznaczony jest kropką i zostaje po edycji innych pól. Pozostałe dane stacji, np. moc, można zmienić w pojedynczym QSO. Operator pochodzi z pola `OPERATOR`; bez niego QSO jest bez operatora. Emisja to `SUBMODE`, gdy jest (`MFSK`/`FT4` → FT4, `SSB`/`USB` → USB), w przeciwnym razie `MODE`. Wstęga zostaje taka, jak w pliku: `USB` i `LSB` (także samo `MODE=USB`) dają USB i LSB, a `MODE=SSB` bez `SUBMODE` daje ogólne SSB. Pasmo bez pola `BAND` wynika z `FREQ`.
+Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje podsumowanie, np. `ADIF import completed: mode=auto, imported=2, profiles_created=1`. Dane własnej stacji (14 pól wyżej) w QSO powiązanym z profilem są w New QSO i Edycji QSO tylko do odczytu; wyjątek z importu oznaczony jest kropką i zostaje po edycji innych pól, a znika po wyborze innego profilu w Edycji QSO. Pozostałe dane stacji, np. moc, można zmienić w pojedynczym QSO. Operator pochodzi z pola `OPERATOR`; bez niego QSO jest bez operatora. Emisja to `SUBMODE`, gdy jest (`MFSK`/`FT4` → FT4, `SSB`/`USB` → USB), w przeciwnym razie `MODE`. Wstęga zostaje taka, jak w pliku: `USB` i `LSB` (także samo `MODE=USB`) dają USB i LSB, a `MODE=SSB` bez `SUBMODE` daje ogólne SSB. Pasmo bez pola `BAND` wynika z `FREQ`.
 
 - Rekord bez znaku, daty i czasu, emisji albo bez pasma i częstotliwości jest pomijany.
 - Duplikat jest pomijany: ten sam znak, pasmo i emisja z czasem różnym najwyżej o 5 minut, w logu albo wcześniej w tym samym pliku.
@@ -365,6 +379,8 @@ Okno Cluster (menu Okno → Cluster) pokazuje spoty z serwerów DX Cluster. Prog
 
 Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
 
+**Czyszczenie Band Mapy:** prawy przycisk myszy na skali Band Mapy otwiera menu z dwoma poleceniami. „Wyczyść starsze niż 15 min” usuwa ze skali bieżącego pasma spoty rysowane bledziej, także spoza widocznego zakresu, a „Wyczyść wszystkie pasma” usuwa wszystkie. W oknie Cluster spoty zostają. Wyczyszczona stacja wraca na skalę, gdy przyjdzie jej nowszy spot. Menu zamyka Esc albo kliknięcie obok niego.
+
 Konsola (przycisk „Konsola”) ma osobną historię dla każdego serwera. Wybór serwera przy polu poleceń przełącza historię i ustawia, dokąd idzie polecenie (np. `sh/dx 30`). Historia rozłączonego serwera zostaje do zamknięcia programu, ale polecenia można wysyłać tylko do połączonego.
 
 ## DX-pedition
@@ -390,7 +406,7 @@ OxiLog może odbierać komunikaty UDP z WSJT-X uruchomionego na tym samym komput
 
 **Wyróżnianie.** Gdy wiarygodny dekod na żywo pochodzi od stacji z kraju DXCC bez żadnego QSO w otwartym logu, OxiLog odsyła do tej instancji `HighlightCallsign` (czerwone tło, raz na okres). Wymaga to listy krajów i wczytanego zestawienia DXCC logu. Po zapisaniu QSO z tym krajem kolejne dekody nie są już wyróżniane.
 
-**Zapis QSO.** OxiLog zapisuje rekord z `LoggedADIF` w logu otwartym w chwili odbioru, z Profilem QSO aktywnym w tej chwili (albo bez profilu, gdy żaden nie jest wybrany), z czasem z ADIF. Przy profilu 13 danych własnej stacji (lista w [Import i eksport ADIF](#import-i-eksport-adif)) QSO zawsze dziedziczy z profilu, także pustą wartość. Pozostałe pola stacji z rekordu (np. `TX_PWR`, `MY_RIG`) zapisują się w QSO tylko wtedy, gdy różnią się od profilu, a bez profilu QSO dostaje wszystkie dane stacji z rekordu. Gdy WSJT-X podał dane różne od profilu, w [dzienniku programu](#dziennik-programu) (konsola i okno Dziennik) pojawia się ostrzeżenie WARN ze znakiem, czasem QSO i profilem, osobno dla pól z zachowaną wartością profilu i dla zastosowanych nadpisań, np. `WSJT-X station data differs from profile "Dom" for QSO with JA1ABC 2026-12-18T12:34:45Z; kept profile MY_GRIDSQUARE=JO90 (received JO90AB)`. Kraj DXCC uzupełnia lista krajów. Ponownie wysłany ten sam rekord (ten sam znak, czas, pasmo i emisja) nie tworzy drugiego QSO; komunikat `QSOLogged` jest pomijany. Gdy żaden log nie jest otwarty, OxiLog pokazuje komunikat, a QSO nie jest zapisywane później.
+**Zapis QSO.** OxiLog zapisuje rekord z `LoggedADIF` w logu otwartym w chwili odbioru, z Profilem QSO aktywnym w tej chwili (albo bez profilu, gdy żaden nie jest wybrany), z czasem z ADIF. Przy profilu 14 danych własnej stacji (lista w [Import i eksport ADIF](#import-i-eksport-adif)) QSO zawsze dziedziczy z profilu, także pustą wartość. Pozostałe pola stacji z rekordu (np. `TX_PWR`, `MY_RIG`) zapisują się w QSO tylko wtedy, gdy różnią się od profilu, a bez profilu QSO dostaje wszystkie dane stacji z rekordu. Gdy WSJT-X podał dane różne od profilu, w [dzienniku programu](#dziennik-programu) (konsola i okno Dziennik) pojawia się ostrzeżenie WARN ze znakiem, czasem QSO i profilem, osobno dla pól z zachowaną wartością profilu i dla zastosowanych nadpisań, np. `WSJT-X station data differs from profile "Dom" for QSO with JA1ABC 2026-12-18T12:34:45Z; kept profile MY_GRIDSQUARE=JO90 (received JO90AB)`. Kraj DXCC uzupełnia lista krajów. Ponownie wysłany ten sam rekord (ten sam znak, czas, pasmo i emisja) nie tworzy drugiego QSO; komunikat `QSOLogged` jest pomijany. Gdy żaden log nie jest otwarty, OxiLog pokazuje komunikat, a QSO nie jest zapisywane później.
 
 OxiLog obsługuje schematy 1–3 protokołu WSJT-X (WSJT-X 2.x i 3.x; sprawdzone z WSJT-X 3.0.2). Kilka instancji WSJT-X (np. z opcją `--rig-name`) może wysyłać na ten sam port; każda ma osobny stan.
 

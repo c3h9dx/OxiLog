@@ -93,6 +93,12 @@ pub enum EntryField {
     Qth,
     /// Komentarz do QSO (add-sota-csv-export).
     Comment,
+    /// Propagacja i odbiór (add-qso-propagation-entry 3.1).
+    PropMode,
+    SatName,
+    FreqRx,
+    BandRx,
+    VuccGrids,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +124,10 @@ pub enum EditField {
     /// Propagacja i satelita (add-vucc-award 2.1).
     PropMode,
     SatName,
+    /// Odbiór i lokatory graniczne (add-qso-propagation-entry 2.2).
+    FreqRx,
+    BandRx,
+    VuccGrids,
     /// Kraj DXCC i strefy (add-dxcc 2.3).
     Dxcc,
     Cont,
@@ -217,6 +227,8 @@ pub enum Message {
     PickProfile(Uuid),
     ShowProfiles,
     ToggleStation,
+    /// Sekcja „Propagacja i odbiór” w New QSO.
+    TogglePropagation,
     // Log
     Search(String),
     FilterBand(Option<String>),
@@ -305,6 +317,12 @@ pub enum Message {
     /// Band Map: kółko myszy (`true`: przybliżenie) i kliknięcie w skalę (Hz).
     BandMapZoom(bool),
     BandMapTune(i64),
+    /// Menu podręczne Band Mapy: otwarcie w podanym miejscu albo zamknięcie.
+    BandMapMenu(Option<crate::bandmap::MenuPlace>),
+    /// Czyszczenie Band Mapy (add-bandmap-clear-menu D3): spoty starsze niż 15 minut z pasma
+    /// podanego w menu albo wszystkie.
+    BandMapClearOld(&'static str),
+    BandMapClearAll,
     SpotOpen(u64),
     StationName(String),
     // Profile QSO
@@ -326,6 +344,8 @@ pub enum Message {
     // Edycja QSO
     Edit(EditField, String),
     EditOverride(&'static str, String),
+    /// Wybór Profilu QSO w Edycji QSO (add-qso-edit-profile-picker).
+    EditQsoProfile(Uuid),
     /// Potwierdzenie otrzymane albo nie w Edycji QSO.
     EditQsl(crate::state::QslKind, bool),
     /// Stan wysłania do serwisu w Edycji QSO.
@@ -453,6 +473,10 @@ pub struct App {
     /// Skala Band Map w pamięci podręcznej i jej klucz (add-band-map D3).
     pub bandmap_cache: iced::widget::canvas::Cache,
     pub bandmap_key: std::cell::Cell<Option<crate::bandmap::ScaleKey>>,
+    /// Numery spotów wyczyszczonych z Band Mapy; w `spots` zostają (add-bandmap-clear-menu D1).
+    pub bandmap_hidden: std::collections::HashSet<u64>,
+    /// Otwarte menu podręczne Band Mapy.
+    pub bandmap_menu: Option<crate::bandmap::MenuPlace>,
     /// Radio: kanał poleceń zadania, bieżący stan (`None`: brak połączenia) i ostatnia
     /// wartość z radia dla reguły podążania (add-rig-control D3).
     rig_cmd: Option<tokio::sync::mpsc::UnboundedSender<crate::rig::RigCommand>>,
@@ -677,6 +701,8 @@ impl App {
             map_cache: Default::default(),
             bandmap_cache: Default::default(),
             bandmap_key: Default::default(),
+            bandmap_hidden: Default::default(),
+            bandmap_menu: None,
             rig_cmd: None,
             rig_state: None,
             rig_last: None,
@@ -781,6 +807,18 @@ impl App {
             Some(kind) => kind == WindowKind::NewQso,
             None => id == self.main_id,
         }
+    }
+
+    /// Czy okno systemowe zawiera Band Mapę: jej własne albo główne z ramkami.
+    fn band_map_window_id(&self, id: window::Id) -> bool {
+        self.os_windows.get(&WindowKind::BandMap).copied().unwrap_or(self.main_id) == id
+    }
+
+    /// Czy Band Mapa pokazuje skalę, a więc może mieć otwarte menu podręczne.
+    fn band_map_has_scale(&self) -> bool {
+        self.core.log.is_some()
+            && self.ws.is_open(WindowKind::BandMap)
+            && crate::bandmap::my_freq(self).is_some_and(|f| crate::bandmap::band_of(self, f).is_some())
     }
 
     /// Rodzaj okna systemowego o danym identyfikatorze (tryb wielookienkowy).
@@ -960,6 +998,10 @@ impl App {
                             e.set_freq(v);
                             return Task::none();
                         }
+                        EntryField::FreqRx => {
+                            e.set_freq_rx(v);
+                            return Task::none();
+                        }
                         EntryField::Ref(k) => {
                             e.refs.set(k, v);
                             return Task::none();
@@ -977,6 +1019,11 @@ impl App {
                         EntryField::Name => &mut e.name,
                         EntryField::Qth => &mut e.qth,
                         EntryField::Comment => &mut e.comment,
+                        EntryField::PropMode => &mut e.prop_mode,
+                        EntryField::SatName => &mut e.sat_name,
+                        EntryField::FreqRx => &mut e.freq_rx_khz,
+                        EntryField::BandRx => &mut e.band_rx,
+                        EntryField::VuccGrids => &mut e.vucc_grids,
                         EntryField::Ref(_) => unreachable!("obsłużone wyżej"),
                     };
                     if self.settings.work_mode == WorkMode::Contest
@@ -1068,6 +1115,11 @@ impl App {
                 }
             }
             Message::ShowProfiles => return self.show_profiles_tab(),
+            Message::TogglePropagation => {
+                if let Some(log) = &mut self.core.log {
+                    log.entry.show_propagation = !log.entry.show_propagation;
+                }
+            }
             Message::ToggleStation => {
                 if let Some(log) = &mut self.core.log {
                     log.entry.show_station = !log.entry.show_station;
@@ -1331,6 +1383,9 @@ impl App {
                         EditField::Comment => &mut e.comment,
                         EditField::PropMode => &mut e.prop_mode,
                         EditField::SatName => &mut e.sat_name,
+                        EditField::FreqRx => &mut e.freq_rx_khz,
+                        EditField::BandRx => &mut e.band_rx,
+                        EditField::VuccGrids => &mut e.vucc_grids,
                         EditField::Dxcc => &mut e.dxcc.dxcc,
                         EditField::Cont => &mut e.dxcc.cont,
                         EditField::Cqz => &mut e.dxcc.cqz,
@@ -1361,6 +1416,11 @@ impl App {
                     && !(e.has_profile() && is_protected(col))
                 {
                     e.overrides.insert(col, v);
+                }
+            }
+            Message::EditQsoProfile(id) => {
+                if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) {
+                    e.profile = Some(id);
                 }
             }
             Message::EditSave => self.edit_save(),
@@ -1469,7 +1529,8 @@ impl App {
                 let adif = adif.clone();
                 let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                 import.stage = ImportStage::Running { total: adif.records.len(), progress: progress.clone() };
-                self.core.send(Request::ImportAdif { adif, profile, progress }, Kind::AdifImport);
+                let contests = self.contest_catalog.names();
+                self.core.send(Request::ImportAdif { adif, profile, contests, progress }, Kind::AdifImport);
             }
             Message::AdifImportClose => {
                 if let Some(log) = &mut self.core.log
@@ -1617,6 +1678,15 @@ impl App {
             Message::BandMapTune(hz) => {
                 self.entry_active = true;
                 self.tune(hz, None);
+            }
+            Message::BandMapMenu(place) => self.bandmap_menu = place,
+            Message::BandMapClearOld(band) => {
+                self.bandmap_menu = None;
+                self.bandmap_hidden.extend(crate::bandmap::old_ids(self.spots.spots(), band, unix_now()));
+            }
+            Message::BandMapClearAll => {
+                self.bandmap_menu = None;
+                self.bandmap_hidden.extend(self.spots.spots().iter().map(|s| s.id));
             }
             m @ (Message::Cluster(..)
             | Message::ClusterShowWsjtx(_)
@@ -1947,7 +2017,9 @@ impl App {
                 qth: Some(e.qth.clone()),
                 comment: Some(e.comment.clone()),
                 solar: self.qso_solar(e.call.trim(), &oxilog_core::time::now_utc(), SolarIndices::default()),
-                prop: Default::default(),
+                // Układ Contest nie pokazuje propagacji, więc wartości z układu Standard zostają
+                // tylko w formularzu (add-qso-propagation-entry D5).
+                prop: if self.active_contest.is_some() { Default::default() } else { e.propagation()? },
                 refs: e.refs.to_refs(),
                 // Kraj ze znaku według listy w chwili zapisu; bez listy QSO zapisuje się bez DXCC.
                 dxcc: self
@@ -2031,12 +2103,18 @@ impl App {
                     continue;
                 }
                 let column = f.column.to_owned();
-                ops.push(match parse_value(f, text)? {
+                let value = parse_value(f, text)?;
+                if let Some(value) = &value {
+                    // Nadpisania idą po zapisie QSO: błąd musi zatrzymać całą edycję.
+                    oxilog_core::StationValues::new().set(f.column, value.clone()).map_err(|e| crate::i18n::core_error(&e))?;
+                }
+                ops.push(match value {
                     Some(value) => Request::SetQsoOverride { id: edit.id, column, value },
                     None => Request::ClearQsoOverride { id: edit.id, column },
                 });
             }
             let changes = QsoEdit {
+                profile_id: edit.new_profile(),
                 call: edit.call.clone(),
                 qso_time: edit.qso_time.clone(),
                 freq_hz: parse_khz(&edit.freq_khz)?,
@@ -2056,6 +2134,9 @@ impl App {
                 comment: Some(edit.comment.clone()),
                 prop_mode: Some(edit.prop_mode.clone()),
                 sat_name: Some(edit.sat_name.clone()),
+                band_rx: Some(edit.band_rx.clone()),
+                freq_rx: crate::fields::parse_rx_khz(&edit.freq_rx_khz)?,
+                vucc_grids: Some(edit.vucc_grids.clone()),
                 refs: edit.refs.to_refs(),
                 dxcc: edit.dxcc.to_fields().map_err(|field| {
                     crate::i18n::core_error(&oxilog_core::Error::Validation { field, kind: oxilog_core::Invalid::OutOfRange })
@@ -2205,6 +2286,11 @@ impl App {
                         keyboard::Key::Named(Named::Tab) if !captured => operation::focus_next(),
                         _ => Task::none(),
                     };
+                }
+                // Esc zamyka menu Band Mapy, zanim zatrzyma CW albo wyczyści New QSO
+                // (add-bandmap-clear-menu D5).
+                keyboard::Key::Named(Named::Escape) if self.bandmap_menu.is_some() && self.band_map_window_id(id) => {
+                    self.bandmap_menu = None;
                 }
                 keyboard::Key::Character("l") if cfg!(not(target_os = "macos")) && modifiers.command() => {
                     return self.run(Command::ToggleWorkMode);
@@ -2383,6 +2469,7 @@ impl App {
         }
         let ids: std::collections::HashSet<u64> = self.spots.spots().iter().map(|s| s.id).collect();
         self.spot_marks.retain(|id, _| ids.contains(id));
+        self.bandmap_hidden.retain(|id| ids.contains(id));
         let default = crate::dxcc_state::DxccState::default();
         let state = self.core.log.as_ref().map_or(&default, |l| &l.dxcc);
         let list = self.dxcc_list().cloned();
@@ -2978,6 +3065,9 @@ impl App {
             self.ws.close(WindowKind::EditQso);
         }
         self.refresh_spot_marks(fx.dxcc_changed || fx.opened);
+        if self.bandmap_menu.is_some() && !self.band_map_has_scale() {
+            self.bandmap_menu = None;
+        }
         if fx.show_profiles_tab {
             tasks.push(self.show_profiles_tab());
         }
@@ -4032,7 +4122,7 @@ mod integration {
         let adif = std::sync::Arc::new(oxilog_core::adif::parse(b"<EOH><CALL:5>DL1AB<QSO_DATE:8>20261201<TIME_ON:4>1200<BAND:3>20M<MODE:2>CW<EOR>").unwrap());
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let summary = log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=1, profiles_created=0"]);
-        app.core.send(Request::ImportAdif { adif, profile: oxilog_core::ImportProfile::Profile(profile), progress }, Kind::AdifImport);
+        app.core.send(Request::ImportAdif { adif, profile: oxilog_core::ImportProfile::Profile(profile), contests: Default::default(), progress }, Kind::AdifImport);
         until(&mut app, |_| log_count(Info, "app", &["Import ADIF zakończony: zaimportowane QSO: 1."]) > before).await;
         assert!(log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=1, profiles_created=0"]) > summary, "podsumowanie INFO z trybem");
 
@@ -4612,6 +4702,128 @@ mod integration {
         let _ = std::fs::remove_file(path);
     }
 
+    /// name-import-profiles-by-contest 1.2: nazwa zawodów z definicji programu trafia do nazwy
+    /// profilu utworzonego przez Auto.
+    #[tokio::test]
+    async fn import_auto_nazywa_profil_zawodami() {
+        let path = std::env::temp_dir().join(format!("oxilog-auto-{}.oxilog", Uuid::now_v7()));
+        oxilog_core::Log::create_sqlite(&path).await.unwrap().close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        app.contest_catalog = oxilog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
+        let file = std::env::temp_dir().join(format!("oxilog-contest-{}.adi", Uuid::now_v7()));
+        std::fs::write(&file, "<CALL:6>DL1ABC<QSO_DATE:8>20241123<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<STATION_CALLSIGN:6>SP9NEW<CONTEST_ID:8>CQ-WW-CW<EOR>\n").unwrap();
+        let _task = app.handle(Message::AdifImportFile(Some(file.clone())));
+        let _task = app.handle(Message::AdifParsed(crate::adif_app::read(file.clone())));
+        let _task = app.handle(Message::AdifImportStart);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().profiles.len() == 1).await;
+        assert_eq!(app.core.log.as_ref().unwrap().profiles[0].name, "CQ WW DX CW");
+        drop(app);
+        let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// add-qso-edit-profile-picker 2.1: podgląd danych stacji z wybranego profilu, powrót do
+    /// zapisanego profilu z jego wyjątkiem, anulowanie, zapis z wpisem INFO i QSO bez profilu.
+    #[tokio::test]
+    async fn wybor_profilu_w_edycji_qso() {
+        use crate::applog::Level::Info;
+        use oxilog_core::model::{QsoRecord, SentState, UploadStatus};
+        async fn open(app: &mut App, id: Uuid) {
+            let _task = app.open_edit(id);
+            until(app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+        }
+        fn shown(app: &App, column: &str) -> (String, bool) {
+            let log = app.core.log.as_ref().unwrap();
+            log.edit.as_ref().unwrap().station_value(&log.profiles, column)
+        }
+        let (path, _, home) = log_with_profile("Dom").await;
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let station = |call: &str, grid: &str| oxilog_core::StationValues::new().with("station_call", call).unwrap().with("my_grid", grid).unwrap();
+        let away = book.create_profile("Wakacje", station("SP9ABC/P", "JO82").with("tx_pwr", 100_i64).unwrap()).await.unwrap().id;
+        let (linked, loose) = (Uuid::now_v7(), Uuid::now_v7());
+        let call = format!("DL{}", &linked.simple().to_string()[26..]).to_uppercase();
+        let record = |id, call: &str, profile_id, overrides, code| QsoRecord {
+            id,
+            profile_id,
+            qso_time: "2026-12-01T12:34:00Z".into(),
+            operator: None,
+            qso: oxilog_core::NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), overrides, ..Default::default() },
+            qsl: Default::default(),
+            upload: UploadStatus { clublog: SentState { code, date: None }, ..Default::default() },
+            adif_extra: None,
+        };
+        let exception = oxilog_core::StationValues::new().with("my_grid", "JO91").unwrap().with("tx_pwr", 5_i64).unwrap();
+        let records = vec![record(linked, &call, Some(home), exception, Some('Y')), record(loose, "OK1ABC", None, station("SP9OLD", "JO70"), None)];
+        book.import_qsos(records, None).await.unwrap();
+        book.close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 2 && log.profiles.len() == 2)).await;
+        let grid = |app: &App, id| app.core.log.as_ref().unwrap().rows.iter().find(|r| r.id == id).unwrap().my_grid.clone();
+
+        // Podgląd i anulowanie: QSO bez zmian.
+        open(&mut app, linked).await;
+        assert_eq!(shown(&app, "my_grid"), ("JO91".into(), true));
+        let _task = app.handle(Message::EditQsoProfile(away));
+        assert_eq!((shown(&app, "my_grid"), shown(&app, "station_call")), (("JO82".into(), false), ("SP9ABC/P".into(), false)));
+        assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().overrides["tx_pwr"], "5", "nadpisanie mocy zostaje");
+        drop(app.view(app.main_id));
+        let _task = app.handle(Message::EditQsoProfile(home));
+        assert_eq!(shown(&app, "my_grid"), ("JO91".into(), true), "powrót do zapisanego profilu");
+        assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().new_profile(), None);
+        let _task = app.handle(Message::EditQsoProfile(away));
+        let _task = app.handle(Message::EditCancel);
+        open(&mut app, linked).await;
+        assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().profile, Some(home));
+
+        // Zapis: nowe dane stacji na liście i wpis o zmianie po wysłaniu do Club Log.
+        let _task = app.handle(Message::EditQsoProfile(away));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| grid(app, linked).as_deref() == Some("JO82")).await;
+        let entry = format!("QSO with {call} at 2026-12-01 12:34 UTC was changed after upload to Club Log");
+        assert_eq!(log_count(Info, "app", &[&entry]), 1);
+
+        // QSO bez profilu: pola stacji edytowalne do chwili wyboru profilu.
+        open(&mut app, loose).await;
+        assert!(!app.core.log.as_ref().unwrap().edit.as_ref().unwrap().has_profile());
+        drop(app.view(app.main_id));
+        let _task = app.handle(Message::EditOverride("my_grid", "KN09".into()));
+        let _task = app.handle(Message::EditQsoProfile(away));
+        assert!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().has_profile());
+        drop(app.view(app.main_id));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| grid(app, loose).as_deref() == Some("JO82")).await;
+        open(&mut app, loose).await;
+        let saved = app.core.log.as_ref().unwrap().edit.as_ref().unwrap().qso.clone().unwrap();
+        assert_eq!((saved.profile_id, saved.station.text("station_call"), saved.overridden.is_empty()), (Some(away), Some("SP9ABC/P"), true));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// add-qso-edit-profile-picker 2.2: QSO przeniesione z profilu zawodów znika z ich wyniku.
+    #[tokio::test]
+    async fn przeniesienie_qso_poza_zawody() {
+        let (mut app, path, catalog) = app_in_test_contest("test-region").await;
+        let home = app.core.log.as_ref().unwrap().profiles.iter().find(|p| p.name == "Dom").unwrap().id;
+        let contest = app.active_contest.as_ref().unwrap().profile;
+        assert_ne!(home, contest);
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let adif = "<EOH><call:6>DL1ABC<mode:2>CW<qso_date:8>20261110<time_on:6>200000<band:3>20m<EOR>";
+        let id = book.save_logged_adif(adif, Some(contest), None).await.unwrap().unwrap().qso.id;
+        book.close().await;
+        // QSO dopisane obok programu: zestawienie odświeża też zawody.
+        app.core.send(Request::WorkedSummary, Kind::Load);
+        until(&mut app, |app| app_summary(app).qsos == 1).await;
+        let _task = app.open_edit(id);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+        let _task = app.handle(Message::EditQsoProfile(home));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| app_summary(app).qsos == 0).await;
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
     /// add-online-services 3.1, 3.2: stany wysłania w Edycji QSO (zapis i ponowny odczyt każdego
     /// stanu) oraz wpis INFO po zmianie QSO wysłanego do Club Log.
     #[tokio::test]
@@ -4829,7 +5041,7 @@ mod integration {
         // Import ADIF.
         let adif = "<EOH><call:5>OM1AB<gridsquare:4>JN98<mode:2>CW<qso_date:8>20261110<time_on:6>221500<band:2>2m<EOR>";
         let adif = std::sync::Arc::new(oxilog_core::adif::parse(adif.as_bytes()).unwrap());
-        app.core.send(Request::ImportAdif { adif, profile: oxilog_core::ImportProfile::Profile(profile), progress: Default::default() }, Kind::AdifImport);
+        app.core.send(Request::ImportAdif { adif, profile: oxilog_core::ImportProfile::Profile(profile), contests: Default::default(), progress: Default::default() }, Kind::AdifImport);
         expect(&mut app, "JN98 JO70 JO91+", "", 3).await;
 
         // Potwierdzenie LoTW z innym lokatorem: z pliku i pobrane.
@@ -5461,6 +5673,132 @@ mod integration {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// add-qso-propagation-entry 2.2 i 3.2: sekcja New QSO, dwa QSO przez satelitę, nieznany
+    /// kod, spot, pola w Edycji QSO i błędna własna lista w QSO bez profilu.
+    #[tokio::test]
+    async fn propagacja_i_odbior_w_formularzach() {
+        use crate::applog::Level;
+        let path = std::env::temp_dir().join(format!("oxilog-prop-{}.oxilog", Uuid::now_v7()));
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
+        let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap().with("my_vucc_grids", "KN09,KN19").unwrap();
+        let profile = book.create_profile("Granica", station).await.unwrap().id;
+        let adif = "<EOH><call:6>OM1ABC<mode:2>CW<qso_date:8>20261218<time_on:6>123445<band:2>2m<station_callsign:6>SP9ABC<EOR>";
+        let loose = book.save_logged_adif(adif, None, None).await.unwrap().unwrap().qso.id;
+        book.close().await;
+        let settings = Settings { window_mode: WindowMode::Multi, ..Settings::default().upgraded(Lang::Pl) };
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 1 && log.profiles.len() == 1)).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        fn enter(app: &mut App, fields: &[(EntryField, &str)]) {
+            for (field, value) in fields {
+                let _task = app.handle(Message::Entry(*field, (*value).into()));
+            }
+        }
+        async fn load(app: &mut App, id: Uuid) {
+            let _task = app.open_edit(id);
+            until(app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+        }
+        async fn saved(app: &mut App, call: &str) -> oxilog_core::Qso {
+            until(app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|r| r.call == call)).await;
+            let id = app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == call).unwrap().id;
+            load(app, id).await;
+            app.core.log.as_mut().unwrap().edit.take().unwrap().qso.unwrap()
+        }
+
+        // Nieznany kod: bez zapisu, wartości zostają, błąd na pasku i w Dzienniku.
+        let first = [(EntryField::Call, "DL1ABC"), (EntryField::Freq, "145950"), (EntryField::PropMode, "XYZ"), (EntryField::SatName, "RS-44"), (EntryField::FreqRx, "435640")];
+        enter(&mut app, &first);
+        enter(&mut app, &[(EntryField::Grid, "JO90"), (EntryField::VuccGrids, "JO90,JO91")]);
+        let _task = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| app.core.status.as_ref().is_some_and(|(_, error)| *error)).await;
+        let message = app.core.status.clone().unwrap().0;
+        assert!(message.contains("Propagacja"), "{message}");
+        assert!(log_count(Level::Error, "app", &[&message]) >= 1);
+        let e = &app.core.log.as_ref().unwrap().entry;
+        assert_eq!((e.call.as_str(), e.prop_mode.as_str()), ("DL1ABC", "XYZ"));
+
+        // Widok zwinięty i rozwinięty w obu językach.
+        for lang in [Lang::En, Lang::Pl] {
+            crate::i18n::set_lang(lang);
+            for _ in 0..2 {
+                let _task = app.handle(Message::TogglePropagation);
+                drop(app.view(app.main_id));
+            }
+        }
+
+        // Dwa kolejne QSO: dane pracy zostają, lokatory graniczne nie.
+        enter(&mut app, &[(EntryField::PropMode, "sat")]);
+        let _task = app.handle(Message::EntrySubmit);
+        let q = saved(&mut app, "DL1ABC").await;
+        let mut expected = oxilog_core::model::Propagation {
+            prop_mode: Some("SAT".into()),
+            sat_name: Some("RS-44".into()),
+            band_rx: Some("70CM".into()),
+            freq_rx: Some(435_640_000),
+            vucc_grids: Some("JO90,JO91".into()),
+        };
+        assert_eq!(q.prop, expected);
+        assert_eq!((q.station.text("my_vucc_grids"), q.is_overridden("my_vucc_grids")), (Some("KN09,KN19"), false));
+        enter(&mut app, &[(EntryField::Call, "DL2ABC")]);
+        let _task = app.handle(Message::EntrySubmit);
+        expected.vucc_grids = None;
+        assert_eq!(saved(&mut app, "DL2ABC").await.prop, expected);
+
+        // Edycja: odczyt, błąd listy, zapis.
+        load(&mut app, q.id).await;
+        drop(app.view(app.main_id));
+        let e = app.core.log.as_ref().unwrap().edit.as_ref().unwrap();
+        assert_eq!((e.freq_rx_khz.as_str(), e.band_rx.as_str(), e.vucc_grids.as_str()), ("435640", "70CM", "JO90,JO91"));
+        let _task = app.handle(Message::Edit(EditField::VuccGrids, "JO90,JO92".into()));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().unwrap().error.is_some()).await;
+        let error = app.core.log.as_ref().unwrap().edit.as_ref().unwrap().error.clone().unwrap();
+        assert!(error.contains("Lokatory graniczne korespondenta"), "{error}");
+        for (field, value) in [(EditField::VuccGrids, ""), (EditField::FreqRx, "1296200"), (EditField::BandRx, "23cm")] {
+            let _task = app.handle(Message::Edit(field, value.into()));
+        }
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.is_none()).await;
+        let p = saved(&mut app, "DL1ABC").await.prop;
+        assert_eq!((p.band_rx.as_deref(), p.freq_rx, p.vucc_grids), (Some("23CM"), Some(1_296_200_000), None));
+
+        // QSO bez profilu: błędna własna lista nie zapisuje także pozostałych zmian.
+        load(&mut app, loose).await;
+        let _task = app.handle(Message::Edit(EditField::Name, "Jan".into()));
+        let _task = app.handle(Message::EditOverride("my_vucc_grids", "KN09,KN29".into()));
+        let _task = app.handle(Message::EditSave);
+        assert!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().error.is_some(), "błąd od razu, bez wysłania zmian");
+        app.core.log.as_mut().unwrap().edit = None;
+        assert_eq!(saved(&mut app, "OM1ABC").await.name, None);
+
+        // Spot po pracy przez satelitę.
+        let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14025.0  JA1ABC  CW  1244Z", 1_797_000_000).unwrap();
+        app.core.log.as_mut().unwrap().entry.apply_spot(&spot);
+        let _task = app.handle(Message::EntrySubmit);
+        assert_eq!(saved(&mut app, "JA1ABC").await.prop, Default::default());
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// „Zawody po pracy przez satelitę”: Contest nie zapisuje wartości z układu Standard.
+    #[tokio::test]
+    async fn propagacja_nie_trafia_do_zawodow() {
+        let typed = [(EntryField::PropMode, "SAT"), (EntryField::SatName, "RS-44"), (EntryField::FreqRx, "abc")];
+        let (mut app, path, _catalog) = app_in_test_contest_with("test-region", &typed).await;
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "CA 007".into() });
+        assert!(app.submit_qso());
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        assert_eq!(app.core.log.as_ref().unwrap().entry.prop_mode, "SAT", "wartość zostaje w formularzu");
+        let id = app.core.log.as_ref().unwrap().rows[0].id;
+        let _task = app.open_edit(id);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+        assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().qso.as_ref().unwrap().prop, Default::default());
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// add-callbook-lookup 1.3, scenariusz „Zapis z imieniem” (qso-entry): imię i QTH trafiają
     /// do QSO, a po zapisie pola New QSO są puste.
     #[tokio::test]
@@ -5810,6 +6148,132 @@ mod integration {
         let _ = app.handle(Message::Internet(false));
         assert!(!app.settings.internet && off() > off0);
         assert!(app.online_feeds().is_empty());
+    }
+
+    fn band_spot(call: &str, freq_hz: i64, age_min: i64) -> oxilog_core::spot::Spot {
+        oxilog_core::spot::Spot { id: 0, time: unix_now() - age_min * 60, dx_call: call.into(), freq_hz,
+            band: oxilog_core::band::band_for_freq(freq_hz), mode: Some("CW"), spotter: "SP9AAA".into(),
+            comment: String::new(), sota_ref: None, sources: Vec::new() }
+    }
+
+    /// Znaki na skali pasma w całej jego szerokości.
+    fn on_scale(app: &App, band: &str) -> Vec<String> {
+        crate::bandmap::shown_spots(app.spots.spots(), &app.bandmap_hidden)
+            .filter(|s| s.band == Some(band)).map(|s| s.dx_call.clone()).collect()
+    }
+
+    /// add-bandmap-clear-menu 1.2: oba polecenia, ich aktywność i lista Clustera bez zmian.
+    #[tokio::test]
+    async fn czyszczenie_band_mapy() {
+        use crate::bandmap::{can_clear_old, shown_spots};
+        let (mut app, _task) = App::boot_with(Settings { internet: false, ..Settings::default().upgraded(Lang::Pl) }, None);
+        let old = |app: &App, now| can_clear_old(app.spots.spots(), &app.bandmap_hidden, "20M", now);
+        let any = |app: &App| shown_spots(app.spots.spots(), &app.bandmap_hidden).next().is_some();
+        assert!(!old(&app, unix_now()) && !any(&app), "bez spotów oba polecenia nieaktywne");
+
+        app.spots.add(band_spot("OK1XYZ", 14_026_000, 5), unix_now());
+        assert!(!old(&app, unix_now()) && any(&app), "same świeże spoty");
+        // DL1ABC przy mojej częstotliwości, F5ABC daleko poza widocznym zakresem, G4ABC na 40M.
+        for (call, freq) in [("DL1ABC", 14_025_000), ("F5ABC", 14_340_000), ("G4ABC", 7_025_000)] {
+            app.spots.add(band_spot(call, freq, 20), unix_now());
+        }
+        app.spots_changed = true;
+        let cluster = app.spots.spots().to_vec();
+        assert!(old(&app, unix_now()));
+
+        let _task = app.update(Message::BandMapClearOld("20M"));
+        assert_eq!(on_scale(&app, "20M"), ["OK1XYZ"]);
+        assert_eq!(on_scale(&app, "40M"), ["G4ABC"], "inne pasmo bez zmian");
+        assert!(!old(&app, unix_now()) && any(&app));
+        assert!(old(&app, unix_now() + 15 * 60), "spot, który zestarzał się później, zostaje do następnego czyszczenia");
+        assert_eq!(on_scale(&app, "20M"), ["OK1XYZ"]);
+
+        let _task = app.update(Message::BandMapClearAll);
+        assert!(on_scale(&app, "20M").is_empty() && on_scale(&app, "40M").is_empty() && !any(&app));
+        assert_eq!(app.spots.spots(), cluster, "okno Cluster ma wszystkie spoty");
+
+        // Numery wygasłych spotów nie zostają w zbiorze ukrytych.
+        assert_eq!(app.bandmap_hidden.len(), 4);
+        app.spots_changed = app.spots.expire(unix_now() + 3601);
+        app.refresh_spot_marks(false);
+        assert!(app.bandmap_hidden.is_empty());
+    }
+
+    /// add-bandmap-clear-menu 2.1, 2.2: otwarcie menu niczego nie zmienia, a zamykają je
+    /// polecenie, Esc w oknie z Band Mapą, zamknięcie okna i brak skali.
+    #[tokio::test]
+    async fn menu_band_mapy() {
+        let place = crate::bandmap::MenuPlace { x: 10.0, y: 10.0, width: 200.0 };
+        let esc = || operator_key(Named::Escape, keyboard::Modifiers::empty());
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            let (path, _, _) = log_with_profile("Dom").await;
+            let settings = Settings { window_mode: mode, internet: false, ..Settings::default().upgraded(Lang::Pl) };
+            let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+            until(&mut app, |app| app.core.log.is_some()).await;
+            if !app.ws.is_open(WindowKind::BandMap) {
+                let _task = app.run(Command::ToggleWindow(WindowKind::BandMap));
+            }
+            let _task = app.after_update();
+            let window = app.os_windows.get(&WindowKind::BandMap).copied().unwrap_or(app.main_id);
+            assert_eq!(window != app.main_id, mode == WindowMode::Multi);
+            let _task = app.update(Message::Entry(EntryField::Call, "DL1ABC".into()));
+            let _task = app.update(Message::Entry(EntryField::Freq, "14025".into()));
+            let entry = |app: &App| {
+                let e = &app.core.log.as_ref().unwrap().entry;
+                (e.call.clone(), e.freq_khz.clone())
+            };
+            let filled = ("DL1ABC".to_owned(), "14025".to_owned());
+            assert_eq!(entry(&app), filled);
+            app.spots.add(band_spot("G4ABC", 14_025_000, 20), unix_now());
+            let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+            app.rig_cmd = Some(sender);
+
+            // Otwarcie: bez zmian w New QSO i bez polecenia do radia.
+            let open = |app: &mut App| {
+                let _task = app.update(Message::BandMapMenu(Some(place)));
+                assert_eq!(app.bandmap_menu, Some(place), "{mode:?}");
+                drop(app.view(window));
+            };
+            open(&mut app);
+            assert_eq!(entry(&app), filled);
+
+            // Kliknięcie poza menu.
+            let _task = app.update(Message::BandMapMenu(None));
+            assert_eq!((app.bandmap_menu, entry(&app)), (None, filled.clone()));
+            assert_eq!(on_scale(&app, "20M"), ["G4ABC"], "zamknięcie niczego nie czyści");
+
+            // Esc z fokusem w polu znaku: najpierw menu, dopiero następny czyści New QSO.
+            open(&mut app);
+            if mode == WindowMode::Multi {
+                let _task = app.on_event(app.main_id, esc(), false);
+                assert_eq!(app.bandmap_menu, Some(place), "Esc w innym oknie");
+            }
+            let _task = app.on_event(window, esc(), true);
+            assert_eq!((app.bandmap_menu, entry(&app)), (None, filled.clone()), "{mode:?}");
+            assert!(commands.try_recv().is_err(), "menu nie wysyła poleceń do radia");
+            app.entry_active = true;
+            let _task = app.on_event(app.main_id, esc(), true);
+            assert_eq!(entry(&app).0, "", "następny Esc działa jak dotąd");
+
+            // Polecenia zamykają menu.
+            for msg in [Message::BandMapClearOld("20M"), Message::BandMapClearAll] {
+                open(&mut app);
+                let _task = app.update(msg);
+                assert_eq!(app.bandmap_menu, None);
+            }
+            assert!(on_scale(&app, "20M").is_empty());
+
+            // Brak skali i zamknięcie okna.
+            open(&mut app);
+            let _task = app.update(Message::Entry(EntryField::Freq, String::new()));
+            assert_eq!(app.bandmap_menu, None, "częstotliwość nieznana");
+            let _task = app.update(Message::Entry(EntryField::Freq, "14025".into()));
+            open(&mut app);
+            let _task = app.update(Message::Cmd(Command::ToggleWindow(WindowKind::BandMap)));
+            assert_eq!(app.bandmap_menu, None, "{mode:?}: okno zamknięte");
+            drop(app);
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     /// Bez pobierania danych z internetu nie ma żadnej pętli pobierania; obie listy mają

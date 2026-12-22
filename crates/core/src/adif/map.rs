@@ -234,10 +234,6 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
                 Some(list) => vucc_grids = Some((list, f)),
                 None => keep(false),
             },
-            "MY_VUCC_GRIDS" => {
-                q.prop.my_vucc_grids = crate::vucc::parse_grid_list(v);
-                keep(q.prop.my_vucc_grids.is_some());
-            }
             "SOTA_REF" | "POTA_REF" | "WWFF_REF" | "IOTA" => {
                 let r = crate::refs::normalize(v);
                 let (slot, ok): (&mut Option<String>, fn(&str) -> bool) = match f.name.as_str() {
@@ -328,6 +324,11 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             extra.push(f.clone());
         }
     }
+    // Własna lista graniczna bez własnego lokatora z rekordu (add-qso-propagation-entry D2).
+    if !crate::vucc::list_allows(overrides.text("my_vucc_grids"), overrides.text("my_grid")) {
+        overrides.remove("my_vucc_grids");
+        extra.extend(record.iter().find(|f| f.name == "MY_VUCC_GRIDS" && !f.value.trim().is_empty()).cloned());
+    }
 
     q.call = call.ok_or(Reject::NoCall)?;
     let qso_time = match (date, time) {
@@ -402,7 +403,7 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "TIME_ON", q.qso_time.get(11..19).map(|t| t.replace(':', "")));
     push(&mut out, "BAND", q.band.as_ref().map(|b| b.to_lowercase()));
     push(&mut out, "FREQ", q.freq_hz.map(format_mhz));
-    let Propagation { prop_mode, sat_name, band_rx, freq_rx, vucc_grids, my_vucc_grids } = &q.prop;
+    let Propagation { prop_mode, sat_name, band_rx, freq_rx, vucc_grids } = &q.prop;
     push(&mut out, "BAND_RX", band_rx.as_ref().map(|b| b.to_lowercase()));
     push(&mut out, "FREQ_RX", freq_rx.map(format_mhz));
     push(&mut out, "PROP_MODE", prop_mode.clone());
@@ -420,7 +421,6 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "CNTY", q.cnty.clone());
     push(&mut out, "GRIDSQUARE", q.grid.clone());
     push(&mut out, "VUCC_GRIDS", vucc_grids.clone());
-    push(&mut out, "MY_VUCC_GRIDS", my_vucc_grids.clone());
     push(&mut out, "NAME", q.name.clone());
     push(&mut out, "QTH", q.qth.clone());
     push(&mut out, "COMMENT", q.comment.clone());
@@ -735,9 +735,9 @@ mod tests {
             band_rx: Some("70CM".into()),
             freq_rx: Some(435_650_000),
             vucc_grids: Some("JO90,JO91".into()),
-            my_vucc_grids: Some("KN09,KN19".into()),
         };
         assert_eq!(q.qso.prop, expected);
+        assert_eq!(q.qso.overrides.text("my_vucc_grids"), Some("KN09,KN19"));
         let f = export_record(&qso_from(&q), None);
         for (name, value) in [
             ("PROP_MODE", "SAT"),
@@ -748,6 +748,7 @@ mod tests {
             ("MY_VUCC_GRIDS", "KN09,KN19"),
         ] {
             assert_eq!(field(&f, name), Some(value), "{name}");
+            assert_eq!(f.iter().filter(|f| f.name == name).count(), 1, "{name} raz w rekordzie");
         }
         assert_eq!(to_qso(&f).unwrap(), q);
         // Puste pola nie trafiają do eksportu.
@@ -760,6 +761,7 @@ mod tests {
         let bad = [("PROP_MODE", "XYZ"), ("BAND_RX", "11m"), ("FREQ_RX", "abc"), ("VUCC_GRIDS", "JO90,JO92"), ("MY_VUCC_GRIDS", "JO90")];
         let q = to_qso(&base(&[&[("BAND", "2m"), ("MODE", "CW")], &bad[..]].concat())).unwrap();
         assert_eq!(q.qso.prop, Propagation::default());
+        assert!(q.qso.overrides.is_empty());
         assert_eq!(q.extra, rec(&bad));
     }
 
@@ -779,6 +781,11 @@ mod tests {
             let (p, grid, extra) = check(&pair);
             assert_eq!((grid.as_deref(), p.vucc_grids), (Some("JO80"), None));
             assert_eq!(extra, rec(&[("VUCC_GRIDS", "JO90,JO91")]));
+        }
+        for pair in [[("MY_GRIDSQUARE", "JO90"), ("MY_VUCC_GRIDS", "KN09,KN19")], [("MY_VUCC_GRIDS", "KN09,KN19"), ("MY_GRIDSQUARE", "JO90")]] {
+            let q = to_qso(&base(&[&[("BAND", "2m"), ("MODE", "CW")], &pair[..]].concat())).unwrap();
+            assert_eq!((q.qso.overrides.text("my_grid"), q.qso.overrides.text("my_vucc_grids")), (Some("JO90"), None));
+            assert_eq!(q.extra, rec(&[("MY_VUCC_GRIDS", "KN09,KN19")]));
         }
         assert_eq!(check(&[("FREQ_RX", "145.950")]).0.freq_rx, Some(145_950_000), "sama częstotliwość odbioru zostaje");
     }

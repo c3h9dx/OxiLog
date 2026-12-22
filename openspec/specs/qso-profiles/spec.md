@@ -7,7 +7,7 @@ Profil QSO opisuje konfigurację i lokalizację stacji (znak stacji, lokalizacja
 ## Requirements
 
 ### Requirement: Pola Profilu QSO
-Profil QSO SHALL zawierać nazwę, znak stacji oraz pola stacji: lokator, QTH, DXCC, strefę CQ, strefę ITU, województwo, powiat, szerokość i długość geograficzną, wysokość n.p.m., referencje SOTA, POTA, WWFF i IOTA, inny program dyplomowy (nazwa i referencja), sprzęt, antenę, moc i identyfikator zawodów (`CONTEST_ID`). Pola stacji MAY pozostać puste.
+Profil QSO SHALL zawierać nazwę, znak stacji oraz pola stacji: lokator, lokatory graniczne (`MY_VUCC_GRIDS`), QTH, DXCC, strefę CQ, strefę ITU, województwo, powiat, szerokość i długość geograficzną, wysokość n.p.m., referencje SOTA, POTA, WWFF i IOTA, inny program dyplomowy (nazwa i referencja), sprzęt, antenę, moc i identyfikator zawodów (`CONTEST_ID`). Pola stacji MAY pozostać puste.
 
 #### Scenario: Utworzenie Profilu QSO aktywacji
 - **WHEN** użytkownik tworzy Profil QSO o nazwie „SOTA SP/BZ-001” ze znakiem SP9XYZ/P, lokatorem KN09ab, referencją SOTA SP/BZ-001 i mocą 5 W
@@ -110,3 +110,18 @@ Program SHALL pozwalać usunąć Profil QSO z zachowaniem QSO. Każde powiązane
 - **GIVEN** aktywny Profil QSO
 - **WHEN** użytkownik usuwa go dowolną ścieżką
 - **THEN** program wymaga wskazania innego aktywnego Profilu QSO przed zapisem kolejnego QSO
+
+### Requirement: Lokatory graniczne w Profilu QSO
+Lokatory graniczne profilu SHALL być puste albo wskazywać dwa pola o wspólnej krawędzi lub cztery o wspólnym narożniku. Program MUST zapisywać je wielkimi literami, po przecinku, bez spacji. Gdy profil ma też lokator, lista MUST zawierać jego pierwsze cztery znaki. W przeciwnym razie program MUST odmówić zapisu profilu i wskazać pole.
+
+#### Scenario: Stacja na granicy pól
+- **WHEN** użytkownik zapisuje Profil QSO z lokatorem KN09xm i lokatorami granicznymi „kn09, kn19”
+- **THEN** profil ma lokatory graniczne KN09,KN19, a powiązane QSO bez nadpisania je dziedziczą
+
+#### Scenario: Niesąsiadujące pola w profilu
+- **WHEN** użytkownik próbuje zapisać Profil QSO z lokatorami granicznymi KN09,KN29
+- **THEN** program odmawia zapisu i wskazuje pole lokatorów granicznych
+
+#### Scenario: Lista bez lokatora profilu
+- **WHEN** użytkownik próbuje zapisać Profil QSO z lokatorem JO90 i lokatorami granicznymi KN09,KN19
+- **THEN** program odmawia zapisu i podaje, że lista nie zawiera lokatora profilu

@@ -494,3 +494,54 @@ async fn identyfikator_zawodow_korzysta_z_regul_profilu() {
     assert!(detached.profile_id.is_none());
     assert_eq!(detached.station.text("contest_id"), Some("CQ-WW-CW"));
 }
+
+// ---- Zmiana Profilu QSO w edycji (add-qso-edit-profile-picker 1.1) ----
+
+/// Przeniesienie do innego (także zablokowanego) profilu: pola chronione z nowego profilu
+/// zamiast wyjątku z importu, nadpisana moc zostaje, antena bez nadpisania z nowego profilu.
+#[tokio::test]
+async fn zmiana_profilu_qso() {
+    let mut lb = logbook().await;
+    let home = profile(&lb, "Dom", &[("station_call", "SP9ABC"), ("my_grid", "JO90"), ("my_antenna", "Yagi")]).await;
+    let mut station = station(&[("station_call", "SP9ABC/1"), ("my_grid", "JO82"), ("my_antenna", "GP")]);
+    station.set("tx_pwr", 100.0).unwrap();
+    let away = lb.create_profile("Wakacje", station).await.unwrap();
+    lb.set_profile_locked(away.id, true).await.unwrap();
+    lb.set_active_profile(home.id).await.unwrap();
+    let mut new = qso("DL1ABC");
+    new.overrides.set("my_grid", "JO91").unwrap();
+    new.overrides.set("tx_pwr", 5.0).unwrap();
+    let saved = save_imported(&lb, new).await;
+    assert!(saved.is_overridden("my_grid"));
+
+    // Błędne pole łączności i nieistniejący profil: QSO bez zmian.
+    let edit = QsoEdit { profile_id: Some(away.id), mode: " ".into(), ..saved.to_edit() };
+    lb.edit_qso(saved.id, edit).await.unwrap_err();
+    let edit = QsoEdit { profile_id: Some(oxilog_core::model::new_id()), call: "DL2ABC".into(), ..saved.to_edit() };
+    assert!(matches!(lb.edit_qso(saved.id, edit).await, Err(Error::ProfileNotFound)));
+    // Dotychczasowy profil to brak zmiany: wyjątek z importu zostaje.
+    let edit = QsoEdit { profile_id: Some(home.id), ..saved.to_edit() };
+    assert_eq!(lb.edit_qso(saved.id, edit).await.unwrap(), saved);
+
+    let q = lb.edit_qso(saved.id, QsoEdit { profile_id: Some(away.id), ..saved.to_edit() }).await.unwrap();
+    assert_eq!(q.profile_id, Some(away.id));
+    assert_eq!((q.station.text("station_call"), q.station.text("my_grid"), q.station.text("my_antenna")), (Some("SP9ABC/1"), Some("JO82"), Some("GP")));
+    assert_eq!(q.station.get("tx_pwr"), Some(&Value::Real(5.0)));
+    assert_eq!(q.overridden.iter().copied().collect::<Vec<_>>(), ["tx_pwr"]);
+    assert_eq!((&q.operator, q.to_edit()), (&saved.operator, saved.to_edit()), "operator i pola łączności bez zmian");
+}
+
+/// QSO bez profilu dostaje profil i jego dane własnej stacji.
+#[tokio::test]
+async fn przypisanie_profilu_qso_bez_profilu() {
+    let lb = logbook().await;
+    let home = profile(&lb, "Dom", &[("station_call", "SP9ABC"), ("my_grid", "JO90")]).await;
+    let mut new = qso("DL1ABC");
+    new.overrides = station(&[("station_call", "SP9OLD"), ("my_city", "Tarnow"), ("my_rig", "K3")]);
+    let saved = save_imported(&lb, new).await;
+    assert_eq!(saved.profile_id, None);
+    let q = lb.edit_qso(saved.id, QsoEdit { profile_id: Some(home.id), ..saved.to_edit() }).await.unwrap();
+    assert_eq!(q.profile_id, Some(home.id));
+    assert_eq!((q.station.text("station_call"), q.station.text("my_grid"), q.station.text("my_city")), (Some("SP9ABC"), Some("JO90"), None));
+    assert_eq!((q.station.text("my_rig"), q.is_overridden("my_rig")), (Some("K3"), true));
+}

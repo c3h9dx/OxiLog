@@ -54,7 +54,9 @@ Mapa obejmuje na początku wszystkie zrobione lokatory kategorii. Kółko myszy 
 
 **Który lokator się liczy:** zawsze lokator z QSO. Gdy QSO ma lokatory graniczne (`VUCC_GRIDS`), liczy się każdy z nich. Lokator dwuznakowy (JO) się nie liczy. Lokator jest potwierdzony, gdy któreś zaliczone QSO z nim ma potwierdzenie LoTW albo kartę QSL, także wtedy, gdy potwierdzenie podaje inny lokator albo nie podaje żadnego. Samo eQSL nie wystarcza.
 
-**Karta QSL z innym lokatorem:** popraw lokator w Edycji QSO i zaznacz otrzymaną kartę. Gdy inny lokator podaje LoTW, Dziennik ma wpis WARN z oboma lokatorami, a QSO się nie zmienia.
+**Gdzie wpisać dane:** propagację, satelitę, pasmo i częstotliwość odbioru oraz lokatory graniczne korespondenta w New QSO (układ Standard, sekcja „Propagacja i odbiór”) albo w Edycji QSO. Własne lokatory graniczne (`MY_VUCC_GRIDS`) w Profilu QSO.
+
+**Karta QSL z innym lokatorem:** popraw lokator w Edycji QSO i zaznacz otrzymaną kartę. Gdy karta podaje kilka lokatorów z granicy pól, wpisz je jako lokatory graniczne. Gdy inny lokator podaje LoTW, Dziennik ma wpis WARN z oboma lokatorami, a QSO się nie zmienia.
 
 **Różnica wobec regulaminu:** ARRL zalicza lokator z potwierdzenia, a OxiLog lokator z logu. Przed zgłoszeniem dyplomu sprawdź QSO z ostrzeżeniem o lokatorze. Pomysł, by lokator z LoTW zastępował lokator w QSO, opisuje [lotw.md](lotw.md#do-rozważenia-lokator-z-lotw-zamiast-lokatora-z-qso).
 

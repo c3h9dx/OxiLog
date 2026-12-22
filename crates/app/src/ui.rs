@@ -8,7 +8,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Fill, Length, Theme, window};
 
-use oxilog_core::Backend;
+use oxilog_core::{Backend, QsoProfile};
 use oxilog_core::station_fields::{STATION_FIELDS, StationField};
 use uuid::Uuid;
 
@@ -144,6 +144,14 @@ pub const PROP_KEYS: [(&str, &str); 20] = [
     ("TEP", "prop-TEP"),
     ("TR", "prop-TR"),
 ];
+
+/// Lista propagacji (puste i kody ADIF z opisem) i pozycja wybranego kodu.
+fn prop_options(code: &str) -> (Vec<Pick<String>>, Option<Pick<String>>) {
+    let mut modes = vec![pick(tr!("value-none"), String::new())];
+    modes.extend(PROP_KEYS.iter().map(|(code, key)| pick(format!("{code}: {}", tr!(key)), (*code).to_owned())));
+    let selected = modes.iter().find(|p| p.value.eq_ignore_ascii_case(code.trim())).cloned();
+    (modes, selected)
+}
 
 /// Nazwa stanu wysłania do serwisu.
 pub fn sent_label(v: oxilog_core::model::SentView) -> String {
@@ -492,12 +500,7 @@ impl App {
                 .on_press_maybe(e.enabled.then_some(Message::Cmd(e.command)))
                 .into()
         }));
-        let menu = container(list).padding(4).style(|t: &Theme| {
-            let mut s = container::bordered_box(t);
-            s.border.radius = 6.0.into();
-            s.shadow = iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.25), offset: iced::Vector::new(0.0, 3.0), blur_radius: 10.0 };
-            s
-        });
+        let menu = container(list).padding(4).style(style::menu);
         let x = crate::menubar::offset(i);
         let catcher = mouse_area(Space::new().width(Fill).height(Fill)).on_press(Message::MenuBar(None));
         stack![base, catcher, pin(menu).x(x).y(28.0)].into()
@@ -1297,6 +1300,42 @@ impl App {
             let input = input(k.example(), e.refs.get(k), 90.0, move |s| Message::Entry(EntryField::Ref(k), s)).on_submit(Message::EntrySubmit);
             line3 = line3.push(labelled(name, input));
         }
+        // Propagacja i odbiór (add-qso-propagation-entry D4). Lista wyboru nie przyjmuje fokusu,
+        // więc kod da się też wpisać z klawiatury. Zwinięty nagłówek pokazuje ustawione wartości.
+        let summary = if e.show_propagation { String::new() } else { e.propagation_summary() };
+        let mut prop_title = tr!("entry-propagation");
+        if !summary.is_empty() {
+            prop_title = format!("{prop_title}: {summary}");
+        }
+        let prop_arrow = if e.show_propagation { "▼" } else { "▶" };
+        let mut prop = column![
+            button(text(format!("{prop_arrow} {prop_title}")).size(SIZE)).style(button::text).padding([2, 0]).on_press(Message::TogglePropagation)
+        ]
+        .spacing(8);
+        if e.show_propagation {
+            let hinted = |name: String, hint: &str, value: &str, width: f32, f: EntryField| {
+                labelled(name, input(hint, value, width, move |s| Message::Entry(f, s)).on_submit(Message::EntrySubmit))
+            };
+            let (modes, mode) = prop_options(&e.prop_mode);
+            prop = prop
+                .push(
+                    row![
+                        hinted(field_label(oxilog_core::field::PROP_MODE), "SAT", &e.prop_mode, 70.0, EntryField::PropMode),
+                        pick_list(modes, mode, |p: Pick<String>| Message::Entry(EntryField::PropMode, p.value)).style(style::pick).text_size(SIZE).width(200),
+                        hinted(field_label(oxilog_core::field::SAT_NAME), "RS-44", &e.sat_name, 90.0, EntryField::SatName),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        hinted(tr!("entry-freq-rx"), "435640", &e.freq_rx_khz, 80.0, EntryField::FreqRx),
+                        hinted(field_label(oxilog_core::field::BAND_RX), "70CM", &e.band_rx, 50.0, EntryField::BandRx),
+                        hinted(tr!("entry-vucc-grids"), "JO90,JO91", &e.vucc_grids, 160.0, EntryField::VuccGrids),
+                    ]
+                    .spacing(10),
+                );
+        }
         let arrow = if e.show_station { "▼" } else { "▶" };
         let mut col = column![
             profile_row,
@@ -1304,6 +1343,7 @@ impl App {
             line2,
             line_name,
             line3,
+            prop,
             button(text(format!("{arrow} {}", tr!("entry-station"))).size(SIZE)).style(button::text).padding([2, 0]).on_press(Message::ToggleStation),
         ]
         .spacing(8);
@@ -1421,9 +1461,7 @@ impl App {
             );
         }
         // Propagacja i satelita są niezależne; żadne nie blokuje zapisu (add-vucc-award D9).
-        let mut modes = vec![pick(tr!("value-none"), String::new())];
-        modes.extend(PROP_KEYS.iter().map(|(code, key)| pick(format!("{code}: {}", tr!(key)), (*code).to_owned())));
-        let mode = modes.iter().find(|p| p.value == edit.prop_mode).cloned();
+        let (modes, mode) = prop_options(&edit.prop_mode);
         form = form.push(
             row![
                 container(label(field_label(oxilog_core::field::PROP_MODE))).width(150),
@@ -1440,6 +1478,18 @@ impl App {
             .spacing(6)
             .align_y(Alignment::Center),
         );
+        // Odbiór i lokatory graniczne korespondenta (add-qso-propagation-entry D3).
+        for (name, hint, value, f) in [
+            (tr!("entry-freq-rx"), "435640", &edit.freq_rx_khz, EditField::FreqRx),
+            (field_label(oxilog_core::field::BAND_RX), "70CM", &edit.band_rx, EditField::BandRx),
+            (field_label(oxilog_core::field::VUCC_GRIDS), "JO90,JO91", &edit.vucc_grids, EditField::VuccGrids),
+        ] {
+            form = form.push(
+                row![container(label(name)).width(150), input(hint, value, 200.0, move |s| Message::Edit(f, s))]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            );
+        }
         for k in RefKind::ALL {
             form = form.push(
                 row![
@@ -1512,13 +1562,32 @@ impl App {
                 .spacing(6),
         );
         form = form.push(rule::horizontal(1)).push(weak(tr!("edit-station-hint")));
+        // Lista nad danymi stacji: pola poniżej od razu pokazują wybrany profil
+        // (add-qso-edit-profile-picker D3).
+        let profiles: &[QsoProfile] = self.core.log.as_ref().map_or(&[], |l| &l.profiles);
+        let options: Vec<Pick<Uuid>> = profiles.iter().map(|p| pick(p.name.clone(), p.id)).collect();
+        let selected = options.iter().find(|p| Some(p.value) == edit.profile).cloned();
+        form = form.push(
+            row![
+                container(label(tr!("entry-profile"))).width(STATION_LABEL_WIDTH),
+                pick_list(options, selected, |p: Pick<Uuid>| Message::EditQsoProfile(p.value))
+                    .placeholder(tr!("value-none"))
+                    .style(style::pick)
+                    .text_size(SIZE)
+                    .width(Fill),
+                Space::new().width(UNDO_WIDTH),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        );
         for f in STATION_FIELDS {
-            // Pole bez nadpisania pokazuje wartość dziedziczoną z profilu jako podpowiedź.
-            if qso.profile_id.is_some() && f.protected {
-                form = form.push(station_field_readonly(f, format_value(qso.station.get(f.column)), qso.is_overridden(f.column)));
+            let (value, overridden) = edit.station_value(profiles, f.column);
+            if edit.has_profile() && f.protected {
+                form = form.push(station_field_readonly(f, value, overridden));
                 continue;
             }
-            let hint = if qso.is_overridden(f.column) { String::new() } else { format_value(qso.station.get(f.column)) };
+            // Pole bez nadpisania pokazuje wartość dziedziczoną z profilu jako podpowiedź.
+            let hint = if overridden { String::new() } else { value };
             let column = f.column;
             form = form.push(station_field_line(f, &edit.overrides[f.column], &hint, move |s| Message::EditOverride(column, s), None));
         }

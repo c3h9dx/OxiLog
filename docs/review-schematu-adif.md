@@ -14,7 +14,7 @@ Schemat SQLite odtworzyłem w pamięci, stosując migracje 1–8 (stan po zmiani
 |---|---:|---:|
 | 181 pól ADIF rekordu QSO | 70 mapowań do kolumn `qso` | 111 bez dedykowanej kolumny |
 | 71 kolumn `qso` | 68 | 3 techniczne lub zbiorcze |
-| 24 kolumny `qso_profile` | 21 | 3 wewnętrzne |
+| 25 kolumn `qso_profile` | 22 | 3 wewnętrzne |
 
 `QSO_DATE` i `TIME_ON` tworzą `qso_time`, a `MODE` i `SUBMODE` korzystają z `mode`. Dlatego 70 tagów odpowiada 68 kolumnom. `SFI`, `K_INDEX` i `A_INDEX` mają kolumny `sfi`, `k_index` i `a_index` (add-qso-space-weather); program dopisuje je przy zapisie QSO z New QSO i WSJT-X, a import przenosi tylko wartości z pliku. Sześć kolumn poza bezpośrednim mapowaniem to `qso.id`, `qso.profile_id`, `qso.adif_extra` oraz `qso_profile.id`, `qso_profile.name` i `qso_profile.locked`.
 
@@ -49,7 +49,7 @@ Szczegóły każdego pola są w CSV. Zestawienie obejmuje tylko to, co robi prog
 
 ## Optymalizacja do rozważenia
 
-1. **Zachować dziedziczenie profilu i nadpisania.** Powtórzenie nazw 21 kolumn w obu tabelach realizuje dwie funkcje. W profilu leży wartość domyślna, w QSO ewentualne nadpisanie. `qso_effective` daje spójny odczyt. Przeniesienie nadpisań do osobnej tabeli warto rozważyć po pomiarze rozmiaru bazy i kosztu zapytań.
+1. **Zachować dziedziczenie profilu i nadpisania.** Powtórzenie nazw 22 kolumn w obu tabelach realizuje dwie funkcje. W profilu leży wartość domyślna, w QSO ewentualne nadpisanie. `qso_effective` daje spójny odczyt. Przeniesienie nadpisań do osobnej tabeli warto rozważyć po pomiarze rozmiaru bazy i kosztu zapytań.
 2. **Najpierw zweryfikować zgodność formatów.** Dodać próby importu i ponownego eksportu dla kodu DXCC 0, serialu 0, POTA z lokalizacją i podemisji SSB. Dedykowane kolumny warto dodawać dla danych, które OxiLog pokazuje, edytuje, filtruje albo wykorzystuje do obliczeń.
 3. **Zmierzyć indeksy z nakładającymi się prefiksami.** `qso_profile_id(profile_id)` jest prefiksem `qso_profile_call(profile_id, call)`, a `qso_call(call)` jest prefiksem `qso_call_band_profile(call, band, profile_id)`. Węższy indeks może być tańszy dla części odczytów, a każdy indeks kosztuje zapis. Przed usunięciem porównać `EXPLAIN QUERY PLAN` i czasy filtrowania profilu, Last QSO, wykrywania duplikatów i importu.
 4. **Zachować jeden czas UTC i częstotliwość w całkowitych Hz.** Obecna reprezentacja nadaje się do sortowania czasu i porównywania częstotliwości. Pole końca QSO lub częstotliwość RX oznaczają odrębne dane i mogą dostać własne kolumny, gdy funkcja ich potrzebuje.
@@ -134,7 +134,7 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `band_rx` | TEXT | tak | `BAND_RX` | Jak `band`. |
 | `freq_rx` | INTEGER | tak | `FREQ_RX` | ADIF w MHz, baza w całkowitych Hz. |
 | `vucc_grids` | TEXT | tak | `VUCC_GRIDS` | Dwa albo cztery sąsiednie pola, po przecinku. |
-| `my_vucc_grids` | TEXT | tak | `MY_VUCC_GRIDS` | Jak `vucc_grids`. Bez dziedziczenia z profilu. |
+| `my_vucc_grids` | TEXT | tak | `MY_VUCC_GRIDS` | Jak `vucc_grids`. NULL dziedziczy z profilu. |
 | `adif_extra` | TEXT | tak | — | Kontener na wiele dodatkowych wartości z ADI. |
 
 ### `qso_profile`
@@ -146,6 +146,7 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `locked` | INTEGER | nie | — | Flaga wewnętrzna 0/1 określająca blokadę edycji profilu. |
 | `station_call` | TEXT | nie | `STATION_CALLSIGN` |  |
 | `my_grid` | TEXT | tak | `MY_GRIDSQUARE` |  |
+| `my_vucc_grids` | TEXT | tak | `MY_VUCC_GRIDS` | Jak `vucc_grids`. |
 | `my_city` | TEXT | tak | `MY_CITY` |  |
 | `my_dxcc` | INTEGER | tak | `MY_DXCC` |  |
 | `my_cq_zone` | INTEGER | tak | `MY_CQ_ZONE` |  |

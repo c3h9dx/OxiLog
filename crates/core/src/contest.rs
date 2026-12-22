@@ -427,6 +427,9 @@ pub struct Catalog {
     pub errors: Vec<String>,
 }
 
+/// Nazwa zawodów według `CONTEST_ID` wielkimi literami.
+pub type ContestNames = BTreeMap<String, String>;
+
 impl Catalog {
     pub fn read(path: &Path) -> Self {
         let mut catalog = Self::default();
@@ -464,6 +467,22 @@ impl Catalog {
         }
         catalog.errors.sort();
         catalog
+    }
+
+    /// Nazwy zawodów do nazw profili w imporcie Auto (name-import-profiles-by-contest D1).
+    /// Identyfikator z kilku definicji jest pominięty: nie wiadomo, której nazwy użyć.
+    pub fn names(&self) -> ContestNames {
+        let mut names: BTreeMap<String, Option<&str>> = BTreeMap::new();
+        for definition in self.definitions.values() {
+            names
+                .entry(definition.contest_id.trim().to_uppercase())
+                .and_modify(|name| *name = None)
+                .or_insert(Some(definition.name.trim()));
+        }
+        names
+            .into_iter()
+            .filter_map(|(id, name)| Some((id, name?.to_owned())))
+            .collect()
     }
 
     /// Nakłada definicje użytkownika na definicje z paczki (add-bundled-contests D3): plik
@@ -551,6 +570,23 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// name-import-profiles-by-contest 1.1: identyfikator wielkimi literami, a wspólny dla
+    /// dwóch definicji bez nazwy.
+    #[test]
+    fn nazwy_zawodow_wedlug_identyfikatora() {
+        let mut catalog = Catalog::read(&repo());
+        let names = catalog.names();
+        assert_eq!(names["CQ-WW-CW"], "CQ WW DX CW");
+        assert_eq!(names["SPDXCONTEST"], "SP DX Contest");
+        let mut own = catalog.definitions["cq-ww-cw"].clone();
+        own.contest_id = "cq-ww-cw".into();
+        own.name = "Moje CQ WW".into();
+        catalog.definitions.insert("moje".into(), own);
+        let names = catalog.names();
+        assert!(!names.contains_key("CQ-WW-CW"));
+        assert_eq!(names["CQ-WW-SSB"], "CQ WW DX SSB");
     }
 
     #[test]
