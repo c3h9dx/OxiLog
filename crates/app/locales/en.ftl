@@ -436,6 +436,8 @@ qso-count = { $count ->
 ## DX Cluster (add-dx-cluster)
 window-cluster = Cluster
 settings-tab-cluster = Cluster
+settings-tab-modes = Modes
+settings-modes-note = The program shows the checked modes on its selection lists. For now they are used by the mode list on the Band Map. Unchecking a mode does not change saved QSOs.
 cluster-status-off = disconnected
 cluster-status-connecting = connecting…
 cluster-status-connected = connected
@@ -503,6 +505,7 @@ dxcc-ref-confirmed = { $reference }: confirmed
 dxcc-count-eqsl = Count eQSL as confirmation
 bandmap-no-freq = Frequency unknown: connect the radio or enter a frequency in New QSO.
 bandmap-no-band = Frequency outside the amateur bands.
+bandmap-mode-all = All modes
 bandmap-clear-old = Clear older than 15 min ({ $band })
 bandmap-clear-all = Clear all bands
 

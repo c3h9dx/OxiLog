@@ -22,6 +22,8 @@ pub enum SettingsTab {
     General,
     Radio,
     Cluster,
+    /// Emisje na listach wyboru (add-bandmap-mode-filter D5).
+    Modes,
     Messages,
     /// Konta serwisów internetowych (add-callbook-lookup D5).
     Services,

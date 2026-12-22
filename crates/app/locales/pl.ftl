@@ -437,6 +437,8 @@ qso-count = { $count ->
 ## DX Cluster (add-dx-cluster)
 window-cluster = Cluster
 settings-tab-cluster = Cluster
+settings-tab-modes = Emisje
+settings-modes-note = Zaznaczone emisje program pokazuje na listach wyboru. Teraz korzysta z nich lista emisji na Band Mapie. Odznaczenie emisji nie zmienia zapisanych QSO.
 cluster-status-off = rozłączony
 cluster-status-connecting = łączenie…
 cluster-status-connected = połączony
@@ -504,6 +506,7 @@ dxcc-ref-confirmed = { $reference }: potwierdzona
 dxcc-count-eqsl = Licz eQSL jako potwierdzenie
 bandmap-no-freq = Częstotliwość nieznana: połącz radio albo wpisz częstotliwość w New QSO.
 bandmap-no-band = Częstotliwość poza pasmami krótkofalarskimi.
+bandmap-mode-all = Wszystkie emisje
 bandmap-clear-old = Wyczyść starsze niż 15 min ({ $band })
 bandmap-clear-all = Wyczyść wszystkie pasma
 

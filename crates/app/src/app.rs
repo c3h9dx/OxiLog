@@ -247,6 +247,8 @@ pub enum Message {
     Lang(Lang),
     Mode(WindowMode),
     MultiOp(bool),
+    /// Emisja na listach wyboru: zaznaczona albo nie (karta Emisje).
+    ShowMode(&'static str, bool),
     /// Pobieranie danych z internetu (add-space-weather D5); wyłączenie usuwa subskrypcje zbiorów.
     Internet(bool),
     /// Wyjście z pola znaku w New QSO (add-callbook-lookup D3).
@@ -316,6 +318,8 @@ pub enum Message {
     SpotClick(u64),
     /// Band Map: kółko myszy (`true`: przybliżenie) i kliknięcie w skalę (Hz).
     BandMapZoom(bool),
+    /// Filtr emisji Band Mapy (add-bandmap-mode-filter D4).
+    BandMapMode(String),
     BandMapTune(i64),
     /// Menu podręczne Band Mapy: otwarcie w podanym miejscu albo zamknięcie.
     BandMapMenu(Option<crate::bandmap::MenuPlace>),
@@ -1266,6 +1270,7 @@ impl App {
                     );
                 }
             }
+            Message::ShowMode(mode, on) => self.settings.show_mode(mode, on),
             Message::MultiOp(on) => {
                 self.settings.multi_op = on;
                 if self.core.log.is_some() {
@@ -1675,6 +1680,7 @@ impl App {
                     self.settings.band_map.zoom(band, hi - lo, zoom_in);
                 }
             }
+            Message::BandMapMode(filter) => self.settings.band_map.mode_filter = filter,
             Message::BandMapTune(hz) => {
                 self.entry_active = true;
                 self.tune(hz, None);
@@ -6274,6 +6280,91 @@ mod integration {
             drop(app);
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    /// add-bandmap-mode-filter 1.3: karta Emisje bez otwartego logu, w obu językach.
+    #[tokio::test]
+    async fn karta_emisje_bez_logu() {
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let _task = app.handle(Message::SettingsTab(SettingsTab::Modes));
+        app.ws.open(WindowKind::Settings);
+        let _task = app.after_update();
+        for lang in [Lang::En, Lang::Pl] {
+            crate::i18n::set_lang(lang);
+            drop(app.view(app.main_id));
+        }
+        let _task = app.handle(Message::ShowMode("PSK31", false));
+        let _task = app.handle(Message::ShowMode("JT9", true));
+        let listed = |m| app.settings.mode_list().any(|x| x == m);
+        assert!(!listed("PSK31") && listed("JT9") && listed("CW"));
+    }
+
+    /// add-bandmap-mode-filter 1.3, 3.1: filtr zmienia tylko skalę Band Mapy.
+    #[tokio::test]
+    async fn filtr_emisji_band_mapy() {
+        let (path, _, profile) = log_with_profile("Dom").await;
+        let settings = Settings { window_mode: WindowMode::Single, internet: false, ..Settings::default().upgraded(Lang::Pl) };
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        let _task = app.handle(Message::PickProfile(profile));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+        if !app.ws.is_open(WindowKind::BandMap) {
+            let _task = app.run(Command::ToggleWindow(WindowKind::BandMap));
+        }
+        for (field, value) in [(EntryField::Call, "DL1ABC"), (EntryField::Freq, "14025")] {
+            let _task = app.update(Message::Entry(field, value.into()));
+        }
+        app.spots.add(band_spot("G4ABC", 14_025_000, 1), unix_now());
+        app.spots.add(oxilog_core::spot::Spot { mode: Some("SSB"), ..band_spot("OK1XYZ", 14_026_000, 1) }, unix_now());
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        app.rig_cmd = Some(sender);
+        app.settings.rig.enabled = true;
+        app.rig_state = Some(crate::rig::RigState { freq_hz: 14_025_000, mode: "CW".into() });
+        let visible = |app: &App| -> Vec<String> {
+            let range = crate::bandmap::Range { lo: 14_000_000, hi: 14_350_000 };
+            let mut calls: Vec<String> = crate::bandmap::visible_spots(app.spots.spots(), &app.bandmap_hidden, app.settings.band_map_filter(), "20M", range)
+                .iter().map(|s| s.dx_call.clone()).collect();
+            calls.sort();
+            calls
+        };
+        assert_eq!(visible(&app), ["G4ABC", "OK1XYZ"]);
+        let _task = app.update(Message::BandMapMode("CW".into()));
+        assert_eq!(visible(&app), ["G4ABC"]);
+        assert_eq!(app.spots.spots().len(), 2, "okno Cluster ma oba spoty");
+        let entry = &app.core.log.as_ref().unwrap().entry;
+        assert_eq!((entry.call.as_str(), entry.freq_khz.as_str(), app.rig_state.as_ref().unwrap().freq_hz), ("DL1ABC", "14025", 14_025_000));
+        assert!(commands.try_recv().is_err(), "bez polecenia do radia");
+        for lang in [Lang::En, Lang::Pl] {
+            crate::i18n::set_lang(lang);
+            drop(app.view(app.main_id));
+        }
+
+        // Zmiana pasma zostawia wybór, a otwarcie listy zamyka menu podręczne.
+        app.rig_state = Some(crate::rig::RigState { freq_hz: 7_025_000, mode: "CW".into() });
+        let _task = app.update(Message::BandMapMenu(Some(crate::bandmap::MenuPlace { x: 10.0, y: 10.0, width: 200.0 })));
+        assert!(app.bandmap_menu.is_some());
+        let _task = app.update(Message::BandMapMenu(None));
+        assert_eq!((app.bandmap_menu, app.settings.band_map_filter()), (None, "CW"));
+
+        // Odznaczenie wybranej emisji w Ustawieniach.
+        let _task = app.update(Message::ShowMode("CW", false));
+        let _task = app.update(Message::ShowMode("CW", true));
+        assert_eq!(app.settings.band_map_filter(), "");
+        assert_eq!(visible(&app), ["G4ABC", "OK1XYZ"]);
+
+        // Czyszczenie obejmuje spoty ukryte przez filtr.
+        let _task = app.update(Message::BandMapMode("CW".into()));
+        let _task = app.update(Message::BandMapClearAll);
+        let _task = app.update(Message::BandMapMode(String::new()));
+        assert!(visible(&app).is_empty());
+
+        // QSO w emisji odznaczonej w Ustawieniach.
+        let _task = app.update(Message::ShowMode("RTTY", false));
+        let _task = app.update(Message::Entry(EntryField::Mode, "RTTY".into()));
+        let _task = app.update(Message::EntrySubmit);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|r| r.call == "DL1ABC" && r.mode == "RTTY")).await;
+        drop(app);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Bez pobierania danych z internetu nie ma żadnej pętli pobierania; obie listy mają

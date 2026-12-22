@@ -8,13 +8,15 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke};
-use iced::widget::{Space, button, column, container, mouse_area, opaque, pin, stack, text};
+use iced::widget::{Space, button, column, container, mouse_area, opaque, pick_list, pin, stack, text};
 use iced::{Color, Element, Fill, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse};
 use serde::{Deserialize, Serialize};
 
+use oxilog_core::band::{ModeGroup, mode_group, mode_matches};
 use oxilog_core::spot::Spot;
 
 use crate::app::{App, Message, unix_now};
+use crate::ui::{Pick, pick};
 
 /// Rozpiętość skali bez zapisanej wartości dla pasma.
 pub const DEFAULT_SPAN: i64 = 25_000;
@@ -29,11 +31,18 @@ const FADE_AFTER: i64 = 15 * 60;
 const LABEL_H: f32 = 16.0;
 const TEXT_SIZE: f32 = 12.0;
 
-/// Ustawienia Band Map: rozpiętość skali zapamiętana dla każdego pasma osobno (D1).
+/// Wartości filtra emisji dla grup; pusta to wszystkie emisje, pozostałe to nazwy emisji
+/// (add-bandmap-mode-filter D2).
+pub const PHONE: &str = "PHONE";
+pub const DIGITAL: &str = "DIGITAL";
+
+/// Ustawienia Band Map: rozpiętość skali zapamiętana dla każdego pasma osobno (D1) i filtr
+/// emisji wspólny dla pasm; do odczytu służy [`crate::settings::Settings::band_map_filter`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BandMapSettings {
     pub span_by_band: BTreeMap<String, i64>,
+    pub mode_filter: String,
 }
 
 impl BandMapSettings {
@@ -155,11 +164,23 @@ pub fn shown_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>) -> impl Iterato
     spots.iter().filter(move |s| seen.insert((s.band, s.dx_call.as_str(), s.mode))).filter(|s| !hidden.contains(&s.id))
 }
 
-/// Spoty do narysowania: z pasma `band` i widocznego zakresu. Zakres jest sprawdzany na końcu,
+/// Czy spot o emisji `mode` pasuje do filtra; spot bez emisji pasuje zawsze. Spot w SSB nie
+/// mówi, która to wstęga, więc pasuje do USB i LSB (add-bandmap-mode-filter D3).
+pub fn mode_fits(filter: &str, mode: Option<&str>) -> bool {
+    let Some(mode) = mode else { return true };
+    match filter {
+        "" => true,
+        PHONE => mode_group(mode) == Some(ModeGroup::Phone),
+        DIGITAL => mode_group(mode) == Some(ModeGroup::Digital),
+        _ => mode_matches(filter, mode) || mode_matches(mode, filter),
+    }
+}
+
+/// Spoty do narysowania: z pasma `band`, pasujące do filtra emisji i z widocznego zakresu. Zakres jest sprawdzany na końcu,
 /// żeby najnowszy spot poza zakresem ukrywał starsze. Pozostałe nie są rysowane ani liczone
 /// jako pominięte (add-band-map D2).
-pub fn visible_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>, band: &str, range: Range) -> Vec<&'a Spot> {
-    shown_spots(spots, hidden).filter(|s| s.band == Some(band) && (range.lo..=range.hi).contains(&s.freq_hz)).collect()
+pub fn visible_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>, filter: &str, band: &str, range: Range) -> Vec<&'a Spot> {
+    shown_spots(spots, hidden).filter(|s| s.band == Some(band) && mode_fits(filter, s.mode) && (range.lo..=range.hi).contains(&s.freq_hz)).collect()
 }
 
 /// Czy spot jest rysowany bledziej; takie spoty usuwa „Wyczyść starsze niż 15 min”
@@ -185,7 +206,7 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
     let range = scale_range(freq, span, band);
     let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
     let band_name = oxilog_core::band::band_for_freq(freq).unwrap_or_default();
-    let current = visible_spots(app.spots.spots(), &app.bandmap_hidden, band_name, range);
+    let current = visible_spots(app.spots.spots(), &app.bandmap_hidden, app.settings.band_map_filter(), band_name, range);
     let marks = current.iter().map(|s| {
         if let Some(mark) = app.contest_spot(s) {
             if mark.multiplier { Some(crate::dxcc_state::Mark::New) }
@@ -207,7 +228,26 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
     })
     .width(Fill)
     .height(Fill);
-    with_menu(app, scale.into(), band_name)
+    column![mode_picker(app), with_menu(app, scale.into(), band_name)].into()
+}
+
+/// Lista emisji nad skalą. Jej otwarcie zamyka menu podręczne, bo warstwa łapiąca kliknięcia
+/// leży tylko nad skalą (add-bandmap-mode-filter D4).
+fn mode_picker(app: &App) -> Element<'_, Message> {
+    let mut modes: Vec<Pick<String>> = vec![
+        pick(tr!("bandmap-mode-all"), String::new()),
+        pick(tr!("dxcc-group-phone"), PHONE.to_owned()),
+        pick(tr!("dxcc-group-digital"), DIGITAL.to_owned()),
+    ];
+    modes.extend(app.settings.mode_list().map(|m| pick(m, m.to_owned())));
+    let selected = modes.iter().find(|p| p.value == app.settings.band_map_filter()).cloned();
+    let list = pick_list(modes, selected, |p: Pick<String>| Message::BandMapMode(p.value))
+        .on_open(Message::BandMapMenu(None))
+        .style(crate::style::pick)
+        .text_size(13)
+        .padding([3, 6])
+        .width(Fill);
+    container(list).padding([2, 4]).into()
 }
 
 /// Szerokość menu podręcznego; w węższym oknie menu zwęża się do szerokości okna.
@@ -476,7 +516,7 @@ mod tests {
     }
 
     fn shown(spots: &[Spot], range: Range) -> Vec<(String, i64)> {
-        visible_spots(spots, &HashSet::new(), "20M", range).iter().map(|s| (s.dx_call.clone(), s.freq_hz)).collect()
+        visible_spots(spots, &HashSet::new(), "", "20M", range).iter().map(|s| (s.dx_call.clone(), s.freq_hz)).collect()
     }
 
     #[test]
@@ -502,6 +542,45 @@ mod tests {
         assert_eq!(shown(&other, all), vec![("DL1ABC".into(), 14_025_000)]);
     }
 
+    /// add-bandmap-mode-filter 2.1: grupy, pojedyncze emisje, wstęgi i spot bez emisji.
+    #[test]
+    fn dopasowanie_do_filtra_emisji() {
+        let fits = |filter, modes: &[&str]| modes.iter().all(|m| mode_fits(filter, Some(m)));
+        let none = |filter, modes: &[&str]| !modes.iter().any(|m| mode_fits(filter, Some(m)));
+        assert!(fits("", &["CW", "SSB", "FT8"]));
+        assert!(fits(PHONE, &["SSB", "AM", "FM"]) && none(PHONE, &["CW", "FT8"]));
+        assert!(fits(DIGITAL, &["FT8", "RTTY", "JT9", "FST4W"]) && none(DIGITAL, &["CW", "SSB"]));
+        assert!(fits("CW", &["CW"]) && none("CW", &["SSB", "RTTY"]));
+        assert!(fits("FT8", &["FT8"]) && none("FT8", &["FT4", "CW"]));
+        assert!(fits("USB", &["SSB", "USB"]) && none("USB", &["LSB", "AM"]));
+        assert!(fits("LSB", &["SSB"]) && fits("SSB", &["USB", "LSB"]));
+        for filter in ["", PHONE, DIGITAL].into_iter().chain(oxilog_core::band::MODES) {
+            assert!(mode_fits(filter, None), "{filter}: spot bez emisji");
+        }
+    }
+
+    /// add-bandmap-mode-filter 2.2: filtr na skali.
+    #[test]
+    fn filtr_emisji_na_skali() {
+        let all = Range { lo: 14_000_000, hi: 14_350_000 };
+        let spots = [
+            spot("DL1ABC", 14_200.0, Some("FT8"), 120),
+            spot("OK1XYZ", 14_080.0, Some("FT4"), 110),
+            spot("G4ABC", 14_025.0, Some("CW"), 100),
+            spot("JA1ABC", 14_074.0, None, 90),
+            spot("DL1ABC", 14_074.0, Some("FT8"), 60),
+        ];
+        let calls = |filter: &str, range: Range| -> Vec<(&str, i64)> {
+            visible_spots(&spots, &HashSet::new(), filter, "20M", range).iter().map(|s| (s.dx_call.as_str(), s.freq_hz / 1000)).collect()
+        };
+        assert_eq!(calls("FT8", all), [("DL1ABC", 14_200), ("JA1ABC", 14_074)]);
+        assert_eq!(calls(DIGITAL, all), [("DL1ABC", 14_200), ("OK1XYZ", 14_080), ("JA1ABC", 14_074)]);
+        assert_eq!(calls("CW", all), [("G4ABC", 14_025), ("JA1ABC", 14_074)]);
+        assert_eq!(calls("", all).len(), 4);
+        let near = Range { lo: 14_060_000, hi: 14_090_000 };
+        assert_eq!(calls("FT8", near), [("JA1ABC", 14_074)], "starszy spot DL1ABC nie wraca");
+    }
+
     /// add-bandmap-clear-menu 1.1: wyczyszczona stacja wraca tylko z nowszym spotem.
     #[test]
     fn powrot_wyczyszczonej_stacji() {
@@ -510,7 +589,7 @@ mod tests {
         let all = Range { lo: 14_000_000, hi: 14_350_000 };
         let from = |server: u32, s: Spot| Spot { sources: vec![SpotSource::Server(server)], ..s };
         let shown = |list: &SpotList, hidden: &HashSet<u64>| -> Vec<i64> {
-            visible_spots(list.spots(), hidden, "20M", all).iter().map(|s| s.freq_hz).collect()
+            visible_spots(list.spots(), hidden, "", "20M", all).iter().map(|s| s.freq_hz).collect()
         };
         let mut list = SpotList::default();
         let cleared = from(1, spot("DL1ABC", 14_031.0, Some("CW"), now - 960));

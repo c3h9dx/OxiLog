@@ -94,6 +94,16 @@ pub fn mode_group(mode: &str) -> Option<ModeGroup> {
     }
 }
 
+/// Emisje do wyboru na listach programu, w kolejności pokazywanej operatorowi: CW, fonia,
+/// cyfrowe (add-bandmap-mode-filter D1). Nazwy takie, jakie zapisują się w QSO.
+pub const MODES: [&str; 27] = [
+    "CW", "SSB", "USB", "LSB", "AM", "FM", "C4FM", "DMR", "DSTAR", "FREEDV", "FT8", "FT4", "JS8", "RTTY", "PSK31", "PSK63", "PSK125", "JT65", "JT9",
+    "JT4", "Q65", "FST4", "MSK144", "MFSK", "OLIVIA", "HELL", "SSTV",
+];
+
+/// Emisje z [`MODES`] zaznaczone, dopóki operator nie wybierze własnych.
+pub const DEFAULT_MODES: [&str; 11] = ["CW", "SSB", "AM", "FM", "FT8", "FT4", "RTTY", "PSK31", "JT65", "Q65", "MSK144"];
+
 /// Emisja w logu dla emisji radia z Hamlib: wstęga USB/LSB i ogólne SSB bez zmian; `None` dla
 /// emisji cyfrowych (PKTUSB, PKTLSB, PKTFM i podobnych) i nieznanych: wtedy pole emisji
 /// zostaje bez zmian.
@@ -252,6 +262,16 @@ mod tests {
         assert_eq!(log_mode_for_hamlib("PKTLSB"), None);
         assert_eq!(log_mode_for_hamlib("PKTFM"), None);
         assert_eq!(log_mode_for_hamlib("XYZ"), None);
+    }
+
+    #[test]
+    fn katalog_emisji() {
+        let unique: std::collections::BTreeSet<_> = MODES.into_iter().collect();
+        assert_eq!(unique.len(), MODES.len(), "bez powtórzeń");
+        assert!(MODES.iter().all(|m| *m == m.to_ascii_uppercase()));
+        let groups: Vec<_> = MODES.iter().map(|m| mode_group(m).unwrap()).collect();
+        assert!(groups.is_sorted(), "CW, fonia, cyfrowe");
+        assert!(DEFAULT_MODES.iter().all(|m| MODES.contains(m)));
     }
 
     #[test]

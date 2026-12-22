@@ -187,6 +187,9 @@ pub struct Settings {
     pub cluster: crate::cluster::ClusterSettings,
     /// Band Map (add-band-map D1).
     pub band_map: crate::bandmap::BandMapSettings,
+    /// Emisje zaznaczone na karcie Emisje: jedna lista do wyboru dla całego programu
+    /// (add-bandmap-mode-filter D2). Do odczytu służy [`Settings::mode_list`].
+    pub modes: BTreeSet<String>,
     /// Łączenie z internetem: pobieranie zbiorów danych i serwisy (add-online-services D4);
     /// brak pola daje `true`. Dawne pole `online_data` jest pomijane bez przenoszenia wartości.
     pub internet: bool,
@@ -307,6 +310,7 @@ impl Default for Settings {
             rig: crate::rig::RigSettings::default(),
             cluster: crate::cluster::ClusterSettings::default(),
             band_map: crate::bandmap::BandMapSettings::default(),
+            modes: oxilog_core::band::DEFAULT_MODES.map(str::to_owned).into(),
             internet: true,
             dxcc: DxccSettings::default(),
             theme: ThemePref::System,
@@ -330,6 +334,31 @@ pub fn validate_station_name(name: &str) -> Result<String, StationNameTooLong> {
 }
 
 impl Settings {
+    /// Emisje do wyboru w kolejności katalogu; nazwy spoza katalogu są pomijane.
+    pub fn mode_list(&self) -> impl Iterator<Item = &'static str> {
+        oxilog_core::band::MODES.into_iter().filter(|m| self.modes.contains(*m))
+    }
+
+    /// Zaznaczenie emisji na karcie Emisje. Odznaczenie emisji wybranej na Band Mapie wyłącza
+    /// filtr, żeby ponowne zaznaczenie nie włączyło go po cichu.
+    pub fn show_mode(&mut self, mode: &'static str, on: bool) {
+        if on {
+            self.modes.insert(mode.to_owned());
+        } else {
+            self.modes.remove(mode);
+            if self.band_map.mode_filter == mode {
+                self.band_map.mode_filter.clear();
+            }
+        }
+    }
+
+    /// Filtr emisji Band Mapy; wartość, której nie ma na liście, oznacza wszystkie emisje.
+    pub fn band_map_filter(&self) -> &str {
+        let filter = self.band_map.mode_filter.as_str();
+        let listed = [crate::bandmap::PHONE, crate::bandmap::DIGITAL].contains(&filter) || self.mode_list().any(|m| m == filter);
+        if listed { filter } else { "" }
+    }
+
     /// Ustawienia po wczytaniu: brakujące pola dostały wartości domyślne, a język
     /// przy pierwszym uruchomieniu pochodzi z systemu.
     pub fn upgraded(mut self, system_lang: Lang) -> Self {
@@ -444,6 +473,34 @@ mod tests {
         let back: Settings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
         assert!(back.layout(WindowMode::Single).open.is_empty(), "układy trybów są osobne");
+    }
+
+    /// add-bandmap-mode-filter 1.2, 2.1: lista emisji i filtr w pliku ustawień.
+    #[test]
+    fn lista_emisji_i_filtr_band_mapy() {
+        let read = |s: &str| ron::from_str::<Settings>(s).unwrap();
+        let s = read("(station_name: \"RUN1\", band_map: ())");
+        assert!(s.mode_list().eq(oxilog_core::band::DEFAULT_MODES), "brak pola: domyślne");
+        assert_eq!(s.band_map_filter(), "");
+
+        let mut s = Settings::default();
+        s.show_mode("JT9", true);
+        s.show_mode("CW", false);
+        s.band_map.mode_filter = "JT9".into();
+        let back = read(&ron::to_string(&s).unwrap());
+        assert_eq!(back, s);
+        assert_eq!(back.mode_list().next(), Some("SSB"));
+        assert!(back.mode_list().any(|m| m == "JT9"));
+        assert_eq!(back.band_map_filter(), "JT9");
+        s.show_mode("JT9", false);
+        s.show_mode("JT9", true);
+        assert_eq!(s.band_map_filter(), "", "ponowne zaznaczenie nie przywraca filtra");
+
+        s.modes.clear();
+        assert_eq!(read(&ron::to_string(&s).unwrap()).mode_list().count(), 0, "pusty wybór zostaje");
+        let s = read("(station_name: \"RUN1\", modes: [\"XYZ\", \"FT8\"], band_map: (mode_filter: \"XYZ\"))");
+        assert!(s.mode_list().eq(["FT8"]));
+        assert_eq!((s.band_map_filter(), s.station_name.as_str()), ("", "RUN1"));
     }
 
     #[test]

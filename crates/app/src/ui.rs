@@ -108,7 +108,7 @@ pub(crate) fn reveal_operator(index: usize) -> iced::Task<Message> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick<T> {
     label: String,
-    value: T,
+    pub(crate) value: T,
 }
 
 impl<T> fmt::Display for Pick<T> {
@@ -117,7 +117,7 @@ impl<T> fmt::Display for Pick<T> {
     }
 }
 
-fn pick<T>(label: impl Into<String>, value: T) -> Pick<T> {
+pub(crate) fn pick<T>(label: impl Into<String>, value: T) -> Pick<T> {
     Pick { label: label.into(), value }
 }
 
@@ -781,6 +781,7 @@ impl App {
             (SettingsTab::General, "settings-tab-general"),
             (SettingsTab::Radio, "settings-tab-radio"),
             (SettingsTab::Cluster, "settings-tab-cluster"),
+            (SettingsTab::Modes, "settings-tab-modes"),
             (SettingsTab::Messages, "settings-tab-messages"),
             (SettingsTab::Services, "settings-tab-services"),
         ]
@@ -789,17 +790,43 @@ impl App {
             let style = if self.settings_tab == tab { button::primary } else { button::secondary };
             btn(tr!(key), Some(Message::SettingsTab(tab))).style(rounded(style)).into()
         }))
-        .spacing(4);
+        .spacing(4)
+        .wrap();
         let body = match self.settings_tab {
             SettingsTab::Profiles => self.profiles_tab(),
             SettingsTab::Station => self.station_tab(),
             SettingsTab::General => self.general_tab(),
             SettingsTab::Radio => self.radio_tab(),
             SettingsTab::Cluster => self.cluster_tab(),
+            SettingsTab::Modes => self.modes_tab(),
             SettingsTab::Messages => self.messages_tab(),
             SettingsTab::Services => self.services_tab(),
         };
         column![tabs, rule::horizontal(1), vscroll(body).height(Fill)].spacing(8).into()
+    }
+
+    /// Karta Emisje (add-bandmap-mode-filter D5): emisje na listach wyboru, w grupach.
+    fn modes_tab(&self) -> El<'_> {
+        use oxilog_core::band::{MODES, ModeGroup, mode_group};
+        let mut col = column![weak(tr!("settings-local-note")), weak(tr!("settings-modes-note"))].spacing(6);
+        for (group, title) in [
+            (ModeGroup::Cw, tr!("dxcc-group-cw")),
+            (ModeGroup::Phone, tr!("dxcc-group-phone")),
+            (ModeGroup::Digital, tr!("dxcc-group-digital")),
+        ] {
+            let boxes = MODES.into_iter().filter(|m| mode_group(m) == Some(group)).map(|mode| {
+                checkbox(self.settings.modes.contains(mode))
+                    .label(mode)
+                    .on_toggle(move |on| Message::ShowMode(mode, on))
+                    .style(style::check)
+                    .size(14)
+                    .text_size(SIZE)
+                    .width(90)
+                    .into()
+            });
+            col = col.push(strong(title)).push(row(boxes).spacing(6).wrap());
+        }
+        col.into()
     }
 
     fn messages_tab(&self) -> El<'_> {
