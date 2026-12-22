@@ -1,0 +1,39 @@
+(
+    name: "PGA-TEST",
+    contest_id: "PGA-TEST",
+    cabrillo: Some((
+        contest: "PGA-TEST",
+        version: "2.0",
+        serial_digits: 3, zone_digits: 0, exchange_width: 7,
+        required: ["NAME"],
+        categories: [
+            (name: "MO-MIX", headers: {"CATEGORY": ["MO-MIX"]}),
+            (name: "MO-CW", headers: {"CATEGORY": ["MO-CW"]}),
+            (name: "MO-SSB", headers: {"CATEGORY": ["MO-SSB"]}),
+            (name: "SO-MIX", headers: {"CATEGORY": ["SO-MIX"]}),
+            (name: "SO-CW", headers: {"CATEGORY": ["SO-CW"]}),
+            (name: "SO-SSB", headers: {"CATEGORY": ["SO-SSB"]}),
+            (name: "SO-QRP-MIX", headers: {"CATEGORY": ["SO-QRP-MIX"]}),
+            (name: "SO-QRP-CW", headers: {"CATEGORY": ["SO-QRP-CW"]}),
+            (name: "SO-QRP-SSB", headers: {"CATEGORY": ["SO-QRP-SSB"]}),
+            (name: "OPEN-MIX", headers: {"CATEGORY": ["OPEN-MIX"]}),
+            (name: "OPEN-CW", headers: {"CATEGORY": ["OPEN-CW"]}),
+            (name: "OPEN-SSB", headers: {"CATEGORY": ["OPEN-SSB"]}),
+        ],
+    )),
+    modes: ["CW", "SSB"],
+    bands: ["80M"],
+    // Z każdą stacją raz na CW i raz na SSB.
+    dupe: PerBandMode,
+    // Numer i kod gminy bez odstępu, np. 001EL09. Kod gminy pochodzi z pola Powiat w profilu.
+    joined: true,
+    exchange: [
+        (when: Dxcc([269]),
+         sent: [Rst, Serial, Text(name: "commune", from_profile: Some("my_cnty"), check: Some(Pattern("AA99")))],
+         rcvd: [Rst, Serial, Text(name: "commune", adif: Some(Cnty), check: Some(Pattern("AA99")))]),
+        (when: NotDxcc([269]), sent: [Rst, Serial], rcvd: [Rst, Serial]),
+    ],
+    // Regulamin 2026: https://pga-zawody.pzk.pl/readarticle.php?article_id=20
+    scoring: [(points: 1)],
+    multipliers: [],
+)

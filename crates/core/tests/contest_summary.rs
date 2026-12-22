@@ -9,7 +9,7 @@ use oxilog_core::model::{DxccFields, QsoEdit};
 
 fn sp_dx() -> Definition {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests");
-    Catalog::read(&path).definitions.remove("sp-dx").unwrap()
+    Catalog::read(&path).definitions.remove("spdxcontest").unwrap()
 }
 
 fn cty() -> CtyList {
@@ -61,8 +61,8 @@ async fn summary(lb: &oxilog_core::Logbook, profile: uuid::Uuid, def: &Definitio
 async fn profil_identyfikator_nadpisania_kolejnosc_i_braki() {
     let (cty, def) = (cty(), sp_dx());
     let mut lb = logbook().await;
-    let sp = profile(&lb, "SP DX", &[("station_call", "SP3ABC"), ("contest_id", "sp-dx")]).await;
-    let other = profile(&lb, "Inny", &[("station_call", "SP3ABC"), ("contest_id", "SP-DX")]).await;
+    let sp = profile(&lb, "SP DX", &[("station_call", "SP3ABC"), ("contest_id", "spdxcontest")]).await;
+    let other = profile(&lb, "Inny", &[("station_call", "SP3ABC"), ("contest_id", "SPDXContest")]).await;
 
     lb.set_active_profile(other.id).await.unwrap();
     lb.save_qso(contact(&cty, "ZS1ABC", None)).await.unwrap();
@@ -106,7 +106,7 @@ async fn profil_identyfikator_nadpisania_kolejnosc_i_braki() {
 async fn numer_nadany_z_calej_sesji() {
     let (cty, def) = (cty(), sp_dx());
     let mut lb = logbook().await;
-    let p = profile(&lb, "SP DX", &[("station_call", "DL1ABC"), ("contest_id", "SP-DX")]).await;
+    let p = profile(&lb, "SP DX", &[("station_call", "DL1ABC"), ("contest_id", "SPDXContest")]).await;
     lb.set_active_profile(p.id).await.unwrap();
     import_to(&lb, p.id, &adif_contact(&cty, "SP3ABC", "1000", &[("SRX_STRING", "P"), ("STX", "7"), ("CONTEST_ID", "TEST")])).await;
     let rows = lb.contest_qsos(p.id).await.unwrap();

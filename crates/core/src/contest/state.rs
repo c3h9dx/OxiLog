@@ -71,6 +71,8 @@ pub struct Summary {
     pub points: Option<u64>,
     pub bands: Vec<BandSummary>,
     pub multipliers: Vec<MultEntry>,
+    /// Definicja nie ma mnożników, więc wynikiem jest suma punktów.
+    pub points_only: bool,
 }
 
 impl Summary {
@@ -83,9 +85,10 @@ impl Summary {
         self.multipliers.iter().filter(|m| m.band.is_none())
     }
 
-    /// Wynik: suma punktów QSO razy suma mnożników.
+    /// Wynik: suma punktów QSO razy suma mnożników, a w zawodach bez mnożników suma punktów.
     pub fn score(&self) -> Option<u64> {
-        self.points.map(|points| points * self.multiplier_count())
+        let factor = if self.points_only { 1 } else { self.multiplier_count() };
+        self.points.map(|points| points * factor)
     }
 
     pub fn incomplete(&self) -> bool {
@@ -255,6 +258,7 @@ impl ContestState {
             (&a.kind, rank(&a.band), &a.band, value(&a.value)).cmp(&(&b.kind, rank(&b.band), &b.band, value(&b.value)))
         });
         state.summary.points = def.has_scoring().then_some(points);
+        state.summary.points_only = def.multipliers.is_empty();
         state
     }
 
@@ -468,7 +472,7 @@ mod tests {
 
     #[test]
     fn numer_i_reguly_duplikatu() {
-        let mut def = Catalog::read(&repo()).definitions.remove("sp-dx").unwrap();
+        let mut def = Catalog::read(&repo()).definitions.remove("spdxcontest").unwrap();
         let rows = [qso("DL1ABC", 230, 14, "14"), qso("DL2ABC", 230, 15, "14")];
         let state = build(&def, Some(269), None, &rows);
         assert_eq!(state.next_serial(), Some(16));

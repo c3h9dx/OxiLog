@@ -236,6 +236,7 @@ pub(crate) fn contest_field_label(name: &str) -> String {
         "province" | "region" => tr!("contest-region"),
         "power" => tr!("contest-power"),
         "itu_or_hq" => tr!("contest-itu-hq"),
+        "commune" => tr!("contest-commune"),
         _ => name.to_owned(),
     }
 }

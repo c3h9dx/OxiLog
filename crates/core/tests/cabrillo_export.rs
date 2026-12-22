@@ -32,7 +32,7 @@ async fn sample(d: &Definition) -> (QsoProfile, Qso, Entry) {
     new.rst_rcvd = Some(rst.into());
     new.dxcc.dxcc = Some(291);
     let (sent, got) = match d.contest_id.as_str() {
-        "SP-DX" => {
+        "SPDXContest" => {
             new.srx = Some(17);
             ("F", None)
         }
@@ -69,8 +69,9 @@ async fn sample(d: &Definition) -> (QsoProfile, Qso, Entry) {
 async fn szesc_pelnych_plikow() {
     let catalog = definitions();
     assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
-    assert_eq!(catalog.definitions.len(), 6);
-    for (key, d) in catalog.definitions {
+    assert_eq!(catalog.definitions.len(), 8);
+    // Zgłoszenia PGA mają osobny test z przykładami organizatora.
+    for (key, d) in catalog.definitions.into_iter().filter(|(key, _)| !key.starts_with("pga-")) {
         let (p, mut q, mut e) = sample(&d).await;
         let date = match key.as_str() {
             "cq-ww-cw" => "2026-11-28",
@@ -108,7 +109,7 @@ async fn szesc_pelnych_plikow() {
 }
 #[tokio::test]
 async fn walidacja_i_zakres() {
-    let d = &definitions().definitions["sp-dx"];
+    let d = &definitions().definitions["spdxcontest"];
     let (p, mut q, mut e) = sample(d).await;
     let mut other = q.clone();
     other.profile_id = None;
@@ -134,7 +135,7 @@ async fn walidacja_i_zakres() {
             .unwrap_err()
             .contains("CONTEST_ID")
     );
-    q.station.set("contest_id", "SP-DX").unwrap();
+    q.station.set("contest_id", "SPDXContest").unwrap();
     e.category = "SWL MIXED".into();
     assert_eq!(render(d, &p, &e, &[q.clone()]).unwrap_err(), "CATEGORY");
     e.category = "CHECKLOG".into();
@@ -152,7 +153,7 @@ async fn walidacja_i_zakres() {
 }
 #[tokio::test]
 async fn dx_nadaje_numer_i_odbiera_wojewodztwo() {
-    let d = &definitions().definitions["sp-dx"];
+    let d = &definitions().definitions["spdxcontest"];
     let (mut p, mut q, e) = sample(d).await;
     p.station.set("station_call", "W1AAA").unwrap();
     p.station.set("my_dxcc", 291_i64).unwrap();
@@ -195,7 +196,7 @@ async fn wymagany_nadajnik_i_kategoria() {
 #[tokio::test]
 async fn mieszana_grupa_i_atomowy_zapis() {
     use oxilog_core::contest::Field;
-    let mut d = definitions().definitions.remove("sp-dx").unwrap();
+    let mut d = definitions().definitions.remove("spdxcontest").unwrap();
     let (p, mut q, e) = sample(&d).await;
     d.exchange[0].sent.push(Field::Serial);
     d.exchange[1].rcvd.push(Field::Text {
@@ -219,7 +220,7 @@ async fn mieszana_grupa_i_atomowy_zapis() {
 
 #[tokio::test]
 async fn pasma_z_listy_po_zmianie_kategorii_sp_dx() {
-    let def = &definitions().definitions["sp-dx"];
+    let def = &definitions().definitions["spdxcontest"];
     let categories = &def.cabrillo.as_ref().unwrap().categories;
     let category = |name| categories.iter().find(|c| c.name == name).unwrap();
     let (profile, qso, mut entry) = sample(def).await;
@@ -238,4 +239,121 @@ async fn pasma_z_listy_po_zmianie_kategorii_sp_dx() {
     entry.select(category("CHECKLOG"));
     assert!(entry.bands.is_empty());
     assert!(!render(def, &profile, &entry, rows).unwrap().contains("CATEGORY-BAND:"));
+}
+
+/// Wiersze QSO z przykładów w regulaminach PGA-TEST i PGA-DIGI 2026.
+const PGA_TEST: &[&str] = &[
+    "QSO: 3500 CW 2026-01-08 0709 SP2FAP 599 001EL09 SP8OOB 599 004KS01",
+    "QSO: 3500 CW 2026-01-08 0726 SP2FAP 599 002EL09 SP8JMA 599 007LN02",
+    "QSO: 3500 CW 2026-01-08 0728 SP2FAP 599 003EL09 SP4HHI 599 012OU01",
+    "QSO: 3500 CW 2026-01-08 0745 SP2FAP 599 005EL09 SP5DRR 599 034WM01",
+    "QSO: 3500 CW 2026-01-08 0758 SP2FAP 599 006EL09 SQ9XTX 599 123CZ03",
+    "QSO: 3500 CW 2026-01-08 0759 SP2FAP 599 007EL09 DL8UAA 599 031",
+];
+const PGA_DIGI: &[&str] = &[
+    "QSO: 3500 RY 2026-01-22 0709 SP2FAP 599 001EL09 SP8OOB 599 003KS01",
+    "QSO: 3500 RY 2026-01-22 0726 SP2FAP 599 002EL09 SP8JMA 599 005LN02",
+    "QSO: 3500 RY 2026-01-22 0728 SP2FAP 599 003EL09 SP4HHI 599 015OU01",
+    "QSO: 3500 RY 2026-01-22 0740 SP2FAP 599 004EL09 SP2IU 599 017BY08",
+    "QSO: 3500 RY 2026-01-22 0745 SP2FAP 599 005EL09 SP5DRR 599 024WM01",
+    "QSO: 3500 RY 2026-01-22 0758 SP2FAP 599 006EL09 DL8UAA 599 019",
+];
+
+/// Zgłoszenie SP2FAP z gminy EL09 z łącznościami odczytanymi z wierszy przykładu.
+async fn pga(d: &Definition, category: &str, rows: &[&str]) -> (QsoProfile, Vec<Qso>, Entry) {
+    let mut book = logbook().await;
+    let p = profile(&book, "PGA", &[("station_call", "SP2FAP"), ("contest_id", &d.contest_id), ("my_cnty", "EL09")]).await;
+    book.set_active_profile(p.id).await.unwrap();
+    let group = |text: &str| (text[..3].parse().ok(), Some(text[3..].to_owned()).filter(|t| !t.is_empty()));
+    let mut qsos = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let part: Vec<&str> = row.split_whitespace().collect();
+        let mut new = qso(part[8]);
+        new.freq_hz = Some(part[1].parse::<i64>().unwrap() * 1000);
+        // W PGA-DIGI na zmianę RTTY i PSK63: obie emisje mają w pliku RY.
+        new.mode = match part[2] {
+            "RY" => ["RTTY", "PSK63"][index % 2],
+            mode => mode,
+        }
+        .into();
+        new.rst_rcvd = Some(part[9].into());
+        (new.stx, new.stx_string) = group(part[7]);
+        (new.srx, new.srx_string) = group(part[10]);
+        let mut saved = book.save_qso(new).await.unwrap();
+        saved.qso_time = format!("{}T{}:{}:00Z", part[3], &part[4][..2], &part[4][2..]);
+        qsos.push(saved);
+    }
+    let mut e = Entry::default();
+    e.select(d.cabrillo.as_ref().unwrap().categories.iter().find(|c| c.name == category).unwrap());
+    e.values.insert("NAME".into(), "Jan".into());
+    (p, qsos, e)
+}
+
+fn cty() -> oxilog_core::dxcc::CtyList {
+    oxilog_core::dxcc::CtyList::parse(include_str!("../testdata/cty.csv")).unwrap()
+}
+
+/// add-pga-contests 3.3: całe pliki i wiersze identyczne z przykładami organizatora.
+#[tokio::test]
+async fn zgloszenia_pga() {
+    let catalog = definitions();
+    for (key, category, rows) in [("pga-test", "SO-CW", PGA_TEST), ("pga-digi", "SO-DIGI", PGA_DIGI)] {
+        let d = &catalog.definitions[key];
+        let (p, qsos, e) = pga(d, category, rows).await;
+        let output = oxilog_core::cabrillo::render(d, &p, &e, &qsos, Some(&cty())).unwrap();
+        let lines: Vec<String> = output
+            .lines()
+            .filter(|l| l.starts_with("QSO:"))
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(lines, rows, "{key}");
+        assert!(output.starts_with(&format!("START-OF-LOG: 2.0\r\nCONTEST: {}\r\nCALLSIGN: SP2FAP\r\nCATEGORY: {category}\r\n", d.contest_id)));
+        assert!(!output.contains("CATEGORY-"));
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/cabrillo/{key}.cbr"));
+        let expected = std::fs::read_to_string(file).unwrap().lines().collect::<Vec<_>>().join("\r\n") + "\r\n";
+        assert_eq!(output, expected, "{key}");
+    }
+}
+
+/// add-pga-contests 3.1: oznaczenia emisji, wersja formatu i grupa z odstępem bez `joined`.
+#[tokio::test]
+async fn wersja_emisje_i_grupa_z_odstepem() {
+    let mut d = definitions().definitions.remove("pga-digi").unwrap();
+    let (p, mut qsos, e) = pga(&d, "SO-DIGI", &PGA_DIGI[..1]).await;
+    let render = |d: &Definition, qsos: &[Qso]| oxilog_core::cabrillo::render(d, &p, &e, qsos, Some(&cty()));
+    d.joined = false;
+    assert!(render(&d, &qsos).unwrap().contains("599 001 EL09 SP8OOB        599 003 KS01"));
+    // Emisja dozwolona w zawodach, ale bez oznaczenia w Cabrillo.
+    d.modes.push("FT8".into());
+    qsos[0].mode = "FT8".into();
+    assert!(render(&d, &qsos).unwrap_err().ends_with("SP8OOB 2026-01-22T07:09:00Z — MODE"));
+
+    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests/pga-digi.ron")).unwrap();
+    for (from, to, message) in [
+        ("version: \"2.0\"", "version: \"2\"", "version"),
+        ("\"RTTY\": \"RY\"", "\"RTTY\": \"R\"", "RTTY"),
+        ("\"RTTY\": \"RY\"", "\"RTTY\": \"ry\"", "RTTY"),
+        ("\"PSK\": \"RY\"", "\"PSK63\": \"RY\"", "PSK63"),
+        ("\"PSK\": \"RY\"", "\"CW\": \"RY\"", "CW"),
+    ] {
+        assert!(source.contains(from));
+        let error = Definition::parse(&source.replace(from, to)).unwrap_err();
+        assert!(error.starts_with("cabrillo: ") && error.contains(message), "{to}: {error}");
+    }
+}
+
+/// add-pga-contests 3.4: identyfikator SP DX z listy ADIF trafia do eksportu.
+#[tokio::test]
+async fn identyfikator_sp_dx_w_adif() {
+    let d = &definitions().definitions["spdxcontest"];
+    let mut book = logbook().await;
+    let p = profile(&book, "SP DX", &[("station_call", "SP1ABC"), ("contest_id", &d.contest_id)]).await;
+    book.set_active_profile(p.id).await.unwrap();
+    save(&book, "DL1ABC").await;
+    let mut out = Vec::new();
+    book.export_adif(None, &mut out, None).await.unwrap();
+    let adif = oxilog_core::adif::parse(&out).unwrap();
+    let text = String::from_utf8(out).unwrap().to_ascii_uppercase();
+    assert_eq!(adif.records.len(), 1);
+    assert!(text.contains("<CONTEST_ID:11>SPDXCONTEST"), "{text}");
 }

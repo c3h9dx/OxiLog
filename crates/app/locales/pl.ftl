@@ -551,6 +551,7 @@ contest-serial = Numer QSO
 contest-region = Województwo / stan
 contest-power = Moc
 contest-itu-hq = Strefa ITU / HQ
+contest-commune = Gmina (PGA)
 contest-zone = Strefa CQ
 contest-stx = Numer nadany
 contest-srx = Numer odebrany

@@ -8,6 +8,7 @@ use oxilog_core::contest::{ExchangeRecord, Field, to_record};
 use oxilog_core::geo::{self, LatLon};
 
 pub use oxilog_core::contest::group::{components, split, GroupError};
+use oxilog_core::contest::group::{tokens, write};
 
 /// Wartości do podglądu mnożnika, ESM i makr: poprawny podział albo kolejne słowa
 /// przypisane po kolei do składników (jeden składnik dostaje cały tekst).
@@ -16,21 +17,32 @@ pub fn best_effort(fields: &[Field], text: &str) -> BTreeMap<String, String> {
         return values;
     }
     let comps = components(fields);
-    let trimmed = text.split_whitespace().collect::<Vec<_>>();
+    let trimmed = tokens(&comps, text);
     if comps.len() == 1 && !trimmed.is_empty() {
         return BTreeMap::from([(comps[0].name().to_owned(), trimmed.join(" "))]);
     }
     comps.iter().zip(trimmed).map(|(field, value)| (field.name().to_owned(), value.to_owned())).collect()
 }
 
-/// Tekst grupy z wartości składników: kolejne składniki od początku, do pierwszego bez
-/// wartości, który operator uzupełnia sam.
-pub fn join(fields: &[Field], values: &BTreeMap<String, String>) -> String {
-    components(fields)
+/// Numer łączności w grupie: co najmniej trzy cyfry, np. `004`.
+pub fn serial(value: &str) -> Option<String> {
+    value.trim().parse::<i64>().ok().map(|number| format!("{number:03}"))
+}
+
+/// Tekst grupy z wartości składników w zapisie zawodów, wspólny dla pola i dla `{EXCH}`:
+/// kolejne składniki od początku, do pierwszego bez wartości, który operator uzupełnia sam.
+pub fn join(fields: &[Field], values: &BTreeMap<String, String>, joined: bool) -> String {
+    let parts: Vec<String> = components(fields)
         .iter()
-        .map_while(|field| values.get(field.name()).map(|v| v.trim()).filter(|v| !v.is_empty()))
-        .collect::<Vec<_>>()
-        .join(" ")
+        .map_while(|field| {
+            let value = values.get(field.name()).map(|v| v.trim()).filter(|v| !v.is_empty())?;
+            Some(match field {
+                Field::Serial => serial(value).unwrap_or_else(|| value.to_owned()),
+                _ => value.to_owned(),
+            })
+        })
+        .collect();
+    write(&parts, joined)
 }
 
 /// Rekord kierunku do zapisu: składniki grupy i RST (pole `rst`, gdy definicja go wymaga).
@@ -131,8 +143,10 @@ mod tests {
         assert_eq!(split(&fields, "MA"), Err(GroupError::Missing("serial".into())));
         assert_eq!(split(&fields, "MA XYZ"), Err(GroupError::Invalid("serial".into())));
         assert_eq!(split(&fields, "XX 15"), Err(GroupError::Invalid("region".into())));
-        assert_eq!(join(&fields, &map(&[("region", "MA"), ("serial", "15")])), "MA 15");
-        assert_eq!(join(&fields, &map(&[("serial", "15")])), "", "brak regionu: operator uzupełnia grupę");
+        assert_eq!(join(&fields, &map(&[("region", "MA"), ("serial", "15")]), false), "MA 015");
+        assert_eq!(join(&fields, &map(&[("region", "MA"), ("serial", "15")]), true), "MA015");
+        assert_eq!(join(&fields, &map(&[("region", "MA"), ("serial", "1234")]), false), "MA 1234");
+        assert_eq!(join(&fields, &map(&[("serial", "15")]), false), "", "brak regionu: operator uzupełnia grupę");
         let rec = record(&fields, "MA 015", "599").unwrap();
         assert_eq!((rec.rst.as_deref(), rec.serial, rec.text_value().as_deref()), (Some("599"), Some(15), Some("MA")));
         assert_eq!(record(&fields, "MA 015", ""), Err(GroupError::Missing("rst".into())));
@@ -154,6 +168,9 @@ mod tests {
         // Dwa składniki bez reguł: kilka możliwych podziałów.
         assert_eq!(split(&[text("a"), text("b")], "X Y Z"), Err(GroupError::Ambiguous));
         assert_eq!(best_effort(&fields, "JAN"), map(&[("name", "JAN")]));
+        // Niepełny kod przy numerze: do podglądu trafia już sam numer.
+        let fields = [Field::Serial, region()];
+        assert_eq!(best_effort(&fields, "004M"), map(&[("serial", "004"), ("region", "M")]));
     }
 
     #[test]

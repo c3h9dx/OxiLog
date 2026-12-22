@@ -44,7 +44,7 @@ fn mults(summary: &Summary) -> Vec<String> {
 #[test]
 fn wszystkie_definicje_maja_punktacje() {
     let catalog = Catalog::read(&repo());
-    assert_eq!(catalog.definitions.len(), 6);
+    assert_eq!(catalog.definitions.len(), 8);
     for (id, def) in &catalog.definitions {
         assert!(def.has_scoring(), "{id}");
     }
@@ -131,7 +131,7 @@ fn arrl_dx_obie_strony() {
 #[test]
 fn sp_dx_obie_strony() {
     let cty = cty();
-    let def = definition("sp-dx");
+    let def = definition("spdxcontest");
     let sp = station("SP3ABC");
     let rows = [
         log(&cty, &sp, "DL1ABC", "20M", "CW", None),
@@ -199,4 +199,40 @@ fn wstegi_w_zawodach_ssb() {
     let s = build(&def, None, Some(&cty), &rows).summary;
     assert_eq!((s.qsos, s.dupes, s.rejected), (2, 1, 1));
     assert!(def.allows_mode("USB") && def.allows_mode("lsb") && def.allows_mode("SSB") && !def.allows_mode("FT8"));
+}
+
+/// add-pga-contests 1.3: bez mnożników w definicji wynik to suma punktów, a z niezdobytymi 0.
+#[test]
+fn wynik_bez_mnoznikow() {
+    let cty = cty();
+    let mut def = definition("pga-test");
+    let me = station("SP2FAP");
+    let rows: Vec<_> = ["SP8OOB", "SP8JMA", "SP4HHI"].map(|call| log(&cty, &me, call, "80M", "CW", Some("KS01"))).into();
+    let s = build(&def, None, Some(&cty), &rows).summary;
+    assert_eq!((s.qsos, s.points, s.multiplier_count(), s.score()), (3, Some(3), 0, Some(3)));
+    def.multipliers = vec![Multiplier { when: When::Dxcc(vec![230]), kind: MultKind::Dxcc, per: Scope::Band }];
+    let s = build(&def, None, Some(&cty), &rows).summary;
+    assert_eq!((s.points, s.multiplier_count(), s.score()), (Some(3), 0, Some(0)));
+    def.scoring.clear();
+    assert_eq!(build(&def, None, Some(&cty), &rows).summary.score(), None);
+}
+
+/// add-pga-contests 3.2: ta sama stacja na dwóch emisjach.
+#[test]
+fn duplikaty_pga() {
+    let cty = cty();
+    let me = station("SP2FAP");
+    for (id, modes, expected) in [
+        ("pga-test", ["CW", "SSB"], (2, 0, Some(2))),
+        ("pga-test", ["SSB", "LSB"], (1, 1, Some(1))),
+        ("pga-digi", ["RTTY", "PSK63"], (1, 1, Some(1))),
+    ] {
+        let rows = modes.map(|mode| log(&cty, &me, "SP8OOB", "80M", mode, Some("KS01")));
+        let s = build(&definition(id), None, Some(&cty), &rows).summary;
+        assert_eq!((s.qsos, s.dupes, s.score()), expected, "{id} {modes:?}");
+    }
+    // Inne pasmo i emisja spoza regulaminu nie są zaliczane.
+    let rows = [("40M", "RTTY"), ("80M", "FT8"), ("80M", "CW")].map(|(band, mode)| log(&cty, &me, "SP8OOB", band, mode, Some("KS01")));
+    let s = build(&definition("pga-digi"), None, Some(&cty), &rows).summary;
+    assert_eq!((s.qsos, s.rejected), (0, 3));
 }

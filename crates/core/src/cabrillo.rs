@@ -11,6 +11,12 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub struct Format {
     pub contest: String,
+    /// Wersja w `START-OF-LOG`: `2.0` albo `3.0`.
+    #[serde(default = "default_version")]
+    pub version: String,
+    /// Oznaczenia emisji innych niż CW i SSB: emisja ogólna ADIF na dwie litery, np. RTTY → RY.
+    #[serde(default)]
+    pub modes: BTreeMap<String, String>,
     pub serial_digits: usize,
     pub zone_digits: usize,
     pub exchange_width: usize,
@@ -31,7 +37,20 @@ pub struct Category {
     pub tx_id: bool,
 }
 
+fn default_version() -> String {
+    "3.0".into()
+}
+
 impl Format {
+    /// Oznaczenie emisji w wierszu QSO z emisji ogólnej ADIF: wstęgi USB i LSB to fonia PH.
+    fn mode(&self, mode: &str) -> Option<&str> {
+        match crate::band::adif_mode(mode).0.as_str() {
+            "CW" => Some("CW"),
+            "SSB" => Some("PH"),
+            general => self.modes.get(general).map(String::as_str),
+        }
+    }
+
     pub fn requires(&self, key: &str, entry: &Entry) -> bool {
         self.required.iter().any(|k| k == key)
             || (key == "OPERATORS" && entry.value("CATEGORY-OPERATOR") == "MULTI-OP")
@@ -60,6 +79,22 @@ impl Format {
                 .any(|key| !CONTACT_FIELDS.contains(&key.as_str()))
         {
             return Err("cabrillo: niepoprawny format lub wymagany nagłówek".into());
+        }
+        if !matches!(self.version.as_str(), "2.0" | "3.0") {
+            return Err("cabrillo: version to \"2.0\" albo \"3.0\"".into());
+        }
+        for (mode, mark) in &self.modes {
+            // Podtryb, np. PSK63, nigdy by nie pasował, a CW i SSB mają stałe oznaczenia.
+            if mode.is_empty()
+                || matches!(mode.as_str(), "CW" | "SSB")
+                || crate::band::adif_mode(mode) != (mode.clone(), None)
+                || mark.len() != 2
+                || !mark.bytes().all(|b| b.is_ascii_uppercase())
+            {
+                return Err(format!(
+                    "cabrillo: modes podaje dwie wielkie litery dla emisji ogólnej ADIF innej niż CW i SSB, a nie {mode}: {mark}"
+                ));
+            }
         }
         for c in &self.categories {
             if !valid_line(&c.name)
@@ -128,6 +163,7 @@ fn exchange(
     serial: Option<i64>,
     text: Option<&str>,
     format: &Format,
+    joined: bool,
     sent: bool,
 ) -> Result<(String, String), String> {
     let (rst_key, serial_key, text_key) = if sent {
@@ -190,7 +226,7 @@ fn exchange(
             }
         }
     }
-    Ok((report, group.join(" ")))
+    Ok((report, crate::contest::group::write(&group, joined)))
 }
 
 fn row(
@@ -220,12 +256,7 @@ fn row(
     if !def.bands.is_empty() && !def.bands.iter().any(|b| b.eq_ignore_ascii_case(band)) {
         return Err("FREQ".into());
     }
-    // Emisja Cabrillo z emisji ogólnej ADIF: wstęgi USB i LSB to fonia PH.
-    let mode = match crate::band::adif_mode(&q.mode).0.as_str() {
-        "CW" => "CW",
-        "SSB" => "PH",
-        _ => return Err("MODE".into()),
-    };
+    let mode = format.mode(&q.mode).ok_or("MODE")?;
     if !def.allows_mode(&q.mode) {
         return Err("MODE".into());
     }
@@ -250,6 +281,7 @@ fn row(
         q.stx,
         q.stx_string.as_deref(),
         format,
+        def.joined,
         true,
     )?;
     let (rr, xr) = exchange(
@@ -258,6 +290,7 @@ fn row(
         q.srx,
         q.srx_string.as_deref(),
         format,
+        def.joined,
         false,
     )?;
     if !crate::time::is_utc(&q.qso_time) {
@@ -302,7 +335,7 @@ pub fn render(
         .filter(|c| valid_line(c) && !c.contains(' '))
         .ok_or("STATION_CALLSIGN")?;
     let mut lines = vec![
-        "START-OF-LOG: 3.0".into(),
+        format!("START-OF-LOG: {}", fmt.version),
         format!("CONTEST: {}", fmt.contest),
         format!("CALLSIGN: {call}"),
     ];

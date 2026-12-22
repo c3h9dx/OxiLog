@@ -33,18 +33,22 @@ Plik definicji z błędem SHALL być pominięty, a program MUST pokazać jego na
 - **THEN** okno pokazuje ścieżkę katalogu użytkownika i informację o kopiowaniu definicji, a program zostaje w trybie Standard
 
 ### Requirement: Definicje w repozytorium
-Projekt SHALL zawierać pliki definicji SP DX, CQ WW DX (CW i SSB), ARRL International DX (CW i SSB) i IARU HF Championship, zgodne z aktualnymi regulaminami. Te same pliki MUST trafiać do paczek programu i MUST dawać się skopiować do katalogu użytkownika `contests`, żeby je zmienić albo używać ich bez paczki.
+Projekt SHALL zawierać pliki definicji SP DX, CQ WW DX (CW i SSB), ARRL International DX (CW i SSB), IARU HF Championship, PGA-TEST i PGA-DIGI, zgodne z aktualnymi regulaminami. Zawody obecne na liście `Contest_ID` w ADIF MUST mieć `CONTEST_ID` z tej listy. Te same pliki MUST trafiać do paczek programu i MUST dawać się skopiować do katalogu użytkownika `contests`, żeby je zmienić albo używać ich bez paczki.
 
 #### Scenario: Skopiowane definicje
 - **GIVEN** program uruchomiony bez paczki, a użytkownik skopiował pliki definicji z projektu do katalogu `contests`
 - **WHEN** użytkownik przełącza na tryb Contest
-- **THEN** lista zawodów zawiera SP DX, CQ WW DX CW, CQ WW DX SSB, ARRL DX CW, ARRL DX SSB i IARU HF
+- **THEN** lista zawodów zawiera SP DX, CQ WW DX CW, CQ WW DX SSB, ARRL DX CW, ARRL DX SSB, IARU HF, PGA-TEST i PGA-DIGI
+
+#### Scenario: Identyfikator SP DX
+- **WHEN** operator tworzy profil w zawodach SP DX, zapisuje QSO i eksportuje log do ADIF
+- **THEN** QSO ma `CONTEST_ID` równy `SPDXContest` bez względu na wielkość liter
 
 ### Requirement: Pierwszeństwo definicji użytkownika
 Program SHALL czytać definicje najpierw z paczki, a potem z katalogu użytkownika, i pokazywać je na jednej liście. Definicje MUST być rozpoznawane po nazwie pliku: poprawny plik użytkownika MUST w całości zastąpić definicję z paczki o tej samej nazwie pliku, a plik o innej nazwie MUST dodać osobne zawody. Plik użytkownika z błędem MUST NOT usuwać definicji z paczki o tej samej nazwie.
 
 #### Scenario: Zmieniona definicja z paczki
-- **GIVEN** paczka z plikiem `sp-dx.ron` i plik `sp-dx.ron` w katalogu użytkownika ze zmienioną nazwą zawodów „SP DX klubowy”
+- **GIVEN** paczka z plikiem `spdxcontest.ron` i plik `spdxcontest.ron` w katalogu użytkownika ze zmienioną nazwą zawodów „SP DX klubowy”
 - **WHEN** użytkownik przełącza na tryb Contest
 - **THEN** lista zawiera „SP DX klubowy” i nie zawiera SP DX z paczki, a pozostałe zawody z paczki są bez zmian
 
@@ -54,12 +58,12 @@ Program SHALL czytać definicje najpierw z paczki, a potem z katalogu użytkowni
 - **THEN** lista zawiera siedem zawodów, w tym „SP9 Sprint”
 
 #### Scenario: Błąd w pliku zastępującym
-- **GIVEN** paczka z plikiem `sp-dx.ron` i plik `sp-dx.ron` z błędem składni w katalogu użytkownika
+- **GIVEN** paczka z plikiem `spdxcontest.ron` i plik `spdxcontest.ron` z błędem składni w katalogu użytkownika
 - **WHEN** program wczytuje definicje
 - **THEN** program pokazuje nazwę pliku i opis błędu, a na liście jest SP DX z paczki
 
 #### Scenario: Powrót do definicji z paczki
-- **GIVEN** plik `sp-dx.ron` użytkownika zastępuje definicję z paczki
+- **GIVEN** plik `spdxcontest.ron` użytkownika zastępuje definicję z paczki
 - **WHEN** użytkownik usuwa ten plik i uruchamia program ponownie
 - **THEN** lista zawiera SP DX z paczki
 
@@ -69,7 +73,7 @@ Każda paczka programu (`OxiLog.app` dla macOS, AppImage dla Linuksa oraz `.zip`
 #### Scenario: Pierwsze uruchomienie z paczki
 - **GIVEN** pobrana paczka i komputer bez katalogu danych OxiLog
 - **WHEN** użytkownik otwiera log i przełącza na tryb Contest
-- **THEN** lista zawodów zawiera SP DX, CQ WW DX CW, CQ WW DX SSB, ARRL DX CW, ARRL DX SSB i IARU HF
+- **THEN** lista zawodów zawiera SP DX, CQ WW DX CW, CQ WW DX SSB, ARRL DX CW, ARRL DX SSB, IARU HF, PGA-TEST i PGA-DIGI
 
 #### Scenario: Uruchomienie z innego katalogu
 - **GIVEN** rozpakowane archiwum `.zip` dla Windows
@@ -90,12 +94,35 @@ Katalogiem użytkownika z definicjami zawodów SHALL być `contests` w katalogu 
 - **THEN** zawodów „SP9 Sprint” nie ma na liście, a plik zostaje na miejscu bez zmian
 
 ### Requirement: Zawartość definicji
-Definicja zawodów SHALL określać nazwę, wartość `CONTEST_ID` ADIF, dozwolone emisje, pola wymiany nadawanej i odbieranej, regułę duplikatu (raz w zawodach, raz na paśmie albo raz na paśmie w każdej emisji) i mnożniki. Pole wymiany MUST być jednym z rodzajów: RST, numer łączności, tekst. Pole tekstowe MAY wskazywać pole ADIF, do którego trafia też jego wartość (strefa CQ, strefa ITU, stan). Zestaw pól MAY zależeć od kraju DXCC stacji nadającej.
+Definicja zawodów SHALL określać nazwę, wartość `CONTEST_ID` ADIF, dozwolone emisje, pola wymiany nadawanej i odbieranej, regułę duplikatu (raz w zawodach, raz na paśmie albo raz na paśmie w każdej emisji) i mnożniki, których lista MAY być pusta. Pole wymiany MUST być jednym z rodzajów: RST, numer łączności, tekst. Pole tekstowe MAY wskazywać pole ADIF, do którego trafia też jego wartość (strefa CQ, strefa ITU, stan, lokator, powiat). Zestaw pól MAY zależeć od kraju DXCC stacji nadającej.
 
 #### Scenario: Wymiana zależna od kraju
 - **GIVEN** definicja SP DX: stacje z Polski nadają RST i województwo, pozostałe RST i numer
 - **WHEN** stacja SP9ABC pracuje z DL1ABC
 - **THEN** wymiana nadawana to RST i województwo, a odbierana to RST i numer
+
+#### Scenario: Numer i lokator w wymianie
+- **GIVEN** definicja, w której każda stacja nadaje RST, numer i lokator wskazujący pole ADIF lokatora
+- **WHEN** program wczytuje definicję, a operator wchodzi w te zawody
+- **THEN** grupa odebrana przyjmuje wpis „015 JO90AB” jako numer 15 i lokator JO90AB
+
+### Requirement: Poprawność lokatora w wymianie
+Definicja MAY określać, że pole wymiany jest lokatorem. Takie pole SHALL przyjmować wyłącznie poprawny lokator Maidenhead z 4, 6 albo 8 znakami, bez względu na wielkość liter. Pole wskazujące pole ADIF lokatora MUST być sprawdzane tak samo, także bez osobnej reguły. Niepoprawny lokator MUST wstrzymać zapis QSO ze wskazaniem grupy i składnika.
+
+#### Scenario: Lokator małymi literami
+- **GIVEN** aktywne zawody z numerem i lokatorem w wymianie
+- **WHEN** operator zapisuje QSO z odebraną grupą „015 jo90ab”
+- **THEN** QSO zostaje zapisane z odebranym lokatorem JO90AB
+
+#### Scenario: Litera O zamiast zera
+- **GIVEN** aktywne zawody z numerem i lokatorem w wymianie
+- **WHEN** operator próbuje zapisać QSO z odebraną grupą „015 JO9O”
+- **THEN** program nie zapisuje QSO, zachowuje wpis i wskazuje niepoprawny lokator w grupie odebranej
+
+#### Scenario: Lokator dwuznakowy
+- **GIVEN** aktywne zawody z numerem i lokatorem w wymianie
+- **WHEN** operator próbuje zapisać QSO z odebraną grupą „015 JO”
+- **THEN** program nie zapisuje QSO i wskazuje niepoprawny lokator w grupie odebranej
 
 ### Requirement: Tryb pracy Standard i Contest
 Program SHALL zapamiętywać tryb Standard/Contest wybierany poleceniem „Przełącz tryb Standard / Contest” w menu Contest i stosować jego układ w New QSO. Wejście w tryb Contest MUST wymagać wyboru zawodów i aktywować wybrany lub utworzony w tym oknie Profil QSO. Dla nowego profilu program MUST wypełnić `CONTEST_ID` z definicji. Wyjście z trybu Contest MUST przywracać wcześniej aktywny profil.
@@ -233,3 +260,47 @@ Polecenie „Przełącz tryb Standard / Contest” SHALL być w menu Contest ze 
 - **GIVEN** program bez otwartego logu
 - **WHEN** operator otwiera menu Contest
 - **THEN** polecenie „Przełącz tryb Standard / Contest” jest nieaktywne, a skrót Ctrl+L nie zmienia trybu
+
+### Requirement: Grupa kontrolna pisana łącznie
+Definicja MAY określać, że składniki grupy kontrolnej poza RST pisze się łącznie. Program SHALL wtedy łączyć je bez odstępu we własnej grupie, w komunikatach CW i w Cabrillo. Bez tego ustawienia składniki MUST być oddzielone odstępem. Ustawienie MUST NOT wpływać na to, jakie wpisy operatora program przyjmuje, ani na sposób zapisu wymiany w QSO.
+
+#### Scenario: Dwie definicje z numerem i kodem
+- **GIVEN** definicja z grupą pisaną łącznie i druga bez tego ustawienia, obie z numerem i kodem w wymianie
+- **WHEN** operator zapisuje i eksportuje w każdej z nich QSO z odebraną grupą `001KS01`
+- **THEN** oba QSO mają `SRX` 1 i `SRX_STRING` KS01, a w Cabrillo pierwsze ma `001KS01`, a drugie `001 KS01`
+
+### Requirement: Wzór wartości w wymianie
+Definicja MAY określać wzór pola tekstowego wymiany, w którym `A` oznacza literę A–Z, a `9` cyfrę. Pole SHALL przyjmować wyłącznie wartości o tej samej długości co wzór i zgodne z nim znak po znaku, bez względu na wielkość liter. Wzór pusty albo z innym znakiem MUST powodować odrzucenie definicji.
+
+#### Scenario: Kod gminy
+- **GIVEN** pole ze wzorem `AA99`
+- **WHEN** operator wpisuje `el09`
+- **THEN** program przyjmuje wartość EL09
+
+#### Scenario: Litera O zamiast zera
+- **GIVEN** pole ze wzorem `AA99`
+- **WHEN** operator wpisuje `ELO9`
+- **THEN** program odrzuca wartość i wskazuje niepoprawny składnik
+
+### Requirement: Zawody PGA-TEST i PGA-DIGI
+W PGA-TEST i PGA-DIGI stacja z Polski SHALL nadawać RST, numer i kod gminy pisane łącznie, a stacja zagraniczna RST i numer. PGA-TEST MUST dopuszczać 80M, CW i SSB, i zaliczać stację raz na każdej emisji. PGA-DIGI MUST dopuszczać 80M, RTTY i PSK, i zaliczać stację raz w zawodach niezależnie od emisji. Każde zaliczone QSO daje 1 punkt, bez mnożników.
+
+#### Scenario: Ta sama stacja na dwóch emisjach w PGA-TEST
+- **GIVEN** w profilu PGA-TEST jest QSO z SP8OOB na CW
+- **WHEN** operator zapisuje QSO z SP8OOB na SSB
+- **THEN** wynik wynosi 2 punkty i nie ma duplikatu
+
+#### Scenario: Ta sama stacja na dwóch emisjach w PGA-DIGI
+- **GIVEN** w profilu PGA-DIGI jest QSO z SP8OOB na RTTY
+- **WHEN** operator zapisuje QSO z SP8OOB na PSK63
+- **THEN** drugie QSO jest duplikatem, a wynik wynosi 1 punkt
+
+#### Scenario: Stacja zagraniczna
+- **GIVEN** aktywne zawody PGA-TEST
+- **WHEN** operator zapisuje QSO z DL8UAA z odebraną grupą `031`
+- **THEN** QSO zostaje zapisane z numerem odebranym 31 bez kodu gminy
+
+#### Scenario: Profil bez kodu gminy
+- **GIVEN** aktywne zawody PGA-TEST, a powiat w profilu stacji to `LN`
+- **WHEN** operator próbuje zapisać QSO
+- **THEN** program nie zapisuje QSO i wskazuje niepoprawny kod gminy w grupie nadawanej

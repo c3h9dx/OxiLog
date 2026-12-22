@@ -25,7 +25,7 @@ Do nadawania CW potrzebne jest sterowanie radiem (przez `rigctld` albo bezpośre
 
 ### Definicje zawodów
 
-Paczki programu (`OxiLog.app`, AppImage, `.zip` i `.msi`) zawierają definicje SP DX, CQ WW DX (CW i SSB), ARRL DX (CW i SSB) i IARU HF, więc zawody można wybrać od razu po instalacji. Program czyta najpierw definicje z paczki, a potem z katalogu użytkownika:
+Paczki programu (`OxiLog.app`, AppImage, `.zip` i `.msi`) zawierają definicje SP DX, CQ WW DX (CW i SSB), ARRL DX (CW i SSB), IARU HF, PGA-TEST i PGA-DIGI, więc zawody można wybrać od razu po instalacji. Program czyta najpierw definicje z paczki, a potem z katalogu użytkownika:
 
 - macOS — `~/Library/Application Support/oxilog/contests`
 - Windows — `%APPDATA%\oxilog\contests`
@@ -33,7 +33,7 @@ Paczki programu (`OxiLog.app`, AppImage, `.zip` i `.msi`) zawierają definicje S
 
 Katalog trzeba utworzyć samemu; program niczego w nim nie zapisuje. O tym, co się stanie, decyduje nazwa pliku:
 
-- **Ta sama nazwa co w paczce** (np. `sp-dx.ron`): plik użytkownika zastępuje całą definicję z paczki. Po jego usunięciu wraca definicja z paczki.
+- **Ta sama nazwa co w paczce** (np. `spdxcontest.ron`): plik użytkownika zastępuje całą definicję z paczki. Po jego usunięciu wraca definicja z paczki.
 - **Nowa nazwa** (np. `sp9-sprint.ron`): na liście pojawiają się dodatkowe zawody.
 - **Plik z błędem** jest pomijany z komunikatem, a definicja z paczki zostaje.
 
@@ -47,7 +47,7 @@ oxilog_contest_dir="$HOME/Library/Application Support/oxilog/contests"
 # Linux — zamiast powyższej ścieżki
 # oxilog_contest_dir="${XDG_DATA_HOME:-$HOME/.local/share}/oxilog/contests"
 mkdir -p "$oxilog_contest_dir"
-cp contests/sp-dx.ron "$oxilog_contest_dir/"
+cp contests/* "$oxilog_contest_dir/"
 ```
 
 W PowerShellu na Windows:
@@ -55,7 +55,7 @@ W PowerShellu na Windows:
 ```powershell
 $ContestDir = Join-Path $env:APPDATA 'oxilog\contests'
 New-Item -ItemType Directory -Force $ContestDir | Out-Null
-Copy-Item contests\sp-dx.ron $ContestDir
+Copy-Item contests\spdxcontest.ron $ContestDir
 ```
 
 Program uruchomiony bez paczki (np. `cargo run`) zna tylko katalog użytkownika. Skopiuj wtedy do niego wszystkie pliki: `cp contests/*.ron "$oxilog_contest_dir/"`.
@@ -68,7 +68,7 @@ mv "$oxilog_contest_dir/../cache/contests/"*.ron "$oxilog_contest_dir/"
 
 Jeśli aktywny Profil QSO ma identyfikator zawodów (`CONTEST_ID`) i pasuje do niego dokładnie jedna definicja, przełączenie na tryb Contest od razu wchodzi w te zawody z tym profilem. Wielkość liter nie ma znaczenia. Okno **Zawody** pojawia się, gdy profil nie ma identyfikatora, żadna definicja do niego nie pasuje albo pasuje kilka. Po powrocie do trybu Standard aktywny pozostaje ten sam profil, a Log wraca do wcześniejszego filtra. W trybie Contest okno Log pokazuje tylko QSO profilu zawodów, a filtr profilu jest zablokowany. **Wyczyść filtry** czyści wtedy pozostałe filtry i wyszukiwanie, ale profil zostawia.
 
-Wybierz zawody i profil w oknie **Zawody**. Lista profili pokazuje tylko profile z identyfikatorem wybranych zawodów. Zawsze można też utworzyć nowy profil. Domyślne pola wymiany, numer i wskazania mnożnika wynikają z tego wyboru. W definicji CQ WW pole strefy odbieranej ma postać `Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))`. Pole liczbowe `Serial` trafia do `stx` albo `srx`. Pozostała wymiana trafia do `stx_string` albo `srx_string`, a identyfikator zawodów (`contest_id`) QSO dziedziczy z profilu. Przy tworzeniu profilu w oknie **Zawody** pole wypełnia się z definicji. W QSO powiązanym z profilem jest tylko do odczytu; zmienia się je w profilu. Szczegóły formatu i źródła reguł są w katalogu `contests/` oraz w projekcie OpenSpec.
+Wybierz zawody i profil w oknie **Zawody**. Lista profili pokazuje tylko profile z identyfikatorem wybranych zawodów. Zawsze można też utworzyć nowy profil. Domyślne pola wymiany, numer i wskazania mnożnika wynikają z tego wyboru. W definicji CQ WW pole strefy odbieranej ma postać `Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))`. Pole liczbowe `Serial` trafia do `stx` albo `srx`. Pozostała wymiana trafia do `stx_string` albo `srx_string`, a identyfikator zawodów (`contest_id`) QSO dziedziczy z profilu. Przy tworzeniu profilu w oknie **Zawody** pole wypełnia się z definicji. W QSO powiązanym z profilem jest tylko do odczytu; zmienia się je w profilu. Działanie definicji, pełną składnię, przykłady i typowe błędy opisuje [docs/contest-definitions.md](docs/contest-definitions.md), a źródła reguł [contests/README.md](contests/README.md).
 
 
 Tryb Standard i tryb Contest mają osobne układy okien, w każdym z trybów okien: które okna są otwarte, ułożenie ramek oraz położenie i rozmiar okien. Przy przejściu w zawody i powrocie program odtwarza układ zapisany dla danego trybu, a zmiany w jednym trybie nie zmieniają drugiego. Przy pierwszym wejściu w tryb Contest jego układ jest kopią bieżącego układu Standard. Ustawienia, Edycja QSO i okno Dziennik zachowują przy przełączeniu swój stan. Układy Contest są w `settings.ron` w polach `contest_single_layout` i `contest_multi_layout`.

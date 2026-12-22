@@ -1,0 +1,32 @@
+(
+    name: "PGA-DIGI",
+    contest_id: "PGA-DIGI",
+    cabrillo: Some((
+        contest: "PGA-DIGI",
+        version: "2.0",
+        modes: {"RTTY": "RY", "PSK": "RY"},
+        serial_digits: 3, zone_digits: 0, exchange_width: 7,
+        required: ["NAME"],
+        categories: [
+            (name: "MO-DIGI", headers: {"CATEGORY": ["MO-DIGI"]}),
+            (name: "SO-DIGI", headers: {"CATEGORY": ["SO-DIGI"]}),
+            (name: "SO-QRP-DIGI", headers: {"CATEGORY": ["SO-QRP-DIGI"]}),
+            (name: "OPEN-DIGI", headers: {"CATEGORY": ["OPEN-DIGI"]}),
+        ],
+    )),
+    modes: ["RTTY", "PSK"],
+    bands: ["80M"],
+    // Z każdą stacją raz w zawodach, niezależnie od emisji.
+    dupe: Once,
+    // Numer i kod gminy bez odstępu, np. 001EL09. Kod gminy pochodzi z pola Powiat w profilu.
+    joined: true,
+    exchange: [
+        (when: Dxcc([269]),
+         sent: [Rst, Serial, Text(name: "commune", from_profile: Some("my_cnty"), check: Some(Pattern("AA99")))],
+         rcvd: [Rst, Serial, Text(name: "commune", adif: Some(Cnty), check: Some(Pattern("AA99")))]),
+        (when: NotDxcc([269]), sent: [Rst, Serial], rcvd: [Rst, Serial]),
+    ],
+    // Regulamin 2026: https://pga-zawody.pzk.pl/readarticle.php?article_id=21
+    scoring: [(points: 1)],
+    multipliers: [],
+)

@@ -1,6 +1,6 @@
 (
     name: "SP DX Contest",
-    contest_id: "SP-DX",
+    contest_id: "SPDXContest",
     cabrillo: Some((
         contest: "SPDXC",
         serial_digits: 3, zone_digits: 0, exchange_width: 6,

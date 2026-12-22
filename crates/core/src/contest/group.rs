@@ -51,11 +51,40 @@ pub fn split(fields: &[Field], text: &str) -> Result<BTreeMap<String, String>, G
     split_components(&components(fields), text)
 }
 
+/// Słowa grupy. Numer łączności na początku albo na końcu grupy może być sklejony z sąsiednim
+/// składnikiem (`004ACC`, `MA015`): numerem jest cały ciąg cyfr z tej strony
+/// (add-pga-contests D3). Samych cyfr program nie dzieli.
+pub fn tokens<'a>(comps: &[&Field], text: &'a str) -> Vec<&'a str> {
+    let mut tokens: Vec<&str> = text.split_whitespace().collect();
+    if comps.len() < 2 {
+        return tokens;
+    }
+    if let (Some(Field::Serial), Some(word)) = (comps.first(), tokens.first().copied()) {
+        let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
+        if !rest.is_empty() && rest.len() < word.len() {
+            tokens.splice(..1, [&word[..word.len() - rest.len()], rest]);
+        }
+    }
+    if let (Some(Field::Serial), Some(word)) = (comps.last(), tokens.last().copied()) {
+        let rest = word.trim_end_matches(|c: char| c.is_ascii_digit());
+        if !rest.is_empty() && rest.len() < word.len() {
+            tokens.pop();
+            tokens.extend([rest, &word[rest.len()..]]);
+        }
+    }
+    tokens
+}
+
+/// Składniki grupy w zapisie zawodów: oddzielone odstępem albo pisane łącznie.
+pub fn write(parts: &[String], joined: bool) -> String {
+    parts.join(if joined { "" } else { " " })
+}
+
 pub fn split_components(
     comps: &[&Field],
     text: &str,
 ) -> Result<BTreeMap<String, String>, GroupError> {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let tokens = tokens(comps, text);
     let assign = |values: Vec<String>| {
         comps
             .iter()

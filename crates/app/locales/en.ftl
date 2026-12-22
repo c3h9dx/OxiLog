@@ -550,6 +550,7 @@ contest-serial = QSO number
 contest-region = Province / state
 contest-power = Power
 contest-itu-hq = ITU zone / HQ
+contest-commune = Commune (PGA)
 contest-zone = CQ zone
 contest-stx = Sent serial
 contest-srx = Received serial

@@ -481,6 +481,11 @@ impl App {
         active.definition.fields(country, sent)
     }
 
+    /// Aktywne zawody zapisują grupę kontrolną łącznie.
+    pub(crate) fn contest_joined(&self) -> bool {
+        self.active_contest.as_ref().is_some_and(|active| active.definition.joined)
+    }
+
     fn update_exchange_fields(&mut self) {
         let (Some(active), Some(candidate)) = (&self.active_contest, self.candidate()) else {
             return;
@@ -544,7 +549,7 @@ impl App {
                 None => return String::new(),
             };
         }
-        crate::contest_entry::join(self.contest_fields(false), &values)
+        crate::contest_entry::join(self.contest_fields(false), &values, self.contest_joined())
     }
 
     /// Tekst grupy w polu formularza: wpis operatora albo propozycja (własna grupa z profilu
@@ -553,7 +558,7 @@ impl App {
         let Some(log) = &self.core.log else { return String::new() };
         match (sent, if sent { &log.contest_sent_text } else { &log.contest_rcvd }) {
             (_, Some(text)) => text.clone(),
-            (true, None) => crate::contest_entry::join(self.contest_fields(true), &log.contest_sent),
+            (true, None) => crate::contest_entry::join(self.contest_fields(true), &log.contest_sent, self.contest_joined()),
             (false, None) => self.received_hint(),
         }
     }
@@ -729,14 +734,14 @@ mod tests {
         assert!(!user.exists());
 
         std::fs::create_dir(&user).unwrap();
-        for name in ["sp-dx.ron", "sp9-sprint.ron"] {
-            std::fs::copy(repo.join("sp-dx.ron"), user.join(name)).unwrap();
+        for name in ["spdxcontest.ron", "sp9-sprint.ron"] {
+            std::fs::copy(repo.join("spdxcontest.ron"), user.join(name)).unwrap();
         }
         let bad = format!("bad-{}.ron", Uuid::now_v7());
         std::fs::write(user.join(&bad), "???").unwrap();
         let loaded = load_catalog(&dirs);
         assert_eq!(loaded.definitions.len(), count + 1);
-        assert_eq!(logged(&shown).last(), Some(&info(2, "; replaced: sp-dx")));
+        assert_eq!(logged(&shown).last(), Some(&info(2, "; replaced: spdxcontest")));
         // WARN o tej samej treści co w oknie „Zawody”.
         assert_eq!(logged(&bad), [(Level::Warn, loaded.errors[0].clone())]);
         std::fs::remove_dir_all(&user).unwrap();
@@ -751,7 +756,7 @@ mod tests {
     fn automatyczny_wybor_z_profilu() {
         let mut catalog = catalog();
         assert_eq!(auto_contest(&catalog, Some(&profile("CQ", Some("cq-ww-cw")))).as_deref(), Some("cq-ww-cw"));
-        assert_eq!(auto_contest(&catalog, Some(&profile("SP", Some("SP-DX")))).as_deref(), Some("sp-dx"));
+        assert_eq!(auto_contest(&catalog, Some(&profile("SP", Some("SPDXContest")))).as_deref(), Some("spdxcontest"));
         assert_eq!(auto_contest(&catalog, None), None);
         assert_eq!(auto_contest(&catalog, Some(&profile("Dom", None))), None);
         assert_eq!(auto_contest(&catalog, Some(&profile("Inne", Some("CQ-WPX-CW")))), None);
@@ -775,6 +780,6 @@ mod tests {
         };
         assert_eq!(names("cq-ww-cw"), ["Alfa CW", "Zeta CW"]);
         assert_eq!(names("cq-ww-ssb"), ["SSB"]);
-        assert!(names("sp-dx").is_empty());
+        assert!(names("spdxcontest").is_empty());
     }
 }

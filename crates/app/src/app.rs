@@ -1857,12 +1857,8 @@ impl App {
             station_override
         };
         let sent = self.exchange_values(true);
-        let serial = sent.get("serial").and_then(|value| value.parse::<i64>().ok()).map(|value| format!("{value:03}"));
-        let exchange = self.contest_fields(true).iter().filter_map(|field| match field {
-            oxilog_core::contest::Field::Rst => None,
-            oxilog_core::contest::Field::Serial => serial.as_deref(),
-            _ => sent.get(field.name()).map(String::as_str),
-        }).collect::<Vec<_>>().join(" ");
+        let serial = sent.get("serial").and_then(|value| crate::contest_entry::serial(value));
+        let exchange = crate::contest_entry::join(self.contest_fields(true), &sent, self.contest_joined());
         let values = MacroValues { my_call, call: &entry.call, rst: &entry.rst_sent, exchange: &exchange };
         let bank = self.settings.messages.bank(self.contest_mode);
         let text = keys.iter().map(|&key| expand_with_serial(&bank[usize::from(key - 1)].text, &values, serial.as_deref())).collect::<Vec<_>>().join(" ");
@@ -1977,6 +1973,8 @@ impl App {
                 qso.stx = sent.serial;
                 qso.srx = received.serial;
                 qso.state = received.state;
+                qso.grid = received.grid.or(qso.grid);
+                qso.cnty = received.cnty;
                 qso.dxcc.cqz = received.cqz.or(qso.dxcc.cqz);
                 qso.dxcc.ituz = received.ituz.or(qso.dxcc.ituz);
             }
@@ -6286,14 +6284,14 @@ mod integration {
         assert_eq!(picked(&app), None);
         assert!(app.contest_pending.is_none() && !app.contest_picker.as_ref().unwrap().busy);
         // Bez pasujących profili: nowy profil z identyfikatorem wybranych zawodów.
-        app.choose_contest("sp-dx".into());
+        app.choose_contest("spdxcontest".into());
         assert_eq!(picked(&app), None);
         app.accept_contest();
         until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
         let log = app.core.log.as_ref().unwrap();
         let created = log.active_profile().unwrap();
         assert!(![home.id, cw.id].contains(&created.id));
-        assert_eq!(created.station.text("contest_id"), Some("SP-DX"));
+        assert_eq!(created.station.text("contest_id"), Some("SPDXCONTEST"));
         drop(app);
         std::fs::remove_file(path).unwrap();
     }
@@ -6316,12 +6314,12 @@ mod integration {
         let package = test_contests();
         app.contest_dirs.package = Some(package.clone());
         app.toggle_contest();
-        assert_eq!(app.contest_catalog.definitions.len(), 3);
+        assert_eq!(app.contest_catalog.definitions.len(), 6);
         app.cancel_contest();
         std::fs::create_dir(&user).unwrap();
         std::fs::copy(package.join("test-ssb.ron"), user.join("sp9-sprint.ron")).unwrap();
         app.toggle_contest();
-        assert_eq!(app.contest_catalog.definitions.len(), 4);
+        assert_eq!(app.contest_catalog.definitions.len(), 7);
         assert!(app.contest_catalog.definitions.contains_key("sp9-sprint"));
         drop(app);
         for dir in [package, user] {
@@ -6337,10 +6335,15 @@ mod integration {
         std::fs::create_dir_all(&dir).unwrap();
         let region = r#"Text(name: "region", from_profile: Some("my_state"), check: Some(OneOf(["MA", "CA"])))"#;
         let zone = r#"Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))"#;
+        let grid = r#"Text(name: "locator", adif: Some(Grid), from_profile: Some("my_grid"), check: Some(Grid))"#;
+        let section = r#"Text(name: "section", from_profile: Some("my_city"), check: Some(OneOf(["ACC", "NNV"])))"#;
         for (id, modes, sent, rcvd) in [
             ("test-region", "CW", format!("[Rst, {region}, Serial]"), format!("[Rst, {region}, Serial]")),
             ("test-serial-zone", "CW", "[Rst, Serial]".to_owned(), format!("[Rst, {zone}]")),
             ("test-ssb", "SSB", "[Rst, Serial]".to_owned(), "[Rst, Serial]".to_owned()),
+            ("test-grid", "CW", format!("[Rst, Serial, {grid}]"), format!("[Rst, Serial, {grid}]")),
+            ("test-section", "CW", format!("[Rst, Serial, {section}]"), format!("[Rst, Serial, {section}]")),
+            ("test-serial-and-zone", "CW", "[Rst, Serial]".to_owned(), format!("[Rst, Serial, {zone}]")),
         ] {
             let ron = format!(
                 r#"(name: "{id}", contest_id: "{id}", modes: ["{modes}"], dupe: PerBandMode,
@@ -6353,26 +6356,30 @@ mod integration {
 
     /// Aplikacja w trybie Contest z testową definicją `id` i profilem z regionem MA i lokatorem JO90.
     async fn app_in_test_contest(id: &str) -> (App, PathBuf, PathBuf) {
-        app_in_test_contest_with(id, None).await
+        app_in_test_contest_with(id, &[]).await
     }
 
-    /// Jak [`app_in_test_contest`], z emisją `mode` wpisaną w New QSO przed wejściem w zawody.
-    async fn app_in_test_contest_with(id: &str, mode: Option<&str>) -> (App, PathBuf, PathBuf) {
+    /// Jak [`app_in_test_contest`], z polami `typed` wpisanymi w New QSO przed wejściem w zawody.
+    async fn app_in_test_contest_with(id: &str, typed: &[(EntryField, &str)]) -> (App, PathBuf, PathBuf) {
         let path = std::env::temp_dir().join(format!("oxilog-groups-{}.oxilog", Uuid::now_v7()));
         let book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
-        let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap().with("my_state", "MA").unwrap().with("my_grid", "JO90").unwrap();
+        let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap().with("my_state", "MA").unwrap().with("my_grid", "JO90").unwrap()
+            .with("my_city", "ACC").unwrap().with("my_cnty", if id == "pga-digi" { "LN" } else { "EL09" }).unwrap();
         let home = book.create_profile("Dom", station).await.unwrap();
         book.close().await;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
         let _task = app.handle(Message::PickProfile(home.id));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
-        if let Some(mode) = mode {
-            let _task = app.handle(Message::Entry(EntryField::Mode, mode.into()));
+        for (field, value) in typed {
+            let _task = app.handle(Message::Entry(*field, (*value).into()));
         }
         let catalog = test_contests();
         app.toggle_contest();
         app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog);
+        app.contest_catalog.definitions.extend(
+            oxilog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests")).definitions,
+        );
         app.choose_contest(id.into());
         app.accept_contest();
         until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
@@ -6390,6 +6397,14 @@ mod integration {
         (row.get(0), row.get(1), row.get(2), row.get(3))
     }
 
+    /// Powiat korespondenta zapisanego QSO odczytany prosto z SQLite.
+    async fn county(path: &Path, call: &str) -> Option<String> {
+        use sqlx::Row;
+        let url = format!("sqlite://{}?mode=ro", path.display());
+        let mut db = <sqlx::SqliteConnection as sqlx::Connection>::connect(&url).await.unwrap();
+        sqlx::query("SELECT cnty FROM qso WHERE call = ?").bind(call).fetch_one(&mut db).await.unwrap().get(0)
+    }
+
     /// redesign-contest-qso-entry 1.2–1.4, 2.3: grupy z profilu i licznika, Spacja i Tab,
     /// błędny składnik, makro {EXCH}, zapis do kolumn QSO i kolejny numer.
     #[tokio::test]
@@ -6397,7 +6412,7 @@ mod integration {
         use oxilog_core::entry_messages::OperatingMode;
         let (mut app, path, catalog) = app_in_test_contest("test-region").await;
         // Propozycja z profilu i licznika; odebrana bez podpowiedzi.
-        assert_eq!(app.contest_group_text(true), "MA 1");
+        assert_eq!(app.contest_group_text(true), "MA 001");
         assert_eq!(app.contest_tab_ids(), [CALL_ID, SENT_RST_ID, SENT_GROUP_ID, RECEIVED_RST_ID, RECEIVED_GROUP_ID]);
         assert_eq!(crate::contest_entry::cycle(&app.contest_tab_ids(), RECEIVED_GROUP_ID, false), Some(CALL_ID));
 
@@ -6429,7 +6444,7 @@ mod integration {
         let logged = crate::applog::with(|l| l.shown(crate::applog::Level::Error).any(|e| e.source == "app" && e.text == message));
         assert!(logged, "wpis ERROR w Dzienniku z treścią z paska stanu");
         assert_eq!(app.contest_group_text(false), "MA XYZ");
-        assert_eq!(app.contest_group_text(true), "MA 1");
+        assert_eq!(app.contest_group_text(true), "MA 001");
 
         // Ręczna poprawka własnej grupy i makro {EXCH} z numerem w kolejności z definicji.
         let _task = app.handle(Message::ContestGroup { sent: true, value: "MA 015".into() });
@@ -6443,11 +6458,11 @@ mod integration {
         assert_eq!(app.contest_multiplier(), Vec::<String>::new(), "definicja bez mnożników");
         app.rig_cmd = None;
 
-        // Zapis: numer do stx/srx, reszta do stx_string/srx_string; następne QSO dostaje MA 16.
+        // Zapis: numer do stx/srx, reszta do stx_string/srx_string; następne QSO dostaje MA 016.
         assert!(app.submit_qso());
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1 && app.active_contest.as_ref().unwrap().state.is_some()).await;
         assert_eq!(exchange_columns(&path, "DL1ABC").await, (Some(15), Some("MA".into()), Some(7), Some("CA".into())));
-        until(&mut app, |app| app.contest_group_text(true) == "MA 16").await;
+        until(&mut app, |app| app.contest_group_text(true) == "MA 016").await;
         assert_eq!(app.contest_group_text(false), "", "grupa odebrana czyszczona po zapisie");
 
         // Ręczny region przechodzi na kolejne QSO, a numer dalej z licznika.
@@ -6455,7 +6470,7 @@ mod integration {
         let _task = app.handle(Message::Entry(EntryField::Call, "DL2ABC".into()));
         let _task = app.handle(Message::ContestGroup { sent: false, value: "MA 1".into() });
         assert!(app.submit_qso());
-        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2 && app.contest_group_text(true) == "CA 17").await;
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2 && app.contest_group_text(true) == "CA 017").await;
         drop(app);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(catalog);
@@ -6467,7 +6482,7 @@ mod integration {
     async fn grupy_wymiany_numer_i_strefa() {
         let (mut app, path, catalog) = app_in_test_contest("test-serial-zone").await;
         app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
-        assert_eq!(app.contest_group_text(true), "1");
+        assert_eq!(app.contest_group_text(true), "001");
         let _task = app.handle(Message::Entry(EntryField::Call, "JA1ABC".into()));
         assert_eq!(app.contest_group_text(false), "25", "podpowiedź strefy CQ ze znaku");
         let _task = app.handle(Message::Entry(EntryField::Call, "W1AW".into()));
@@ -6477,7 +6492,251 @@ mod integration {
         assert!(app.submit_qso());
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
         assert_eq!(exchange_columns(&path, "JA1ABC").await, (Some(15), None, None, Some("25".into())));
-        until(&mut app, |app| app.contest_group_text(true) == "16").await;
+        until(&mut app, |app| app.contest_group_text(true) == "016").await;
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
+    /// add-contest-grid-exchange 2.1, 2.2: odebrany lokator trafia do QSO i do VUCC, także
+    /// zamiast lokatora z trybu Standard; błędny wstrzymuje zapis; poprawka tekstu wymiany go
+    /// nie zmienia.
+    #[tokio::test]
+    async fn lokator_z_wymiany_w_qso() {
+        fn row<'a>(app: &'a App, call: &str) -> &'a oxilog_core::QsoRow {
+            app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == call).unwrap()
+        }
+        let (mut app, path, catalog) = app_in_test_contest_with("test-grid", &[(EntryField::Grid, "JO90")]).await;
+        assert_eq!(app.core.log.as_ref().unwrap().entry.grid, "JO90", "lokator z trybu Standard został w formularzu");
+        assert_eq!(app.contest_group_text(true), "001 JO90");
+        let _task = app.handle(Message::Entry(EntryField::Freq, "144050".into()));
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+
+        // Litera O zamiast zera i lokator dwuznakowy: bez zapisu, komunikat ze składnikiem i ERROR.
+        for wrong in ["015 JO9O", "015 JO"] {
+            app.core.status = None;
+            let _task = app.handle(Message::ContestGroup { sent: false, value: wrong.into() });
+            let text = tr!("contest-group-invalid", group = tr!("contest-group-rcvd"), field = "locator");
+            let before = log_count(crate::applog::Level::Error, "app", &[&text]);
+            assert!(!app.submit_qso());
+            assert_eq!(app.core.status, Some((text.clone(), true)));
+            assert_eq!(log_count(crate::applog::Level::Error, "app", &[&text]), before + 1);
+            assert_eq!(app.contest_group_text(false), wrong, "wpis zostaje");
+        }
+        assert!(app.core.log.as_ref().unwrap().rows.is_empty());
+
+        // Zapis: numer do srx, lokator do srx_string i do lokatora korespondenta, JO62 w VUCC.
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "015 jo62qm".into() });
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        assert_eq!(exchange_columns(&path, "DL1ABC").await, (Some(1), Some("JO90".into()), Some(15), Some("JO62QM".into())));
+        assert_eq!(row(&app, "DL1ABC").grid.as_deref(), Some("JO62QM"));
+        until(&mut app, |app| {
+            let vucc = app.core.log.as_ref().unwrap().vucc.as_ref().unwrap();
+            vucc.squares(1).keys().map(String::as_str).eq(["JO62"])
+        })
+        .await;
+
+        // Edycja samego tekstu wymiany zostawia lokator.
+        let id = row(&app, "DL1ABC").id;
+        let _task = app.open_edit(id);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+        let _task = app.handle(Message::Edit(EditField::ReceivedText, "JO63QM".into()));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.is_none()).await;
+        until(&mut app, |app| row(app, "DL1ABC").srx_string.as_deref() == Some("JO63QM")).await;
+        assert_eq!(row(&app, "DL1ABC").grid.as_deref(), Some("JO62QM"));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+
+        // Zawody bez lokatora w wymianie: zostaje lokator z formularza.
+        let (mut app, path, catalog) = app_in_test_contest_with("test-region", &[(EntryField::Grid, "JO90")]).await;
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "CA 7".into() });
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        assert_eq!(row(&app, "DL1ABC").grid.as_deref(), Some("JO90"));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
+    /// Podstawia radio na `freq_hz` i zwraca odbiornik jego poleceń.
+    fn fake_rig(app: &mut App, freq_hz: i64, mode: &str) -> tokio::sync::mpsc::UnboundedReceiver<crate::rig::RigCommand> {
+        let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+        app.rig_cmd = Some(sender);
+        app.settings.rig.enabled = true;
+        app.rig_state = Some(crate::rig::RigState { freq_hz, mode: mode.into() });
+        commands
+    }
+
+    /// Zapis z błędną grupą: brak QSO, komunikat w pasku i ERROR w Dzienniku, wpis zostaje.
+    fn rejected_group(app: &mut App, text: &str) {
+        let (rows, typed) = (app.core.log.as_ref().unwrap().rows.len(), app.contest_group_text(false));
+        let before = log_count(crate::applog::Level::Error, "app", &[text]);
+        app.core.status = None;
+        assert!(!app.submit_qso());
+        assert_eq!(app.core.status, Some((text.to_owned(), true)));
+        assert_eq!(log_count(crate::applog::Level::Error, "app", &[text]), before + 1);
+        assert_eq!(app.contest_group_text(false), typed);
+        assert!(!app.core.qso_save_pending() && app.core.log.as_ref().unwrap().rows.len() == rows);
+    }
+
+    /// add-pga-contests 2.1: numer sklejony z sąsiednim składnikiem w zawodach z odstępem
+    /// i jeden zapis własnej grupy w polu i w {EXCH}.
+    #[tokio::test]
+    async fn wpis_grupy_bez_odstepu() {
+        use crate::rig::{MorseText, RigCommand};
+        let (mut app, path, catalog) = app_in_test_contest("test-section").await;
+        assert_eq!(app.contest_group_text(true), "001 ACC");
+        for (index, typed) in ["004ACC", "4ACC", "004 ACC", "4 acc"].into_iter().enumerate() {
+            let call = format!("DL{}ABC", index + 1);
+            let _task = app.handle(Message::Entry(EntryField::Call, call.clone()));
+            let _task = app.handle(Message::ContestGroup { sent: false, value: typed.into() });
+            assert!(app.submit_qso(), "{typed}: {:?}", app.core.status);
+            let next = format!("{:03} ACC", index + 2);
+            until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == index + 1 && app.contest_group_text(true) == next).await;
+            assert_eq!(exchange_columns(&path, &call).await, (Some(index as i64 + 1), Some("ACC".into()), Some(4), Some("ACC".into())), "{typed}");
+        }
+        // {EXCH} jak w polu, a poprawka operatora zostaje w polu i idzie w zapisie zawodów.
+        let mut commands = fake_rig(&mut app, 14_025_000, "CW");
+        app.settings.messages.search[1].text = "{EXCH}".into();
+        app.contest_mode = oxilog_core::entry_messages::OperatingMode::SearchAndPounce;
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL9ABC".into()));
+        for (typed, sent) in [(None, "005 ACC"), (Some("7ACC"), "007 ACC")] {
+            if let Some(typed) = typed {
+                let _task = app.handle(Message::ContestGroup { sent: true, value: typed.into() });
+            }
+            let _task = app.handle(Message::SendCwMacro(2));
+            assert_eq!(commands.try_recv().unwrap(), RigCommand::SendMorse(MorseText::parse(sent).unwrap()));
+            assert_eq!(app.contest_group_text(true), typed.unwrap_or(sent));
+        }
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+
+        // Numer na końcu grupy.
+        let (mut app, path, catalog) = app_in_test_contest("test-region").await;
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "MA015".into() });
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        assert_eq!(exchange_columns(&path, "DL1ABC").await, (Some(1), Some("MA".into()), Some(15), Some("MA".into())));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+
+        // Same cyfry nie są dzielone na numer i strefę.
+        let (mut app, path, catalog) = app_in_test_contest("test-serial-and-zone").await;
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL1ABC".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "0015".into() });
+        rejected_group(&mut app, &tr!("contest-group-missing", group = tr!("contest-group-rcvd"), field = tr!("contest-zone")));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+    }
+
+    /// add-pga-contests 2.1, 2.2, 3.3: PGA-TEST od wpisu przez CW do zgłoszenia, a w PGA-DIGI
+    /// odrzucony skrót powiatu zamiast gminy i emisja bez oznaczenia w Cabrillo.
+    #[tokio::test]
+    async fn zawody_pga() {
+        use crate::applog::Level::{Info, Warn};
+        use crate::cabrillo_app::Action;
+        use crate::rig::{MorseText, RigCommand};
+        let cty = std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap());
+        fn row<'a>(app: &'a App, call: &str) -> &'a oxilog_core::QsoRow {
+            app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == call).unwrap()
+        }
+        let commune = |sent: bool| {
+            let group = if sent { tr!("contest-group-sent") } else { tr!("contest-group-rcvd") };
+            tr!("contest-group-invalid", group = group, field = tr!("contest-commune"))
+        };
+
+        let (mut app, path, catalog) = app_in_test_contest("pga-test").await;
+        app.cty = Some(cty.clone());
+        let _task = app.handle(Message::Entry(EntryField::Freq, "3520".into()));
+        assert_eq!(app.contest_group_text(true), "001EL09");
+        let _task = app.handle(Message::ContestGroup { sent: true, value: "3EL09".into() });
+        let _task = app.handle(Message::Entry(EntryField::Call, "SP4HHI".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "012 ou01".into() });
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.contest_group_text(true) == "004EL09" && app.core.log.as_ref().unwrap().rows.len() == 1).await;
+
+        let _task = app.handle(Message::Entry(EntryField::Call, "SP8OOB".into()));
+        let mut commands = fake_rig(&mut app, 3_520_000, "CW");
+        app.settings.messages.search[1].text = "{CALL} {RST} {EXCH}".into();
+        app.contest_mode = oxilog_core::entry_messages::OperatingMode::SearchAndPounce;
+        let _task = app.handle(Message::SendCwMacro(2));
+        assert_eq!(commands.try_recv().unwrap(), RigCommand::SendMorse(MorseText::parse("SP8OOB 599 004EL09").unwrap()));
+        app.rig_cmd = None;
+
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "001KS1".into() });
+        rejected_group(&mut app, &commune(false));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "001KS01".into() });
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2 && app.contest_group_text(true) == "005EL09").await;
+        assert_eq!(exchange_columns(&path, "SP8OOB").await, (Some(4), Some("EL09".into()), Some(1), Some("KS01".into())));
+        assert_eq!(county(&path, "SP8OOB").await.as_deref(), Some("KS01"));
+
+        // Stacja zagraniczna nadaje sam numer.
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL8UAA".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "031".into() });
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 3).await;
+        assert_eq!(exchange_columns(&path, "DL8UAA").await, (Some(5), Some("EL09".into()), Some(31), None));
+        assert_eq!(county(&path, "DL8UAA").await, None);
+
+        // Poprawka tekstu wymiany nie zmienia powiatu.
+        let id = row(&app, "SP8OOB").id;
+        let _task = app.open_edit(id);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some())).await;
+        let _task = app.handle(Message::Edit(EditField::ReceivedText, "KS02".into()));
+        let _task = app.handle(Message::EditSave);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().edit.is_none()).await;
+        until(&mut app, |app| row(app, "SP8OOB").srx_string.as_deref() == Some("KS02")).await;
+        assert_eq!(county(&path, "SP8OOB").await.as_deref(), Some("KS01"));
+        until(&mut app, |app| app.active_contest.as_ref().is_some_and(|a| a.summary.as_ref().is_some_and(|s| s.score() == Some(3)))).await;
+
+        // Zgłoszenie: zapis i wpis INFO w Dzienniku.
+        let send = |app: &mut App, action| drop(app.handle(Message::Cabrillo(action)));
+        let _task = app.handle(Message::Cmd(Command::ExportCabrillo));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().cabrillo.as_ref().is_some_and(|d| d.rows.is_some())).await;
+        send(&mut app, Action::Category("SO-CW".into()));
+        send(&mut app, Action::Value("NAME".into(), "Jan".into()));
+        send(&mut app, Action::Save);
+        let dialog = app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap();
+        assert!(dialog.busy, "{:?}", dialog.error);
+        let token = dialog.token;
+        send(&mut app, Action::Finished(token, Some(Ok(())), "PGA-TEST".into(), 3));
+        assert!(app.core.log.as_ref().unwrap().cabrillo.is_none());
+        assert!(log_count(Info, "app", &["PGA-TEST", "3"]) > 0);
+        drop(app);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(catalog);
+
+        // Profil ze skrótem powiatu zamiast kodu gminy.
+        let (mut app, path, catalog) = app_in_test_contest("pga-digi").await;
+        app.cty = Some(cty);
+        let _task = app.handle(Message::Entry(EntryField::Freq, "3590".into()));
+        let _task = app.handle(Message::Entry(EntryField::Call, "SP8OOB".into()));
+        let _task = app.handle(Message::ContestGroup { sent: false, value: "003KS01".into() });
+        assert_eq!(app.contest_group_text(true), "001LN");
+        rejected_group(&mut app, &commune(true));
+        let _task = app.handle(Message::ContestGroup { sent: true, value: "001LN02".into() });
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+
+        app.contest_catalog.definitions.get_mut("pga-digi").unwrap().cabrillo.as_mut().unwrap().modes.clear();
+        let _task = app.handle(Message::Cmd(Command::ExportCabrillo));
+        until(&mut app, |app| app.core.log.as_ref().unwrap().cabrillo.as_ref().is_some_and(|d| d.rows.is_some())).await;
+        send(&mut app, Action::Category("SO-DIGI".into()));
+        send(&mut app, Action::Value("NAME".into(), "Jan".into()));
+        send(&mut app, Action::Save);
+        let dialog = app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap();
+        let error = dialog.error.clone().unwrap();
+        assert!(!dialog.busy && error.contains("SP8OOB") && error.contains("MODE"), "{error}");
+        assert!(log_count(Warn, "cabrillo", &[&error]) > 0);
         drop(app);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(catalog);
@@ -6488,7 +6747,7 @@ mod integration {
     #[tokio::test]
     async fn wstegi_w_zawodach_ssb() {
         use crate::rig::{RigEvent, RigState};
-        let (mut app, path, catalog) = app_in_test_contest_with("test-ssb", Some("LSB")).await;
+        let (mut app, path, catalog) = app_in_test_contest_with("test-ssb", &[(EntryField::Mode, "LSB")]).await;
         assert_eq!(app.core.log.as_ref().unwrap().entry.mode, "LSB", "wejście w zawody zachowuje wstęgę");
         let _ = app.handle(Message::Rig(RigEvent::State(RigState { freq_hz: 14_200_000, mode: "USB".into() })));
         assert_eq!(app.core.log.as_ref().unwrap().entry.mode, "USB");
@@ -6587,7 +6846,7 @@ mod integration {
             until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
             app.toggle_contest();
             app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
-            app.choose_contest("sp-dx".into());
+            app.choose_contest("spdxcontest".into());
             app.accept_contest();
             until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
             let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
@@ -6621,7 +6880,7 @@ mod integration {
                 until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|edit| edit.qso.is_some())).await;
                 let _task = app.handle(Message::EditDelete);
                 let _task = app.handle(Message::EditDeleteConfirm(true));
-                until(&mut app, |app| app.exchange_values(true).get("serial").is_some_and(|serial| serial == "20")).await;
+                until(&mut app, |app| app.exchange_values(true).get("serial").is_some_and(|serial| serial == "020")).await;
                 assert_eq!(app.core.log.as_ref().unwrap().rows.len(), 19);
             } else {
                 app.toggle_contest();

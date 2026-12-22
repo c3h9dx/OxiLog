@@ -20,6 +20,10 @@ pub struct Definition {
     pub opponents: Vec<Opponent>,
     pub dupe: Dupe,
     pub exchange: Vec<Exchange>,
+    /// Grupa kontrolna bez RST pisana łącznie, np. `001EL09`. Dotyczy tylko zapisu na wyjściu:
+    /// pola własnej grupy, CW i Cabrillo (add-pga-contests D1).
+    #[serde(default)]
+    pub joined: bool,
     pub multipliers: Vec<Multiplier>,
     /// Reguły punktów za QSO; pusta lista oznacza punktację niedostępną.
     #[serde(default)]
@@ -68,6 +72,10 @@ pub enum Adif {
     Cqz,
     Ituz,
     State,
+    /// Lokator korespondenta (`GRIDSQUARE`).
+    Grid,
+    /// Powiat korespondenta (`CNTY`); w zawodach PGA cały kod gminy.
+    Cnty,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -75,6 +83,16 @@ pub enum Check {
     Range(i64, i64),
     OneOf(Vec<String>),
     Power,
+    /// Lokator Maidenhead z 4, 6 albo 8 znakami.
+    Grid,
+    /// Wzór znak po znaku: `A` to litera A–Z, `9` to cyfra, np. `AA99`.
+    Pattern(String),
+}
+
+/// Lokator w wymianie. Dwa znaki to niepełny wpis i nie liczą się w VUCC
+/// (add-contest-grid-exchange D2).
+fn is_exchange_grid(value: &str) -> bool {
+    value.len() >= 4 && crate::logbook::is_maidenhead(value)
 }
 
 impl Check {
@@ -100,6 +118,23 @@ impl Check {
                     .filter(|&number| number > 0)
                     .map(|number| number.to_string())
             }
+            Self::Grid => is_exchange_grid(&value).then_some(value),
+            Self::Pattern(pattern) => (value.len() == pattern.len()
+                && pattern.bytes().zip(value.bytes()).all(|(kind, byte)| match kind {
+                    b'A' => byte.is_ascii_uppercase(),
+                    _ => byte.is_ascii_digit(),
+                }))
+            .then_some(value),
+        }
+    }
+
+    /// Reguła daje się sprawdzić: wzór jest niepusty i ma tylko znaki `A` i `9`.
+    fn is_usable(&self) -> bool {
+        match self {
+            Self::Pattern(pattern) => {
+                !pattern.is_empty() && pattern.bytes().all(|b| matches!(b, b'A' | b'9'))
+            }
+            _ => true,
         }
     }
 }
@@ -151,6 +186,14 @@ impl Field {
         }
     }
 
+    fn checks(&self) -> Vec<&Check> {
+        match self {
+            Self::Text { check, .. } => check.iter().collect(),
+            Self::Choice { alternatives, .. } => alternatives.iter().map(|a| &a.check).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn parse(&self, input: &str) -> Option<(String, Option<Adif>, Option<&str>)> {
         let input = input.trim();
         if input.is_empty() {
@@ -184,6 +227,7 @@ impl Field {
             Some(Adif::Ituz) if !parsed.0.parse::<u8>().is_ok_and(|n| (1..=90).contains(&n)) => {
                 None
             }
+            Some(Adif::Grid) if !is_exchange_grid(&parsed.0) => None,
             _ => Some(parsed),
         }
     }
@@ -220,6 +264,8 @@ pub struct ExchangeRecord {
     pub cqz: Option<u8>,
     pub ituz: Option<u8>,
     pub state: Option<String>,
+    pub grid: Option<String>,
+    pub cnty: Option<String>,
 }
 
 impl ExchangeRecord {
@@ -247,6 +293,8 @@ pub fn to_record(
                     Some(Adif::Cqz) => record.cqz = value.parse().ok(),
                     Some(Adif::Ituz) => record.ituz = value.parse().ok(),
                     Some(Adif::State) => record.state = Some(value.clone()),
+                    Some(Adif::Grid) => record.grid = Some(value.clone()),
+                    Some(Adif::Cnty) => record.cnty = Some(value.clone()),
                     None => {}
                 }
                 record.text.push(value);
@@ -275,6 +323,12 @@ impl Definition {
                         || matches!(field, Field::Choice { alternatives, .. } if alternatives.is_empty())
                 }) {
                     return Err("exchange zawiera puste lub powtórzone pole".into());
+                }
+                if let Some(field) = fields.iter().find(|f| f.checks().iter().any(|c| !c.is_usable())) {
+                    return Err(format!(
+                        "exchange: wzór pola {} może mieć tylko znaki A (litera) i 9 (cyfra)",
+                        field.name()
+                    ));
                 }
             }
         }
@@ -459,8 +513,8 @@ mod tests {
     fn definicje_i_wymiana_z_zaleznoscia_od_kraju() {
         let catalog = Catalog::read(&repo());
         assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
-        assert_eq!(catalog.definitions.len(), 6);
-        let sp = &catalog.definitions["sp-dx"];
+        assert_eq!(catalog.definitions.len(), 8);
+        let sp = &catalog.definitions["spdxcontest"];
         let sent = to_record(
             sp.fields(Some(230), true),
             &values(&[("rst", "599"), ("serial", "007")]),
@@ -512,6 +566,157 @@ mod tests {
         }
     }
 
+    /// add-contest-grid-exchange 1.1: reguła i cel `Grid` oraz grupa z numerem i lokatorem.
+    #[test]
+    fn lokator_w_wymianie() {
+        for (input, saved) in [
+            ("jo90", Some("JO90")),
+            (" jo90ab ", Some("JO90AB")),
+            ("JO90AB12", Some("JO90AB12")),
+            ("JO", None),
+            ("JO9O", None),
+            ("JO90A", None),
+            ("JO90AZ", None),
+            ("ŁO90", None),
+            ("", None),
+        ] {
+            assert_eq!(Check::Grid.normalize(input).as_deref(), saved, "{input}");
+        }
+
+        // `adif` bez `check`, `check` bez `adif` i oba razem.
+        let definition = |options: &str| {
+            Definition::parse(&LEGACY.replace(
+                "[Rst, Serial]",
+                &format!(r#"[Rst, Serial, Text(name: "locator", {options})]"#),
+            ))
+            .unwrap()
+        };
+        for (options, grid) in [
+            ("adif: Some(Grid)", Some("JO90AB")),
+            ("check: Some(Grid)", None),
+            ("adif: Some(Grid), check: Some(Grid)", Some("JO90AB")),
+        ] {
+            let def = definition(options);
+            let fields = def.fields(Some(230), false);
+            let mut group = group::split(fields, "015 jo90ab").unwrap();
+            group.insert("rst".into(), "59".into());
+            let received = to_record(fields, &group).unwrap();
+            assert_eq!(received.serial, Some(15));
+            assert_eq!(received.text_value().as_deref(), Some("JO90AB"));
+            assert_eq!(received.grid.as_deref(), grid, "{options}");
+            for wrong in ["015 JO9O", "015 JO"] {
+                assert_eq!(
+                    group::split(fields, wrong),
+                    Err(group::GroupError::Invalid("locator".into())),
+                    "{options}: {wrong}"
+                );
+            }
+        }
+
+        // Wariant `Choice` bez `adif` nie ustawia lokatora.
+        let def = Definition::parse(&LEGACY.replace(
+            "[Rst, Serial]",
+            r#"[Rst, Choice(name: "locator", alternatives: [
+                (kind: "grid", check: Grid, adif: Some(Grid)),
+                (kind: "none", check: OneOf(["DX"])),
+            ])]"#,
+        ))
+        .unwrap();
+        for (input, grid) in [("jo90", Some("JO90")), ("dx", None)] {
+            let received = to_record(
+                def.fields(Some(230), false),
+                &values(&[("rst", "59"), ("locator", input)]),
+            )
+            .unwrap();
+            assert_eq!(received.grid.as_deref(), grid);
+        }
+    }
+
+    /// add-pga-contests 1.1: wzór wartości i kod gminy w `cnty`.
+    #[test]
+    fn kod_gminy_w_wymianie() {
+        let check = Check::Pattern("AA99".into());
+        for (input, saved) in [
+            ("el09", Some("EL09")),
+            (" KS01 ", Some("KS01")),
+            ("ELO9", None),
+            ("E109", None),
+            ("LN", None),
+            ("LN021", None),
+            ("ŁN2", None),
+            ("", None),
+        ] {
+            assert_eq!(check.normalize(input).as_deref(), saved, "{input}");
+        }
+        for (pattern, ok) in [("AA99", true), ("9", true), ("", false), ("AB99", false), ("aa99", false)] {
+            let text = LEGACY.replacen(
+                "[Rst, Serial]",
+                &format!(r#"[Rst, Text(name: "commune", check: Some(Pattern("{pattern}")))]"#),
+                1,
+            );
+            let error = Definition::parse(&text).err();
+            assert_eq!(error.is_none(), ok, "{pattern}: {error:?}");
+            assert!(error.is_none_or(|e| e.contains("commune")), "{pattern}");
+        }
+        let nested = LEGACY.replacen(
+            "[Rst, Serial]",
+            r#"[Rst, Choice(name: "code", alternatives: [(kind: "x", check: Pattern("?"))])]"#,
+            1,
+        );
+        assert!(Definition::parse(&nested).unwrap_err().contains("code"));
+
+        let pga = &Catalog::read(&repo()).definitions["pga-test"];
+        let record = |country, text: &str| {
+            let fields = pga.fields(Some(country), false);
+            let mut values = group::split(fields, text)?;
+            values.insert("rst".into(), "599".into());
+            Ok::<_, group::GroupError>(to_record(fields, &values).unwrap())
+        };
+        let polish = record(269, "001ks01").unwrap();
+        assert_eq!((polish.serial, polish.text_value().as_deref(), polish.cnty.as_deref()), (Some(1), Some("KS01"), Some("KS01")));
+        let foreign = record(230, "031").unwrap();
+        assert_eq!((foreign.serial, foreign.text_value(), foreign.cnty), (Some(31), None, None));
+    }
+
+    /// add-pga-contests 1.2: numer sklejony z sąsiednim składnikiem, tak samo z `joined` i bez.
+    #[test]
+    fn grupa_bez_odstepu() {
+        use group::GroupError::{Invalid, Missing};
+        let section = r#"Text(name: "section", check: Some(OneOf(["ACC", "NNV"])))"#;
+        let code = r#"Text(name: "code", check: Some(Pattern("AA99")))"#;
+        let region = r#"Text(name: "region", check: Some(OneOf(["MA", "CA"])))"#;
+        let zone = r#"Text(name: "zone", adif: Some(Cqz), check: Some(Range(1, 40)))"#;
+        for joined in [false, true] {
+            let split = |fields: &str, text: &str| {
+                let def = Definition::parse(
+                    &LEGACY
+                        .replace("[Rst, Serial]", &format!("[Rst, {fields}]"))
+                        .replace("dupe:", &format!("joined: {joined}, dupe:")),
+                )
+                .unwrap();
+                assert_eq!(def.joined, joined);
+                group::split(def.fields(None, false), text)
+            };
+            let with = |field: &str| format!("Serial, {field}");
+            for (text, serial) in [("004ACC", "004"), ("4ACC", "4"), ("004 ACC", "004")] {
+                assert_eq!(split(&with(section), text), Ok(values(&[("serial", serial), ("section", "ACC")])), "{text}");
+            }
+            assert_eq!(split(&with(section), "4 acc"), Ok(values(&[("serial", "4"), ("section", "acc")])));
+            assert_eq!(split(&with(code), "1000KS01"), Ok(values(&[("serial", "1000"), ("code", "KS01")])));
+            assert_eq!(split(&with(code), "001KS1"), Err(Invalid("code".into())));
+            assert_eq!(split(&with(code), "001"), Err(Missing("code".into())));
+            assert_eq!(split(&with(code), "KS01"), Err(Invalid("serial".into())));
+            assert_eq!(split(&with(code), "000KS01"), Err(Invalid("serial".into())));
+            for text in ["MA015", "MA 015"] {
+                assert_eq!(split(&format!("{region}, Serial"), text), Ok(values(&[("region", "MA"), ("serial", "015")])), "{text}");
+            }
+            assert_eq!(split(&with(zone), "0015"), Err(Missing("zone".into())));
+            assert_eq!(split(&with(zone), "001 5"), Ok(values(&[("serial", "001"), ("zone", "5")])));
+            // Dwa składniki tekstowe obok siebie nadal wymagają odstępu.
+            assert_eq!(split(&format!("{region}, {code}"), "MAKS01"), Err(Invalid("region".into())));
+        }
+    }
+
     const LEGACY: &str = r#"(
         name: "Sprint",
         contest_id: "SPRINT",
@@ -555,9 +760,9 @@ mod tests {
     fn definicje_uzytkownika_nakladane_na_paczke() {
         let user = std::env::temp_dir().join(format!("oxilog-overlay-{}", uuid::Uuid::now_v7()));
         fs::create_dir(&user).unwrap();
-        let sp_dx = fs::read_to_string(repo().join("sp-dx.ron")).unwrap();
+        let sp_dx = fs::read_to_string(repo().join("spdxcontest.ron")).unwrap();
         let packaged = Catalog::read(&repo());
-        let name = packaged.definitions["sp-dx"].name.clone();
+        let name = packaged.definitions["spdxcontest"].name.clone();
         let renamed = |new: &str| sp_dx.replacen(&format!("\"{name}\""), &format!("\"{new}\""), 1);
         let read = || {
             let mut catalog = Catalog::read(&repo());
@@ -566,28 +771,28 @@ mod tests {
         };
         let count = packaged.definitions.len();
 
-        fs::write(user.join("sp-dx.ron"), renamed("SP DX klubowy")).unwrap();
+        fs::write(user.join("spdxcontest.ron"), renamed("SP DX klubowy")).unwrap();
         fs::write(user.join("sp9-sprint.ron"), renamed("SP9 Sprint")).unwrap();
         let (catalog, replaced) = read();
-        assert_eq!(replaced, ["sp-dx"]);
+        assert_eq!(replaced, ["spdxcontest"]);
         assert_eq!(catalog.definitions.len(), count + 1);
-        assert_eq!(catalog.definitions["sp-dx"].name, "SP DX klubowy");
+        assert_eq!(catalog.definitions["spdxcontest"].name, "SP DX klubowy");
         assert_eq!(catalog.definitions["sp9-sprint"].name, "SP9 Sprint");
         assert!(catalog.definitions.values().all(|d| d.name != name));
-        for (id, definition) in packaged.definitions.iter().filter(|(id, _)| *id != "sp-dx") {
+        for (id, definition) in packaged.definitions.iter().filter(|(id, _)| *id != "spdxcontest") {
             assert_eq!(catalog.definitions[id].name, definition.name);
         }
 
-        fs::write(user.join("sp-dx.ron"), "???").unwrap();
+        fs::write(user.join("spdxcontest.ron"), "???").unwrap();
         let (catalog, replaced) = read();
         assert!(replaced.is_empty());
-        assert_eq!(catalog.definitions["sp-dx"].name, name);
-        assert!(catalog.errors.len() == 1 && catalog.errors[0].starts_with("sp-dx.ron:"), "{:?}", catalog.errors);
+        assert_eq!(catalog.definitions["spdxcontest"].name, name);
+        assert!(catalog.errors.len() == 1 && catalog.errors[0].starts_with("spdxcontest.ron:"), "{:?}", catalog.errors);
 
-        fs::remove_file(user.join("sp-dx.ron")).unwrap();
+        fs::remove_file(user.join("spdxcontest.ron")).unwrap();
         let (catalog, replaced) = read();
         assert!(replaced.is_empty() && catalog.errors.is_empty());
-        assert_eq!(catalog.definitions["sp-dx"].name, name);
+        assert_eq!(catalog.definitions["spdxcontest"].name, name);
         assert_eq!(fs::read_dir(&user).unwrap().count(), 1, "katalog użytkownika bez nowych plików");
         fs::remove_dir_all(user).unwrap();
     }
@@ -598,7 +803,7 @@ mod tests {
         assert!(Catalog::read(&path).definitions.is_empty());
         assert!(!path.exists());
         fs::create_dir(&path).unwrap();
-        fs::copy(repo().join("sp-dx.ron"), path.join("sprint.ron")).unwrap();
+        fs::copy(repo().join("spdxcontest.ron"), path.join("sprint.ron")).unwrap();
         fs::write(path.join("bad.ron"), "???").unwrap();
         let catalog = Catalog::read(&path);
         assert!(catalog.definitions.contains_key("sprint"));
