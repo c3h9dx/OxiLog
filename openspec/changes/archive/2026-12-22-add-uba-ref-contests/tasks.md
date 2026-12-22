@@ -19,4 +19,4 @@
 
 - [x] 4.1 Zmienić liczniki definicji w testach z 8 na 12 i listy zawodów w `README.md`. Weryfikacja: `scripts/check-contests.sh contests` podaje 12 definicji.
 - [x] 4.2 Uruchomić testy wszystkich pakietów, `cargo clippy --workspace --all-targets -- -D warnings` i `openspec validate add-uba-ref-contests --strict`. Weryfikacja: wszystko przechodzi, a przykłady z dokumentacji wczytują się bez błędu.
-- [ ] 4.3 Użytkownik sprawdza w programie QSO i eksport w REF CW i UBA DX. Weryfikacja: wynik w oknie Contest i plik Cabrillo zgadzają się z wpisanymi łącznościami.
+- [x] 4.3 Użytkownik sprawdza w programie QSO i eksport w REF CW i UBA DX. Weryfikacja: wynik w oknie Contest i plik Cabrillo zgadzają się z wpisanymi łącznościami.
