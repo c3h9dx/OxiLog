@@ -306,7 +306,12 @@ Skok do stacji SHALL przełączać New QSO na tryb S&P. Skok z trybu Run MUST za
 - **THEN** nadawanie trwa, a New QSO zostaje w trybie Run
 
 ### Requirement: Kiedy skok nie działa
-Skrót skoku MUST NOT zmieniać New QSO ani przestrajać radia w trybie Standard, przy otwartym oknie dialogowym i przy zamkniętym oknie Band Map. W oknie Operator te same klawisze MUST nadal przesuwać wyróżnienie na liście operatorów.
+Skrót skoku SHALL działać z każdego okna i każdej ramki programu, poza oknami Ustawienia i Edycja QSO. MUST NOT zmieniać New QSO ani przestrajać radia w trybie Standard, przy otwartym oknie dialogowym i przy zamkniętym oknie Band Map. W oknie Operator te same klawisze MUST nadal przesuwać wyróżnienie na liście operatorów.
+
+#### Scenario: Skok z okna Log
+- **GIVEN** aktywne zawody w trybie wielookienkowym, otwarta Band Mapa ze stacją DL1ABC powyżej bieżącej częstotliwości i aktywne okno Log
+- **WHEN** operator naciska Ctrl+↑
+- **THEN** New QSO ma znak DL1ABC, okno z New QSO staje się aktywne, a kursor jest w polu znaku
 
 #### Scenario: Tryb Standard
 - **GIVEN** tryb Standard, znak DL1ABC w New QSO i stacje na Band Mapie

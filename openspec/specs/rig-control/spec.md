@@ -102,12 +102,22 @@ Gdy radio jest połączone, a emisja w New QSO to CW, program SHALL wysyłać ko
 - **THEN** program zapisuje QSO i pokazuje, że komunikat nie został nadany z powodu braku połączenia z radiem
 
 ### Requirement: Przerwanie nadawania
-Esc w oknie New QSO SHALL przerywać nadawany komunikat CW. Gdy nic nie jest nadawane, Esc MUST działać jak dotąd (czyści pola łączności).
+W trybie Contest Esc SHALL przerywać nadawany komunikat CW w tym samym zasięgu co pozostałe skróty zawodów (qso-entry, „Zasięg skrótów zawodów”) i MUST NOT robić przy tym nic więcej. Poza tym zasięgiem oraz gdy nic nie jest nadawane, Esc MUST działać jak dotąd: czyści pola łączności w New QSO albo zamyka okno dialogowe.
 
 #### Scenario: Przerwanie CQ
 - **GIVEN** radio nadaje komunikat F1
 - **WHEN** użytkownik naciska Esc
 - **THEN** radio przestaje nadawać, a pola łączności pozostają bez zmian
+
+#### Scenario: Przerwanie z innego okna
+- **GIVEN** tryb wielookienkowy, radio nadaje komunikat F1, znak DL1ABC w New QSO i aktywne okno Log
+- **WHEN** użytkownik naciska Esc
+- **THEN** radio przestaje nadawać, a znak DL1ABC zostaje w polu
+
+#### Scenario: Otwarte okno dialogowe
+- **GIVEN** tryb jednookienkowy, radio nadaje komunikat F1 i otwarte Ustawienia
+- **WHEN** użytkownik naciska Esc
+- **THEN** Ustawienia się zamykają, a radio nadaje dalej; następny Esc przerywa nadawanie
 
 ### Requirement: Szybkość CW
 Program SHALL pokazywać szybkość CW w układzie Contest i pozwalać ją zmieniać klawiszami PgUp i PgDn o 2 WPM, w zakresie od 10 do 50 WPM, ustawiając ją w radiu. Szybkość MUST być zapamiętana lokalnie.
