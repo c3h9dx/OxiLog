@@ -97,8 +97,9 @@ pub(crate) fn candidates(os: Os, dir: Option<&Path>, env: &Env) -> Vec<(Method, 
 mod tests {
     use super::*;
 
+    /// Ścieżki z `/` niezależnie od systemu: na Windows `join` dokleja `\`.
     fn paths(v: Vec<(Method, PathBuf)>) -> Vec<String> {
-        v.into_iter().map(|(m, p)| format!("{m:?} {}", p.display())).collect()
+        v.into_iter().map(|(m, p)| format!("{m:?} {}", p.display()).replace('\\', "/")).collect()
     }
 
     #[test]

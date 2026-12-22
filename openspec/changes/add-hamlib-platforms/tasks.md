@@ -10,12 +10,12 @@
   - sprawdzenie zależności przez `ldd` (poza glibc tylko `libusb` obok).
 
   Weryfikacja: na Ubuntu 22.04 (CI albo maszyna wirtualna) `OXILOG_HAMLIB=target/hamlib-bundle/libhamlib.so.4 cargo test -p oxilog-app hamlib` przechodzi bez pominięcia `prawdziwa_biblioteka`.
-- [ ] 1.2 Napisać `scripts/bundle-hamlib-windows.ps1` według D1:
+- [x] 1.2 Napisać `scripts/bundle-hamlib-windows.ps1` według D1:
   - pobranie `hamlib-w64-4.7.2.zip` ze sprawdzeniem SHA-256;
   - skopiowanie `libhamlib-4.dll` i importowanych przez nią DLL do `target/hamlib-bundle`;
   - porównanie z zapisaną listą zależności i ustalenie tej listy przy pierwszym uruchomieniu.
 
-  Weryfikacja: na `windows-latest` test z `OXILOG_HAMLIB` przechodzi bez pominięcia, a skrypt kończy się błędem po usunięciu jednej DLL z listy.
+  Weryfikacja: na `windows-latest` test z `OXILOG_HAMLIB` przechodzi bez pominięcia, a skrypt kończy się błędem po usunięciu jednej DLL z listy. Wynik: przebieg CI 50920668505 na `windows-latest` (skrypt, SHA i trzy DLL) i 50926875685 (`prawdziwa_biblioteka` bez pominięcia); błąd przy brakującej DLL, złej liście i złej sumie sprawdzony pod PowerShell 7.7.1 na Linuksie.
 
 ## 2. Kod programu
 
@@ -56,6 +56,6 @@
   - porty na Windows i Linuksie oraz grupa `dialout` (`uucp` w Arch);
   - skrypty przygotowania biblioteki;
   - licencja i podmiana biblioteki (D7);
-  - minimalna wersja 4.5 i Ubuntu 22.04 z systemową 4.4.
+  - minimalna wersja 4.5 i Ubuntu 22.04 z systemową 4.3.1.
 
   Weryfikacja: polecenia z README wykonane na Linuksie prowadzą do AppImage z działającym połączeniem bezpośrednim.

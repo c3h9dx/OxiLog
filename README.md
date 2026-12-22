@@ -302,7 +302,7 @@ OxiLog odczytuje częstotliwość i emisję radia, przestraja je i nadaje CW na 
   - Windows: `libhamlib-4.dll` w katalogu `oxilog.exe`, potem w `PATH`;
   - Linux: `../lib` względem programu (AppImage: program w `usr/bin`, biblioteka w `usr/lib`), potem systemowe `libhamlib.so.4`.
 
-  Zmienna `OXILOG_HAMLIB` wskazuje jedyną ścieżkę do biblioteki, np. `OXILOG_HAMLIB=/nie/ma` pozwala sprawdzić program bez Hamlib. Wymagana jest Hamlib 4.5 lub nowsza: systemowa Hamlib z Ubuntu 22.04 (4.4) jest za stara, więc tam potrzebna jest biblioteka dołączona do programu (`scripts/bundle-hamlib-linux.sh`, niżej). Gdy biblioteki brak, karta Radio pokazuje przyczynę, a połączenie przez `rigctld` działa jak dotąd.
+  Zmienna `OXILOG_HAMLIB` wskazuje jedyną ścieżkę do biblioteki, np. `OXILOG_HAMLIB=/nie/ma` pozwala sprawdzić program bez Hamlib. Wymagana jest Hamlib 4.5 lub nowsza: systemowa Hamlib z Ubuntu 22.04 (4.3.1) jest za stara, więc tam potrzebna jest biblioteka dołączona do programu (`scripts/bundle-hamlib-linux.sh`, niżej). Gdy biblioteki brak, karta Radio pokazuje przyczynę, a połączenie przez `rigctld` działa jak dotąd.
 
 Pozostałe działanie (podążanie New QSO za radiem, przestrajanie z innych okien, nadawanie CW, pasek stanu, ponowne łączenie co kilka sekund) jest takie samo przy obu sposobach.
 

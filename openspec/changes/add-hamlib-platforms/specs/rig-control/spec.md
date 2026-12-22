@@ -14,7 +14,7 @@ Wpis INFO `Hamlib library loaded: <wersja> (<ścieżka>)` MUST podawać ścieżk
 - **THEN** program łączy się z radiem, a Dziennik ma wpis INFO `Hamlib library loaded: Hamlib 4.7.2 (…\libhamlib-4.dll)` ze ścieżką w katalogu programu
 
 #### Scenario: Linux z AppImage
-- **GIVEN** Linux z systemową Hamlib 4.4 albo bez Hamlib, OxiLog uruchomiony z AppImage
+- **GIVEN** Linux z systemową Hamlib 4.3.1 (Ubuntu 22.04) albo bez Hamlib, OxiLog uruchomiony z AppImage
 - **WHEN** użytkownik wybiera połączenie bezpośrednie z modelem Dummy i włącza sterowanie radiem
 - **THEN** program łączy się z radiem przez Hamlib dołączoną do AppImage, a wpis `Hamlib library loaded` podaje jej ścieżkę wewnątrz AppImage
 
@@ -27,9 +27,9 @@ Program SHALL używać biblioteki dołączonej do programu przed biblioteką sys
 - **THEN** połączenie bezpośrednie jest dostępne, a wpis `Hamlib library loaded` podaje bibliotekę systemową
 
 #### Scenario: Za stara biblioteka systemowa
-- **GIVEN** program bez dołączonej biblioteki na systemie z Hamlib 4.4
+- **GIVEN** program bez dołączonej biblioteki na systemie z Hamlib 4.3.1
 - **WHEN** użytkownik otwiera kartę Radio
-- **THEN** połączenie bezpośrednie jest niedostępne z opisem, że Hamlib 4.4 jest za stara i potrzebna jest 4.5 lub nowsza
+- **THEN** połączenie bezpośrednie jest niedostępne z opisem, że Hamlib 4.3.1 jest za stara i potrzebna jest 4.5 lub nowsza
 
 ### Requirement: Podpowiedź portów szeregowych
 Karta Radio SHALL podpowiadać przy połączeniu bezpośrednim porty szeregowe dostępne w systemie, w postaci, którą przyjmuje Hamlib na danym systemie:

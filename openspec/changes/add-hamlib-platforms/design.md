@@ -55,7 +55,7 @@ Alternatywa: budowanie Hamlib przez MSYS2 w CI. Odrzucona: dłużej, a oficjalne
 
 Uzasadnienie:
 
-- Ubuntu 22.04 (najstarsze, D6 w `add-platforms`) ma Hamlib 4.4, więc jej nie użyjemy.
+- Ubuntu 22.04 (najstarsze, D6 w `add-platforms`) ma Hamlib 4.3.1 (pakiet `libhamlib4 4.3.1-1build2`), więc jej nie użyjemy.
 - Biblioteka zbudowana na glibc 2.35 działa tam, gdzie program.
 - `libusb` dołączamy, bo nie każda dystrybucja ma ją domyślnie.
 

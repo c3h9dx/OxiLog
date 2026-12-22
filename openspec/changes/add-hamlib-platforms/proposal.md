@@ -13,7 +13,7 @@ Połączenie bezpośrednie z radiem przez bibliotekę Hamlib (zmiana `add-hamlib
   - Windows: katalog programu, potem `PATH`.
   - Linux: `../lib` (AppImage), potem systemowe `libhamlib.so.4`.
   - Zmienna `OXILOG_HAMLIB` nadal wskazuje jedyną ścieżkę.
-- **Minimalna wersja Hamlib** zostaje 4.5 (decyzja użytkownika). Systemowa Hamlib z Ubuntu 22.04 (4.4) daje jak dotąd opis „za stara”, ale AppImage ma własną 4.7.2.
+- **Minimalna wersja Hamlib** zostaje 4.5 (decyzja użytkownika). Systemowa Hamlib z Ubuntu 22.04 (4.3.1) daje jak dotąd opis „za stara”, ale AppImage ma własną 4.7.2.
 - **Podpowiedź portów szeregowych:**
   - Windows: lista portów `COM` z systemu.
   - Linux: `/dev/ttyUSB*`, `/dev/ttyACM*` oraz stałe nazwy z `/dev/serial/by-id`.
