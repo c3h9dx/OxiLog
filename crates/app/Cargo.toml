@@ -4,6 +4,7 @@ description = "Aplikacja desktopowa logu (iced)"
 edition.workspace = true
 version.workspace = true
 repository.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]

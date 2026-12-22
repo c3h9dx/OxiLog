@@ -504,3 +504,11 @@ Te same polecenia wykonuje CI (`.github/workflows/ci.yml`).
 W otwartym logu wybierz **Contest → Eksportuj Cabrillo…**. Wskaż profil danej edycji zawodów i kategorię (także CHECKLOG). Eksport obejmuje wszystkie własne QSO profilu, łącznie z duplikatami i łącznościami na innych pasmach niż deklarowane do klasyfikacji. Filtry okna Log nie wpływają na plik.
 
 Uzupełnij pola oznaczone gwiazdką. W kategoriach wymagających rozróżnienia nadajników wybierz 0 lub 1 przy każdej łączności. **Zapisz .log…** sprawdza nagłówek i wymianę obu stron przed wyborem ścieżki. Jeśli komunikat wskazuje błędne QSO, popraw je w logu i otwórz eksport ponownie. Plik możesz następnie przesłać organizatorowi. Jeżeli profil nie ma dostępnego formatu, sprawdź jego CONTEST_ID i zaktualizuj plik RON w katalogu definicji zawodów.
+
+## Licencja
+
+© 2026 Kamil Palkowski (SQ8KFH)
+
+OxiLog jest wolnym oprogramowaniem na licencji GNU General Public License wyłącznie w wersji 3 (`GPL-3.0-only`). Możesz go używać, zmieniać i rozpowszechniać na jej warunkach. Kto rozpowszechnia program albo jego przeróbkę, musi udostępnić odbiorcom kod źródłowy na tej samej licencji.
+
+Program jest rozpowszechniany **bez żadnej gwarancji**, także bez domyślnej gwarancji przydatności handlowej albo do określonego celu. Pełny tekst licencji jest w pliku [LICENSE](LICENSE).

@@ -83,6 +83,7 @@ menu-change-operator = Change operator…
 menu-settings = Settings
 menu-help = Help
 about-version = Version { $version }
+about-license = GNU GPL version 3, with absolutely no warranty
 about-open-failed = Cannot open { $url } in the browser: { $error }
 menu-about = About OxiLog
 menu-hide = Hide OxiLog
