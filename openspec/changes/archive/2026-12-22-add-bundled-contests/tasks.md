@@ -16,5 +16,5 @@
 ## 3. Sprawdzenie całości
 
 - [x] 3.1 Uruchomić `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` i `openspec validate add-bundled-contests --strict`. Weryfikacja: wszystkie trzy przechodzą.
-- [ ] 3.2 Uruchomić `OxiLog.app` z zadania 2.1 z pustym katalogiem domowym, potem dodać zmieniony `sp-dx.ron` do katalogu użytkownika i ponownie wejść w Contest. Weryfikacja: najpierw sześć zawodów z paczki, potem zmieniony SP DX zamiast wersji z paczki, a wpisy INFO zgodne ze spec.
-- [ ] 3.3 Po wysłaniu kodu na `dev` przez użytkownika sprawdzić przebieg „Build”. Weryfikacja: przebieg jest zielony na trzech systemach, a pobrane artefakty macOS, Windows i Linux zawierają wszystkie definicje, a AppImage także licencje w `usr/share/doc/oxilog/LICENSES`.
+- [x] 3.2 Uruchomić `OxiLog.app` z zadania 2.1 z pustym katalogiem domowym, potem dodać zmieniony `sp-dx.ron` do katalogu użytkownika i ponownie wejść w Contest. Weryfikacja: najpierw sześć zawodów z paczki, potem zmieniony SP DX zamiast wersji z paczki, a wpisy INFO zgodne ze spec.
+- [x] 3.3 Po wysłaniu kodu na `dev` przez użytkownika sprawdzić przebieg „Build”. Weryfikacja: przebieg jest zielony na trzech systemach, a pobrane artefakty macOS, Windows i Linux zawierają wszystkie definicje, a AppImage także licencje w `usr/share/doc/oxilog/LICENSES`. Wynik: przebieg Build 51026621628 (commit `6d5fe53`) zielony na trzech systemach; pobrane artefakty macOS, Windows i Linux mają po sześć definicji, a AppImage obie licencje.
