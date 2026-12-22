@@ -1,2 +1,7 @@
 /target
 .DS_Store
+.idea/
+
+# Logi i eksporty z prawdziwymi łącznościami
+*.oxilog*
+/real*.adi*
