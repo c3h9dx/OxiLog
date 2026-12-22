@@ -64,6 +64,17 @@ pub fn spot_mark_text(theme: &Theme, mark: crate::dxcc_state::Mark) -> iced::Col
     }
 }
 
+/// Tło i tekst wiersza okna DX-pedition (add-dxpedition-window D6): zielone, gdy znak jest
+/// w spotach, a w pozostałych wierszach kolor główny, gdy ekspedycja trwa.
+pub fn expedition_row(theme: &Theme, active: bool, spotted: bool) -> Option<iced::theme::palette::Pair> {
+    let palette = theme.extended_palette();
+    if spotted {
+        Some(palette.success.weak)
+    } else {
+        active.then_some(palette.primary.weak)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +101,23 @@ mod tests {
             for background in [palette.background.base.color, palette.background.weak.color, palette.primary.weak.color] {
                 assert!(contrast(red, background) >= 4.5, "{theme}: czerwony tekst na {background:?}");
                 assert!(contrast(orange, background) >= 4.5, "{theme}: pomarańczowy tekst na {background:?}");
+            }
+        }
+    }
+
+    /// Oznaczenia okna DX-pedition: tło ze spotem, tło trwającej i zwykłe tło różne od siebie,
+    /// a tekst na nich czytelny.
+    #[test]
+    fn oznaczenia_ekspedycji_na_tle_wiersza() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let palette = theme.extended_palette();
+            assert!(expedition_row(&theme, false, false).is_none(), "{theme}: zwykły wiersz");
+            let active = expedition_row(&theme, true, false).unwrap();
+            let spotted = expedition_row(&theme, true, true).unwrap();
+            assert_eq!(expedition_row(&theme, false, true), Some(spotted), "{theme}: nadchodząca ze spotem tak samo");
+            assert!(active.color != spotted.color && ![active.color, spotted.color].contains(&palette.background.base.color), "{theme}");
+            for row in [active, spotted] {
+                assert!(contrast(row.text, row.color) >= 4.5, "{theme}: tekst na {:?}", row.color);
             }
         }
     }

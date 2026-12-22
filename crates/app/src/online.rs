@@ -244,7 +244,7 @@ fn user_agent() -> String {
 }
 
 /// Zapytanie o jeden adres: tylko adres i `User-Agent`.
-fn request(client: &reqwest::Client, url: &str) -> reqwest::Result<reqwest::Request> {
+pub(crate) fn request(client: &reqwest::Client, url: &str) -> reqwest::Result<reqwest::Request> {
     client.get(url).header(reqwest::header::USER_AGENT, user_agent()).timeout(TIMEOUT).build()
 }
 

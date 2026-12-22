@@ -12,7 +12,7 @@ use crate::settings::{Layout, Settings, WindowKind, WindowMode, WorkMode};
 
 impl WindowKind {
     /// Okna dostępne z menu okien, w kolejności menu.
-    pub const MENU: [WindowKind; 8] = [
+    pub const MENU: [WindowKind; 9] = [
         WindowKind::NewQso,
         WindowKind::Log,
         WindowKind::LastQso,
@@ -20,6 +20,7 @@ impl WindowKind {
         WindowKind::Cluster,
         WindowKind::BandMap,
         WindowKind::Dxcc,
+        WindowKind::Dxpeditions,
         WindowKind::Contest,
     ];
 
@@ -34,6 +35,7 @@ impl WindowKind {
             WindowKind::Cluster => "window-cluster",
             WindowKind::BandMap => "window-band-map",
             WindowKind::Dxcc => "window-dxcc",
+            WindowKind::Dxpeditions => "window-dxpeditions",
             WindowKind::Contest => "window-contest",
             WindowKind::Settings => "settings-title",
             WindowKind::EditQso => "window-edit-qso",
@@ -75,6 +77,7 @@ impl WindowKind {
             WindowKind::Cluster => vec2(820.0, 400.0),
             WindowKind::BandMap => vec2(260.0, 560.0),
             WindowKind::Dxcc => vec2(340.0, 520.0),
+            WindowKind::Dxpeditions => vec2(520.0, 420.0),
             WindowKind::Contest => vec2(420.0, 480.0),
             WindowKind::Settings => vec2(520.0, 560.0),
             WindowKind::EditQso => vec2(480.0, 520.0),
@@ -442,6 +445,31 @@ mod tests {
         assert!(!ws.dock().contains(WindowKind::LastQso));
         ws.toggle(WindowKind::LastQso);
         assert!(ws.dock().contains(WindowKind::LastQso));
+    }
+
+    /// Okno DX-pedition: ramka z menu Okno po DXCC, odtwarzana z ustawień w obu trybach okien.
+    #[test]
+    fn okno_dxpedition_z_menu_i_z_ustawien() {
+        let kind = WindowKind::Dxpeditions;
+        let at = WindowKind::MENU.iter().position(|k| *k == kind).unwrap();
+        assert_eq!(WindowKind::MENU[at - 1], WindowKind::Dxcc);
+        assert!(kind.is_frame() && kind.needs_log() && kind.in_work_layout() && !kind.own_window());
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            let mut ws = Workspace::from_settings(&Settings { window_mode: mode, ..Settings::default() });
+            assert!(!ws.is_open(kind), "zamknięte przy pierwszym uruchomieniu");
+            ws.toggle(kind);
+            assert!(ws.is_open(kind));
+            ws.set_rect(kind, r(30.0, 40.0, 520.0, 420.0));
+            let mut s = Settings::default();
+            ws.save_into(&mut s);
+            let s: Settings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
+            let mut back = Workspace::from_settings(&s);
+            assert!(back.is_open(kind), "{mode:?}");
+            assert_eq!(back.restore_rect(kind), Some(r(30.0, 40.0, 520.0, 420.0)));
+            assert_eq!(back.dock().contains(kind), mode == WindowMode::Single);
+            back.toggle(kind);
+            assert!(!back.is_open(kind) && !back.dock().contains(kind));
+        }
     }
 
     #[test]

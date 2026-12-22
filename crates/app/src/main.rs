@@ -33,6 +33,7 @@ mod lotw;
 mod contest_entry;
 mod cty;
 mod dxcc_state;
+mod dxpedition;
 mod state;
 mod store;
 mod style;

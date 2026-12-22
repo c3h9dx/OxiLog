@@ -181,7 +181,7 @@ impl Dock {
             // Skala częstotliwości potrzebuje wąskiej, wysokiej kolumny z boku (add-band-map).
             WindowKind::BandMap => split(Axis::Vertical, 0.8, old, Node::Pane(kind)),
             // Tabela pasm: kolumna z boku, jak Band Map (add-dxcc).
-            WindowKind::Dxcc | WindowKind::Contest => split(Axis::Vertical, 0.75, old, Node::Pane(kind)),
+            WindowKind::Dxcc | WindowKind::Dxpeditions | WindowKind::Contest => split(Axis::Vertical, 0.75, old, Node::Pane(kind)),
             _ => split(Axis::Horizontal, 0.7, old, Node::Pane(kind)),
         });
     }

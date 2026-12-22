@@ -453,6 +453,17 @@ settings-cluster-new = New server
 ## Band Map (add-band-map)
 window-band-map = Band Map
 window-dxcc = DXCC
+
+## DX-pedition (add-dxpedition-window)
+window-dxpeditions = DX-pedition
+dxpedition-col-entity = Entity
+dxpedition-col-call = Callsign
+dxpedition-col-dates = Dates
+dxpedition-no-data = No DXpedition data yet. The program will download it from the internet.
+dxpedition-no-data-offline = No DXpedition data, because internet connections are turned off (Settings, General tab).
+dxpedition-empty = No DXpeditions in the next { $days } days.
+
+## DXCC
 dxcc-enter-call = Enter a callsign in New QSO.
 dxcc-source = Entity list: { $source }
 dxcc-source-missing = Entity list: { $source } – not available in this mode (no valid copy)

@@ -156,7 +156,8 @@ pub enum Message {
     Cabrillo(crate::cabrillo_app::Action),
     Wake,
     /// Odświeżenie terminatora co minutę przy otwartej Mapie (D6).
-    MapTick,
+    /// Przerysowanie co minutę okien zależnych od czasu (Mapa, DX-pedition).
+    RedrawTick,
     /// Sprawdzenie ważności pogody kosmicznej (co minutę, także bez otwartej Mapy).
     SpaceWeatherCheck,
     /// Nowe wartości indeksu K i SFI z internetu albo z kopii (add-space-weather D3).
@@ -165,6 +166,8 @@ pub enum Message {
     Cty(crate::online::Cached<String>),
     /// Lista Big CTY z usługi `online` (use-big-cty-in-standard).
     BigCty(crate::online::Cached<crate::cty::BigCty>),
+    /// Lista ekspedycji z ADXO: kopia lokalna albo nowe pobranie (add-dxpedition-window D2).
+    Dxpeditions(crate::online::Cached<Vec<crate::dxpedition::Expedition>>),
     /// Zapis ustawień po opóźnieniu (D5).
     SaveNow,
     /// Kliknięcie adresu w oknie O programie: otwarcie w przeglądarce systemu.
@@ -486,6 +489,8 @@ pub struct App {
     pub cty: Option<std::sync::Arc<oxilog_core::dxcc::CtyList>>,
     /// Lista Big CTY (tryb Standard); `None`: lista niedostępna.
     pub big_cty: Option<std::sync::Arc<oxilog_core::dxcc::CtyList>>,
+    /// Ekspedycje z ADXO; `None`: brak kopii i brak pobrania.
+    pub dxpeditions: Option<Vec<crate::dxpedition::Expedition>>,
     /// Źródło DXCC z ostatniego sprawdzenia: punkt odniesienia wpisu o zmianie źródła.
     dxcc_source_seen: crate::cty::Source,
     /// Liczba wpisów o zmianie źródła DXCC w tej sesji (sprawdzenie w testach).
@@ -686,6 +691,7 @@ impl App {
             // pobierania z internetu”: program korzysta wtedy z lokalnych kopii).
             cty: crate::cty::load_cached(),
             big_cty: crate::cty::load_cached_big(),
+            dxpeditions: crate::dxpedition::load_cached(),
             dxcc_source_seen,
             dxcc_source_changes: 0,
             rig_fail_logged: false,
@@ -779,7 +785,13 @@ impl App {
     /// Zbiory pobierane w tle, każdy z własną pętlą i kopią; żadne przy wyłączonym pobieraniu
     /// (wtedy tylko kopie lokalne wczytane przy starcie).
     pub(crate) fn online_feeds(&self) -> &'static [&'static str] {
-        if self.settings.internet { &["space-weather", "cty", "big-cty"] } else { &[] }
+        if self.settings.internet { &["space-weather", "cty", "big-cty", "adxo"] } else { &[] }
+    }
+
+    /// Przerysowanie co minutę tylko przy otwartym oknie zależnym od czasu: na Mapie przesuwa
+    /// się terminator (D6), a lista DX-pedition zmienia się z dniem UTC.
+    pub(crate) fn needs_redraw_tick(&self) -> bool {
+        self.core.log.is_some() && [WindowKind::Map, WindowKind::Dxpeditions].into_iter().any(|k| self.ws.is_open(k))
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -799,9 +811,8 @@ impl App {
                 keep.then(|| Message::Event(id, e, status == event::Status::Captured))
             }),
         ];
-        if self.core.log.is_some() && self.ws.is_open(WindowKind::Map) {
-            // Terminator przesuwa się z czasem: przerysowanie co minutę, tylko przy otwartej Mapie (D6).
-            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::MapTick));
+        if self.needs_redraw_tick() {
+            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::RedrawTick));
         }
         if self.space_weather.is_some() && self.space_weather_expired.len() < crate::space_weather::Field::ALL.len() {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::SpaceWeatherCheck));
@@ -824,6 +835,7 @@ impl App {
                 "space-weather" => Subscription::run(|| crate::online::stream(&crate::space_weather::DATASET)).map(Message::SpaceWeather),
                 "cty" => Subscription::run(|| crate::online::stream(&crate::cty::DATASET)).map(Message::Cty),
                 "big-cty" => Subscription::run(crate::cty::big_stream).map(Message::BigCty),
+                "adxo" => Subscription::run(crate::dxpedition::stream).map(Message::Dxpeditions),
                 _ => continue,
             });
         }
@@ -858,7 +870,7 @@ impl App {
                     return t.chain(Task::done(Message::Wake));
                 }
             }
-            Message::MapTick => {}
+            Message::RedrawTick => {}
             Message::SpaceWeather(c) => {
                 self.space_weather = Some(c.data);
                 self.check_space_weather(crate::online::now());
@@ -877,6 +889,7 @@ impl App {
                     self.marks_stale |= self.dxcc_source() == crate::cty::Source::BigCty;
                 }
             }
+            Message::Dxpeditions(c) => self.dxpeditions = Some(c.data),
             Message::SaveNow => {
                 self.save_pending = false;
                 self.save_if_changed();
@@ -5675,9 +5688,55 @@ mod integration {
     #[test]
     fn pobieranie_list_wylaczone() {
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
-        assert_eq!(app.online_feeds(), ["space-weather", crate::cty::DATASET.id, crate::cty::BIG_DATASET.id]);
+        assert_eq!(app.online_feeds(), ["space-weather", crate::cty::DATASET.id, crate::cty::BIG_DATASET.id, crate::dxpedition::DATASET.id]);
         app.settings.internet = false;
         assert!(app.online_feeds().is_empty());
+    }
+
+    /// add-dxpedition-window: okno w obu trybach okien, przerysowanie co minutę tylko przy
+    /// otwartym oknie, wyróżnienie ze spotem mimo filtra Clustera i do wygaśnięcia spotu.
+    #[tokio::test]
+    async fn okno_dxpedition() {
+        use crate::dxpedition::Expedition;
+        let day = |n: i64| oxilog_core::time::format_utc(unix_now() + n * 86_400)[..10].to_owned();
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            let (path, _, _) = log_with_profile("Dom").await;
+            let settings = Settings { window_mode: mode, internet: false, ..Settings::default().upgraded(Lang::Pl) };
+            let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+            until(&mut app, |app| app.core.log.is_some()).await;
+            app.ws.close(WindowKind::Map);
+            assert!(!app.needs_redraw_tick(), "{mode:?}: okno zamknięte");
+            let _task = app.run(Command::ToggleWindow(WindowKind::Dxpeditions));
+            let _task = app.after_update();
+            assert!(app.needs_redraw_tick(), "{mode:?}: okno otwarte");
+            let window = app.os_windows.get(&WindowKind::Dxpeditions).copied().unwrap_or(app.main_id);
+
+            // Brak kopii, potem lista z pobrania bez ponownego uruchamiania.
+            app.dxpeditions = None;
+            drop(app.view(window));
+            let list = vec![Expedition { entity: "Falkland Is".into(), calls: vec!["VP8TAA".into()], start: day(-3), end: day(3) }];
+            let _task = app.update(Message::Dxpeditions(crate::online::Cached { fetched_at: unix_now(), data: list }));
+            let marks = |app: &App, now| app.dxpedition_rows(now).iter().map(|r| (r.active, r.spotted)).collect::<Vec<_>>();
+            assert_eq!(marks(&app, unix_now()), [(true, false)]);
+
+            // Spot na 15M przy filtrze 20M i ukrytym źródle: wiersz i tak wyróżniony.
+            app.settings.cluster.band_filter = crate::cluster::BandFilter::Selected(["20M".to_owned()].into());
+            let now = unix_now();
+            let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "VP8TAA".into(), freq_hz: 21_025_000, band: Some("15M"),
+                mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new() };
+            assert!(app.spots.add(spot, now));
+            assert_eq!(marks(&app, now), [(true, true)]);
+            drop(app.view(window));
+
+            // Po 60 minutach spot znika z listy: zostaje tylko zaznaczenie trwającej ekspedycji.
+            assert!(app.spots.expire(now + 3601));
+            assert_eq!(marks(&app, now), [(true, false)]);
+
+            let _task = app.run(Command::ToggleWindow(WindowKind::Dxpeditions));
+            assert!(!app.needs_redraw_tick(), "{mode:?}: okno ponownie zamknięte");
+            drop(app);
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     /// add-sota-csv-export 2.2: eksport całego logu i widocznych QSO z menu Dyplomy, komunikat

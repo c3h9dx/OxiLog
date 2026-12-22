@@ -1,0 +1,215 @@
+<?xml version="1.0" ?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"
+  xmlns:content="http://purl.org/rss/1.0/modules/content/"
+  xmlns:wfw="http://wellformedweb.org/CommentAPI/"
+  xmlns:dc="http://purl.org/dc/elements/1.1/"
+ >
+
+<channel>
+<title>ADXO</title>
+<atom:link href="http://www.ng3k.com/adxo.xml" rel="self" type="application/rss+xml" />
+<description>RSS feed of ADXO listed DX announcements</description>
+<link>http://www.ng3k.com/Misc/adxo.html</link>
+<docs>http://blogs.law.harvard.edu/tech/rss</docs>
+<managingEditor>Bill@ng3k.com (Bill Feidt)</managingEditor>
+<webMaster>Bill@ng3k.com (Bill Feidt)</webMaster>
+<copyright>Copyright 1996-2024, Bill Feidt</copyright>
+
+
+<item>
+<title>Uganda: Nov 8-Dec 29, 2026 -- 5X7W -- QSL via: LoTW</title>
+<description>
+Nov 8-Dec 29, 2026 --
+Uganda --
+5X7W --
+QSL: LoTW --
+Source: TDDX (Oct 26, 2026) --
+By SM0HPL; also using 5X1Q when running QRP; 80-10m; slow CW FT8 FT4; QRV for CQWW DX CW; QSL via M0OXO or Club Log OQRS
+</description>
+<link>https://www.qrz.com/db/5X7W</link>
+</item>
+
+<item>
+<title>Falkland Is: Nov 26-Dec 31, 2026 -- VP8TAA -- QSL via: VP8TAA</title>
+<description>
+Nov 26-Dec 31, 2026 --
+Falkland Is --
+VP8TAA --
+QSL: VP8TAA --
+Source: TDDX (Nov 16, 2026) --
+By MW0KZN; mainly 40-10m, perhaps lower bands; SSB FT8 QRS CW; QSL via MW0KZN direct; operation to continue until Feb 27
+</description>
+<link>https://www.qrz.com/db/VP8TAA</link>
+</item>
+
+<item>
+<title>Sri Lanka: Dec 17-26, 2026 -- 4S6 -- QSL via: OE3GEA (B/d)</title>
+<description>
+Dec 17-26, 2026 --
+Sri Lanka --
+4S6 --
+QSL: OE3GEA (B/d) --
+Source: MM0NDX (Dec 8, 2026) --
+By OE3GEA as TBA; HF; CW; 100w; dipole
+</description>
+<link>http://www.ng3k.com/Misc/adxo.html</link>
+</item>
+
+<item>
+<title>Canary Is: Dec 22, 2026-Jan 3, 2027 -- EA8 -- QSL via: QSL World</title>
+<description>
+Dec 22, 2026-Jan 3, 2027 --
+Canary Is --
+EA8 --
+QSL: QSL World --
+Source: TDDX (Dec 10, 2026) --
+By M9WHU as EA8/M9WHU fm Caleta de Fuste, Fuerteventura I; HF; SSB + digital
+</description>
+<link>https://www.qrz.com/db/M9WHU?aliasFrom=EA8/M9WHU</link>
+</item>
+
+<item>
+<title>Tanzania: Dec 23, 2026-Jan 6, 2027 -- 5H1RK -- QSL via: LoTW</title>
+<description>
+Dec 23, 2026-Jan 6, 2027 --
+Tanzania --
+5H1RK --
+QSL: LoTW --
+Source: MM0NDX (Sep 2, 2026) --
+By SP3RK fm Bwejuu, Unguja I (IOTA AF-032) Zanzibar I; 20 17 15 12 10m; SSB FT8 FT4 FT2, some CW; QRP; holiday style operation
+</description>
+<link>https://www.qrz.com/db/5H1RK</link>
+</item>
+
+<item>
+<title>Fiji: Dec 26, 2026-Jan 1, 2027 -- 3D2GE -- QSL via: OE3GEA (B/d)</title>
+<description>
+Dec 26, 2026-Jan 1, 2027 --
+Fiji --
+3D2GE --
+QSL: OE3GEA (B/d) --
+Source: MM0NDX (Dec 8, 2026) --
+By OE3GEA fm Vanua Levu I (IOTA OC-016); HF; CW; 100w; dipole
+</description>
+<link>https://www.qrz.com/db/3D2GE</link>
+</item>
+
+<item>
+<title>Minami Torishima: Jan 6-31, 2027 -- JD1 -- QSL via: JD8NQJ Buro</title>
+<description>
+Jan 6-31, 2027 --
+Minami Torishima --
+JD1 --
+QSL: JD8NQJ Buro --
+Source: TDDX (Dec 7, 2026) --
+By JD8NQJ as JG8NQJ/JD1; HF; mainly CW; 50W; spare time operation; QSL via JA8CJY direct w/ SAE + USD; operation to continue for 3 months
+</description>
+<link>https://www.qrz.com/db/JG8NQJ?aliasFrom=JG8NQJ/JD1</link>
+</item>
+
+<item>
+<title>Fiji: Jan 7-9, 2027 -- 3D2GE -- QSL via: OE3GEA (B/d)</title>
+<description>
+Jan 7-9, 2027 --
+Fiji --
+3D2GE --
+QSL: OE3GEA (B/d) --
+Source: MM0NDX (Dec 8, 2026) --
+By OE3GEA fm Viti Levu I (IOTA OC-016); HF; CW; 100w; dipole
+</description>
+<link>https://www.qrz.com/db/3D2GE</link>
+</item>
+
+<item>
+<title>Palau: Jan 7-10, 2027 -- JD1 -- QSL via: LoTW</title>
+<description>
+Jan 7-10, 2027 --
+Palau --
+JD1 --
+QSL: LoTW --
+Source: TDDX (Dec 14, 2026) --
+By JI1IZS as JD1/JI1IZS fm Chichijima (IOTA AS-031); 40-15m; CW SSB FT8; POTA and WWFF activations; QSL via Club Log OQRS
+</description>
+<link>https://www.qrz.com/db/JI1IZS?aliasFrom=JD1/JI1IZS</link>
+</item>
+
+<item>
+<title>Palau: Jan 7-14, 2027 -- T8 -- QSL via: LoTW</title>
+<description>
+Jan 7-14, 2027 --
+Palau --
+T8 --
+QSL: LoTW --
+Source: TDDX (Dec 7, 2026) --
+By HL1BRU as T88RU, also JA6EGL (T88SM) and JA6KYU (T88HS); 160-6m; CW SSB FT8; 500w; wires; LoTW upload after 6 months; QSL via Club Log OQRS
+</description>
+<link>http://www.ng3k.com/Misc/adxo.html</link>
+</item>
+
+<item>
+<title>French Guiana: Jan 10-Feb 20, 2027 -- TO2FY -- QSL via: LoTW</title>
+<description>
+Jan 10-Feb 20, 2027 --
+French Guiana --
+TO2FY --
+QSL: LoTW --
+Source: TDDX (Dec 18, 2026) --
+By F4GPK fm the Kouru Space Center; HF; SSB; also using FY/F4GPK
+</description>
+<link>https://www.qrz.com/db/TO2FY/</link>
+</item>
+
+<item>
+<title>Ogasawara: Jan 15-16, 2027 -- JD1 -- QSL via: Club Log OQRS</title>
+<description>
+Jan 15-16, 2027 --
+Ogasawara --
+JD1 --
+QSL: Club Log OQRS --
+Source: TDDX (Dec 3, 2026) --
+By DS1TUE as JJ0XMT/JD1, JK1MGC JM1WIJ JF4IQS JO4FDA as JD1 portable stations; HF; mainly CW, some SSB and digital; 50w
+</description>
+<link>http://www.ng3k.com/Misc/adxo.html</link>
+</item>
+
+<item>
+<title>St Kitts and Nevis: Feb 3-Mar 3, 2027 -- V4 -- QSL via: LoTW</title>
+<description>
+Feb 3-Mar 3, 2027 --
+St Kitts and Nevis --
+V4 --
+QSL: LoTW --
+Source: TDDX (Aug 25, 2026) --
+By K0YA as V47YA and W5RCX as V47RCX fm St Kitts I; 160-6m; CW SSB FT8, V47RCX FT8 only; QSL OK via home_call
+</description>
+<link>http://www.ng3k.com/Misc/adxo.html</link>
+</item>
+
+<item>
+<title>St Lucia: Mar 9-15, 2027 -- J6 -- QSL via: LoTW</title>
+<description>
+Mar 9-15, 2027 --
+St Lucia --
+J6 --
+QSL: LoTW --
+Source: TDDX (Jun 9, 2026) --
+By KB4YKC as J6/KB4YKC and KB4PML as J6/KB4PML; @J68HZ; HF; SSB; holiday style operation
+</description>
+<link>http://www.ng3k.com/Misc/adxo.html</link>
+</item>
+
+<item>
+<title>St Kitts and Nevis: May 27-Jun 3, 2027 -- V4 -- QSL via: LoTW</title>
+<description>
+May 27-Jun 3, 2027 --
+St Kitts and Nevis --
+V4 --
+QSL: LoTW --
+Source: TDDX (Nov 10, 2026) --
+By WW6W as V4/WW6W fm St Kitts I; QRV for CQWW WPX CW contest; QSL via WW6W
+</description>
+<link>http://www.ng3k.com/Misc/adxo.html</link>
+</item>
+
+</channel>
+</rss>

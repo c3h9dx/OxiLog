@@ -350,6 +350,17 @@ Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z f
 
 Konsola (przycisk „Konsola”) ma osobną historię dla każdego serwera. Wybór serwera przy polu poleceń przełącza historię i ustawia, dokąd idzie polecenie (np. `sh/dx 30`). Historia rozłączonego serwera zostaje do zamknięcia programu, ale polecenia można wysyłać tylko do połączonego.
 
+## DX-pedition
+
+Okno **DX-pedition** (menu Okno → DX-pedition) pokazuje ekspedycje DX: podmiot, znak i daty (UTC). Lista obejmuje ekspedycje trwające i te, które zaczną się w ciągu 60 dni, od najwcześniejszej daty rozpoczęcia. Zakończone znikają same po zmianie dnia UTC. Trwająca ekspedycja bez znanego znaku nie jest pokazywana.
+
+- **Niebieskie tło wiersza:** ekspedycja trwa.
+- **Zielone tło wiersza, `●` i pogrubiony znak:** znak ekspedycji jest na liście spotów okna Cluster, także ze spotów WSJT-X. Filtr pasm i ukryte źródła Clustera nie mają na to wpływu. Wyróżnienie znika razem ze spotem, najpóźniej po 60 minutach. Dotyczy też ekspedycji, która zaczęła nadawać przed zapowiedzianą datą.
+
+Znaki są porównywane w całości: kolejność części znaku łamanego nie ma znaczenia (`JD1/JG8NQJ` to `JG8NQJ/JD1`), a `/P`, `/M` i `/QRP` są pomijane. Spot domowego znaku operatora nie wyróżnia ekspedycji. Pusta kolumna znaku przy nadchodzącej ekspedycji oznacza, że zapowiedź podaje tylko prefiks.
+
+Dane pochodzą z [Announced DX Operations (ADXO)](https://www.ng3k.com/Misc/adxo.html), które prowadzi Bill Feidt, NG3K. Program pobiera kanał `https://www.ng3k.com/adxo.xml` raz na dobę, także przy zamkniętym oknie, i zapisuje kopię w `cache/adxo.json`. Nazwy podmiotów są takie jak w ADXO. Przy wyłączonym łączeniu z internetem okno pokazuje ostatnią kopię, a czas jej pobrania jest w Dzienniku. Zasady pobierania opisuje rozdział [Dane z internetu](#dane-z-internetu-indeks-k-a-i-sfi).
+
 ## WSJT-X
 
 OxiLog może odbierać komunikaty UDP z WSJT-X uruchomionego na tym samym komputerze. Dekody trafiają do okna Cluster, zalogowane w WSJT-X QSO trafiają do otwartego logu, a stacje z krajów DXCC bez QSO w logu są wyróżniane w oknie Band Activity WSJT-X.

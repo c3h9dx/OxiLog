@@ -454,6 +454,17 @@ settings-cluster-new = Nowy serwer
 ## Band Map (add-band-map)
 window-band-map = Band Map
 window-dxcc = DXCC
+
+## DX-pedition (add-dxpedition-window)
+window-dxpeditions = DX-pedition
+dxpedition-col-entity = Podmiot
+dxpedition-col-call = Znak
+dxpedition-col-dates = Daty
+dxpedition-no-data = Brak danych o ekspedycjach. Program pobierze je z internetu.
+dxpedition-no-data-offline = Brak danych o ekspedycjach, bo łączenie z internetem jest wyłączone (Ustawienia, karta Ogólne).
+dxpedition-empty = Brak ekspedycji w najbliższych { $days } dniach.
+
+## DXCC
 dxcc-enter-call = Wpisz znak w New QSO.
 dxcc-source = Lista krajów: { $source }
 dxcc-source-missing = Lista krajów: { $source } – niedostępna w tym trybie (brak poprawnej kopii)

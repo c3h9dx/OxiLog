@@ -49,6 +49,8 @@ pub enum WindowKind {
     /// Okno Dyplomy (add-awards D6), zawsze osobne okno systemowe.
     Awards,
     About,
+    /// Okno DX-pedition (add-dxpedition-window D6).
+    Dxpeditions,
 }
 
 /// Układ okien jednego trybu (D3).

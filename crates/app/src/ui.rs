@@ -41,6 +41,8 @@ pub(crate) use about_view::browser_command;
 mod cluster_view;
 #[path = "dxcc_view.rs"]
 mod dxcc_view;
+#[path = "dxpedition_view.rs"]
+mod dxpedition_view;
 #[path = "contest_view.rs"]
 mod contest_view;
 #[path = "cabrillo_view.rs"]
@@ -487,6 +489,7 @@ impl App {
             WindowKind::Cluster => self.cluster_window(),
             WindowKind::BandMap => crate::bandmap::band_map_window(self),
             WindowKind::Dxcc => self.dxcc_window(),
+            WindowKind::Dxpeditions => self.dxpedition_window(),
             WindowKind::Contest => self.contest_window(),
             WindowKind::Settings => self.settings_contents(),
             WindowKind::EditQso => self.edit_qso_window(),
