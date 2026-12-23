@@ -208,6 +208,8 @@ pub struct Settings {
     pub wsjtx: crate::wsjtx::WsjtxSettings,
     /// Konta serwisów internetowych (add-callbook-lookup D5); brak sekcji daje wyłączone serwisy.
     pub services: ServicesSettings,
+    /// Ostatni adres udostępnionego logu, z którym program się połączył (add-log-sync-network).
+    pub sync_address: String,
 }
 
 /// Dane logowania serwisu: przełącznik, login jawny i hasło zaszyfrowane w pliku ustawień.
@@ -324,6 +326,7 @@ impl Default for Settings {
             theme: ThemePref::System,
             wsjtx: crate::wsjtx::WsjtxSettings::default(),
             services: ServicesSettings::default(),
+            sync_address: String::new(),
         }
     }
 }
@@ -505,6 +508,7 @@ mod tests {
     fn lista_emisji_i_filtr_band_mapy() {
         let read = |s: &str| ron::from_str::<Settings>(s).unwrap();
         let s = read("(station_name: \"RUN1\", band_map: ())");
+        assert_eq!(s.sync_address, "", "plik bez adresu synchronizacji");
         assert!(s.mode_list().eq(oxilog_core::band::DEFAULT_MODES), "brak pola: domyślne");
         assert_eq!(s.band_map_filter(), "");
 

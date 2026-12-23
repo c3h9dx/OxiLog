@@ -1,0 +1,14 @@
+# Próba mDNS (add-log-sync-network 1.1). Osobny projekt, poza workspace programu.
+[package]
+name = "mdns-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[workspace]
+
+[dependencies]
+gethostname = "1.1.0"
+getrandom = "0.4.4"
+mdns-sd = "0.23.1"

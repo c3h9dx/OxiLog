@@ -10,8 +10,9 @@ pub struct Menu {
 }
 
 /// Menu paska, w kolejności (reorganize-help-contest-menus).
-pub const MENUS: [Menu; 7] = [
+pub const MENUS: [Menu; 8] = [
     Menu { title: "menu-log" },
+    Menu { title: "menu-sync" },
     Menu { title: "menu-operator" },
     Menu { title: "menu-contest" },
     Menu { title: "menu-awards" },
@@ -51,6 +52,14 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
             let close = out.len() - 1;
             out.splice(close..close, services);
             out
+        }
+        // Synchronizacja logów w sieci lokalnej (add-log-sync-network).
+        "menu-sync" => {
+            let mark = if app.sync.share.is_some() { "✓" } else { "\u{2003}" };
+            vec![
+                entry(format!("{mark} {}", tr!("menu-share-log")), Command::ShareLog, has_log),
+                entry(format!("\u{2003} {}", tr!("menu-network-logs")), Command::NetworkLogs, has_log),
+            ]
         }
         "menu-operator" => vec![Entry { shortcut: Some("Ctrl+O".into()), ..entry(tr!("menu-change-operator"), Command::ChangeOperator, has_log) }],
         // Contest: przełącznik trybu (Ctrl+L) i eksport Cabrillo, oba przy otwartym logu.

@@ -1,0 +1,982 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OxiLog: synchronizacja logów",
+    "version": "1",
+    "description": "Interfejs logu udostępnionego w sieci lokalnej. Adres i port podaje okno udostępniania albo usługa mDNS _oxilog-sync._tcp.local. (rekord TXT: station, log). Format jest ścisły: każde pole jest wymagane, a nieznane pole jest błędem. Do wydania 1.0 format może się zmienić bez zmiany adresów; oba programy muszą być w tej samej wersji."
+  },
+  "paths": {
+    "/v1/info": {
+      "get": {
+        "summary": "Informacje o udostępnionym logu",
+        "operationId": "getInfo",
+        "responses": {
+          "200": {
+            "description": "Informacje",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Info"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Log nie jest już udostępniony (log-closed).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Inny błąd: not-found, method-not-allowed albo internal-error.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/snapshot": {
+      "get": {
+        "summary": "Wszystkie Profile QSO i QSO logu",
+        "operationId": "getSnapshot",
+        "responses": {
+          "200": {
+            "description": "Log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Log nie jest już udostępniony (log-closed).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Inny błąd: not-found, method-not-allowed albo internal-error.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/profiles": {
+      "post": {
+        "summary": "Dodanie Profili QSO, wszystkich albo żadnego",
+        "operationId": "sendProfiles",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendProfiles"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Profile są w logu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfilesReceived"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Dane o innej budowie (format-mismatch).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Profile są niezgodne (profiles-differ) albo potrzebna jest zgoda (approval-required): ponów żądanie z pytaniami w approved.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Brak Content-Type: application/json (unsupported-media-type).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Niepoprawne dane (invalid-data).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Log nie jest już udostępniony (log-closed).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Inny błąd: not-found, method-not-allowed albo internal-error.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Info": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "copy",
+          "station",
+          "log",
+          "log_id",
+          "version",
+          "qsos"
+        ],
+        "properties": {
+          "copy": {
+            "type": "string",
+            "description": "Identyfikator kopii programu, taki jak nazwa instancji mDNS."
+          },
+          "station": {
+            "type": "string",
+            "description": "Nazwa stanowiska."
+          },
+          "log": {
+            "type": "string",
+            "description": "Nazwa pliku logu."
+          },
+          "log_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "string",
+            "description": "Wersja programu, który przysłał dane."
+          },
+          "qsos": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Snapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "profiles",
+          "qsos"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "Wersja programu, który przysłał dane."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          },
+          "qsos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Qso"
+            }
+          }
+        }
+      },
+      "Profile": {
+        "type": "object",
+        "description": "Profil QSO.",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "locked",
+          "station"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "station": {
+            "$ref": "#/components/schemas/Station"
+          }
+        }
+      },
+      "Station": {
+        "type": "object",
+        "description": "Pola stacji. W QSO są to tylko pola nadpisane; null oznacza wartość z profilu albo brak.",
+        "additionalProperties": false,
+        "required": [
+          "station_call",
+          "contest_id",
+          "my_grid",
+          "my_vucc_grids",
+          "my_city",
+          "my_dxcc",
+          "my_cq_zone",
+          "my_itu_zone",
+          "my_state",
+          "my_cnty",
+          "my_lat",
+          "my_lon",
+          "my_altitude",
+          "my_sota_ref",
+          "my_pota_ref",
+          "my_wwff_ref",
+          "my_iota",
+          "my_sig",
+          "my_sig_info",
+          "my_rig",
+          "my_antenna",
+          "tx_pwr"
+        ],
+        "properties": {
+          "station_call": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contest_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_grid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_vucc_grids": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_city": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_dxcc": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "my_cq_zone": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "my_itu_zone": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "my_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_cnty": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_lat": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "my_lon": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "my_altitude": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "my_sota_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_pota_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_wwff_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_iota": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_sig": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_sig_info": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_rig": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "my_antenna": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tx_pwr": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      },
+      "Qso": {
+        "type": "object",
+        "description": "QSO z polami nazwanymi jak kolumny bazy programu, czyli jak pola ADIF małymi literami.",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "profile_id",
+          "qso_time",
+          "operator",
+          "call",
+          "freq_hz",
+          "band",
+          "mode",
+          "rst_sent",
+          "rst_rcvd",
+          "stx_string",
+          "srx_string",
+          "stx",
+          "srx",
+          "state",
+          "cnty",
+          "grid",
+          "name",
+          "qth",
+          "comment",
+          "sfi",
+          "k_index",
+          "a_index",
+          "prop_mode",
+          "sat_name",
+          "band_rx",
+          "freq_rx",
+          "vucc_grids",
+          "sota_ref",
+          "pota_ref",
+          "wwff_ref",
+          "iota",
+          "dxcc",
+          "cont",
+          "cqz",
+          "ituz",
+          "lotw_qsl_rcvd",
+          "lotw_qslrdate",
+          "eqsl_qsl_rcvd",
+          "eqsl_qslrdate",
+          "qsl_rcvd",
+          "qslrdate",
+          "lotw_qsl_sent",
+          "lotw_qslsdate",
+          "eqsl_qsl_sent",
+          "eqsl_qslsdate",
+          "clublog_qso_upload_status",
+          "clublog_qso_upload_date",
+          "adif_extra",
+          "station"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "qso_time": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+            "description": "Początek QSO, UTC."
+          },
+          "operator": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "call": {
+            "type": "string"
+          },
+          "freq_hz": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "band": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "rst_sent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rst_rcvd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stx_string": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "srx_string": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stx": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "srx": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cnty": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qth": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sfi": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "k_index": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "a_index": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prop_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sat_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "band_rx": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "freq_rx": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "vucc_grids": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sota_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pota_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wwff_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "iota": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dxcc": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "cont": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cqz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 255
+          },
+          "ituz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 255
+          },
+          "lotw_qsl_rcvd": {
+            "type": "boolean"
+          },
+          "lotw_qslrdate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "eqsl_qsl_rcvd": {
+            "type": "boolean"
+          },
+          "eqsl_qslrdate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qsl_rcvd": {
+            "type": "boolean"
+          },
+          "qslrdate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lotw_qsl_sent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 1
+          },
+          "lotw_qslsdate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "eqsl_qsl_sent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 1
+          },
+          "eqsl_qslsdate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clublog_qso_upload_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 1
+          },
+          "clublog_qso_upload_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "adif_extra": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExtraField"
+            }
+          },
+          "station": {
+            "$ref": "#/components/schemas/Station"
+          }
+        }
+      },
+      "ExtraField": {
+        "type": "object",
+        "description": "Pole ADIF, którego program nie obsługuje.",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "SendProfiles": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "profiles",
+          "approved"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "Wersja programu, który przysłał dane."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          },
+          "approved": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Question"
+            }
+          }
+        }
+      },
+      "ProfilesReceived": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "created",
+          "already_present"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "Wersja programu, który przysłał dane."
+          },
+          "created": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "already_present": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Question": {
+        "type": "object",
+        "description": "Pytanie wymagające zgody użytkownika.",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "master",
+          "slave"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "copy",
+              "duplicate"
+            ]
+          },
+          "master": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "slave": {
+            "$ref": "#/components/schemas/Profile"
+          }
+        }
+      },
+      "Difference": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "field",
+          "master",
+          "slave"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "master": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slave": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DifferentProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "differences"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "differences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Difference"
+            }
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "description": "Błąd w formacie RFC 9457.",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "version",
+          "profiles",
+          "questions"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:oxilog:problem:profiles-differ",
+              "urn:oxilog:problem:approval-required",
+              "urn:oxilog:problem:invalid-data",
+              "urn:oxilog:problem:format-mismatch",
+              "urn:oxilog:problem:log-closed",
+              "urn:oxilog:problem:not-found",
+              "urn:oxilog:problem:method-not-allowed",
+              "urn:oxilog:problem:unsupported-media-type",
+              "urn:oxilog:problem:internal-error"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "description": "Wersja programu, który przysłał dane."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DifferentProfile"
+            },
+            "description": "Tylko dla profiles-differ."
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Question"
+            },
+            "description": "Tylko dla approval-required."
+          }
+        }
+      }
+    }
+  }
+}

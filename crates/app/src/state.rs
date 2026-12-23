@@ -74,6 +74,10 @@ pub enum Command {
     ExportCabrillo,
     /// Dyplomy → Eksportuj SOTA CSV… (add-sota-csv-export).
     ExportSota,
+    /// Synchronizacja → Udostępnij log: włącza i wyłącza (add-log-sync-network).
+    ShareLog,
+    /// Synchronizacja → Logi w sieci….
+    NetworkLogs,
     CloseLog,
     ChangeOperator,
     Settings,
@@ -120,6 +124,8 @@ impl Command {
             | Command::ImportAdif
             | Command::ExportCabrillo
             | Command::ExportSota
+            | Command::ShareLog
+            | Command::NetworkLogs
             | Command::ExportAdif
             | Command::CloseLog
             | Command::ChangeOperator
@@ -170,6 +176,8 @@ pub enum Kind {
     Service(crate::services::ServiceId),
     /// Odczyt danych VUCC logu o tym identyfikatorze (add-vucc-award D7).
     Vucc(Uuid),
+    /// Synchronizacja logów: wynik i błąd obsługuje `App` (add-log-sync-network).
+    Sync(crate::app::sync_app::Job),
 }
 
 /// Rodzaj referencji korespondenta (qso-logging, „Referencje korespondenta”).
@@ -1032,6 +1040,8 @@ pub struct Effects {
     pub dxcc_changed: bool,
     /// Wyniki kroków działań serwisów, obsługiwane w `App` (add-online-services D8).
     pub service: Vec<crate::services::ServiceEvent>,
+    /// Wyniki poleceń synchronizacji logów (add-log-sync-network).
+    pub sync: Vec<(crate::app::sync_app::Job, Result<Reply, Error>)>,
 }
 
 /// Wiersze raportu potwierdzeń: import z pliku i pobranie z serwisu (ten sam raport).
@@ -1143,10 +1153,28 @@ impl Core {
         self.reload_worked();
     }
 
+    /// Dane zmienione przez synchronizację: nowe QSO albo Profile QSO.
+    pub fn sync_changed(&mut self, qsos: bool, profiles: bool) {
+        if self.log.is_none() {
+            return;
+        }
+        if profiles {
+            self.send(Request::ListProfiles, Kind::LoadProfiles);
+        }
+        if qsos {
+            self.send(Request::ListQsoRows, Kind::Load);
+            self.reload_worked();
+        }
+    }
+
     /// Odbiera wszystkie gotowe wyniki z rdzenia.
     pub fn poll(&mut self, fx: &mut Effects) {
         while let Some((id, result)) = self.svc.try_recv() {
             let kind = self.pending.remove(&id);
+            if let Some(Kind::Sync(job)) = kind {
+                fx.sync.push((job, result));
+                continue;
+            }
             match result {
                 Ok(reply) => self.on_reply(kind, reply, fx),
                 Err(err) => self.on_error(kind, err, fx),
@@ -1418,7 +1446,7 @@ impl Core {
                 }
                 _ => {}
             },
-            // Program wysyła te polecenia dopiero od zmiany add-log-sync-network.
+            // Obsługiwane przez `Kind::Sync` w `poll`.
             Reply::SyncSnapshot { .. } | Reply::SyncImported(_) | Reply::ProfilesReceived(_) => {}
         }
     }

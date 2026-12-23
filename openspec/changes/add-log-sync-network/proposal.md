@@ -37,5 +37,5 @@ Poza zakresem:
 - **Program** (`crates/app`): serwer i klient HTTP, mDNS, menu (także natywne macOS), okna, tłumaczenia pl i en, jedno ustawienie (ostatni wpisany adres).
 - **Nowe zależności:** `mdns-sd` i `axum`; `gethostname` jest już w drzewie zależności; do testów `jsonschema`.
 - **Baza:** bez zmian.
-- **Dokumentacja:** `docs/sync-api.json` (OpenAPI), README, Pomoc, lista zmian.
+- **Dokumentacja:** `docs/sync-api.json` (OpenAPI), README, Pomoc.
 - **Sieć i prywatność:** przy włączonym udostępnianiu log jest dostępny bez hasła i bez szyfrowania dla całej sieci.

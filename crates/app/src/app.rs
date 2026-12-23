@@ -29,6 +29,8 @@ use crate::windows::{Workspace, clamp_rect};
 
 #[path = "contest_app.rs"]
 pub(crate) mod contest_app;
+#[path = "sync_app.rs"]
+pub(crate) mod sync_app;
 
 /// Wysokość paska stanu na dole okna głównego.
 pub const STATUS_H: f32 = 30.0;
@@ -169,6 +171,8 @@ pub enum ServerField {
 #[derive(Debug, Clone)]
 pub enum Message {
     Cabrillo(crate::cabrillo_app::Action),
+    /// Synchronizacja logów w sieci (add-log-sync-network).
+    Sync(sync_app::Action),
     Wake,
     /// Odświeżenie terminatora co minutę przy otwartej Mapie (D6).
     /// Przerysowanie co minutę okien zależnych od czasu (Mapa, DX-pedition).
@@ -444,6 +448,8 @@ pub struct App {
     /// Callbooki: sesje i pamięć podręczna (add-callbook-lookup).
     pub(crate) callbook: crate::callbook::Runtime,
     pub settings: Settings,
+    /// Udostępnianie logu i okno „Logi w sieci” (add-log-sync-network).
+    pub(crate) sync: sync_app::State,
     pub(crate) contest_dirs: contest_app::ContestDirs,
     pub(crate) contest_catalog: oxilog_core::contest::Catalog,
     pub(crate) contest_picker: Option<contest_app::ContestPicker>,
@@ -490,7 +496,7 @@ pub struct App {
     /// Okno z fokusem klawiatury; puste, gdy aktywny jest inny program.
     focused: Option<window::Id>,
     /// Okna dialogowe okna głównego otwarte przy ostatnim sprawdzeniu (raise-main-dialogs D1).
-    dialogs_seen: [bool; 9],
+    dialogs_seen: [bool; 11],
     /// Prośba o uaktywnienie okna głównego po ponownym poleceniu (raise-main-dialogs D2).
     raise_main: bool,
     /// Raport czeka na powrót użytkownika do programu (raise-main-dialogs D3).
@@ -705,6 +711,7 @@ impl App {
             settings,
             contest_catalog: contest_app::load_catalog(&contest_dirs),
             contest_dirs,
+            sync: Default::default(),
             contest_picker: None,
             contest_pending: None,
             active_contest: None,
@@ -736,7 +743,7 @@ impl App {
             contest_mode: OperatingMode::Run,
             run_place: None,
             focused: None,
-            dialogs_seen: [false; 9],
+            dialogs_seen: [false; 11],
             raise_main: false,
             raise_on_return: false,
             cw_error: None,
@@ -932,6 +939,7 @@ impl App {
             // Nowy port to nowe gniazdo; wyłączenie zamyka gniazdo (add-wsjt-x-udp D1).
             subs.push(Subscription::run_with(self.settings.wsjtx.port, crate::wsjtx::events).map(Message::Wsjtx));
         }
+        self.sync_subscriptions(&mut subs);
         // Wyłączenie pobierania usuwa subskrypcje, co kończy pętle zbiorów (D3).
         for id in self.online_feeds() {
             subs.push(match *id {
@@ -1021,6 +1029,7 @@ impl App {
             Message::Event(id, e, captured) => return self.on_event(id, e, captured),
             Message::Monitor(m) => self.monitor = m,
             Message::Cabrillo(action) => return self.cabrillo_action(action),
+            Message::Sync(action) => return self.sync_action(action),
             Message::Cmd(cmd) => {
                 self.menu_bar_open = None;
                 return self.run(cmd);
@@ -1899,6 +1908,8 @@ impl App {
                 self.raise_main = true;
                 return self.open_cabrillo();
             }
+            Command::ShareLog => self.toggle_share(),
+            Command::NetworkLogs => self.open_network_logs(),
             Command::ExportSota => {
                 self.raise_main = true;
                 if let Some(log) = &mut self.core.log
@@ -2354,7 +2365,11 @@ impl App {
         let Some(log) = &self.core.log else {
             return (single && self.ws.is_open(WindowKind::Settings)).then_some(Message::Close(WindowKind::Settings));
         };
-        Some(if log.confirm.is_some() {
+        Some(if self.sync.share_window {
+            Message::Sync(sync_app::Action::ShareWindow(false))
+        } else if self.sync.logs.is_some() {
+            Message::Sync(sync_app::Action::Back)
+        } else if log.confirm.is_some() {
             Message::ConfirmNo
         } else if log.delete.is_some() {
             Message::DelCancel
@@ -2385,7 +2400,7 @@ impl App {
 
     /// Otwarte okna dialogowe rysowane zawsze w oknie głównym, w kolejności z `main_view`.
     /// Raport jest osobno w `report_shown`, bo nowy może zastąpić poprzedni.
-    fn main_dialogs(&self) -> [bool; 9] {
+    fn main_dialogs(&self) -> [bool; 11] {
         let log = self.core.log.as_ref();
         let open = |f: fn(&crate::state::OpenLog) -> bool| log.is_some_and(f);
         [
@@ -2398,6 +2413,8 @@ impl App {
             open(|l| l.cabrillo.is_some()),
             self.contest_picker.is_some(),
             self.operator_dialog_open(),
+            self.sync.share_window,
+            self.sync.logs.is_some(),
         ]
     }
 
@@ -3211,6 +3228,7 @@ impl App {
 
     /// Koniec programu: zamknięcie okna głównego albo polecenie Zakończ.
     fn quit(&mut self) -> Task<Message> {
+        self.stop_sharing();
         crate::applog::info("app", "Closing OxiLog");
         self.commit_rig_poll();
         self.leave_qrg();
@@ -3418,6 +3436,12 @@ impl App {
                 self.settings.last_profiles.remove(&log_id);
             }
         }
+        if fx.opened || self.core.log.is_none() {
+            self.sync_log_closed();
+        }
+        for (job, result) in std::mem::take(&mut fx.sync) {
+            self.sync_reply(job, result);
+        }
         self.update_contest(&mut fx);
         for event in std::mem::take(&mut fx.service) {
             tasks.push(self.service_event(event));
@@ -3540,7 +3564,15 @@ impl App {
         if let Some(menu) = &mut self.menu {
             let open = WindowKind::MENU.iter().map(|k| self.ws.is_open(*k)).collect();
             let app_log = self.ws.is_open(WindowKind::AppLog);
-            menu.update(self.core.log.is_some(), self.ws.mode(), open, app_log, self.settings.theme, services);
+            menu.update(crate::menu_macos::MenuState {
+                has_log: self.core.log.is_some(),
+                sharing: self.sync.share.is_some(),
+                mode: self.ws.mode(),
+                open,
+                app_log,
+                theme: self.settings.theme,
+                services,
+            });
         }
 
         // Zapis ustawień z opóźnieniem (D5).
@@ -3845,7 +3877,7 @@ mod integration {
         app.active_contest.as_ref().and_then(|active| active.summary.clone()).unwrap_or_default()
     }
 
-    async fn until(app: &mut App, done: impl Fn(&App) -> bool) {
+    pub(super) async fn until(app: &mut App, done: impl Fn(&App) -> bool) {
         for _ in 0..250 {
             let _task = app.after_update();
             if done(app) {
@@ -3893,11 +3925,11 @@ mod integration {
         (path, ids)
     }
 
-    async fn open_book(path: &std::path::Path) -> oxilog_core::Logbook {
+    pub(super) async fn open_book(path: &std::path::Path) -> oxilog_core::Logbook {
         oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(path).await.unwrap(), false)
     }
 
-    async fn boot_services(path: &std::path::Path, count: usize) -> App {
+    pub(super) async fn boot_services(path: &std::path::Path, count: usize) -> App {
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.to_owned()));
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == count)).await;
         app
@@ -4257,7 +4289,7 @@ mod integration {
         assert!(app.service_menu().iter().all(|c| c.enabled));
     }
 
-    async fn log_with_profile(name: &str) -> (PathBuf, Uuid, Uuid) {
+    pub(super) async fn log_with_profile(name: &str) -> (PathBuf, Uuid, Uuid) {
         let path = std::env::temp_dir().join(format!("oxilog-profile-{}.oxilog", Uuid::now_v7()));
         let book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
         let id = book.info().log_id;
@@ -4322,7 +4354,7 @@ mod integration {
     }
 
     /// Liczba wpisów Dziennika o danym poziomie i źródle, których tekst zawiera wszystkie części.
-    fn log_count(level: crate::applog::Level, source: &str, parts: &[&str]) -> usize {
+    pub(super) fn log_count(level: crate::applog::Level, source: &str, parts: &[&str]) -> usize {
         crate::applog::with(|l| l.shown(crate::applog::Level::Debug).filter(|e| e.level == level && e.source == source && parts.iter().all(|p| e.text.contains(p))).count())
     }
 
@@ -6037,10 +6069,10 @@ mod integration {
     #[tokio::test]
     async fn menu_contest_i_pomoc() {
         let titles: Vec<&str> = crate::menubar::MENUS.iter().map(|m| m.title).collect();
-        assert_eq!(titles, ["menu-log", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-settings", "menu-help"]);
+        assert_eq!(titles, ["menu-log", "menu-sync", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-settings", "menu-help"]);
         let en = crate::i18n::Localizer::new(Lang::En);
         let names: Vec<String> = titles.iter().map(|t| en.format(t, None)).collect();
-        assert_eq!(names, ["Log", "Operator", "Contest", "Awards", "Window", "Settings", "Help"]);
+        assert_eq!(names, ["Log", "Sync", "Operator", "Contest", "Awards", "Window", "Settings", "Help"]);
         let pl = crate::i18n::Localizer::new(Lang::Pl);
         assert_eq!(pl.format("menu-contest", None), "Contest", "ta sama nazwa po polsku");
 
@@ -7153,7 +7185,7 @@ mod integration {
     async fn okna_dialogowe_okna_glownego_na_wierzchu() {
         let (mut app, path) = app_with_windows(WindowMode::Multi, false).await;
         assert_eq!(app.main_dialog_focus().units(), 0);
-        for command in [Command::LogInfo, Command::ImportConfirmations, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo] {
+        for command in [Command::LogInfo, Command::ImportConfirmations, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo, Command::NetworkLogs] {
             let _task = app.run(command);
             assert_eq!(app.main_dialog_focus().units(), RAISE, "{command:?}");
             assert_eq!(app.main_dialog_focus().units(), 0, "{command:?}: następne komunikaty");
@@ -7164,7 +7196,7 @@ mod integration {
             log.sota_export.as_mut().unwrap().scope = crate::adif_app::ExportScope::Visible;
         }
         let token = app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap().token;
-        for command in [Command::LogInfo, Command::ImportConfirmations, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo] {
+        for command in [Command::LogInfo, Command::ImportConfirmations, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo, Command::NetworkLogs] {
             let _task = app.run(command);
             assert_eq!(app.main_dialog_focus().units(), RAISE, "{command:?}: ponownie");
         }
@@ -7174,6 +7206,12 @@ mod integration {
         assert_eq!(log.cabrillo.as_ref().unwrap().token, token);
         // Zamknięcie jednego okna odsłania inne, ale nie zabiera fokusu.
         log.cabrillo = None;
+        assert_eq!(app.main_dialog_focus().units(), 0);
+        app.sync.logs = None;
+        // Okno z adresem udostępnionego logu (add-log-sync-network).
+        let _task = app.run(Command::ShareLog);
+        assert_eq!(app.main_dialog_focus().units(), RAISE);
+        let _task = app.run(Command::ShareLog);
         assert_eq!(app.main_dialog_focus().units(), 0);
 
         // Import ADIF: po wyborze pliku, ponownie w trakcie importu i po nowym pliku.
@@ -7789,7 +7827,7 @@ mod integration {
         for mode in [WindowMode::Single, WindowMode::Multi] {
             // Bez logu: jedyna pozycja menu Dyplomy (między Contest a Okno) nieaktywna, bez znacznika.
             let (app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
-            assert_eq!(crate::menubar::MENUS[3].title, "menu-awards");
+            assert_eq!(crate::menubar::MENUS[4].title, "menu-awards");
             let items = crate::menubar::entries(&app, "menu-awards");
             assert_eq!(items.len(), 2);
             assert!(matches!(items[0].command, Command::ShowWindow(WindowKind::Awards)));

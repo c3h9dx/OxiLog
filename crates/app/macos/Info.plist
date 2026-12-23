@@ -5,6 +5,6 @@
 	<!-- Bez tego opisu macOS bez pytania blokuje połączenia paczki z adresami w sieci lokalnej
 	     (radio sieciowe przez Hamlib, rigctld na innym komputerze); add-hamlib-direct. -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>OxiLog łączy się z radiem w sieci lokalnej (Hamlib albo rigctld na innym komputerze), żeby odczytywać i ustawiać częstotliwość i emisję.</string>
+	<string>OxiLog łączy się w sieci lokalnej z radiem (Hamlib albo rigctld na innym komputerze), żeby odczytywać i ustawiać częstotliwość i emisję, oraz z OxiLog na innym komputerze, żeby synchronizować logi.</string>
 </dict>
 </plist>

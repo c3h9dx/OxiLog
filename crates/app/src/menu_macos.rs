@@ -33,14 +33,16 @@ impl Item {
 /// Stan menu odzwierciedlany w zaznaczeniach i dostępności pozycji.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuState {
-    has_log: bool,
-    mode: WindowMode,
-    open: Vec<bool>,
+    pub has_log: bool,
+    /// Log jest udostępniony w sieci (add-log-sync-network).
+    pub sharing: bool,
+    pub mode: WindowMode,
+    pub open: Vec<bool>,
     /// Okno Dziennik otwarte (add-app-log).
-    app_log: bool,
-    theme: ThemePref,
+    pub app_log: bool,
+    pub theme: ThemePref,
     /// Polecenia podmenu Log → Serwisy (add-online-services D8).
-    services: Vec<MenuCommand>,
+    pub services: Vec<MenuCommand>,
 }
 
 /// Menu programu. Musi żyć tak długo jak aplikacja.
@@ -54,6 +56,8 @@ pub struct NativeMenu {
     separate: CheckMenuItem,
     /// Okno Dziennik, dostępne także bez logu (add-app-log).
     app_log: CheckMenuItem,
+    /// Synchronizacja → Udostępnij log, dostępne przy otwartym logu (add-log-sync-network).
+    share: CheckMenuItem,
     /// Okno Dyplomy w menu Dyplomy, dostępne przy otwartym logu (add-awards).
     awards: MenuItem,
     /// Pozycje podmenu Wygląd (add-theme-switch).
@@ -93,6 +97,8 @@ impl NativeMenu {
         self.separate.set_checked(state.mode == WindowMode::Multi);
         self.app_log.set_checked(state.app_log);
         self.awards.set_enabled(state.has_log);
+        self.share.set_checked(state.sharing);
+        self.share.set_enabled(state.has_log);
         for (item, theme) in &self.themes {
             item.set_checked(*theme == state.theme);
         }
@@ -105,8 +111,8 @@ impl NativeMenu {
 
 impl NativeMenu {
     /// Stan programu do odzwierciedlenia w menu.
-    pub fn update(&mut self, has_log: bool, mode: WindowMode, open: Vec<bool>, app_log: bool, theme: ThemePref, services: Vec<MenuCommand>) {
-        self.sync(MenuState { has_log, mode, open, app_log, theme, services });
+    pub fn update(&mut self, state: MenuState) {
+        self.sync(state);
     }
 
     /// Pozycje podmenu Serwisy od nowa; bez włączonych serwisów jedna niedostępna pozycja.
@@ -132,7 +138,7 @@ impl NativeMenu {
 
 /// Kolejność menu systemowego (reorganize-help-contest-menus): klucze tytułów, „OxiLog” to
 /// menu aplikacji.
-pub const ORDER: [&str; 7] = ["OxiLog", "menu-log", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-help"];
+pub const ORDER: [&str; 8] = ["OxiLog", "menu-log", "menu-sync", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-help"];
 
 fn accel(code: Code) -> Option<Accelerator> {
     Some(Accelerator::new(Modifiers::META, code))
@@ -153,6 +159,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let settings = plain("menu-settings-mac", Command::Settings, accel(Code::Comma));
     let log_items: Vec<(MenuItem, Command)> =
         Command::LOG_MENU.iter().map(|(cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
+    let network_logs = plain("menu-network-logs", Command::NetworkLogs, None);
     let entry_layout = plain("menu-entry-layout", Command::ToggleWorkMode, accel(Code::KeyL));
     let change_operator = plain("menu-change-operator", Command::ChangeOperator, accel(Code::KeyO));
 
@@ -183,6 +190,9 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let app_log = CheckMenuItem::new(tr!(WindowKind::AppLog.title_key()), true, false, None);
     commands.insert(app_log.id().clone(), Command::ToggleWindow(WindowKind::AppLog));
     labels.push((Item::Check(app_log.clone()), WindowKind::AppLog.title_key()));
+    let share = CheckMenuItem::new(tr!("menu-share-log"), false, false, None);
+    commands.insert(share.id().clone(), Command::ShareLog);
+    labels.push((Item::Check(share.clone()), "menu-share-log"));
     let awards = MenuItem::new(tr!(WindowKind::Awards.title_key()), false, None);
     commands.insert(awards.id().clone(), Command::ShowWindow(WindowKind::Awards));
     labels.push((Item::Plain(awards.clone()), WindowKind::Awards.title_key()));
@@ -229,6 +239,8 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     // Contest: przełącznik trybu (Cmd+L) i eksport Cabrillo (reorganize-help-contest-menus).
     let contest = Submenu::with_items(tr!("menu-contest"), true, &[&entry_layout, &PredefinedMenuItem::separator(), &cabrillo]).ok()?;
     labels.push((Item::Sub(contest.clone()), "menu-contest"));
+    let sync = Submenu::with_items(tr!("menu-sync"), true, &[&share, &network_logs]).ok()?;
+    labels.push((Item::Sub(sync.clone()), "menu-sync"));
     let operator = Submenu::with_items(tr!("menu-operator"), true, &[&change_operator]).ok()?;
     let awards_menu = Submenu::with_items(tr!("menu-awards"), true, &[&awards, &sota]).ok()?;
     let mut window_refs: Vec<&dyn muda::IsMenuItem> =
@@ -251,6 +263,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         let sub = match key {
             "OxiLog" => &app,
             "menu-log" => &log,
+            "menu-sync" => &sync,
             "menu-operator" => &operator,
             "menu-contest" => &contest,
             "menu-awards" => &awards_menu,
@@ -282,6 +295,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let mut needs_log = log_items;
     needs_log.push((cabrillo, Command::ExportCabrillo));
     needs_log.push((sota, Command::ExportSota));
+    needs_log.push((network_logs, Command::NetworkLogs));
     needs_log.push((change_operator, Command::ChangeOperator));
     needs_log.push((entry_layout, Command::ToggleWorkMode));
     Some(NativeMenu {
@@ -291,6 +305,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         windows,
         separate,
         app_log,
+        share,
         awards,
         themes,
         services,
@@ -304,9 +319,9 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
 mod tests {
     #[test]
     fn kolejnosc_menu_systemowego() {
-        assert_eq!(super::ORDER, ["OxiLog", "menu-log", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-help"]);
+        assert_eq!(super::ORDER, ["OxiLog", "menu-log", "menu-sync", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-help"]);
         let pl = crate::i18n::Localizer::new(crate::i18n::Lang::Pl);
         let names: Vec<String> = super::ORDER[1..].iter().map(|k| pl.format(k, None)).collect();
-        assert_eq!(names, ["Log", "Operator", "Contest", "Dyplomy", "Okno", "Pomoc"]);
+        assert_eq!(names, ["Log", "Synchronizacja", "Operator", "Contest", "Dyplomy", "Okno", "Pomoc"]);
     }
 }

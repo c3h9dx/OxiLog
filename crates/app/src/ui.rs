@@ -50,6 +50,8 @@ mod dxpedition_view;
 mod contest_view;
 #[path = "cabrillo_view.rs"]
 mod cabrillo_view;
+#[path = "sync_view.rs"]
+pub(crate) mod sync_view;
 #[path = "awards_view.rs"]
 pub(crate) mod awards_view;
 
@@ -441,6 +443,8 @@ impl App {
         view = modal(view, log.and_then(|l| l.adif_export.as_ref()).map(|e| self.adif_export_dialog(e)), 420.0);
         view = modal(view, log.and_then(|l| l.sota_export.as_ref()).map(|d| self.sota_export_dialog(d)), 420.0);
         view = modal(view, log.and_then(|l| l.cabrillo.as_ref()).map(|d| self.cabrillo_view(d)), 610.0);
+        view = modal(view, self.sync.logs.as_ref().map(|w| self.sync_logs_dialog(w)), 560.0);
+        view = modal(view, self.sync.share.as_ref().filter(|_| self.sync.share_window).map(|s| self.sync_share_dialog(s)), 460.0);
         view = modal(view, self.contest_picker.as_ref().map(|picker| self.contest_picker_view(picker)), 560.0);
         view = modal(view, log.filter(|l| l.session.operator_pending()).map(|_| self.operator_dialog()), 340.0);
         view
@@ -631,6 +635,12 @@ impl App {
             }
             items.push(sep());
             items.push(label(tr!("status-qso-count", count = log.rows.len())));
+            if self.sync.share.as_ref().is_some_and(|s| s.running.is_some()) {
+                // Dopóki log jest udostępniony; kliknięcie pokazuje adres (add-log-sync-network).
+                items.push(sep());
+                let open = Message::Sync(crate::app::sync_app::Action::ShareWindow(true));
+                items.push(tip(mouse_area(warn(tr!("status-sharing"))).on_press(open), tr!("status-sharing-hint")));
+            }
             if let Some(contest) = &self.active_contest {
                 items.push(sep());
                 items.push(strong(contest.name.clone()));

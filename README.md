@@ -364,6 +364,25 @@ Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje
 
 **Log → Eksportuj ADIF…** zapisuje plik `.adi` (ADIF 3.1.5) z całego logu albo z QSO widocznych w oknie Log po bieżących filtrach. Domyślna nazwa to `<nazwa logu>-RRRR-MM-DD.adi`. Rekord zawiera pola QSO, operatora, wartości efektywne pól stacji i pola dodatkowe; emisje zapisywane w ADIF jako `SUBMODE` mają `MODE` ogólny (FT4 → `MFSK` + `FT4`, USB → `SSB` + `USB`, LSB → `SSB` + `LSB`). Ogólne SSB ma samo `MODE=SSB`: program nie zgaduje wstęgi z pasma.
 
+## Synchronizacja logów w sieci lokalnej
+
+Log z laptopa w terenie (slave) można pobrać do głównego logu na innym komputerze (master), a z głównego logu wysłać na laptop Profile QSO. Oba komputery muszą mieć tę samą wersję OxiLog.
+
+1. **Przed wyjazdem.** Na laptopie otwórz log i wybierz **Synchronizacja → Udostępnij log**. Na głównym komputerze wybierz **Synchronizacja → Logi w sieci…**, zaznacz log laptopa i **Wyślij profile…**. Wysłane profile są na laptopie zablokowane, żeby nikt ich tam nie zmienił przez pomyłkę.
+2. **Po powrocie.** Udostępnij log na laptopie tak samo, a na głównym komputerze zaznacz go i wybierz **Pobierz log**. Raport podaje nowe QSO, pobrane wcześniej, zalogowane na obu komputerach i takie, które różnią się od pobranych wcześniej. Te ostatnie zostają w głównym logu bez zmian.
+
+Jeśli profil na laptopie zmienił się od ostatniego pobrania, program pokazuje różnice i pyta, czy utworzyć kopię profilu. Bez zgody nic nie zapisuje. Wysłanie profilu, który na laptopie ma inne dane, kończy się błędem z listą różnic.
+
+- **Udostępnianie** trzeba włączyć po każdym uruchomieniu programu. Kończy się po ponownym wybraniu polecenia, po zamknięciu albo zmianie logu i po zamknięciu programu. Dopóki trwa, pasek stanu pokazuje „Log udostępniony w sieci”; kliknięcie otwiera okno z adresem.
+- **Brak zabezpieczeń.** Każdy w tej samej sieci może pobrać udostępniony log i dodać do niego Profile QSO, bez hasła i szyfrowania. W obcej sieci nie udostępniaj logu albo użyj VPN.
+- **Adres ręczny.** Gdy log nie pojawia się na liście, wpisz adres z okna na laptopie, np. `192.168.1.20:51234`. Port zmienia się przy każdym włączeniu udostępniania. Program pamięta ostatni adres.
+- **VPN.** Wykrywanie zwykle nie działa przez VPN (np. Tailscale, WireGuard), ale adres wpisany ręcznie tak: użyj adresu laptopa w sieci VPN.
+- **Zapora.** Windows pyta o dostęp do sieci przy pierwszym udostępnieniu; zezwól co najmniej na sieci prywatne. Na Linuksie zapora musi przepuszczać UDP 5353 (wykrywanie) i połączenia TCP do programu na porcie z okna. macOS pyta o zgodę na sieć lokalną (Ustawienia systemowe → Prywatność i ochrona → Sieć lokalna). Sieci dla gości często blokują połączenia między urządzeniami.
+
+Wpisy w Dzienniku zaczynają się od `Log sync:` i podają adres komputera, który pobrał log albo wysłał profile. Interfejs HTTP opisuje `docs/sync-api.json` (OpenAPI 3.1); do wydania 1.0 może się zmieniać bez zachowania zgodności.
+
+Wykrywanie przez mDNS w swojej sieci sprawdzisz poleceniem `cargo test -p oxilog-app -- --ignored wykrywanie_przez_mdns`.
+
 ## Sterowanie radiem (Hamlib)
 
 OxiLog odczytuje częstotliwość i emisję radia, przestraja je i nadaje CW na jeden z dwóch sposobów, wybieranych w Ustawienia → Radio → „Sposób połączenia”:
@@ -492,7 +511,7 @@ Sprawdzenie z prawdziwą biblioteką: `OXILOG_HAMLIB=target/hamlib-bundle/libham
 
 **Podpis.** `cargo packager` podpisuje program, biblioteki z `Frameworks` i całą paczkę tożsamością `signing-identity` z `crates/app/Cargo.toml` (domyślnie `-`, podpis ad hoc, z hardened runtime). Notaryzację pomija, gdy nie ma danych konta Apple (`APPLE_ID` i pokrewne). Bez podpisu całej paczki macOS nie daje jej dostępu do sieci lokalnej, mimo zgody widocznej w Ustawieniach systemowych.
 
-**Sieć lokalna.** `crates/app/macos/Info.plist` dodaje do paczki opis `NSLocalNetworkUsageDescription`. Bez niego macOS bez pytania blokuje połączenia `OxiLog.app` z adresami w sieci lokalnej (radio sieciowe, `rigctld` na innym komputerze); program uruchomiony z Terminala korzysta z uprawnień Terminala, więc tam problemu nie widać. Przy pierwszym połączeniu system pyta o zgodę; zmienia się ją w Ustawienia systemowe → Prywatność i ochrona → Sieć lokalna.
+**Sieć lokalna.** `crates/app/macos/Info.plist` dodaje do paczki opis `NSLocalNetworkUsageDescription`. Bez niego macOS bez pytania blokuje połączenia `OxiLog.app` z adresami w sieci lokalnej (radio sieciowe, `rigctld` na innym komputerze, synchronizacja logów); program uruchomiony z Terminala korzysta z uprawnień Terminala, więc tam problemu nie widać. Przy pierwszym połączeniu system pyta o zgodę; zmienia się ją w Ustawienia systemowe → Prywatność i ochrona → Sieć lokalna.
 
 **Licencja Hamlib.** Biblioteka Hamlib jest objęta licencją GNU LGPL 2.1 lub nowszą (źródła: <https://github.com/Hamlib/Hamlib>), podobnie jak dołączona `libusb` (<https://github.com/libusb/libusb>). OxiLog ładuje ją dynamicznie w czasie działania, nie linkuje jej. Bibliotekę można podmienić na własną wersję: zastąp `OxiLog.app/Contents/Frameworks/libhamlib.4.dylib` (po zmianie podpisz paczkę ponownie, np. `codesign --force --deep -s - OxiLog.app`) albo uruchom program ze zmienną `OXILOG_HAMLIB=/ścieżka/libhamlib.4.dylib`. Na Windows wystarczy podmienić `libhamlib-4.dll` obok programu, a na Linuksie (AppImage) wskazać własną bibliotekę zmienną `OXILOG_HAMLIB`. Teksty licencji Hamlib i `libusb` są w katalogu `LICENSES` obok programu (Windows) albo w `usr/share/doc/oxilog/LICENSES` w AppImage.
 

@@ -32,6 +32,20 @@ Rozważone: broadcast UDP. Prostszy i bez nowej zależności, ale na iPhonie wym
 
 Biblioteka musi współdzielić port 5353 z usługą systemową, dlatego pierwsze zadanie to próba na trzech systemach. Jeśli na którymś się nie powiedzie, praca się zatrzymuje i wracamy do wyboru wykrywania.
 
+Wyniki próby (`spikes/mdns`, `mdns-sd` 0.23.1):
+
+| Sprawdzenie | macOS | Windows | Linux |
+|---|---|---|---|
+| Kilka kopii na jednym komputerze | działa | działa | działa |
+| Działanie obok usługi systemowej, w obie strony | działa (`dns-sd`) | wykrywanie działa, usługi systemowej nie sprawdzono osobno | działa (Avahi) |
+| Zniknięcie po wyłączeniu | działa, ok. 1–2 s | działa, ok. 1 s, także na macOS | działa, ok. 1 s, także na macOS |
+| Wykrycie między dwoma komputerami | działa (z Windows i Linuksem) | działa (z macOS) | działa (z macOS) |
+
+- Kopia zabita bez pożegnania zostaje na liście mDNS co najmniej kilkanaście sekund, więc sprawdzanie przez `/v1/info` jest potrzebne.
+- Adres 127.0.0.1 widać tylko między kopiami na tym samym komputerze; na drugi komputer nie trafia.
+- Pierwsze zgłoszenie usługi może nie mieć jeszcze adresów, a następne je uzupełnia.
+- Pierwsze połączenie TCP z macOS do Windows się nie udało, a późniejsze z drugą kopią tak. Prawdopodobna przyczyna: zapora Windows czekała na zgodę użytkownika. Usługi, która nie odpowiada, nie wolno skreślać na stałe: trzeba ją sprawdzać ponownie.
+
 ### D2. Identyfikator kopii
 
 Nazwa instancji mDNS: `<nazwa stanowiska>-<8 znaków szesnastkowych>`, np. `RUN1-7f3a9c2e`. Losowa część (`getrandom`) powstaje przy starcie i jest tylko w pamięci. Nazwa instancji mieści najwyżej 63 bajty, więc nazwa stanowiska jest przycinana do 54 bajtów na granicy znaku; pełna jest w TXT i w `/v1/info`. Własny log master rozpoznaje po identyfikatorze.
@@ -46,7 +60,7 @@ Identyfikator logu nie służy do ukrywania pozycji: slave może pracować na ko
 | `GET /v1/snapshot` | wersja programu, profile i QSO |
 | `POST /v1/profiles` | `200`: liczby utworzonych i obecnych; `409`: niezgodność albo potrzebna zgoda |
 
-`POST` niesie profile i listę zatwierdzonych pytań; po zgodzie użytkownika master wysyła to samo żądanie z tą listą. Błędy mają format RFC 9457 (`application/problem+json`) z typem `urn:oxilog:problem:<nazwa>`: `profiles-differ`, `approval-required`, `invalid-data`, `log-closed`.
+`POST` niesie profile i listę zatwierdzonych pytań; po zgodzie użytkownika master wysyła to samo żądanie z tą listą. Błędy mają format RFC 9457 (`application/problem+json`) z typem `urn:oxilog:problem:<nazwa>`: `profiles-differ`, `approval-required`, `invalid-data`, `log-closed`, a dla samego żądania `format-mismatch` (dane o innej budowie), `not-found`, `method-not-allowed`, `unsupported-media-type` i `internal-error`.
 
 Pola QSO i profilu nazywają się jak kolumny bazy, a pola dodatkowe ADIF to lista `{name, value}`, a nie wewnętrzny zapis kolumny.
 
@@ -66,7 +80,7 @@ Typy przesyłu są w `crates/app/src/sync_api.rs` z zamianą na `LogSnapshot` i 
 
 ### D6. Serwer jako subskrypcja
 
-`axum` na `0.0.0.0` i wolnym porcie wybranym przez system, tylko IPv4. Subskrypcja istnieje, dopóki log jest udostępniony, a jej kluczem jest `log_id`, więc zmiana logu zamyka serwer i ogłoszenie. Serwer nie ma dostępu do bazy: zamienia żądanie na zdarzenie z kanałem odpowiedzi, a `App` wysyła polecenie do rdzenia. Po `ReceiveProfiles` program odświeża listę profili jak po zwykłej zmianie.
+`axum` na `0.0.0.0` i wolnym porcie wybranym przez system, tylko IPv4. Subskrypcja istnieje, dopóki log jest udostępniony, a jej kluczem jest numer włączenia razem z `log_id`, nazwą logu i stanowiska z chwili włączenia. Program kończy udostępnianie po każdym otwarciu albo zamknięciu logu, więc zamyka to też serwer i ogłoszenie. Serwer nie ma dostępu do bazy: zamienia żądanie na zdarzenie z kanałem odpowiedzi, a `App` wysyła polecenie do rdzenia. Po `ReceiveProfiles` program odświeża listę profili jak po zwykłej zmianie.
 
 `POST` wymaga `Content-Type: application/json`, a serwer nie wysyła nagłówków CORS, więc strona w przeglądarce nie odczyta logu ani nie wyśle profilu.
 
@@ -74,7 +88,7 @@ Typy przesyłu są w `crates/app/src/sync_api.rs` z zamianą na `LogSnapshot` i 
 
 Klient to osobny `reqwest::Client`: bez proxy i przekierowań, 3 s na połączenie i 30 s bez nowych danych. Nie zależy od opcji „Pobieraj dane z internetu”, bo nie łączy się z internetem. Polecenie importu niesie `log_id` z chwili wybrania „Pobierz log”, więc zmiana logu w trakcie daje `Error::LogChanged`.
 
-Okna synchronizacji są oknami dialogowymi okna głównego (`workspace-windows`: „Okna dialogowe okna głównego na wierzchu”). Raport używa tego samego okna co import ADIF; pozycje podwójnie zalogowanych i niezgodnych zachowują identyfikatory QSO dla przyszłego okna grupy QSO.
+Okna synchronizacji są oknami dialogowymi okna głównego (`workspace-windows`: „Okna dialogowe okna głównego na wierzchu”). Raport używa wspólnego okna raportu, jak import potwierdzeń; pozycje podwójnie zalogowanych i niezgodnych zachowują identyfikatory QSO dla przyszłego okna grupy QSO.
 
 ## Risks / Trade-offs
 

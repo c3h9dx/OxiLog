@@ -158,7 +158,7 @@ Dane SHALL być przesyłane jako JSON po HTTP według opisu OpenAPI dołączoneg
 - **THEN** przeglądarka nie udostępnia jej odpowiedzi, a profil nie zostaje dodany
 
 ### Requirement: Wpisy sieciowe synchronizacji w Dzienniku
-Włączenie i wyłączenie udostępniania, pobranie logu przez inny komputer i przyjęcie profili SHALL dodać na slave wpis INFO, a dwa ostatnie MUST zawierać adres drugiego komputera. Błąd uruchomienia udostępniania MUST dodać wpis ERROR, a niedziałające wykrywanie wpis WARN. Wpisy tylko do Dziennika są po angielsku.
+Włączenie i wyłączenie udostępniania, pobranie logu przez inny komputer i przyjęcie profili SHALL dodać na slave wpis INFO, a dwa ostatnie MUST zawierać adres drugiego komputera. Błąd uruchomienia udostępniania MUST dodać wpis ERROR, a niedziałające wykrywanie wpis WARN. Na masterze wysłanie profili MUST dodać wpis INFO, a nieudane połączenie, pobranie albo wysłanie wpis ERROR z adresem i przyczyną. Wpisy tylko do Dziennika są po angielsku.
 
 #### Scenario: Pobranie logu
 - **GIVEN** udostępniony log z 47 QSO
@@ -168,6 +168,14 @@ Włączenie i wyłączenie udostępniania, pobranie logu przez inny komputer i p
 #### Scenario: Udostępnianie
 - **WHEN** użytkownik włącza, a potem wyłącza udostępnianie na porcie 51234
 - **THEN** Dziennik ma wpisy INFO `Log sync: sharing started: port=51234` i `Log sync: sharing stopped`
+
+#### Scenario: Przyjęcie profili
+- **WHEN** komputer 192.168.1.10 wysyła jeden profil, którego nie ma na slave
+- **THEN** Dziennik slave ma wpis INFO `Log sync: accepted profiles from 192.168.1.10` i wpis z liczbami określony w `log-sync`, a Dziennik mastera wpis INFO `Log sync: profiles sent to` z adresem slave i `created=1, already_present=0`
+
+#### Scenario: Zerwane pobieranie
+- **WHEN** połączenie z 192.168.1.20:51234 zostaje zerwane w trakcie pobierania
+- **THEN** Dziennik mastera ma wpis ERROR `Log sync: downloading the log from 192.168.1.20:51234 failed:` z przyczyną
 
 #### Scenario: Wykrywanie nie działa
 - **WHEN** mDNS nie może się uruchomić, a serwer HTTP działa

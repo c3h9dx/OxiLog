@@ -52,3 +52,9 @@ libloading = "0.8"
 roxmltree = "0.21"
 # Okres QSO i znak z certyfikatów LoTW w certs/user TQSL (add-lotw-sync D7).
 x509-parser = "0.18"
+# Udostępnianie logu w sieci lokalnej (add-log-sync-network D1, D6).
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+mdns-sd = "0.23"
+# Już w drzewie zależności: nazwa komputera i jego adresy IP (add-log-sync-network D2, D6).
+gethostname = "1"
+if-addrs = "0.15"
