@@ -6886,6 +6886,7 @@ mod integration {
     async fn oznaczenia_po_zmianie_granic() {
         let (mut app, path) = app_with_windows(WindowMode::Single, false).await;
         app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        app.big_cty = app.cty.clone();
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.dxcc.is_loaded())).await;
         app.spots.add(oxilog_core::spot::Spot { mode: None, ..band_spot("JA1ABC", 7_225_000, 1) }, unix_now());
         app.spots_changed = true;
@@ -8801,6 +8802,7 @@ mod integration {
     #[tokio::test]
     async fn pasmo_z_czestotliwosci_w_contest() {
         let (mut app, path, catalog) = app_in_test_contest_with("spdxcontest", &[(EntryField::Band, "40M")]).await;
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
         let fill = |app: &mut App, call: &str, khz: &str| {
             let _task = app.update(Message::Entry(EntryField::Freq, khz.into()));
             let _task = app.update(Message::Entry(EntryField::Call, call.into()));

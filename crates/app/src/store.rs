@@ -99,7 +99,18 @@ const DIR: &str = "oxilog";
 
 /// Katalog danych programu.
 pub fn dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| d.join(DIR))
+    system_dir().map(|d| d.join(DIR))
+}
+
+#[cfg(not(test))]
+fn system_dir() -> Option<PathBuf> {
+    dirs::data_dir()
+}
+
+/// Testy nigdy nie używają danych użytkownika: test zamknięcia programu zapisuje ustawienia.
+#[cfg(test)]
+fn system_dir() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!("oxilog-test-data-{}", std::process::id())))
 }
 
 /// Ustawienia z katalogu: zapisane albo domyślne. Uszkodzony plik daje ustawienia domyślne,
@@ -423,9 +434,9 @@ mod tests {
     #[test]
     fn katalog_danych_oxilog() {
         assert_eq!(DIR, "oxilog");
-        if let Some(d) = dir() {
-            assert_eq!(d.file_name().unwrap(), "oxilog");
-        }
+        let d = dir().unwrap();
+        assert_eq!(d.file_name().unwrap(), "oxilog");
+        assert!(dirs::data_dir().is_none_or(|system| !d.starts_with(system)), "testy poza danymi użytkownika");
     }
 
     #[test]
