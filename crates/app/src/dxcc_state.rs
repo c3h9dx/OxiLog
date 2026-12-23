@@ -84,6 +84,7 @@ pub fn worked_row(q: &Qso) -> WorkedRow {
         eqsl: q.qsl.eqsl.rcvd,
         qsos: 1,
         first: Some(q.qso_time.clone()),
+        station_call: q.station.text("station_call").map(str::to_owned),
     }
 }
 

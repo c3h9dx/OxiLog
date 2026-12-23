@@ -147,6 +147,7 @@ pub enum TableId {
     Last,
     /// Spoty okna Cluster.
     Spots,
+    Award,
 }
 
 /// Rodzaj filtra pasm wybierany w oknie Cluster.
@@ -243,15 +244,23 @@ pub enum Message {
     /// Sekcja „Propagacja i odbiór” w New QSO.
     TogglePropagation,
     // Log
-    Search(String),
-    FilterBand(Option<String>),
-    FilterMode(Option<String>),
-    FilterProfile(Option<Option<Uuid>>),
-    FilterOperator(Option<Option<String>>),
-    DateFrom(String),
-    DateTo(String),
-    ClearFilters,
-    SortBy(Column),
+    Search(QsoTable, String),
+    FilterBand(QsoTable, Option<String>),
+    FilterMode(QsoTable, Option<String>),
+    FilterProfile(QsoTable, Option<Option<Uuid>>),
+    FilterOperator(QsoTable, Option<Option<String>>),
+    DateFrom(QsoTable, String),
+    DateTo(QsoTable, String),
+    ClearFilters(QsoTable),
+    SortBy(QsoTable, Column),
+    /// Okno Łączności dyplomu z QSO podmiotu, na wszystkich pasmach albo na jednym.
+    AwardContacts(crate::listview::Subject, Option<String>),
+    /// Własny znak wybrany w oknie Dyplomy; `None` = wszystkie.
+    AwardsMyCall(Option<String>),
+    /// Filtr własnego znaku w oknie Łączności dyplomu.
+    FilterStationCall(Option<String>),
+    /// Usunięcie filtra podmiotu w tym oknie.
+    ClearSubject,
     /// Menu kolumn tabeli QSO: otwarcie prawym przyciskiem na nagłówku albo zamknięcie.
     ColumnMenu(Option<crate::column_menu::ColumnMenu>),
     ColumnShow(QsoTable, Column, bool),
@@ -494,7 +503,7 @@ pub struct App {
     monitor: Option<Size>,
     /// Ramki trybu jednookienkowego (D2); `None` poza tym trybem albo bez ramek.
     pub panes: Option<pane_grid::State<WindowKind>>,
-    pub scroll: [Scroll; 3],
+    pub scroll: [Scroll; 4],
     /// Fokus w New QSO według D9: Esc czyści wtedy łączność.
     entry_active: bool,
     pub contest_mode: OperatingMode,
@@ -749,7 +758,7 @@ impl App {
             settling: false,
             monitor: None,
             panes: None,
-            scroll: [Scroll::default(); 3],
+            scroll: [Scroll::default(); 4],
             entry_active: true,
             contest_mode: OperatingMode::Run,
             run_place: None,
@@ -1248,31 +1257,48 @@ impl App {
                     log.entry.show_station = !log.entry.show_station;
                 }
             }
-            Message::Search(s) => self.filter(|f| f.search = s),
-            Message::FilterBand(v) => self.filter(|f| f.band = v),
-            Message::FilterMode(v) => self.filter(|f| f.mode = v),
-            // W trybie Contest filtr profilu jest zablokowany na profilu zawodów (lock-log-profile-filter-in-contest).
-            Message::FilterProfile(v) => {
-                if self.core.log.as_ref().is_some_and(|log| log.contest_profile.is_none()) {
-                    self.filter(|f| f.profile = v);
+            Message::Search(t, s) => self.filter(t, |f| f.search = s),
+            Message::FilterBand(t, v) => self.filter(t, |f| f.band = v),
+            Message::FilterMode(t, v) => self.filter(t, |f| f.mode = v),
+            // W trybie Contest filtr profilu okna Log jest zablokowany na profilu zawodów (lock-log-profile-filter-in-contest).
+            Message::FilterProfile(t, v) => {
+                if t != QsoTable::Log || self.core.log.as_ref().is_some_and(|log| log.contest_profile.is_none()) {
+                    self.filter(t, |f| f.profile = v);
                 }
             }
-            Message::FilterOperator(v) => self.filter(|f| f.operator = v),
-            Message::DateFrom(s) => self.filter(|f| f.date_from = s),
-            Message::DateTo(s) => self.filter(|f| f.date_to = s),
-            Message::ClearFilters => {
-                let locked = self.core.log.as_ref().and_then(|log| log.contest_profile);
-                self.filter(|f| {
+            Message::FilterOperator(t, v) => self.filter(t, |f| f.operator = v),
+            Message::DateFrom(t, s) => self.filter(t, |f| f.date_from = s),
+            Message::DateTo(t, s) => self.filter(t, |f| f.date_to = s),
+            Message::ClearFilters(t) => {
+                let locked = self.core.log.as_ref().and_then(|log| log.contest_profile).filter(|_| t == QsoTable::Log);
+                self.filter(t, |f| {
                     f.clear();
                     if let Some(profile) = locked {
                         f.profile = Some(Some(profile));
                     }
                 });
             }
-            Message::SortBy(col) => {
-                if let Some(log) = &mut self.core.log {
-                    log.sort.click(col);
+            Message::SortBy(t, col) => {
+                if let Some(log) = &mut self.core.log
+                    && let Some((_, sort)) = log.list_mut(t)
+                {
+                    sort.click(col);
                     log.rows_changed();
+                }
+            }
+            Message::AwardContacts(subject, band) => {
+                // Wybór w Dyplomach zastępuje wszystkie filtry (add-award-contacts-window D5).
+                let station_call = self.core.log.as_ref().and_then(|log| log.my_call().cloned());
+                self.filter(QsoTable::Award, |f| {
+                    *f = crate::listview::Filter { subject: Some(subject), band, station_call, ..Default::default() };
+                });
+                return self.run(Command::ShowWindow(WindowKind::AwardContacts));
+            }
+            Message::ClearSubject => self.filter(QsoTable::Award, |f| f.subject = None),
+            Message::FilterStationCall(call) => self.filter(QsoTable::Award, |f| f.station_call = call),
+            Message::AwardsMyCall(call) => {
+                if let Some(log) = &mut self.core.log {
+                    log.set_my_call(call);
                 }
             }
             Message::ColumnMenu(menu) => self.column_menu = menu,
@@ -1879,12 +1905,15 @@ impl App {
         Task::none()
     }
 
-    fn filter(&mut self, f: impl FnOnce(&mut crate::listview::Filter)) {
+    fn filter(&mut self, table: QsoTable, f: impl FnOnce(&mut crate::listview::Filter)) {
         self.entry_active = false;
-        if let Some(log) = &mut self.core.log {
-            f(&mut log.filter);
+        if let Some(log) = &mut self.core.log
+            && let Some((filter, _)) = log.list_mut(table)
+        {
+            f(filter);
             log.rows_changed();
-            self.scroll[TableId::Log as usize].offset = 0.0;
+            let scroll = if table == QsoTable::Award { TableId::Award } else { TableId::Log };
+            self.scroll[scroll as usize].offset = 0.0;
         }
     }
 
@@ -2008,6 +2037,16 @@ impl App {
         }
     }
 
+    /// Okno z Edycją QSO na wierzch. W trybie jednookienkowym jest nim okno główne, a QSO mogło
+    /// zostać otwarte z osobnego okna (add-award-contacts-window D11).
+    fn raise_edit(&mut self) -> Task<Message> {
+        match self.ws.mode() {
+            // `gain_focus` pomija okno zminimalizowane.
+            WindowMode::Single => window::minimize(self.main_id, false).chain(window::gain_focus(self.main_id)),
+            WindowMode::Multi => self.raise(WindowKind::EditQso),
+        }
+    }
+
     pub fn set_mode(&mut self, mode: WindowMode) {
         if mode == self.ws.mode() {
             return;
@@ -2041,7 +2080,7 @@ impl App {
         self.core.send(Request::GetQso { id }, Kind::EditLoaded);
         self.ws.open(WindowKind::EditQso);
         self.entry_active = false;
-        self.raise(WindowKind::EditQso)
+        self.raise_edit()
     }
 
     /// Pole odbieranej wymiany: grupa odebrana, a bez składników poza RST pole RST odebranego.
@@ -3512,10 +3551,14 @@ impl App {
         }
         if fx.opened {
             self.settings.last_log = self.core.last_log.clone();
-            self.scroll = [Scroll::default(); 3];
+            self.scroll = [Scroll::default(); 4];
         }
         if fx.close_edit {
             self.ws.close(WindowKind::EditQso);
+        }
+        // Podmiot należy do logu, z którego go wybrano.
+        if fx.opened || self.core.log.is_none() {
+            self.ws.close(WindowKind::AwardContacts);
         }
         self.refresh_spot_marks(fx.dxcc_changed || fx.opened);
         if self.bandmap_menu.is_some() && !self.band_map_has_scale() {
@@ -3546,7 +3589,7 @@ impl App {
             }
         }
         if let Some(log) = &mut self.core.log {
-            log.refresh_views();
+            log.refresh_views(self.ws.is_open(WindowKind::AwardContacts));
             if log.edit.is_none() {
                 self.ws.close(WindowKind::EditQso);
             }
@@ -3921,6 +3964,14 @@ fn solar_debug_text(call: &str, time: &str, given: SolarIndices, out: SolarIndic
     }
     text
 }
+
+#[cfg(test)]
+#[path = "award_station_call_tests.rs"]
+mod award_station_call_tests;
+
+#[cfg(test)]
+#[path = "award_contacts_tests.rs"]
+mod award_contacts_tests;
 
 #[cfg(test)]
 #[path = "column_menu_tests.rs"]
@@ -5923,7 +5974,7 @@ mod integration {
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 2 && log.dxcc.is_loaded())).await;
         let _task = app.handle(Message::PickProfile(home.id));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
-        let _task = app.handle(Message::FilterProfile(Some(Some(home.id))));
+        let _task = app.handle(Message::FilterProfile(QsoTable::Log, Some(Some(home.id))));
 
         let now = unix_now();
         let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "JA1ABC".into(), freq_hz: 14_025_000, band: Some("20M"),
@@ -8301,7 +8352,7 @@ mod integration {
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 3)).await;
         let _task = app.handle(Message::PickProfile(cw.id));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(cw.id)).await;
-        let _task = app.handle(Message::FilterProfile(Some(Some(home.id))));
+        let _task = app.handle(Message::FilterProfile(QsoTable::Log, Some(Some(home.id))));
         let filter = app.core.log.as_ref().unwrap().filter.clone();
 
         // Jedna pasująca definicja: zawody bez okna wyboru, Log filtruje po profilu zawodów.
@@ -8322,20 +8373,20 @@ mod integration {
         };
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 3).await;
         for attempt in [None, Some(None), Some(Some(home.id))] {
-            let _task = app.handle(Message::FilterProfile(attempt));
+            let _task = app.handle(Message::FilterProfile(QsoTable::Log, attempt));
             assert_eq!(app.core.log.as_ref().unwrap().filter.profile, Some(Some(cw.id)));
         }
-        let _task = app.handle(Message::FilterBand(Some("40M".into())));
+        let _task = app.handle(Message::FilterBand(QsoTable::Log, Some("40M".into())));
         assert_eq!(view(&mut app), ["K1ABC"]);
-        let _task = app.handle(Message::Search("ZZ".into()));
+        let _task = app.handle(Message::Search(QsoTable::Log, "ZZ".into()));
         assert!(view(&mut app).is_empty());
-        let _task = app.handle(Message::ClearFilters);
+        let _task = app.handle(Message::ClearFilters(QsoTable::Log));
         let locked = crate::listview::Filter { profile: Some(Some(cw.id)), ..Default::default() };
         assert_eq!(app.core.log.as_ref().unwrap().filter, locked);
         let mut calls = view(&mut app);
         calls.sort();
         assert_eq!(calls, ["JA1ABC", "K1ABC"]);
-        let _task = app.handle(Message::FilterBand(Some("40M".into())));
+        let _task = app.handle(Message::FilterBand(QsoTable::Log, Some("40M".into())));
 
         // Powrót do Standard: ten sam profil i wcześniejszy filtr, bez filtra pasma z zawodów.
         app.toggle_contest();
@@ -8343,7 +8394,7 @@ mod integration {
         assert_eq!(app.core.log.as_ref().unwrap().filter, filter);
         until(&mut app, |app| !app.core.qso_save_pending() && app.core.log.as_ref().unwrap().session.active_profile() == Some(cw.id)).await;
         assert_eq!(app.core.log.as_ref().unwrap().session.active_profile(), Some(cw.id));
-        let _task = app.handle(Message::FilterProfile(None));
+        let _task = app.handle(Message::FilterProfile(QsoTable::Log, None));
         assert_eq!(app.core.log.as_ref().unwrap().filter.profile, None);
 
         // Profil bez identyfikatora: okno „Zawody” i tryb Standard do zatwierdzenia.

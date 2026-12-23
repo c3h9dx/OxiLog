@@ -24,6 +24,7 @@ impl QsoTable {
         match self {
             QsoTable::Log => WindowKind::Log,
             QsoTable::Last => WindowKind::LastQso,
+            QsoTable::Award => WindowKind::AwardContacts,
         }
     }
 }
@@ -82,7 +83,7 @@ impl App {
     }
 
     fn column_list(&self, table: QsoTable) -> Element<'_, Message> {
-        let contest = self.core.log.as_ref().is_some_and(|log| log.contest_profile.is_some());
+        let contest = table != QsoTable::Award && self.core.log.as_ref().is_some_and(|log| log.contest_profile.is_some());
         let mut list = column![];
         let mut group = None;
         for item in Column::ALL {
@@ -123,6 +124,10 @@ impl App {
         }
         if log.previous_sort.is_some_and(|sort| !self.settings.column_selected(QsoTable::Log, sort.column)) {
             log.previous_sort = Some(Default::default());
+        }
+        if !self.settings.column_selected(QsoTable::Award, log.award.sort.column) {
+            log.award.sort = Default::default();
+            log.rows_changed();
         }
     }
 }

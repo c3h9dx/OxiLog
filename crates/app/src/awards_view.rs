@@ -1,13 +1,14 @@
 //! Okno Dyplomy (add-awards D6): lista dyplomów po lewej, szczegóły wybranego po prawej.
 //! Podmoduł `ui`: korzysta z jego pomocniczych widżetów.
 
-use iced::widget::{Space, button, checkbox, column, container, row, rule, scrollable, text, text_input};
-use iced::{Alignment, Fill, Length, Theme};
+use iced::widget::{Space, button, checkbox, column, container, mouse_area, pick_list, row, rule, scrollable, text, text_input};
+use iced::{Alignment, Fill, Length, Theme, mouse};
 
-use super::{El, SIZE, label, strong, weak};
+use super::{El, Pick, SIZE, label, pick, strong, weak};
 use crate::app::{App, Message};
-use crate::awards::{Award, AwardsState, ClosedAward, Group, PoolEntry, RefAward, closed_rows, pool, pool_keys, ref_rows, sorted_entities, vucc_header, vucc_lines};
+use crate::awards::{Award, AwardsState, ClosedAward, Group, Key, PoolEntry, RefAward, closed_rows, pool, pool_keys, ref_rows, sorted_entities, vucc_header, vucc_lines};
 use crate::dxcc_state::Status;
+use crate::listview::Subject;
 use oxilog_core::vucc::VuccState;
 use crate::style::{self, rounded};
 
@@ -113,6 +114,25 @@ fn letters_cell(letters: Vec<(char, Status)>) -> El<'static> {
     container(row(parts)).width(BAND_W).center_x(BAND_W).into()
 }
 
+/// Opis podmiotu: kliknięcie otwiera wszystkie jego łączności (add-award-contacts-window D9).
+fn subject_cells<'a>(cells: Vec<El<'a>>, open: Option<Subject>) -> El<'a> {
+    let cells = row(cells).align_y(Alignment::Center);
+    match open {
+        Some(subject) => mouse_area(cells).on_press(Message::AwardContacts(subject, None)).interaction(mouse::Interaction::Pointer).into(),
+        None => cells.into(),
+    }
+}
+
+/// Komórka pasma z literami: dwuklik otwiera łączności podmiotu na tym paśmie.
+fn band_cell(letters: Vec<(char, Status)>, band: &str, subject: &Subject) -> El<'static> {
+    let open = (!letters.is_empty()).then(|| Message::AwardContacts(subject.clone(), Some(band.to_owned())));
+    let cell = letters_cell(letters);
+    match open {
+        Some(open) => mouse_area(cell).on_double_click(open).interaction(mouse::Interaction::Pointer).into(),
+        None => cell,
+    }
+}
+
 fn legend_item(m: El<'static>, key: &str) -> El<'static> {
     row![m, text(tr!(key)).size(SIZE)].spacing(4).into()
 }
@@ -194,9 +214,29 @@ fn header_lines<'a>(counts: String, a: Award, extra: impl IntoIterator<Item = St
 }
 
 impl App {
+    /// Nazwa dyplomu i podmiotu w filtrze okna Łączności dyplomu.
+    pub(crate) fn subject_text(&self, subject: &Subject) -> String {
+        match subject {
+            Subject::Closed(award, key) => {
+                let name = match (award, key) {
+                    (ClosedAward::Dxcc, Key::Num(dxcc)) => {
+                        let list = self.dxcc_list();
+                        let prefix = list.and_then(|l| l.entity(*dxcc)).map_or_else(|| dxcc.to_string(), |e| e.prefix.to_uppercase());
+                        list.and_then(|l| l.name(*dxcc)).map_or_else(|| prefix.clone(), |name| format!("{prefix} {name}"))
+                    }
+                    _ => pool(*award, &[]).into_iter().find(|e| e.key == *key).map(|e| e.cols.join(" ")).unwrap_or_default(),
+                };
+                format!("{}: {name}", award.name())
+            }
+            Subject::Ref(award, reference) => format!("{}: {reference}", award.name()),
+            Subject::Vucc { square, satellite: true } => format!("VUCC Satellite: {square}"),
+            Subject::Vucc { square, satellite: false } => format!("VUCC: {square}"),
+        }
+    }
+
     pub(super) fn awards_window(&self) -> El<'_> {
         let Some(log) = &self.core.log else { return label(tr!("awards-no-log")) };
-        let state = &log.awards;
+        let (state, vucc) = (log.shown_awards(), log.shown_vucc());
         let entities = self.dxcc_list().map(|c| sorted_entities(c.entities())).unwrap_or_default();
         let pools = ClosedAward::ALL.map(|a| pool(a, &entities));
         let v = &self.awards_view;
@@ -210,7 +250,7 @@ impl App {
                         let p = &pools[c as usize];
                         format!("{} / {}", state.closed(c).count(None, Group::Mix, false, &pool_keys(p)), p.len())
                     }
-                    Award::Vucc => log.vucc.as_ref().map_or_else(|_| "–".to_owned(), |v| v.worked_total().to_string()),
+                    Award::Vucc => vucc.map_or_else(|_| "–".to_owned(), |v| v.worked_total().to_string()),
                     Award::Ref(r) => state.refs(r).entries().len().to_string(),
                 };
                 let content = row![text(a.name()).size(SIZE).width(Fill), text(count).size(SIZE)].spacing(8);
@@ -218,13 +258,18 @@ impl App {
                 button(content).width(Fill).padding([4, 10]).on_press(Message::Awards(AwardsMsg::Select(a))).style(rounded(base)).into()
             })
             .collect();
-        let list = container(column(items).spacing(4)).width(180);
+        let mut calls = vec![pick(tr!("filter-all"), None)];
+        calls.extend(log.my_calls().map(|c| pick(c.clone(), Some(c.clone()))));
+        let call = calls.iter().find(|p| p.value.as_ref() == log.my_call()).cloned();
+        let calls = pick_list(calls, call, |p: Pick<Option<String>>| Message::AwardsMyCall(p.value)).width(Fill).style(style::pick).text_size(SIZE);
+        let calls = column![label(tr!("awards-my-call")), calls].spacing(2);
+        let list = column![calls, column(items).spacing(4)].spacing(8).width(180);
 
         let details = match v.award {
             Award::Closed(a) => self.closed_details(state, a, &pools[a as usize]),
-            Award::Vucc => match &log.vucc {
+            Award::Vucc => match vucc {
                 Ok(vucc) => vucc_details(vucc, v.vucc_category),
-                Err(e) => super::error(tr!("awards-vucc-failed", error = e.as_str())),
+                Err(e) => super::error(tr!("awards-vucc-failed", error = e)),
             },
             Award::Ref(a) => ref_details(state, a, &v.ref_search[a as usize]),
         };
@@ -277,8 +322,10 @@ impl App {
             .into_iter()
             .enumerate()
             .map(|(n, r)| {
-                let mut cells: Vec<El<'_>> = r.cols.into_iter().zip(&desc).map(|(c, (_, w))| left(c, *w)).collect();
-                cells.extend(r.cells.into_iter().map(letters_cell));
+                let subject = Subject::Closed(a, r.key);
+                let names = r.cols.into_iter().zip(&desc).map(|(c, (_, w))| left(c, *w)).collect();
+                let mut cells = vec![subject_cells(names, list.worked(r.key).then(|| subject.clone()))];
+                cells.extend(r.cells.into_iter().zip(&bands).map(|(letters, b)| band_cell(letters, b, &subject)));
                 shaded(row(cells).align_y(Alignment::Center), n % 2 == 1)
             })
             .collect();
@@ -330,7 +377,15 @@ fn vucc_details(state: &VuccState, selected: usize) -> El<'_> {
     let list: El<'_> = if squares.is_empty() {
         weak(tr!("awards-vucc-empty", category = name))
     } else {
-        let marks: Vec<El<'_>> = squares.iter().map(|(grid, confirmed)| square_mark(grid, *confirmed)).collect();
+        let marks: Vec<El<'_>> = squares
+            .iter()
+            .map(|(grid, confirmed)| {
+                mouse_area(square_mark(grid, *confirmed))
+                    .on_double_click(crate::gridmap::open_square(grid, selected))
+                    .interaction(mouse::Interaction::Pointer)
+                    .into()
+            })
+            .collect();
         let marks = scrollable(row(marks).spacing(12).width(Fill).wrap()).width(Fill).height(Length::FillPortion(1));
         let map = container(crate::gridmap::grid_map(selected, squares)).height(Length::FillPortion(3));
         column![map, marks].spacing(6).into()
@@ -365,8 +420,10 @@ fn ref_details<'a>(state: &'a AwardsState, a: RefAward, search: &'a str) -> El<'
             .into_iter()
             .enumerate()
             .map(|(n, (r, s))| {
-                let mut cells = vec![left(r, REF_W), cell_text(s.qsos.to_string(), QSOS_W), cell_text(s.first_date(), FIRST_W)];
-                cells.extend(bands.iter().map(|b| letters_cell(s.cell(b))));
+                let subject = Subject::Ref(a, r.to_owned());
+                let about = vec![left(r, REF_W), cell_text(s.qsos.to_string(), QSOS_W), cell_text(s.first_date(), FIRST_W)];
+                let mut cells = vec![subject_cells(about, Some(subject.clone()))];
+                cells.extend(bands.iter().map(|b| band_cell(s.cell(b), b, &subject)));
                 shaded(row(cells).align_y(Alignment::Center), n % 2 == 1)
             })
             .collect()

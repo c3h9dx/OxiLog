@@ -232,9 +232,10 @@ pub fn table(app: &App, table: QsoTable) -> Element<'_, Message> {
 
 fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
     let Some(log) = &app.core.log else { return Space::new().into() };
-    let (idx, which): (&[usize], _) = match table {
-        QsoTable::Log => (&log.view, TableId::Log),
-        QsoTable::Last => (&log.last.1, TableId::Last),
+    let (idx, which, sort): (&[usize], _, _) = match table {
+        QsoTable::Log => (&log.view, TableId::Log, Some(log.sort)),
+        QsoTable::Last => (&log.last.1, TableId::Last, None),
+        QsoTable::Award => (&log.award.view, TableId::Award, Some(log.award.sort)),
     };
     let contest = log.contest_profile.is_some();
     let columns = app.settings.visible_columns(table, contest);
@@ -263,16 +264,16 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
 
     let header = row(columns.iter().zip(&widths).map(|(&col, &w)| {
         let name = column_header(col);
-        if table == QsoTable::Last {
+        let Some(sort) = sort else {
             return cell(text(name).font(bold()).size(13).wrapping(text::Wrapping::None), w);
-        }
-        let label = if log.sort.column == col {
-            format!("{name} {}", if log.sort.ascending { "▲" } else { "▼" })
+        };
+        let label = if sort.column == col {
+            format!("{name} {}", if sort.ascending { "▲" } else { "▼" })
         } else {
             name
         };
         let label = text(label).font(bold()).size(13).wrapping(text::Wrapping::None);
-        let b = button(label).padding(0).style(button::text).on_press(Message::SortBy(col));
+        let b = button(label).padding(0).style(button::text).on_press(Message::SortBy(table, col));
         cell(tooltip(b, container(text(tr!("col-sort-hint")).size(12)).padding(4).style(container::rounded_box), tooltip::Position::Bottom), w)
     }));
     let header = Element::new(ResizeHandles {

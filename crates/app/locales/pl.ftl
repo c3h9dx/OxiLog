@@ -333,6 +333,7 @@ filter-date-from = Od
 filter-date-to = do
 filter-date-hint = RRRR-MM-DD
 filter-clear = Wyczyść filtry
+filter-subject-remove = Usuń filtr podmiotu
 filter-of-total = z { $total }
 edit-loading = Wczytywanie…
 edit-save = Zapisz zmiany
@@ -742,8 +743,10 @@ app-log-empty = Brak wpisów.
 
 ## Okno Dyplomy (add-awards)
 window-awards = Dyplomy
+window-award-contacts = Łączności dyplomu
 awards-no-log = Brak otwartego logu.
 awards-no-cty = Lista krajów DXCC nie jest wczytana.
+awards-my-call = Mój znak
 awards-mix = Mix
 awards-hide-unworked = Ukryj nierobione
 awards-search = Szukaj

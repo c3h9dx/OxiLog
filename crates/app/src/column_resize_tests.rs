@@ -352,3 +352,26 @@ async fn tryb_contest() {
     assert!(close(edges[15] - edges[14], 60.0), "numer odebrany: {edges:?}");
     finish(app, path, catalog);
 }
+
+/// Okno Łączności dyplomu ma własne szerokości (add-award-contacts-window 2.3).
+#[tokio::test]
+async fn szerokosci_w_lacznosciach_dyplomu() {
+    use crate::awards::{ClosedAward, Key};
+    use crate::listview::Subject;
+    let (mut app, path, _) = boot(WindowMode::Single).await;
+    send(&mut app, Message::AwardContacts(Subject::Closed(ClosedAward::Dxcc, Key::Num(230)), None));
+    let mut ui = Ui::new(&mut app, QsoTable::Award, WIDE).await;
+    let before = ui.edges(&app);
+    ui.drag(&mut app, before[1], 100.0);
+    let call = width(&app, QsoTable::Award, Column::Call).unwrap();
+    assert!((call - (before[1] - before[0] + 100.0)).abs() <= 2.0, "{call}");
+    assert_eq!(width(&app, QsoTable::Log, Column::Call), None);
+    let first = ui.edges(&app)[0];
+    ui.press(&mut app, first);
+    ui.move_to(&mut app, Point::new(first + 50.0, ui.y));
+    assert!(app.column_drag.is_some());
+    send(&mut app, Message::Close(WindowKind::AwardContacts));
+    assert!(app.column_drag.is_none() && width(&app, QsoTable::Award, Column::Time).is_none(), "przerwane przeciąganie");
+    drop(app);
+    let _ = std::fs::remove_file(&path);
+}

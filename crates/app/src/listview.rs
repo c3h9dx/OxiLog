@@ -5,15 +5,21 @@
 use std::cmp::Ordering;
 
 use oxilog_core::model::{Confirmation, SentState, SentView, UploadService};
+use oxilog_core::band::band_for_freq;
 use oxilog_core::station_fields::STATION_FIELDS;
+use oxilog_core::vucc::{self, CATEGORIES};
 use oxilog_core::{QsoRow, Value};
 use uuid::Uuid;
+
+use crate::awards::{ClosedAward, Key, RefAward, references};
 
 /// Tabela QSO z własnym wyborem kolumn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QsoTable {
     Log,
     Last,
+    /// Okno Łączności dyplomu (add-award-contacts-window).
+    Award,
 }
 
 /// Kolumna tabeli QSO (add-qso-table-columns D1).
@@ -270,7 +276,56 @@ impl Sort {
     }
 }
 
-/// Wyszukiwanie i filtry okna Log. Wszystkie warunki muszą być spełnione naraz.
+/// Podmiot dyplomu, do którego liczą się QSO (add-award-contacts-window D1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subject {
+    Closed(ClosedAward, Key),
+    Ref(RefAward, String),
+    /// Lokator w kategoriach pasm albo w Satellite.
+    Vucc { square: String, satellite: bool },
+}
+
+impl Subject {
+    /// Reguły te same co w liczeniu dyplomów (D2).
+    fn matches(&self, r: &QsoRow) -> bool {
+        match self {
+            Subject::Closed(award, key) => {
+                award.key(r.dxcc.dxcc, r.dxcc.cqz, r.dxcc.cont.as_deref(), r.state.as_deref()) == Some(*key)
+            }
+            Subject::Ref(award, reference) => references(award.field(&r.refs)).any(|found| found == *reference),
+            Subject::Vucc { square, satellite } => {
+                let contact = vucc::Contact {
+                    time: &r.qso_time,
+                    band: r.band.as_deref(),
+                    freq_hz: r.freq_hz,
+                    prop_mode: r.prop.prop_mode.as_deref(),
+                    band_rx: r.prop.band_rx.as_deref(),
+                    freq_rx: r.prop.freq_rx,
+                };
+                vucc::category(contact).is_some_and(|c| CATEGORIES[c].band.is_none() == *satellite)
+                    && vucc::squares(r.prop.vucc_grids.as_deref(), r.grid.as_deref()).contains(square)
+            }
+        }
+    }
+}
+
+/// Pasmo QSO, a gdy go nie zapisano, pasmo z częstotliwości, jak w dyplomach (D3).
+fn band(r: &QsoRow) -> Option<&str> {
+    r.band.as_deref().map(str::trim).filter(|b| !b.is_empty()).or_else(|| r.freq_hz.and_then(band_for_freq))
+}
+
+/// Efektywny znak stacji QSO.
+pub fn station_call(r: &QsoRow) -> Option<&str> {
+    r.station.text("station_call")
+}
+
+/// Pasma występujące w logu, do listy filtra.
+pub fn bands(rows: &[QsoRow]) -> Vec<String> {
+    let set: std::collections::BTreeSet<String> = distinct(rows, band).iter().map(|b| b.to_uppercase()).collect();
+    set.into_iter().collect()
+}
+
+/// Wyszukiwanie i filtry okien Log i Łączności dyplomu. Wszystkie warunki muszą być spełnione naraz.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
     /// Fragment znaku korespondenta, bez względu na wielkość liter.
@@ -285,6 +340,10 @@ pub struct Filter {
     pub date_from: String,
     /// Data UTC do (włącznie), `RRRR-MM-DD`; pusty tekst = bez ograniczenia.
     pub date_to: String,
+    /// Podmiot dyplomu; w oknie Log zawsze `None`.
+    pub subject: Option<Subject>,
+    /// Efektywny znak stacji; w oknie Log zawsze `None` (add-awards-station-call-filter D6).
+    pub station_call: Option<String>,
 }
 
 impl Filter {
@@ -299,12 +358,14 @@ impl Filter {
     fn matches(&self, r: &QsoRow, search: &str, from: Option<&str>, to: Option<&str>) -> bool {
         let date = r.qso_time.get(..10).unwrap_or(&r.qso_time);
         (search.is_empty() || r.call.contains(search))
-            && self.band.as_ref().is_none_or(|b| r.band.as_ref() == Some(b))
+            && self.band.as_ref().is_none_or(|b| band(r).is_some_and(|found| found.eq_ignore_ascii_case(b)))
             && self.mode.as_ref().is_none_or(|m| &r.mode == m)
             && self.profile.is_none_or(|p| r.profile_id == p)
             && self.operator.as_ref().is_none_or(|o| &r.operator == o)
             && from.is_none_or(|f| date >= f)
             && to.is_none_or(|t| date <= t)
+            && self.station_call.as_deref().is_none_or(|c| station_call(r) == Some(c))
+            && self.subject.as_ref().is_none_or(|s| s.matches(r))
     }
 }
 
@@ -518,6 +579,171 @@ mod tests {
         assert_eq!(groups, [Qso, Contact, Confirmations, Station, Exchange]);
         let sizes = groups.iter().map(|g| Column::ALL.iter().filter(|c| c.group() == *g).count()).collect::<Vec<_>>();
         assert_eq!(sizes, [15, 15, 6, 18, 4]);
+    }
+
+    fn found(rows: &[QsoRow], subject: Subject, band: Option<&str>) -> Vec<String> {
+        let filter = Filter { subject: Some(subject), band: band.map(str::to_owned), ..Filter::default() };
+        let mut calls = calls(rows, &view(rows, &filter, Sort::default()));
+        calls.sort();
+        calls
+    }
+
+    /// „QSO bez zapisanego pasma”: filtr i lista pasm, także w oknie Log.
+    #[test]
+    fn pasmo_z_czestotliwosci() {
+        let mut rows = sample();
+        rows[0].band = None;
+        rows[1].band = Some("40m".into());
+        rows[2].band = None;
+        rows[2].freq_hz = None;
+        let on = |b: &str| view(&rows, &Filter { band: Some(b.into()), ..Filter::default() }, Sort::default());
+        assert_eq!((on("20M"), on("40M")), (vec![0], vec![3, 1]));
+        assert_eq!(bands(&rows), ["20M", "40M"]);
+        rows[0].dxcc.dxcc = Some(246);
+        assert_eq!(found(&rows, Subject::Closed(ClosedAward::Dxcc, Key::Num(246)), Some("20M")), ["SP9ABC"]);
+    }
+
+    /// „Wszystkie łączności z krajem” i „Kraj na paśmie”.
+    #[test]
+    fn lacznosci_z_krajem() {
+        let t = "2026-01-01T10:00:00Z";
+        let mut rows = vec![row("1A0C", t, "20M", "CW"), row("1A0D", t, "20M", "FT8"), row("1A0P", t, "40M", "SSB"), row("DL1ABC", t, "20M", "CW")];
+        for r in &mut rows[..3] {
+            r.dxcc.dxcc = Some(246);
+        }
+        rows[3].dxcc.dxcc = Some(230);
+        let subject = || Subject::Closed(ClosedAward::Dxcc, Key::Num(246));
+        assert_eq!(found(&rows, subject(), None), ["1A0C", "1A0D", "1A0P"]);
+        assert_eq!(found(&rows, subject(), Some("20M")), ["1A0C", "1A0D"]);
+    }
+
+    /// „Dystrykt Kolumbii w WAS” i „Kilka parków w jednym QSO”.
+    #[test]
+    fn stan_i_referencja() {
+        let t = "2026-01-01T10:00:00Z";
+        let mut rows = vec![row("W3DC", t, "20M", "CW"), row("VE1MD", t, "20M", "CW"), row("SP1P", t, "20M", "CW")];
+        (rows[0].dxcc.dxcc, rows[0].state) = (Some(291), Some("dc".into()));
+        (rows[1].dxcc.dxcc, rows[1].state) = (Some(1), Some("MD".into()));
+        rows[2].refs.pota_ref = Some("sp-0001, SP-0002".into());
+        assert_eq!(found(&rows, Subject::Closed(ClosedAward::Was, Key::Code("MD")), None), ["W3DC"]);
+        for park in ["SP-0001", "SP-0002"] {
+            assert_eq!(found(&rows, Subject::Ref(RefAward::Pota, park.into()), None), ["SP1P"]);
+        }
+        assert!(found(&rows, Subject::Ref(RefAward::Pota, "SP-000".into()), None).is_empty(), "fragment referencji");
+        assert!(found(&rows, Subject::Ref(RefAward::Wwff, "SP-0001".into()), None).is_empty(), "inny dyplom");
+    }
+
+    /// „Lokator na 2M”, „Lokator przez satelitę” i „Lokator graniczny”.
+    #[test]
+    fn lacznosci_z_lokatorem() {
+        let t = "2026-01-01T10:00:00Z";
+        let mut rows: Vec<_> = [("A", "2M"), ("B", "70CM"), ("SAT", "2M"), ("RPT", "2M"), ("LINE", "2M")].map(|(c, b)| row(c, t, b, "SSB")).into();
+        for r in &mut rows[..4] {
+            r.grid = Some("jo90AB".into());
+        }
+        rows[2].prop.prop_mode = Some("SAT".into());
+        rows[3].prop.prop_mode = Some("RPT".into());
+        rows[4].prop.vucc_grids = Some("JO90,JO91".into());
+        let vucc = |square: &str, satellite| Subject::Vucc { square: square.into(), satellite };
+        assert_eq!(found(&rows, vucc("JO90", false), Some("2M")), ["A", "LINE"]);
+        assert_eq!(found(&rows, vucc("JO90", false), None), ["A", "B", "LINE"]);
+        assert_eq!(found(&rows, vucc("JO90", true), None), ["SAT"]);
+        assert_eq!(found(&rows, vucc("JO91", false), Some("2M")), ["LINE"]);
+    }
+
+    /// Lista jest niepusta dokładnie tam, gdzie dyplom pokazuje podmiot jako zrobiony, a liczba
+    /// QSO referencji się zgadza (D2), także dla wybranego własnego znaku.
+    #[test]
+    fn lista_zgodna_z_dyplomami() {
+        use crate::awards::{AwardsState, CONTINENTS, Group, STATES};
+        use oxilog_core::model::{ContactedRefs, DxccFields, WorkedRow};
+        use oxilog_core::vucc::{VuccRow, VuccState};
+        let bands = ["20M", "2M", "70CM", "13CM"];
+        let texts = |i: usize, v: &[&str]| v.get(i % (v.len() + 1)).map(|s| (*s).to_owned());
+        let rows: Vec<QsoRow> = (0..400)
+            .map(|i| {
+                let mut r = test_row("DL1ABC", if i % 11 == 0 { "1982-05-01T10:00:00Z" } else { "2026-05-01T10:00:00Z" }, ["CW", "FT8", "SSB", "XXX"][i % 4]);
+                r.band = texts(i, &bands);
+                r.freq_hz = (i % 3 == 0).then_some(145_000_000);
+                r.dxcc = DxccFields { dxcc: [Some(291), Some(6), Some(1), None][i / 2 % 4], cont: texts(i, &["EU", "na", "AN"]), cqz: [Some(14), Some(41), None][i % 3], ituz: None };
+                r.state = texts(i / 3, &["dc", "MD", " tx ", "ON"]);
+                r.refs = ContactedRefs { sota_ref: texts(i, &["SP/BZ-001"]), pota_ref: texts(i / 5, &["SP-0001,sp-0002", ","]), ..Default::default() };
+                r.grid = texts(i / 7, &["JO90AB", "jo91", "JO"]);
+                r.prop.prop_mode = texts(i / 2, &["SAT", "RPT", "ES"]);
+                r.prop.band_rx = texts(i / 9, &["2M", "70CM"]);
+                r.prop.vucc_grids = (i % 13 == 0).then(|| "JO90,JO91".into());
+                if let Some(call) = texts(i / 4, &["SP8ABC", "SP8ABC/P"]) {
+                    r.station = std::sync::Arc::new(oxilog_core::StationValues::new().with("station_call", call.as_str()).unwrap());
+                }
+                r
+            })
+            .collect();
+        for call in [None, Some("SP8ABC"), Some("SP8ABC/P")] {
+            let own = || rows.iter().filter(|r| call.is_none() || station_call(r) == call);
+            let worked: Vec<WorkedRow> = own()
+                .map(|r| WorkedRow {
+                    dxcc: r.dxcc.dxcc,
+                    band: r.band.clone().or_else(|| r.freq_hz.and_then(band_for_freq).map(str::to_owned)),
+                    mode: r.mode.clone(),
+                    cqz: r.dxcc.cqz,
+                    cont: r.dxcc.cont.clone(),
+                    state: r.state.clone(),
+                    refs: r.refs.clone(),
+                    qsos: 1,
+                    ..Default::default()
+                })
+                .collect();
+            let state = AwardsState::from_rows(&worked);
+            let count = |subject: Subject, band: Option<&str>| {
+                let filter = Filter { subject: Some(subject), band: band.map(str::to_owned), station_call: call.map(str::to_owned), ..Filter::default() };
+                view(&rows, &filter, Sort::default()).len()
+            };
+            let mut checked = 0;
+            for award in ClosedAward::ALL {
+                let keys: Vec<Key> = match award {
+                    ClosedAward::Dxcc => [291, 6, 1, 2].map(Key::Num).into(),
+                    ClosedAward::Waz => (1..=41).map(Key::Num).collect(),
+                    ClosedAward::Wac => CONTINENTS.iter().map(|(c, _)| Key::Code(c)).collect(),
+                    ClosedAward::Was => STATES.iter().map(|(c, _)| Key::Code(c)).collect(),
+                };
+                for key in keys {
+                    assert_eq!(count(Subject::Closed(award, key), None) > 0, state.closed(award).worked(key), "{award:?} {key:?}");
+                    for band in bands {
+                        let shown = state.closed(award).cell(key, band, Group::Mix).is_some();
+                        assert_eq!(count(Subject::Closed(award, key), Some(band)) > 0, shown, "{award:?} {key:?} {band}");
+                        checked += usize::from(shown);
+                    }
+                }
+            }
+            for award in RefAward::ALL {
+                for (reference, entry) in state.refs(award).entries() {
+                    assert_eq!(count(Subject::Ref(award, reference.clone()), None), entry.qsos as usize, "{reference}");
+                    checked += 1;
+                }
+            }
+            let vucc: Vec<VuccRow> = own()
+                .map(|r| VuccRow {
+                    qso_time: r.qso_time.clone(),
+                    band: r.band.clone(),
+                    freq_hz: r.freq_hz,
+                    prop_mode: r.prop.prop_mode.clone(),
+                    band_rx: r.prop.band_rx.clone(),
+                    grid: r.grid.clone(),
+                    vucc_grids: r.prop.vucc_grids.clone(),
+                    ..Default::default()
+                })
+                .collect();
+            let vucc = VuccState::from_rows(&vucc);
+            for (i, category) in CATEGORIES.iter().enumerate() {
+                for square in ["JO90", "JO91", "JO92"] {
+                    let subject = Subject::Vucc { square: square.into(), satellite: category.band.is_none() };
+                    let shown = vucc.squares(i).contains_key(square);
+                    assert_eq!(count(subject, category.band) > 0, shown, "{} {square}", category.name);
+                    checked += usize::from(shown);
+                }
+            }
+            assert!(checked > 25, "za mało zrobionych podmiotów w danych {call:?}: {checked}");
+        }
     }
 
     fn sorted(rows: &[QsoRow], column: Column) -> Vec<String> {

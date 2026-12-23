@@ -1,6 +1,7 @@
 //! Mapa lokatorów wybranej kategorii VUCC w oknie Dyplomy (add-vucc-award D11): kontury jak
 //! w oknie Mapa, a na nich pola 2° × 1° w kolorze stanu. Bez zmian operatora widok obejmuje
 //! wszystkie zrobione lokatory; kółko myszy przybliża, przeciągnięcie przesuwa, a dwuklik
+//! otwiera łączności zrobionego lokatora (add-award-contacts-window D10) albo, poza nimi,
 //! wraca do całości. Widok jest stanem płótna i nie trafia do ustawień.
 
 use std::cell::Cell;
@@ -11,8 +12,10 @@ use iced::widget::canvas::{self, Cache, Event, Frame, Geometry, Path, Stroke};
 use iced::{Color, Element, Fill, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector, alignment, mouse};
 
 use oxilog_core::geo::{self, LatLon};
+use oxilog_core::vucc::CATEGORIES;
 
 use crate::app::Message;
+use crate::listview::Subject;
 use crate::map::{BaseColors, Projection, draw_label, draw_world};
 
 /// Wymiary pola VUCC w stopniach (długość, szerokość).
@@ -144,6 +147,12 @@ fn mark_rect(r: Rectangle) -> Rectangle {
     Rectangle::new(Point::new(c.x - size.width / 2.0, c.y - size.height / 2.0), size)
 }
 
+/// Otwarcie łączności lokatora w kategorii VUCC: Satellite nie ma pasma.
+pub fn open_square(square: &str, category: usize) -> Message {
+    let band = CATEGORIES[category].band;
+    Message::AwardContacts(Subject::Vucc { square: square.to_owned(), satellite: band.is_none() }, band.map(str::to_owned))
+}
+
 /// Kolory pól potwierdzonych i zrobionych: jak na liście lokatorów, z zielenią rozjaśnioną
 /// w ciemnym motywie, bo na lądzie byłaby niewidoczna.
 fn mark_colors(p: &iced::theme::palette::Extended) -> (Color, Color) {
@@ -181,6 +190,17 @@ impl GridMap<'_> {
             _ => View::fit(self.squares.keys(), size),
         }
     }
+
+    /// Zrobiony lokator, którego zaznaczenie jest pod kursorem. Powiększone zaznaczenia mogą
+    /// na siebie zachodzić; wygrywa to, którego środek jest najbliżej.
+    fn worked_at(&self, view: View, at: Point, size: Size) -> Option<&str> {
+        let proj = view.projection(size);
+        let hits = self.squares.keys().filter_map(|name| {
+            let mark = square_rect(proj, name).map(mark_rect).filter(|r| r.contains(at))?;
+            Some((mark.center().distance(at), name.as_str()))
+        });
+        hits.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, name)| name)
+    }
 }
 
 impl canvas::Program<Message> for GridMap<'_> {
@@ -203,8 +223,12 @@ impl canvas::Program<Message> for GridMap<'_> {
                 let at = cursor.position_in(bounds)?;
                 let click = Click::new(at, mouse::Button::Left, state.click);
                 if click.kind() == click::Kind::Double {
-                    state.view = None;
                     state.drag = None;
+                    if let Some(square) = self.worked_at(self.view(state, size), at, size) {
+                        state.click = Some(click);
+                        return Some(canvas::Action::publish(open_square(square, self.category)).and_capture());
+                    }
+                    state.view = None;
                 } else {
                     state.drag = Some((at, self.view(state, size)));
                 }
@@ -470,7 +494,69 @@ mod tests {
         for e in [press, release, press, release] {
             send(&mut state, e, 200.0, 100.0);
         }
-        assert_eq!(map.view(&state, SIZE), fitted, "dwuklik wraca do całości");
+        assert_eq!(map.view(&state, SIZE), fitted, "dwuklik poza lokatorem wraca do całości");
+    }
+
+    /// Komunikaty z naciśnięć i puszczeń lewego przycisku w kolejnych punktach płótna.
+    fn opened(map: &GridMap, state: &mut State, points: &[Point]) -> Vec<(String, bool, Option<String>)> {
+        use canvas::Program;
+        let bounds = Rectangle::with_size(SIZE);
+        let mut found = Vec::new();
+        for &at in points {
+            for e in [mouse::Event::ButtonPressed(mouse::Button::Left), mouse::Event::ButtonReleased(mouse::Button::Left)] {
+                let action = map.update(state, &Event::Mouse(e), bounds, mouse::Cursor::Available(at));
+                if let Some(Message::AwardContacts(Subject::Vucc { square, satellite }, band)) = action.and_then(|a| a.into_inner().0) {
+                    found.push((square, satellite, band));
+                }
+            }
+        }
+        found
+    }
+
+    /// „Lokator na mapie”, „Dwuklik na zrobionym lokatorze” i „Przesunięcie mapy”.
+    #[test]
+    fn dwuklik_na_lokatorze() {
+        use canvas::Program;
+        let s = squares(&["JO90"]);
+        let custom = View { center: LatLon::new(51.0, 20.0), scale: 8.0 };
+        for (category, satellite, band) in [(1, false, Some("2M")), (16, true, None)] {
+            let map = GridMap { category, squares: &s };
+            let mut state = State { view: Some((category, custom)), ..State::default() };
+            let at = square_rect(custom.projection(SIZE), "JO90").unwrap().center();
+            assert!(opened(&map, &mut state, &[at]).is_empty(), "pojedyncze kliknięcie");
+            assert_eq!(opened(&map, &mut state, &[at]), [("JO90".to_owned(), satellite, band.map(str::to_owned))]);
+            assert_eq!(map.view(&state, SIZE), custom, "widok się nie zmienia");
+        }
+        let map = GridMap { category: 1, squares: &s };
+        let mut state = State { view: Some((1, custom)), ..State::default() };
+        let from = square_rect(custom.projection(SIZE), "JO90").unwrap().center();
+        let bounds = Rectangle::with_size(SIZE);
+        let mut messages = 0;
+        let to = from + Vector::new(80.0, 0.0);
+        for (e, at) in [
+            (mouse::Event::ButtonPressed(mouse::Button::Left), from),
+            (mouse::Event::CursorMoved { position: to }, to),
+            (mouse::Event::ButtonReleased(mouse::Button::Left), to),
+        ] {
+            let action = map.update(&mut state, &Event::Mouse(e), bounds, mouse::Cursor::Available(at));
+            messages += usize::from(action.is_some_and(|a| a.into_inner().0.is_some()));
+        }
+        assert!(messages == 0 && map.view(&state, SIZE) != custom, "przeciąganie tylko przesuwa");
+    }
+
+    /// Na mapie całego świata trafia się w powiększone zaznaczenie, a z dwóch sąsiednich w bliższe.
+    #[test]
+    fn dwuklik_w_powiekszone_pole() {
+        let s = squares(&["AA00", "JO90", "KO00", "RR99"]);
+        let map = GridMap { category: 1, squares: &s };
+        let view = View::fit(s.keys(), SIZE);
+        let r = square_rect(view.projection(SIZE), "JO90").unwrap();
+        let below = Point::new(r.center().x, r.center().y + 2.0);
+        assert!(!r.contains(below));
+        assert_eq!(map.worked_at(view, below, SIZE), Some("JO90"));
+        let k = square_rect(view.projection(SIZE), "KO00").unwrap().center();
+        assert_eq!(map.worked_at(view, k, SIZE), Some("KO00"), "zaznaczenia zachodzą na siebie");
+        assert_eq!(map.worked_at(view, Point::new(r.center().x, r.center().y + 9.0), SIZE), None);
     }
 
     /// Scenariusz „Zmiana kategorii”: widok operatora dotyczy tylko kategorii, w której go ustawił.

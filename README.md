@@ -154,13 +154,13 @@ Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapami�
 
 `settings.ron` jest plikiem tekstowym w formacie RON. Możesz go edytować po zamknięciu programu, np. zmienić nazwę stanowiska na `station_name: "RUN1"`. Warto wcześniej zachować kopię pliku. Brakujące pola przyjmują wartości domyślne. Jeśli plik ma błąd składni, program uruchomi się z ustawieniami domyślnymi.
 
-Kolumny tabel w oknach **Log** i **Last QSO** wybierasz w menu, które otwiera prawy przycisk myszy na nagłówku tabeli. Każde z tych okien ma własny wybór.
+Kolumny tabel w oknach **Log**, **Last QSO** i **Łączności dyplomu** wybierasz w menu, które otwiera prawy przycisk myszy na nagłówku tabeli. Każde z tych okien ma własny wybór.
 
 - Menu ma wszystkie dane QSO, które program obsługuje, w grupach: Łączność, Korespondent, Potwierdzenia i wysyłka, Operator i Profil QSO, Wymiana w zawodach. Zmiana działa od razu, a menu zostaje otwarte. Zamyka je Esc albo kliknięcie obok.
 - Kolejność kolumn jest stała, taka jak w menu. Co najmniej jedna kolumna zostaje wybrana.
-- Domyślnie Log pokazuje czas UTC, znak, częstotliwość, pasmo, emisję, RST nadany i odebrany, lokator, imię i QTH korespondenta, operatora, znak i lokator stacji oraz Profil QSO. Last QSO pokazuje czas UTC, znak, pasmo, emisję, operatora i Profil QSO. **Przywróć domyślne** na końcu menu wraca do tych kolumn i do domyślnych szerokości w danym oknie.
+- Domyślnie Log pokazuje czas UTC, znak, częstotliwość, pasmo, emisję, RST nadany i odebrany, lokator, imię i QTH korespondenta, operatora, znak i lokator stacji oraz Profil QSO. Łączności dyplomu mają te same kolumny co Log. Last QSO pokazuje czas UTC, znak, pasmo, emisję, operatora i Profil QSO. **Przywróć domyślne** na końcu menu wraca do tych kolumn i do domyślnych szerokości w danym oknie.
 - Szerokość kolumny zmieniasz, przeciągając jej prawą krawędź w nagłówku, w granicach od 40 do 1000 pikseli. Kolumna trzyma potem tę szerokość także po zmianie rozmiaru okna, a wolne miejsce biorą pozostałe. Dwuklik na krawędzi przywraca domyślną szerokość tej kolumny. Ukryta kolumna pamięta swoją szerokość.
-- Ukrycie kolumny, według której posortowany jest Log, przywraca sortowanie od najnowszych QSO.
+- Ukrycie kolumny, według której posortowany jest Log albo Łączności dyplomu, przywraca w tym oknie sortowanie od najnowszych QSO.
 - W trybie Contest obowiązuje ten sam wybór, a numer nadany, numer odebrany, wymiana nadana i wymiana odebrana są zawsze widoczne na końcu obu tabel.
 - Wybór i szerokości są wspólne dla wszystkich logów i zapisane w `settings.ron` w polu `columns`. Nieznaną nazwę kolumny i niedozwoloną szerokość program pomija i zapisuje ostrzeżenie w Dzienniku.
 
@@ -278,12 +278,32 @@ Program pobiera obie listy niezależnie co 7 dni (gdy włączone jest „Pobiera
   - WAZ: 40 stref CQ ze strefy zapisanej w QSO;
   - WAC: 6 kontynentów (AF, AS, EU, NA, OC, SA) z kontynentu w QSO. Antarktyda (AN) się nie liczy;
   - WAS: 50 stanów z pola stanu w QSO z USA, Alaską i Hawajami. DC liczy się jako Maryland. Nagłówek pokazuje liczbę QSO z USA bez rozpoznanego stanu.
-- **VUCC:** różne lokatory korespondentów (cztery znaki) osobno w kategoriach od 50 MHz do 241 GHz i w Satellite, z liczbą zrobionych (WKD) i potwierdzonych (CFD), progiem i następnym wyróżnieniem. Kliknięcie kategorii pokazuje jej lokatory na mapie i na liście. Mapę przybliża kółko myszy, przesuwa przeciągnięcie, a dwuklik pokazuje znów wszystkie lokatory. Liczy się lokator zapisany w QSO, a potwierdza go LoTW albo karta. Wynik jest wstępny, bo obejmuje QSO ze wszystkich własnych QTH. Nagłówek podaje też liczbę QSO bez potrzebnych lokatorów.
+- **VUCC:** różne lokatory korespondentów (cztery znaki) osobno w kategoriach od 50 MHz do 241 GHz i w Satellite, z liczbą zrobionych (WKD) i potwierdzonych (CFD), progiem i następnym wyróżnieniem. Kliknięcie kategorii pokazuje jej lokatory na mapie i na liście. Mapę przybliża kółko myszy, przesuwa przeciągnięcie, a dwuklik poza zrobionymi lokatorami pokazuje znów wszystkie. Liczy się lokator zapisany w QSO, a potwierdza go LoTW albo karta. Wynik jest wstępny, bo obejmuje QSO ze wszystkich własnych QTH. Nagłówek podaje też liczbę QSO bez potrzebnych lokatorów.
 - **SOTA, POTA, WWFF i IOTA (dyplomy referencyjne):** tylko zrobione referencje, z kolumnami Referencja, QSO (liczba łączności), Pierwsza (data pierwszego QSO) i pasmami. Pole szukania filtruje po referencji, osobno w każdym dyplomie. Pod tabelą jest podsumowanie liczby różnych referencji per pasmo w wierszach CW, Data, Phone i Mix z kolumną Razem. Nagłówek pokazuje liczniki:
   - SOTA: szczyty, asocjacje (część przed „/”) i regiony (część przed „-”);
   - POTA: parki i programy (część przed „-”, np. `SP`). QSO z kilkoma parkami (`SP-0001,SP-0002`) liczy się w każdym z nich;
   - WWFF: obszary i programy (np. `SPFF`);
   - IOTA: wyspy i kontynenty (np. `EU`).
+
+### Mój znak
+
+Lista **Mój znak** nad dyplomami ma pozycję „wszystkie” i własne znaki z QSO w logu. Po wyborze znaku wszystkie dyplomy i mapa VUCC obejmują tylko QSO zrobione pod nim.
+
+- Znak pochodzi z Profilu QSO, a w QSO bez profilu ze znaku stacji zapisanego w QSO. Znak nadpisany w QSO z profilem ma pierwszeństwo.
+- SP8ABC i SP8ABC/P to osobne pozycje.
+- Wybór nie zmienia okien DXCC i Log ani oznaczeń spotów. Po otwarciu innego logu wraca do „wszystkie”.
+
+### Łączności dyplomu
+
+Okno **Łączności dyplomu** pokazuje QSO, które liczą się do wybranego podmiotu. Otwierasz je z okna Dyplomy:
+
+- **Wszystkie pasma:** kliknij opis zrobionego podmiotu (np. prefiks albo nazwę kraju, strefę, referencję).
+- **Jedno pasmo:** kliknij dwukrotnie litery w kolumnie pasma. Okno pokazuje wszystkie emisje na tym paśmie, także gdy w Dyplomach wybrana jest jedna grupa.
+- **VUCC:** kliknij dwukrotnie zrobiony lokator na mapie albo na liście pod nią. Okno pokazuje QSO z tym lokatorem na paśmie wybranej kategorii, a w kategorii Satellite łączności satelitarne.
+
+Okno ma tabelę i filtry jak Log oraz filtr własnego znaku i filtr podmiotu, np. „DXCC: 1A Sov Mil Order of Malta”. Przycisk × usuwa sam podmiot, a **Wyczyść filtry** wszystkie filtry, i wtedy widać cały log. Kolejny wybór w Dyplomach ustawia podmiot, pasmo i znak wybrany w Dyplomach, a pozostałe filtry czyści. Filtry nie zmieniają okna Log. W trybie Contest okno nadal obejmuje QSO ze wszystkich profili. Dwuklik na QSO otwiera Edycję QSO.
+
+Jest to zawsze osobne okno systemowe, bez pozycji w menu. Zamyka się razem z logiem, a po uruchomieniu programu jest zamknięte. Program pamięta jego położenie, kolumny i szerokości.
 
 ### Eksport SOTA CSV
 

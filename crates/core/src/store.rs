@@ -769,9 +769,10 @@ impl QsoRepository for SqliteStore {
                           sota_ref, pota_ref, wwff_ref, iota,
                           MAX(IFNULL(lotw_qsl_rcvd, '') = 'Y' OR IFNULL(qsl_rcvd, '') = 'Y') AS confirmed,
                           MAX(IFNULL(eqsl_qsl_rcvd, '') = 'Y') AS eqsl,
-                          COUNT(*) AS qsos, MIN(qso_time) AS first
-                   FROM qso
-                   GROUP BY dxcc, band, freq, mode, cqz, cnt, st, sota_ref, pota_ref, wwff_ref, iota";
+                          COUNT(*) AS qsos, MIN(qso_time) AS first,
+                          COALESCE(q.station_call, p.station_call) AS own_call
+                   FROM qso q LEFT JOIN qso_profile p ON p.id = q.profile_id
+                   GROUP BY dxcc, band, freq, mode, cqz, cnt, st, sota_ref, pota_ref, wwff_ref, iota, own_call";
         let mut out = Vec::new();
         let mut rows = sqlx::query(sql).fetch(&self.pool);
         while let Some(row) = rows.try_next().await? {
@@ -794,13 +795,14 @@ impl QsoRepository for SqliteStore {
                 eqsl: row.try_get::<i64, _>("eqsl")? != 0,
                 qsos: u32::try_from(row.try_get::<i64, _>("qsos")?).unwrap_or(u32::MAX),
                 first: row.try_get("first")?,
+                station_call: row.try_get("own_call")?,
             });
         }
         Ok(out)
     }
 
     async fn vucc_rows(&self) -> Result<Vec<VuccRow>> {
-        let sql = "SELECT id, qso_time, band, freq_hz, prop_mode, band_rx, freq_rx, grid, vucc_grids, my_grid, my_vucc_grids, profile_id,
+        let sql = "SELECT id, qso_time, band, freq_hz, prop_mode, band_rx, freq_rx, grid, vucc_grids, my_grid, my_vucc_grids, profile_id, station_call,
                           (IFNULL(lotw_qsl_rcvd, '') = 'Y' OR IFNULL(qsl_rcvd, '') = 'Y') AS confirmed
                    FROM qso_effective";
         let mut out = Vec::new();
@@ -820,6 +822,7 @@ impl QsoRepository for SqliteStore {
                 my_vucc_grids: row.try_get("my_vucc_grids")?,
                 profile_id: row.try_get::<Option<String>, _>("profile_id")?.as_deref().map(parse_id).transpose()?,
                 confirmed: row.try_get::<i64, _>("confirmed")? != 0,
+                station_call: row.try_get("station_call")?,
             });
         }
         Ok(out)

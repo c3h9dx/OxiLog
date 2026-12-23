@@ -10,7 +10,7 @@ use oxilog_core::{
 use uuid::Uuid;
 
 use crate::fields::format_value;
-use crate::listview::{Filter, Sort};
+use crate::listview::{Filter, QsoTable, Sort};
 use crate::settings::WindowKind;
 
 /// Karta okna Ustawień (app-settings).
@@ -836,6 +836,15 @@ impl Default for Entry {
     }
 }
 
+/// Lista QSO z własnym filtrem i sortowaniem.
+#[derive(Default)]
+pub struct QsoList {
+    pub filter: Filter,
+    pub sort: Sort,
+    /// Indeksy wierszy po filtrze i sortowaniu.
+    pub view: Vec<usize>,
+}
+
 /// Otwarty log w UI.
 pub struct OpenLog {
     pub info: LogInfo,
@@ -861,6 +870,8 @@ pub struct OpenLog {
     pub view: Vec<usize>,
     /// Wiersze Last QSO dla znaku.
     pub last: (String, Vec<usize>),
+    /// Lista okna Łączności dyplomu (add-award-contacts-window D5).
+    pub award: QsoList,
     pub views_dirty: bool,
     pub operators: Vec<String>,
     pub selected: Option<Uuid>,
@@ -891,6 +902,26 @@ pub struct OpenLog {
     pub awards: crate::awards::AwardsState,
     /// Postęp VUCC albo opis błędu odczytu (add-vucc-award D7).
     pub vucc: Result<oxilog_core::vucc::VuccState, String>,
+    /// Stany dyplomów i VUCC z samych QSO każdego własnego znaku (add-awards-station-call-filter D3).
+    awards_by_call: BTreeMap<String, crate::awards::AwardsState>,
+    vucc_by_call: BTreeMap<String, oxilog_core::vucc::VuccState>,
+    /// Znak wybrany w oknie Dyplomy; `None` = wszystkie.
+    my_call: Option<String>,
+}
+
+/// Stan ze wszystkich wierszy i osobne stany dla każdego własnego znaku.
+fn by_call<R, S: Default>(rows: &[R], call: impl Fn(&R) -> Option<&String>, add: impl Fn(&mut S, &R)) -> (S, BTreeMap<String, S>) {
+    let (mut all, mut calls) = (S::default(), BTreeMap::<String, S>::new());
+    for r in rows {
+        add(&mut all, r);
+        if let Some(call) = call(r) {
+            match calls.get_mut(call) {
+                Some(state) => add(state, r),
+                None => add(calls.entry(call.clone()).or_default(), r),
+            }
+        }
+    }
+    (all, calls)
 }
 
 impl OpenLog {
@@ -920,6 +951,7 @@ impl OpenLog {
             sort: Sort::default(),
             view: Vec::new(),
             last: (String::new(), Vec::new()),
+            award: QsoList::default(),
             views_dirty: true,
             operators: Vec::new(),
             selected: None,
@@ -942,6 +974,9 @@ impl OpenLog {
             dxcc: Default::default(),
             awards: Default::default(),
             vucc: Ok(Default::default()),
+            awards_by_call: BTreeMap::new(),
+            vucc_by_call: BTreeMap::new(),
+            my_call: None,
         }
     }
 
@@ -949,9 +984,49 @@ impl OpenLog {
     fn add_worked(&mut self, q: &Qso) {
         self.dxcc.add_qso(q);
         self.awards.add_qso(q);
-        if let Ok(vucc) = &mut self.vucc {
-            vucc.add(&q.into());
+        let call = q.station.text("station_call");
+        if let Some(call) = call {
+            self.awards_by_call.entry(call.to_owned()).or_default().add_qso(q);
         }
+        if let Ok(vucc) = &mut self.vucc {
+            let row = q.into();
+            vucc.add(&row);
+            if let Some(call) = call {
+                self.vucc_by_call.entry(call.to_owned()).or_default().add(&row);
+            }
+        }
+    }
+
+    /// Nowe zestawienie dyplomów. Znak, który zniknął z logu, przestaje być wybrany (D4).
+    fn set_worked(&mut self, rows: &[oxilog_core::model::WorkedRow]) {
+        (self.awards, self.awards_by_call) = by_call(rows, |r| r.station_call.as_ref(), crate::awards::AwardsState::add_row);
+        self.set_my_call(self.my_call.clone());
+    }
+
+    /// Własne znaki z QSO logu, alfabetycznie.
+    pub fn my_calls(&self) -> impl Iterator<Item = &String> {
+        self.awards_by_call.keys()
+    }
+
+    pub fn my_call(&self) -> Option<&String> {
+        self.my_call.as_ref()
+    }
+
+    /// Znak, z którego QSO liczą się dyplomy; spoza logu: wszystkie.
+    pub fn set_my_call(&mut self, call: Option<String>) {
+        self.my_call = call.filter(|c| self.awards_by_call.contains_key(c));
+    }
+
+    /// Dyplomy wybranego znaku.
+    pub fn shown_awards(&self) -> &crate::awards::AwardsState {
+        self.my_call.as_ref().and_then(|c| self.awards_by_call.get(c)).unwrap_or(&self.awards)
+    }
+
+    /// VUCC wybranego znaku; bez danych tego znaku stan pusty, a nie stan wszystkich znaków (D4).
+    pub fn shown_vucc(&self) -> Result<&oxilog_core::vucc::VuccState, &str> {
+        static EMPTY: std::sync::LazyLock<oxilog_core::vucc::VuccState> = std::sync::LazyLock::new(Default::default);
+        let all = self.vucc.as_ref().map_err(String::as_str)?;
+        Ok(self.my_call.as_ref().map_or(all, |c| self.vucc_by_call.get(c).unwrap_or(&EMPTY)))
     }
 
     pub fn rows_changed(&mut self) {
@@ -997,11 +1072,23 @@ impl OpenLog {
         self.rows_changed();
     }
 
+    /// Filtr i sortowanie okna z listą QSO; Last QSO ich nie ma.
+    pub fn list_mut(&mut self, table: QsoTable) -> Option<(&mut Filter, &mut Sort)> {
+        match table {
+            QsoTable::Log => Some((&mut self.filter, &mut self.sort)),
+            QsoTable::Last => None,
+            QsoTable::Award => Some((&mut self.award.filter, &mut self.award.sort)),
+        }
+    }
+
     /// Przelicza widoki listy, gdy zmieniły się wiersze, filtr, sortowanie albo znak w New QSO.
-    pub fn refresh_views(&mut self) {
+    /// Łączności dyplomu tylko przy otwartym oknie (`award_open`).
+    pub fn refresh_views(&mut self, award_open: bool) {
         let call = self.entry.call.trim().to_uppercase();
         if self.views_dirty {
             self.view = crate::listview::view(&self.rows, &self.filter, self.sort);
+            self.award.view =
+                if award_open { crate::listview::view(&self.rows, &self.award.filter, self.award.sort) } else { Vec::new() };
         }
         if self.views_dirty || self.last.0 != call {
             let mut v = crate::listview::last_qso(&self.rows, &call);
@@ -1262,7 +1349,7 @@ impl Core {
             Reply::LoggedAdif(None) => self.info(tr!("msg-wsjtx-duplicate")),
             Reply::Worked(rows) => {
                 if let Some(log) = &mut self.log {
-                    log.awards = crate::awards::AwardsState::from_rows(&rows);
+                    log.set_worked(&rows);
                     log.dxcc = crate::dxcc_state::DxccState::from_rows(rows, self.count_eqsl);
                     fx.dxcc_changed = true;
                 }
@@ -1271,7 +1358,8 @@ impl Core {
                 if let (Some(Kind::Vucc(log_id)), Some(log)) = (kind, &mut self.log)
                     && log.info.log_id == log_id
                 {
-                    log.vucc = Ok(oxilog_core::vucc::VuccState::from_rows(&rows));
+                    let (all, calls) = by_call(&rows, |r| r.station_call.as_ref(), oxilog_core::vucc::VuccState::add);
+                    (log.vucc, log.vucc_by_call) = (Ok(all), calls);
                 }
             }
             Reply::Imported(r) => {

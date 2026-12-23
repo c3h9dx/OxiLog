@@ -332,3 +332,25 @@ async fn edycja_odbioru_i_lokatorow_granicznych() {
     let edit = QsoEdit { band_rx: Some(" ".into()), freq_rx: None, vucc_grids: Some(String::new()), ..q.to_edit() };
     assert_eq!(lb.edit_qso(q.id, edit).await.unwrap().prop, Propagation::default());
 }
+
+/// add-awards-station-call-filter 1.1: efektywny znak stacji w zestawieniu dyplomów i w danych
+/// VUCC: z profilu, nadpisany, bez profilu i brak znaku. QSO różnią się tylko znakiem.
+#[tokio::test]
+async fn znak_stacji_w_danych_do_dyplomow() {
+    let mut lb = logbook().await;
+    let adif = |call: &str, station: &str| format!("<EOH><CALL:{}>{call}<QSO_DATE:8>20261110<TIME_ON:4>2000<MODE:2>CW<BAND:2>2m{station}<EOR>", call.len());
+    lb.save_logged_adif(&adif("DL3ABC", "<STATION_CALLSIGN:6>SP8ABC"), None, None).await.unwrap().unwrap();
+    lb.save_logged_adif(&adif("DL4ABC", ""), None, None).await.unwrap().unwrap();
+    let p = profile(&lb, "Dom", &[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
+    lb.set_active_profile(p.id).await.unwrap();
+    import(&lb, &p, &[("DL1ABC", ""), ("DL2ABC", "<STATION_CALLSIGN:6>SP8XYZ"), ("DL5ABC", "")]).await;
+
+    let mut worked: Vec<_> = lb.worked_summary().await.unwrap().into_iter().map(|r| (r.station_call, r.qsos)).collect();
+    worked.sort();
+    let call = |c: &str| Some(c.to_owned());
+    assert_eq!(worked, [(None, 1), (call("SP8ABC"), 1), (call("SP8XYZ"), 1), (call("SP9XYZ"), 2)]);
+    let mut vucc: Vec<_> = lb.vucc_rows().await.unwrap().into_iter().map(|r| r.station_call).collect();
+    vucc.sort();
+    assert_eq!(vucc, [None, call("SP8ABC"), call("SP8XYZ"), call("SP9XYZ"), call("SP9XYZ")]);
+    assert!(by_call(&lb, "DL3ABC").await.profile_id.is_none() && by_call(&lb, "DL2ABC").await.profile_id == Some(p.id));
+}

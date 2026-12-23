@@ -79,7 +79,7 @@ Okno Last QSO SHALL pokazywać wyłącznie QSO ze stacją, której znak jest wpi
 - **THEN** okno Last QSO pokazuje nagłówek z wybranymi kolumnami i żadnych QSO
 
 ### Requirement: Edycja QSO z listy
-Dwukrotne kliknięcie QSO w oknie Log albo Last QSO SHALL otwierać okno Edycja QSO, w którym można zmienić pola łączności, moc i Profil QSO, a w QSO bez profilu także dane stacji. Edycja MUST stosować reguły zapisu QSO i danych stacji. W trybie jednookienkowym Edycja QSO MUST otwierać się jako okno dialogowe nad ramkami, a w trybie wielookienkowym jako osobne okno systemowe.
+Dwukrotne kliknięcie QSO w oknie Log, Last QSO albo Łączności dyplomu SHALL otwierać okno Edycja QSO, w którym można zmienić pola łączności, moc i Profil QSO, a w QSO bez profilu także dane stacji. Edycja MUST stosować reguły zapisu QSO i danych stacji. W trybie jednookienkowym Edycja QSO MUST otwierać się jako okno dialogowe nad ramkami, a w trybie wielookienkowym jako osobne okno systemowe. Okno z Edycją QSO MUST być na wierzchu, także gdy QSO otwarto z innego okna systemowego.
 
 #### Scenario: Cofnięcie nadpisania w Edycji QSO
 - **GIVEN** QSO w profilu „Dom” z lokatorem stacji z importu, innym niż w profilu
@@ -95,6 +95,11 @@ Dwukrotne kliknięcie QSO w oknie Log albo Last QSO SHALL otwierać okno Edycja 
 - **GIVEN** tryb jednookienkowy, ramki New QSO i Log
 - **WHEN** użytkownik klika dwukrotnie QSO w oknie Log
 - **THEN** Edycja QSO otwiera się jako okno dialogowe nad ramkami, a układ ramek się nie zmienia
+
+#### Scenario: Edycja QSO z okna Łączności dyplomu
+- **GIVEN** tryb jednookienkowy i okno Łączności dyplomu nad oknem głównym
+- **WHEN** użytkownik klika dwukrotnie QSO w oknie Łączności dyplomu
+- **THEN** okno główne z Edycją tego QSO jest na wierzchu
 
 ### Requirement: Last QSO w trybie Contest
 W trybie Contest okno Last QSO SHALL pokazywać wyłącznie QSO z wpisaną stacją z aktywnego profilu zawodów.

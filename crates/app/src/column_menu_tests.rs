@@ -60,7 +60,7 @@ pub(super) fn sort(app: &App) -> Sort {
 }
 
 /// Komunikaty z kliknięcia `button` w każdym z `points` okna `id`.
-async fn clicks(app: &App, id: window::Id, size: Size, button: mouse::Button, points: impl IntoIterator<Item = Point>) -> Vec<(Point, Message)> {
+pub(super) async fn clicks(app: &App, id: window::Id, size: Size, button: mouse::Button, points: impl IntoIterator<Item = Point>) -> Vec<(Point, Message)> {
     let renderer = <iced::Renderer as iced::advanced::renderer::Headless>::new(iced::Font::default(), 13.into(), Some("tiny-skia")).await.unwrap();
     let mut view = app.view(id);
     let mut tree = Tree::new(&view);
@@ -98,7 +98,7 @@ async fn prawy_przycisk_na_naglowku() {
         let left = clicks(&app, id, SIZE, mouse::Button::Left, line(40.0)).await;
         let row_ids: std::collections::BTreeSet<_> = left.iter().filter_map(|(_, m)| if let Message::RowClick(id) = m { Some(*id) } else { None }).collect();
         assert_eq!(row_ids.len(), rows, "{table:?}: wiersze pod nagłówkiem");
-        let sorts = left.iter().any(|(_, m)| matches!(m, Message::SortBy(Column::Time)));
+        let sorts = left.iter().any(|(_, m)| matches!(m, Message::SortBy(_, Column::Time)));
         assert_eq!(sorts, table == QsoTable::Log);
     }
     drop(app);
@@ -245,13 +245,13 @@ async fn zamykanie_menu() {
 #[tokio::test]
 async fn sortowanie_po_ukryciu_kolumny() {
     let (mut app, path, _) = boot(WindowMode::Single).await;
-    send(&mut app, Message::SortBy(Column::Call));
+    send(&mut app, Message::SortBy(QsoTable::Log, Column::Call));
     send(&mut app, Message::ColumnShow(QsoTable::Log, Column::Name, false));
     assert_eq!(sort(&app), Sort { column: Column::Call, ascending: true });
     send(&mut app, Message::ColumnShow(QsoTable::Log, Column::Name, true));
 
-    send(&mut app, Message::FilterBand(Some("20M".into())));
-    send(&mut app, Message::SortBy(Column::Name));
+    send(&mut app, Message::FilterBand(QsoTable::Log, Some("20M".into())));
+    send(&mut app, Message::SortBy(QsoTable::Log, Column::Name));
     send(&mut app, Message::ColumnShow(QsoTable::Last, Column::Name, true));
     send(&mut app, Message::ColumnShow(QsoTable::Last, Column::Name, false));
     assert_eq!(sort(&app).column, Column::Name, "Last QSO nie zmienia sortowania Log");
@@ -262,7 +262,7 @@ async fn sortowanie_po_ukryciu_kolumny() {
     assert!(times.len() == 3 && times.is_sorted_by(|a, b| a > b), "od najnowszych: {times:?}");
 
     send(&mut app, Message::ColumnShow(QsoTable::Log, Column::Power, true));
-    send(&mut app, Message::SortBy(Column::Power));
+    send(&mut app, Message::SortBy(QsoTable::Log, Column::Power));
     send(&mut app, Message::ColumnsReset(QsoTable::Log));
     assert_eq!(sort(&app), Sort::default());
     drop(app);
@@ -283,7 +283,7 @@ async fn kolumny_w_trybie_contest() {
     until(&mut app, |app| app.core.pending_count() == 0).await;
     let standard = names(&app, QsoTable::Log);
     assert_eq!(standard.len(), 14);
-    send(&mut app, Message::SortBy(Column::Name));
+    send(&mut app, Message::SortBy(QsoTable::Log, Column::Name));
 
     app.core.send(Request::SetActiveProfile { id: session.profile }, Kind::ContestProfileSelected);
     app.contest_pending = Some((app.core.log.as_ref().unwrap().info.log_id, session));
@@ -311,7 +311,7 @@ async fn kolumny_w_trybie_contest() {
     send(&mut app, Message::ColumnShow(QsoTable::Log, Column::Name, false));
     send(&mut app, Message::ColumnShow(QsoTable::Log, Column::Qth, false));
     // Sortowanie według wymiany nie przechodzi do trybu Standard.
-    send(&mut app, Message::SortBy(Column::Srx));
+    send(&mut app, Message::SortBy(QsoTable::Log, Column::Srx));
     app.toggle_contest();
     assert_eq!(sort(&app), Sort::default());
     assert_eq!(names(&app, QsoTable::Log), standard.into_iter().filter(|n| !["name", "qth"].contains(n)).collect::<Vec<_>>());

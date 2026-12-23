@@ -378,7 +378,7 @@ impl App {
                 let body = container(self.contents(k)).padding(8).width(Fill).height(Fill);
                 match k {
                     WindowKind::Settings => self.settings_dialogs(body.into()),
-                    WindowKind::Log | WindowKind::LastQso => self.with_column_menu(id, body.into()),
+                    WindowKind::Log | WindowKind::LastQso | WindowKind::AwardContacts => self.with_column_menu(id, body.into()),
                     _ => body.into(),
                 }
             }
@@ -576,7 +576,8 @@ impl App {
     fn contents(&self, kind: WindowKind) -> El<'_> {
         match kind {
             WindowKind::NewQso => self.entry_panel(),
-            WindowKind::Log => column![self.log_filters(), table(self, QsoTable::Log)].spacing(6).into(),
+            WindowKind::Log => column![self.qso_filters(QsoTable::Log), table(self, QsoTable::Log)].spacing(6).into(),
+            WindowKind::AwardContacts => column![self.qso_filters(QsoTable::Award), table(self, QsoTable::Award)].spacing(6).into(),
             WindowKind::LastQso => table(self, QsoTable::Last),
             WindowKind::Map => crate::map::map_window(self),
             WindowKind::Cluster => self.cluster_window(),
@@ -1510,9 +1511,14 @@ impl App {
 
     // ---- Log -------------------------------------------------------------------------------------
 
-    fn log_filters<'a>(&'a self) -> El<'a> {
+    /// Filtry i liczba QSO okna Log albo Łączności dyplomu.
+    fn qso_filters<'a>(&'a self, table: QsoTable) -> El<'a> {
         let Some(log) = &self.core.log else { return Space::new().into() };
-        let f = &log.filter;
+        // Profil zawodów blokuje tylko okno Log.
+        let (f, view, locked) = match table {
+            QsoTable::Award => (&log.award.filter, &log.award.view, None),
+            _ => (&log.filter, &log.view, log.contest_profile),
+        };
         let all = tr!("filter-all");
         let strings = |values: Vec<String>, current: &Option<String>| {
             let mut opts = vec![pick(all.clone(), None)];
@@ -1520,7 +1526,7 @@ impl App {
             let sel = opts.iter().find(|p| &p.value == current).cloned();
             (opts, sel)
         };
-        let (bands, band) = strings(crate::listview::distinct(&log.rows, |r| r.band.as_deref()), &f.band);
+        let (bands, band) = strings(crate::listview::bands(&log.rows), &f.band);
         let (modes, mode) = strings(crate::listview::distinct(&log.rows, |r| Some(r.mode.as_str())), &f.mode);
         let mut profiles = vec![pick(all.clone(), None)];
         profiles.extend(log.profiles.iter().map(|p| pick(p.name.clone(), Some(Some(p.id)))));
@@ -1532,34 +1538,47 @@ impl App {
         let op = ops.iter().find(|p| p.value == f.operator).cloned();
 
         let combo = |name: String, list: El<'a>| labelled(name, list);
+        let station = (table == QsoTable::Award).then(|| {
+            let (calls, call) = strings(crate::listview::distinct(&log.rows, crate::listview::station_call), &f.station_call);
+            let list = pick_list(calls, call, |p: Pick<Option<String>>| Message::FilterStationCall(p.value)).style(style::pick).text_size(SIZE);
+            combo(tr!("awards-my-call"), list.into())
+        });
+        let subject = f.subject.as_ref().map(|s| {
+            let remove = tip(btn("×", Some(Message::ClearSubject)), tr!("filter-subject-remove"));
+            row![strong(self.subject_text(s)), remove].spacing(4).align_y(Alignment::Center)
+        });
         let filters = row![
-            labelled(tr!("filter-search"), input(&tr!("filter-search-hint"), &f.search, 100.0, Message::Search)),
-            combo(field_label("band"), pick_list(bands, band, |p: Pick<Option<String>>| Message::FilterBand(p.value)).style(style::pick).text_size(SIZE).into()),
+            labelled(tr!("filter-search"), input(&tr!("filter-search-hint"), &f.search, 100.0, move |s| Message::Search(table, s))),
+            combo(field_label("band"), pick_list(bands, band, move |p: Pick<Option<String>>| Message::FilterBand(table, p.value)).style(style::pick).text_size(SIZE).into()),
             combo(
                 field_label(oxilog_core::field::MODE),
-                pick_list(modes, mode, |p: Pick<Option<String>>| Message::FilterMode(p.value)).style(style::pick).text_size(SIZE).into()
+                pick_list(modes, mode, move |p: Pick<Option<String>>| Message::FilterMode(table, p.value)).style(style::pick).text_size(SIZE).into()
             ),
-            combo(tr!("col-profile"), match log.contest_profile {
+            combo(tr!("col-profile"), match locked {
                 // W trybie Contest filtr profilu jest zablokowany na profilu zawodów.
                 Some(id) => text_input("", &log.profile_name(id)).width(140).size(SIZE).padding(4).style(style::field).into(),
-                None => pick_list(profiles, profile, |p: Pick<Option<Option<Uuid>>>| Message::FilterProfile(p.value)).style(style::pick).text_size(SIZE).into(),
+                None => pick_list(profiles, profile, move |p: Pick<Option<Option<Uuid>>>| Message::FilterProfile(table, p.value)).style(style::pick).text_size(SIZE).into(),
             }),
+        ]
+        .extend(station)
+        .extend([
             combo(
                 tr!("col-operator"),
-                pick_list(ops, op, |p: Pick<Option<Option<String>>>| Message::FilterOperator(p.value)).style(style::pick).text_size(SIZE).into()
+                pick_list(ops, op, move |p: Pick<Option<Option<String>>>| Message::FilterOperator(table, p.value)).style(style::pick).text_size(SIZE).into()
             ),
-            labelled(tr!("filter-date-from"), input(&tr!("filter-date-hint"), &f.date_from, 92.0, Message::DateFrom)),
-            labelled(tr!("filter-date-to"), input(&tr!("filter-date-hint"), &f.date_to, 92.0, Message::DateTo)),
-            btn(tr!("filter-clear"), (*f != crate::listview::Filter { profile: log.contest_profile.map(Some), ..Default::default() }).then_some(Message::ClearFilters)),
-        ]
+            labelled(tr!("filter-date-from"), input(&tr!("filter-date-hint"), &f.date_from, 92.0, move |s| Message::DateFrom(table, s))),
+            labelled(tr!("filter-date-to"), input(&tr!("filter-date-hint"), &f.date_to, 92.0, move |s| Message::DateTo(table, s))),
+            btn(tr!("filter-clear"), (*f != crate::listview::Filter { profile: locked.map(Some), ..Default::default() }).then_some(Message::ClearFilters(table))).into(),
+        ])
         .spacing(10)
         .align_y(Alignment::Center)
         .wrap();
-        let mut count = tr!("qso-count", count = log.view.len());
+        let mut count = tr!("qso-count", count = view.len());
         if !f.is_empty() {
             count = format!("{count} {}", tr!("filter-of-total", total = log.rows.len()));
         }
-        column![filters, strong(count)].spacing(6).into()
+        // Bez podmiotu nie ma też odstępu po nim.
+        column(subject.map(El::from)).push(filters).push(strong(count)).spacing(6).into()
     }
 
     // ---- Edycja QSO -----------------------------------------------------------------------------

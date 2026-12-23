@@ -50,6 +50,8 @@ pub enum WindowKind {
     AppLog,
     /// Okno Dyplomy (add-awards D6), zawsze osobne okno systemowe.
     Awards,
+    /// Okno Łączności dyplomu (add-award-contacts-window), zawsze osobne okno systemowe.
+    AwardContacts,
     About,
     /// Okno DX-pedition (add-dxpedition-window D6).
     Dxpeditions,
@@ -226,6 +228,9 @@ pub struct QsoColumns {
     /// ułamkowa liczba w polu całkowitym unieważniłaby cały plik.
     log_widths: BTreeMap<String, f32>,
     last_qso_widths: BTreeMap<String, f32>,
+    /// Okno Łączności dyplomu (add-award-contacts-window D7).
+    award: BTreeSet<String>,
+    award_widths: BTreeMap<String, f32>,
 }
 
 /// Granice ręcznej szerokości kolumny.
@@ -239,6 +244,8 @@ impl Default for QsoColumns {
             last_qso: default_columns(QsoTable::Last),
             log_widths: BTreeMap::new(),
             last_qso_widths: BTreeMap::new(),
+            award: default_columns(QsoTable::Award),
+            award_widths: BTreeMap::new(),
         }
     }
 }
@@ -248,6 +255,7 @@ impl QsoColumns {
         match table {
             QsoTable::Log => &self.log,
             QsoTable::Last => &self.last_qso,
+            QsoTable::Award => &self.award,
         }
     }
 
@@ -255,6 +263,7 @@ impl QsoColumns {
         match table {
             QsoTable::Log => &mut self.log,
             QsoTable::Last => &mut self.last_qso,
+            QsoTable::Award => &mut self.award,
         }
     }
 
@@ -262,6 +271,7 @@ impl QsoColumns {
         match table {
             QsoTable::Log => &self.log_widths,
             QsoTable::Last => &self.last_qso_widths,
+            QsoTable::Award => &self.award_widths,
         }
     }
 
@@ -269,13 +279,14 @@ impl QsoColumns {
         match table {
             QsoTable::Log => &mut self.log_widths,
             QsoTable::Last => &mut self.last_qso_widths,
+            QsoTable::Award => &mut self.award_widths,
         }
     }
 }
 
 fn default_columns(table: QsoTable) -> BTreeSet<String> {
     let names: &[&str] = match table {
-        QsoTable::Log => &[
+        QsoTable::Log | QsoTable::Award => &[
             "qso_time", "call", "freq_hz", "band", "mode", "rst_sent", "rst_rcvd", "grid", "name", "qth", "operator",
             "station_call", "my_grid", "profile_name",
         ],
@@ -458,11 +469,13 @@ impl Settings {
         self.columns.get(table).contains(column.name())
     }
 
-    /// Kolumny tabeli w stałej kolejności; w trybie Contest zawsze także numery i wymiana.
+    /// Kolumny tabeli w stałej kolejności; w trybie Contest zawsze także numery i wymiana,
+    /// poza Łącznościami dyplomu, które obejmują cały log.
     pub fn visible_columns(&self, table: QsoTable, contest: bool) -> Vec<Column> {
+        let exchange = contest && table != QsoTable::Award;
         Column::ALL
             .into_iter()
-            .filter(|&c| self.column_selected(table, c) || (contest && c.group() == ColumnGroup::Exchange))
+            .filter(|&c| self.column_selected(table, c) || (exchange && c.group() == ColumnGroup::Exchange))
             .collect()
     }
 
@@ -520,7 +533,7 @@ impl Settings {
             }
             ok
         });
-        for (table, window) in [(QsoTable::Log, "Log"), (QsoTable::Last, "Last QSO")] {
+        for (table, window) in [(QsoTable::Log, "Log"), (QsoTable::Last, "Last QSO"), (QsoTable::Award, "Award contacts")] {
             let known = |name: &str| {
                 let known = Column::ALL.iter().any(|c| c.name() == name);
                 if !known {
@@ -664,6 +677,32 @@ mod tests {
         // Same nieznane nazwy: kolumny domyślne.
         let settings = ron::from_str::<Settings>("(columns:(last_qso:[\"abc\"]))").unwrap().upgraded(Lang::Pl);
         assert_eq!(names(&settings, QsoTable::Last), LAST);
+    }
+
+    /// Łączności dyplomu (add-award-contacts-window 2.1): starszy plik, „Niezależne kolumny”,
+    /// „Nieznana kolumna w pliku ustawień” i błędna szerokość.
+    #[test]
+    fn kolumny_lacznosci_dyplomu() {
+        let load = |text: &str| ron::from_str::<Settings>(text).unwrap().upgraded(Lang::Pl);
+        let mut settings = load("(columns:(log:[\"call\"],log_widths:{\"call\":200}))");
+        assert_eq!((names(&settings, QsoTable::Award), settings.has_default_columns(QsoTable::Award)), (LOG.to_vec(), true));
+        settings.reset_columns(QsoTable::Log);
+        settings.show_column(QsoTable::Award, Column::Qth, false);
+        settings.set_column_width(QsoTable::Award, Column::Call, Some(150.0));
+        let settings = load(&ron::to_string(&settings).unwrap());
+        assert_eq!(names(&settings, QsoTable::Award), LOG.into_iter().filter(|n| *n != "qth").collect::<Vec<_>>());
+        assert_eq!((settings.column_width(QsoTable::Award, Column::Call), settings.column_width(QsoTable::Log, Column::Call)), (Some(150.0), None));
+        assert_eq!(names(&settings, QsoTable::Log), LOG);
+
+        let settings = load("(columns:(award:[\"call\",\"xyz\"],award_widths:{\"call\":5}))");
+        assert_eq!((names(&settings, QsoTable::Award), settings.column_width(QsoTable::Award, Column::Call)), (vec!["call"], None));
+        let warn = crate::applog::Level::Warn;
+        for entry in [
+            "Unknown column xyz for Award contacts in the settings file; ignored",
+            "Invalid width of column call for Award contacts in the settings file; using default",
+        ] {
+            assert!(crate::applog::with(|log| log.shown(warn).any(|e| e.level == warn && e.source == "settings" && e.text == entry)), "{entry}");
+        }
     }
 
     /// resize-qso-table-columns 1.1: zapis i odczyt, niezależne okna, granice, „Ukrycie i ponowne

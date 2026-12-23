@@ -332,6 +332,7 @@ filter-date-from = From
 filter-date-to = to
 filter-date-hint = YYYY-MM-DD
 filter-clear = Clear filters
+filter-subject-remove = Remove the award filter
 filter-of-total = of { $total }
 edit-loading = Loading…
 edit-save = Save changes
@@ -741,8 +742,10 @@ app-log-empty = No entries.
 
 ## Awards window (add-awards)
 window-awards = Awards
+window-award-contacts = Award contacts
 awards-no-log = No log open.
 awards-no-cty = The DXCC country list is not loaded.
+awards-my-call = My call
 awards-mix = Mix
 awards-hide-unworked = Hide unworked
 awards-search = Search

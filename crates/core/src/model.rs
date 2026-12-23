@@ -211,7 +211,7 @@ impl UploadEdit {
 }
 
 /// Wiersz zestawienia „zrobione/potwierdzone” (add-dxcc D4): jedna kombinacja kraju,
-/// pasma, emisji, strefy i referencji z logu, z informacją o potwierdzeniach.
+/// pasma, emisji, strefy, referencji i znaku stacji z logu, z informacją o potwierdzeniach.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkedRow {
     pub dxcc: Option<u16>,
@@ -232,6 +232,8 @@ pub struct WorkedRow {
     pub qsos: u32,
     /// Czas najwcześniejszego QSO w tej kombinacji (UTC, jak `qso_time`).
     pub first: Option<String>,
+    /// Efektywny znak stacji (add-awards-station-call-filter D1).
+    pub station_call: Option<String>,
 }
 
 /// Dane nowego QSO wpisane przez użytkownika.

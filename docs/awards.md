@@ -4,12 +4,18 @@ Ten dokument opisuje, jak okno **Dyplomy** liczy postęp. To statystyka z QSO za
 
 ## Wspólne zasady
 
-- **Źródło danych:** wszystkie QSO w logu, bez filtra profilu. Stan odświeża się po zapisie, edycji, imporcie ADIF i imporcie potwierdzeń.
+- **Źródło danych:** wszystkie QSO w logu, bez filtra profilu, albo tylko QSO pod wybranym własnym znakiem. Stan odświeża się po zapisie, edycji, imporcie ADIF i imporcie potwierdzeń.
 - **VUCC** ma własne zasady: nie dzieli się na emisje i nie ma kolumn pasm. Opisuje je sekcja [VUCC](#vucc), a punkty niżej dotyczą pozostałych dyplomów.
 - **Grupy emisji:** każde QSO należy do Mix oraz do grupy swojej emisji: CW, Data (emisje cyfrowe) albo Phone. Emisja spoza tych grup liczy się tylko w Mix.
 - **Oznaczenia w komórkach pasm:** litery grup emisji C (CW), D (Data), P (Phone). Zielona litera oznacza, że któreś QSO w tej grupie na tym paśmie ma potwierdzenie uznawane przez dyplom. Pomarańczowa oznacza QSO bez takiego potwierdzenia. `.` oznacza brak QSO.
 - **Pasma:** każdy dyplom ma stały zestaw kolumn. Pasma spoza zestawu, na których są QSO liczone w dyplomie, dochodzą jako dodatkowe kolumny. QSO bez pasma liczy się tylko w kolumnie Razem.
 - **Podsumowanie i Razem:** wiersze CW, Data, Phone i Mix liczą różne podmioty na każdym paśmie. Kolumna Razem liczy różne podmioty na wszystkich pasmach, więc nie jest sumą wiersza. Podsumowanie nie zależy od filtrów tabeli.
+- **Mój znak:** po wyborze znaku wszystkie dyplomy, także VUCC, liczą tylko QSO zrobione pod nim, a potwierdzenia pod innymi znakami się nie liczą.
+  - Znak pochodzi z Profilu QSO, a w QSO bez profilu ze znaku stacji zapisanego w QSO.
+  - Gdy QSO z profilem ma nadpisany znak stacji, np. z importu, liczy się znak nadpisany.
+  - Znaki z dodatkiem, np. SP8ABC i SP8ABC/P, są liczone osobno. Program ich nie łączy, bo zasady zależą od dyplomu.
+  - QSO bez znaku stacji liczą się tylko przy pozycji „wszystkie”.
+- **Łączności podmiotu:** okno Łączności dyplomu wybiera QSO według tych samych reguł, więc pokazuje dokładnie te, które liczą się do podmiotu pod wybranym znakiem. Nie zawęża ich do grupy emisji ani do potwierdzonych. QSO bez pasma, ale z częstotliwością, należy do pasma tej częstotliwości.
 
 ## Dyplomy z pełną listą
 
@@ -35,7 +41,7 @@ Tabela pokazuje całą pulę podmiotów, także tych bez QSO.
 
 VUCC liczy różne lokatory korespondentów (cztery znaki, np. JO90) osobno w każdej kategorii. Tabela pokazuje dla kategorii lokatory zrobione (WKD), potwierdzone (CFD), próg i następne wyróżnienie, czyli najniższy poziom większy niż CFD. Obok są mapa i lista lokatorów wybranej kategorii: zielone są potwierdzone, pomarańczowe tylko zrobione.
 
-Mapa obejmuje na początku wszystkie zrobione lokatory kategorii. Kółko myszy ją przybliża (najwyżej do 3 × 3 pól dwuznakowych, np. JO z sąsiadami) i oddala, przeciągnięcie przesuwa, a dwuklik wraca do całości. Pola dwuznakowe (JO, KO) są podpisane. W lewym dolnym rogu widać nazwę lokatora pod kursorem, także niezrobionego. W samych polach nazwy pojawiają się, gdy okno jest dość szerokie. Kontury lądu są uproszczone, więc brzeg może się trochę rozmijać z siatką lokatorów.
+Mapa obejmuje na początku wszystkie zrobione lokatory kategorii. Kółko myszy ją przybliża (najwyżej do 3 × 3 pól dwuznakowych, np. JO z sąsiadami) i oddala, przeciągnięcie przesuwa, a dwuklik poza zrobionymi lokatorami wraca do całości. Dwuklik na zrobionym lokatorze otwiera jego łączności. Pola dwuznakowe (JO, KO) są podpisane. W lewym dolnym rogu widać nazwę lokatora pod kursorem, także niezrobionego. W samych polach nazwy pojawiają się, gdy okno jest dość szerokie. Kontury lądu są uproszczone, więc brzeg może się trochę rozmijać z siatką lokatorów.
 
 | Kategoria | Próg | Kolejne wyróżnienia |
 |---|---:|---|

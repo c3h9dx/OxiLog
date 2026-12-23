@@ -41,6 +41,7 @@ impl WindowKind {
             WindowKind::EditQso => "window-edit-qso",
             WindowKind::AppLog => "window-app-log",
             WindowKind::Awards => "window-awards",
+            WindowKind::AwardContacts => "window-award-contacts",
             WindowKind::About => "menu-about",
             WindowKind::Help => "window-help",
             WindowKind::Changelog => "window-changelog",
@@ -66,14 +67,14 @@ impl WindowKind {
     /// Okno zawsze osobne, także w trybie jednookienkowym (Dziennik, add-app-log D6;
     /// Dyplomy, add-awards D6; Pomoc i Lista zmian, add-help-documents D2).
     pub fn own_window(self) -> bool {
-        matches!(self, WindowKind::AppLog | WindowKind::Awards | WindowKind::About | WindowKind::Help | WindowKind::Changelog)
+        matches!(self, WindowKind::AppLog | WindowKind::Awards | WindowKind::AwardContacts | WindowKind::About | WindowKind::Help | WindowKind::Changelog)
     }
 
     /// Rozmiar okna, gdy nie ma zapisanego prostokąta.
     pub fn default_size(self) -> Vec2 {
         match self {
             WindowKind::NewQso => vec2(760.0, 150.0),
-            WindowKind::Log => vec2(900.0, 420.0),
+            WindowKind::Log | WindowKind::AwardContacts => vec2(900.0, 420.0),
             WindowKind::LastQso => vec2(700.0, 200.0),
             WindowKind::Map => vec2(720.0, 440.0),
             WindowKind::Cluster => vec2(820.0, 400.0),
@@ -186,6 +187,11 @@ impl Workspace {
     pub fn save_into(&self, s: &mut Settings) {
         let mut ws = self.clone();
         ws.layout_mut().open = self.open.clone();
+        // Podmiot nie jest zapisywany, więc po starcie okno nie miałoby czego pokazać.
+        let others = ws.other_single.iter_mut().chain(&mut ws.other_multi);
+        for layout in others.chain([&mut ws.single, &mut ws.multi]) {
+            layout.open.remove(&WindowKind::AwardContacts);
+        }
         s.window_mode = ws.mode;
         match ws.work {
             WorkMode::Standard => {

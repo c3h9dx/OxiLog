@@ -199,20 +199,21 @@ impl ClosedAward {
         &DXCC_BANDS
     }
 
-    /// Podmiot dyplomu, w którym liczy się wiersz zestawienia.
-    pub fn key(self, r: &WorkedRow) -> Option<Key> {
+    /// Podmiot dyplomu, w którym liczy się QSO z takim krajem, strefą CQ, kontynentem i stanem.
+    /// Wspólna reguła zestawienia i okna Łączności dyplomu (add-award-contacts-window D2).
+    pub fn key(self, dxcc: Option<u16>, cqz: Option<u8>, cont: Option<&str>, state: Option<&str>) -> Option<Key> {
         match self {
-            ClosedAward::Dxcc => r.dxcc.map(Key::Num),
-            ClosedAward::Waz => r.cqz.filter(|z| (1..=40).contains(z)).map(|z| Key::Num(u16::from(z))),
+            ClosedAward::Dxcc => dxcc.map(Key::Num),
+            ClosedAward::Waz => cqz.filter(|z| (1..=40).contains(z)).map(|z| Key::Num(u16::from(z))),
             ClosedAward::Wac => {
-                let c = r.cont.as_deref()?.trim();
+                let c = cont?.trim();
                 CONTINENTS.iter().find(|(k, _)| k.eq_ignore_ascii_case(c)).map(|(k, _)| Key::Code(k))
             }
             ClosedAward::Was => {
-                if !r.dxcc.is_some_and(|d| US_DXCC.contains(&d)) {
+                if !dxcc.is_some_and(|d| US_DXCC.contains(&d)) {
                     return None;
                 }
-                let st = r.state.as_deref()?.trim();
+                let st = state?.trim();
                 let st = if st.eq_ignore_ascii_case("DC") { "MD" } else { st };
                 STATES.iter().find(|(k, _)| k.eq_ignore_ascii_case(st)).map(|(k, _)| Key::Code(k))
             }
@@ -242,6 +243,11 @@ pub fn pool(a: ClosedAward, entities: &[DxccInfo]) -> Vec<PoolEntry> {
             STATES.iter().map(|(c, n)| PoolEntry { key: Key::Code(c), cols: vec![(*c).to_owned(), (*n).to_owned()] }).collect()
         }
     }
+}
+
+/// Referencje z pola QSO, które może mieć ich kilka po przecinku, wielkimi literami.
+pub fn references(field: Option<&str>) -> impl Iterator<Item = String> {
+    field.into_iter().flat_map(|v| v.split(',')).map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty())
 }
 
 /// Dyplom referencyjny: lista otwarta, tylko zrobione referencje (add-reference-awards D1).
@@ -406,7 +412,7 @@ pub struct ClosedList {
 
 impl ClosedList {
     fn add(&mut self, a: ClosedAward, r: &WorkedRow, band: Option<&String>, groups: &[Group]) {
-        let Some(k) = a.key(r) else {
+        let Some(k) = a.key(r.dxcc, r.cqz, r.cont.as_deref(), r.state.as_deref()) else {
             if a == ClosedAward::Was && r.dxcc.is_some_and(|d| US_DXCC.contains(&d)) {
                 self.no_state += u64::from(r.qsos);
             }
@@ -446,6 +452,11 @@ impl ClosedList {
         })
     }
 
+    /// Czy podmiot ma jakąkolwiek łączność, bez względu na pasmo i emisję.
+    pub fn worked(&self, k: Key) -> bool {
+        self.summary.get(&(None, Group::Mix)).is_some_and(|t| t.worked.contains(&k))
+    }
+
     /// Liczba QSO z USA bez rozpoznanego stanu (WAS).
     pub fn no_state(&self) -> u64 {
         self.no_state
@@ -462,8 +473,7 @@ pub struct RefList {
 
 impl RefList {
     fn add(&mut self, field: Option<&str>, r: &WorkedRow, band: Option<&String>, groups: &[Group]) {
-        let refs = field.into_iter().flat_map(|v| v.split(',')).map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty());
-        for reference in refs {
+        for reference in references(field) {
             let e = self.entries.entry(reference.clone()).or_default();
             e.qsos = e.qsos.saturating_add(r.qsos);
             if let Some(f) = &r.first
@@ -512,6 +522,7 @@ fn put<K: std::hash::Hash + Eq + Clone>(t: &mut Tally<K>, k: K, confirmed: bool)
 }
 
 impl AwardsState {
+    #[cfg(test)]
     pub fn from_rows(rows: &[WorkedRow]) -> Self {
         let mut s = Self::default();
         for r in rows {
@@ -588,6 +599,7 @@ impl RefEntry {
 /// Wiersz tabeli dyplomu z listą zamkniętą.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClosedRow {
+    pub key: Key,
     /// Teksty kolumn opisu (np. prefiks, kraj, kontynent).
     pub cols: Vec<String>,
     /// Litery grup emisji ze stanem w każdej kolumnie pasma; pusto, gdy brak łączności.
@@ -611,7 +623,7 @@ fn matches(search: &str, texts: &[&str]) -> bool {
 pub fn closed_rows(list: &ClosedList, pool: &[PoolEntry], bands: &[String], g: Group, hide_unworked: bool, search: &str) -> Vec<ClosedRow> {
     pool.iter()
         .filter(|e| matches(search, &e.cols.iter().map(String::as_str).collect::<Vec<_>>()))
-        .map(|e| ClosedRow { cols: e.cols.clone(), cells: bands.iter().map(|b| list.letters(e.key, b, g)).collect() })
+        .map(|e| ClosedRow { key: e.key, cols: e.cols.clone(), cells: bands.iter().map(|b| list.letters(e.key, b, g)).collect() })
         .filter(|r| !hide_unworked || r.cells.iter().any(|c| !c.is_empty()))
         .collect()
 }

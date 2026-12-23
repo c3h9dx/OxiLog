@@ -350,7 +350,7 @@ Szczegóły VUCC SHALL pokazywać, oprócz listy, mapę z zaznaczonymi zrobionym
 - **THEN** zamiast mapy widać komunikat o braku zrobionych lokatorów
 
 ### Requirement: Widok mapy lokatorów VUCC
-Domyślny widok mapy lokatorów VUCC MUST obejmować wszystkie zrobione lokatory kategorii. Operator SHALL móc przybliżać i oddalać mapę kółkiem myszy, przesuwać ją przeciąganiem i dwuklikiem wrócić do domyślnego widoku. Przy największym powiększeniu mapa MUST mieścić siatkę 3 × 3 pól dwuznakowych (60° × 30°). Mapa SHALL podpisywać pola dwuznakowe i podawać nazwę lokatora pod kursorem.
+Domyślny widok mapy lokatorów VUCC MUST obejmować wszystkie zrobione lokatory kategorii. Operator SHALL móc przybliżać i oddalać mapę kółkiem myszy, przesuwać ją przeciąganiem i dwuklikiem poza zrobionymi lokatorami wrócić do domyślnego widoku. Przy największym powiększeniu mapa MUST mieścić siatkę 3 × 3 pól dwuznakowych (60° × 30°). Mapa SHALL podpisywać pola dwuznakowe i podawać nazwę lokatora pod kursorem.
 
 #### Scenario: Przybliżenie
 - **WHEN** operator obraca kółko myszy do przodu nad mapą
@@ -362,13 +362,18 @@ Domyślny widok mapy lokatorów VUCC MUST obejmować wszystkie zrobione lokatory
 
 #### Scenario: Powrót do całości
 - **GIVEN** przybliżona i przesunięta mapa
-- **WHEN** operator klika ją dwukrotnie
+- **WHEN** operator klika ją dwukrotnie poza zrobionymi lokatorami
 - **THEN** mapa znów obejmuje wszystkie zrobione lokatory kategorii
 
 #### Scenario: Zmiana kategorii
 - **GIVEN** mapa kategorii 144 MHz przybliżona przez operatora
 - **WHEN** operator wybiera kategorię 432 MHz
 - **THEN** mapa obejmuje wszystkie zrobione lokatory na 432 MHz
+
+#### Scenario: Dwuklik na zrobionym lokatorze
+- **GIVEN** przybliżona i przesunięta mapa ze zrobionym lokatorem JO90
+- **WHEN** operator klika dwukrotnie JO90
+- **THEN** widok mapy się nie zmienia
 
 ### Requirement: Łączności kwalifikowane do VUCC
 VUCC SHALL uwzględniać QSO od 1983-01-01 UTC. QSO z propagacją SAT MUST liczyć się tylko w Satellite, bez względu na pasma. Poza Satellite MUST NOT liczyć się QSO z innym pasmem odbioru niż nadawania ani QSO z propagacją RPT. QSO na SUBMM MUST NOT się liczyć.
@@ -411,3 +416,115 @@ Gdy odczyt danych VUCC z logu się nie powiedzie, szczegóły VUCC SHALL pokaza�
 - **GIVEN** odczyt danych VUCC kończy się błędem bazy
 - **WHEN** operator otwiera szczegóły VUCC
 - **THEN** szczegóły pokazują komunikat o nieudanym odczycie, a Dziennik ma wpis ERROR z przyczyną
+
+### Requirement: Łączności podmiotu z tabeli dyplomu
+W szczegółach DXCC, WAZ, WAC, WAS, SOTA, POTA, WWFF i IOTA kliknięcie opisu zrobionego podmiotu (kolumny przed pasmami) SHALL otwierać okno Łączności dyplomu ze wszystkimi QSO tego podmiotu. Dwuklik na literach w kolumnie pasma SHALL otwierać je z QSO podmiotu na tym paśmie. Podmiot bez łączności, komórka „.”, pojedyncze kliknięcie liter i podsumowanie MUST NOT otwierać okna. Nad miejscem, które można kliknąć, kursor MUST mieć kształt wskazania.
+
+#### Scenario: Kliknięcie kraju
+- **GIVEN** szczegóły DXCC ze zrobionym krajem 1A
+- **WHEN** operator klika prefiks albo nazwę 1A
+- **THEN** otwiera się okno Łączności dyplomu ze wszystkimi QSO z 1A
+
+#### Scenario: Dwuklik na literach pasma
+- **GIVEN** szczegóły DXCC z literami „CD” w kolumnie 20M kraju 1A
+- **WHEN** operator klika dwukrotnie te litery
+- **THEN** okno pokazuje QSO z 1A na 20M, w CW i w emisjach cyfrowych
+
+#### Scenario: Referencja SOTA
+- **GIVEN** szczegóły SOTA ze szczytem SP/BZ-001 zrobionym na 20M i 40M
+- **WHEN** operator klika dwukrotnie litery w kolumnie 40M tego szczytu
+- **THEN** okno pokazuje QSO z SP/BZ-001 na 40M
+
+#### Scenario: Podmiot bez łączności
+- **GIVEN** szczegóły DXCC z krajem Bouvet bez łączności
+- **WHEN** operator klika Bouvet albo „.” w kolumnie 20M
+- **THEN** okno Łączności dyplomu się nie otwiera
+
+#### Scenario: Podmiot niewidoczny w wybranej grupie emisji
+- **GIVEN** kraj 1A zrobiony tylko emisją FT8 i wybrana grupa CW
+- **WHEN** operator klika nazwę 1A
+- **THEN** okno pokazuje QSO w FT8
+
+### Requirement: Łączności lokatora VUCC
+Dwuklik na zrobionym lokatorze, na mapie albo na liście lokatorów wybranej kategorii VUCC, SHALL otwierać okno Łączności dyplomu z QSO tego lokatora w tej kategorii.
+
+#### Scenario: Lokator na mapie
+- **GIVEN** szczegóły VUCC z kategorią 144 MHz i zrobionym lokatorem JO90
+- **WHEN** operator klika dwukrotnie JO90 na mapie
+- **THEN** okno pokazuje QSO z JO90 na 2M
+
+#### Scenario: Lokator na liście
+- **GIVEN** szczegóły VUCC z kategorią 432 MHz i zrobionym lokatorem JN48
+- **WHEN** operator klika dwukrotnie JN48 na liście pod mapą
+- **THEN** okno pokazuje QSO z JN48 na 70CM
+
+#### Scenario: Przesunięcie mapy
+- **WHEN** operator przeciąga mapę, zaczynając na zrobionym lokatorze
+- **THEN** mapa się przesuwa, a okno Łączności dyplomu się nie otwiera
+
+### Requirement: Wybór własnego znaku w Dyplomach
+Okno Dyplomy SHALL mieć nad listą dyplomów listę rozwijaną „Mój znak” z pozycją „wszystkie” i alfabetycznie ułożonymi własnymi znakami, które występują w QSO otwartego logu. Domyślnie MUST być wybrana pozycja „wszystkie”. Znaki różniące się dodatkiem, np. SP8ABC i SP8ABC/P, MUST być osobnymi pozycjami.
+
+#### Scenario: Znaki z logu
+- **GIVEN** log z QSO pod znakami SP8ABC i SP8ABC/P oraz z profilem ze znakiem SP8XYZ bez QSO
+- **WHEN** operator otwiera okno Dyplomy i rozwija listę „Mój znak”
+- **THEN** lista ma kolejno pozycje „wszystkie”, SP8ABC i SP8ABC/P
+
+### Requirement: Dyplomy liczone dla własnego znaku
+Po wyborze znaku wszystkie dyplomy SHALL liczyć się tylko z QSO zrobionych pod tym znakiem: liczniki na liście dyplomów, tabele, nagłówki, podsumowania i lokatory VUCC. Potwierdzenia QSO pod innymi znakami MUST NOT się liczyć. Wybór „wszystkie” MUST obejmować wszystkie QSO logu, także bez znaku stacji. Wybór MUST NOT zmieniać okna DXCC, oznaczeń spotów ani okna Log.
+
+#### Scenario: Wybór znaku
+- **GIVEN** log z QSO z Monako na 20M pod SP8ABC i z Japonią na 20M pod SP8XYZ
+- **WHEN** operator wybiera SP8ABC
+- **THEN** w DXCC zrobione jest Monako, a Japonia nie, i licznik DXCC na liście dyplomów wynosi 1
+
+#### Scenario: Potwierdzenie pod innym znakiem
+- **GIVEN** niepotwierdzone QSO z Monako pod SP8ABC i potwierdzone w LoTW QSO z Monako pod SP8XYZ
+- **WHEN** operator wybiera SP8ABC
+- **THEN** Monako jest zrobione, ale niepotwierdzone
+
+#### Scenario: Zmiana dyplomu
+- **GIVEN** wybrany znak SP8ABC w szczegółach DXCC
+- **WHEN** operator przechodzi do SOTA, a potem do VUCC
+- **THEN** oba dyplomy obejmują tylko QSO pod SP8ABC, a wybór znaku się nie zmienia
+
+#### Scenario: Pozostałe okna
+- **GIVEN** Japonia zrobiona tylko pod SP8XYZ
+- **WHEN** operator wybiera w Dyplomach SP8ABC
+- **THEN** okno DXCC i oznaczenia spotów nadal pokazują Japonię jako zrobioną
+
+### Requirement: Własny znak QSO w dyplomach
+Własnym znakiem QSO SHALL być znak stacji z Profilu QSO, a w QSO bez profilu znak stacji zapisany w QSO. Gdy QSO z profilem ma nadpisany znak stacji, MUST liczyć się znak nadpisany.
+
+#### Scenario: QSO z profilem
+- **GIVEN** QSO w profilu „Dom” ze znakiem SP8ABC, bez nadpisań
+- **WHEN** operator wybiera SP8ABC
+- **THEN** QSO liczy się w dyplomach
+
+#### Scenario: QSO bez profilu
+- **GIVEN** QSO bez profilu ze znakiem stacji SP8ABC
+- **WHEN** operator wybiera SP8ABC
+- **THEN** QSO liczy się w dyplomach
+
+#### Scenario: Nadpisany znak
+- **GIVEN** QSO z importu w profilu ze znakiem SP8ABC, z nadpisanym znakiem stacji SP8XYZ
+- **WHEN** operator wybiera SP8ABC, a potem SP8XYZ
+- **THEN** QSO liczy się tylko przy SP8XYZ
+
+### Requirement: Aktualność wyboru własnego znaku
+Lista znaków i wyniki dla wybranego znaku SHALL odświeżać się po zmianie QSO i Profili QSO bez ponownego otwierania okna. Gdy w logu nie ma już QSO pod wybranym znakiem, wybór MUST wrócić do „wszystkie”. Wybór MUST zostać po zamknięciu i otwarciu okna Dyplomy, a po otwarciu innego logu wrócić do „wszystkie”.
+
+#### Scenario: Nowe QSO
+- **GIVEN** wybrany znak SP8ABC
+- **WHEN** operator zapisuje QSO z nowym krajem w profilu ze znakiem SP8XYZ
+- **THEN** wyniki dla SP8ABC się nie zmieniają, a lista znaków zawiera SP8XYZ
+
+#### Scenario: Zmiana znaku w profilu
+- **GIVEN** wybrany znak SP8ABC, który ma tylko profil „Dom” z 30 QSO bez nadpisań
+- **WHEN** operator zmienia znak profilu „Dom” na SP8XYZ
+- **THEN** wybór wraca do „wszystkie”, a lista zawiera SP8XYZ zamiast SP8ABC
+
+#### Scenario: Inny log
+- **GIVEN** wybrany znak SP8ABC
+- **WHEN** operator otwiera inny log, w którym też są QSO pod SP8ABC
+- **THEN** wybrana jest pozycja „wszystkie”
