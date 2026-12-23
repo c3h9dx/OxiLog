@@ -36,7 +36,9 @@ pub(crate) fn vscroll<'a, M: 'a, R: iced::advanced::text::Renderer + 'a>(
 
 #[path = "about_view.rs"]
 mod about_view;
-pub(crate) use about_view::browser_command;
+pub(crate) use about_view::{browser_command, is_web_url};
+#[path = "document_view.rs"]
+mod document_view;
 #[path = "cluster_view.rs"]
 mod cluster_view;
 pub use cluster_view::SpotLook;
@@ -604,6 +606,8 @@ impl App {
             WindowKind::AppLog => self.app_log_window(),
             WindowKind::Awards => self.awards_window(),
             WindowKind::About => about_view::view(),
+            WindowKind::Help => document_view::help(),
+            WindowKind::Changelog => document_view::changelog(),
         }
     }
 

@@ -159,6 +159,14 @@ Karta **QRG** w Ustawieniach to tabela granic pasm od 160 m do 2 m. Każde pasmo
 - Zmiana działa po wpisaniu poprawnych wartości. Czerwona ramka pokazuje błędne pole; do czasu poprawki obowiązują poprzednie granice.
 - Granice nie zmieniają pasma QSO, zapisu, importu ani eksportu: QSO na 7225 kHz nadal zapisuje się na 40 m. Pasma spoza tabeli nie mają granic.
 
+## Pomoc i lista zmian
+
+**Pomoc → Pomoc** pokazuje treść `docs/README.md`, a **Pomoc → Lista zmian** treść `CHANGELOG.md`. Oba dokumenty są wbudowane w program przy kompilacji, więc działają bez internetu i bez otwartego logu, ale zmianę w pliku widać dopiero po ponownym zbudowaniu programu.
+
+- Okna są osobnymi oknami systemowymi w obu trybach okien i mogą być otwarte jednocześnie.
+- Program otwiera z dokumentów tylko adresy `http` i `https`. Odnośniki do innych plików działają na GitHubie, ale w programie zapisują jedynie ostrzeżenie w Dzienniku, więc w tych dokumentach trzeba podawać pełne adresy.
+- Obrazy nie są wyświetlane, widać tylko ich opis.
+
 ## Dziennik programu
 
 Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrzeżenia (WARN), informacje (INFO) i, po uruchomieniu z `--debug`, komunikaty diagnostyczne (DEBUG), np. wyniki sprawdzania znaków w callbookach. Odczyty stanu radia nie mają wpisów. Każdy komunikat z paska stanu trafia też do dziennika, a pasek nadal pokazuje ostatni komunikat.

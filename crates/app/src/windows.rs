@@ -42,6 +42,8 @@ impl WindowKind {
             WindowKind::AppLog => "window-app-log",
             WindowKind::Awards => "window-awards",
             WindowKind::About => "menu-about",
+            WindowKind::Help => "window-help",
+            WindowKind::Changelog => "window-changelog",
         }
     }
 
@@ -52,19 +54,19 @@ impl WindowKind {
 
     /// Okno pokazuje dane logu, więc bez otwartego logu nie jest rysowane.
     pub fn needs_log(self) -> bool {
-        !matches!(self, WindowKind::Settings | WindowKind::AppLog | WindowKind::About)
+        !matches!(self, WindowKind::Settings | WindowKind::AppLog | WindowKind::About | WindowKind::Help | WindowKind::Changelog)
     }
 
-    /// Okno należy do układu trybu pracy (work-mode-layouts D4); Ustawienia, Edycja QSO,
-    /// Dziennik i Dyplomy zachowują stan przy zmianie trybu pracy.
+    /// Okno należy do układu trybu pracy (work-mode-layouts D4); Ustawienia, Edycja QSO
+    /// i okna zawsze osobne zachowują stan przy zmianie trybu pracy.
     pub fn in_work_layout(self) -> bool {
-        !matches!(self, WindowKind::Settings | WindowKind::EditQso | WindowKind::AppLog | WindowKind::Awards | WindowKind::About)
+        !matches!(self, WindowKind::Settings | WindowKind::EditQso) && !self.own_window()
     }
 
     /// Okno zawsze osobne, także w trybie jednookienkowym (Dziennik, add-app-log D6;
-    /// Dyplomy, add-awards D6).
+    /// Dyplomy, add-awards D6; Pomoc i Lista zmian, add-help-documents D2).
     pub fn own_window(self) -> bool {
-        matches!(self, WindowKind::AppLog | WindowKind::Awards | WindowKind::About)
+        matches!(self, WindowKind::AppLog | WindowKind::Awards | WindowKind::About | WindowKind::Help | WindowKind::Changelog)
     }
 
     /// Rozmiar okna, gdy nie ma zapisanego prostokąta.
@@ -84,6 +86,7 @@ impl WindowKind {
             WindowKind::AppLog => vec2(720.0, 420.0),
             WindowKind::Awards => vec2(1240.0, 640.0),
             WindowKind::About => vec2(500.0, 400.0),
+            WindowKind::Help | WindowKind::Changelog => vec2(760.0, 640.0),
         }
     }
 }

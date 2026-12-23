@@ -52,6 +52,9 @@ pub enum WindowKind {
     About,
     /// Okno DX-pedition (add-dxpedition-window D6).
     Dxpeditions,
+    /// Okna dokumentów (add-help-documents D2), zawsze osobne okna systemowe.
+    Help,
+    Changelog,
 }
 
 /// Układ okien jednego trybu (D3).

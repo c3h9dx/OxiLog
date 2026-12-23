@@ -162,6 +162,8 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     };
     let quit = plain("menu-quit", Command::Quit, accel(Code::KeyQ));
     let about = plain("menu-about", Command::ToggleWindow(WindowKind::About), None);
+    let help_document = plain(WindowKind::Help.title_key(), Command::ShowWindow(WindowKind::Help), None);
+    let changelog = plain(WindowKind::Changelog.title_key(), Command::ShowWindow(WindowKind::Changelog), None);
     let hide = predefined(PredefinedMenuItem::hide(Some(tr!("menu-hide").as_str())), "menu-hide", &mut labels);
     let hide_others = predefined(
         PredefinedMenuItem::hide_others(Some(tr!("menu-hide-others").as_str())),
@@ -236,8 +238,8 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     window_refs.push(&separate);
     window_refs.push(&appearance);
     let window = Submenu::with_items(tr!("menu-window"), true, &window_refs).ok()?;
-    // Pomoc: Dziennik ze znacznikiem, dostępny bez logu; „O programie” zostaje w menu OxiLog.
-    let help = Submenu::with_items(tr!("menu-help"), true, &[&app_log]).ok()?;
+    // Pomoc: dokumenty i Dziennik ze znacznikiem, dostępne bez logu; „O programie” zostaje w menu OxiLog.
+    let help = Submenu::with_items(tr!("menu-help"), true, &[&help_document, &changelog, &app_log]).ok()?;
     labels.push((Item::Sub(help.clone()), "menu-help"));
     labels.push((Item::Sub(log.clone()), "menu-log"));
     labels.push((Item::Sub(operator.clone()), "menu-operator"));

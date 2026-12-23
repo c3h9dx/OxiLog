@@ -12,6 +12,13 @@ const COPYRIGHT: &str = "© 2026 Kamil Palkowski (SQ8KFH)";
 /// Tekst licencji programu; plik LICENSE w prywatnym repozytorium dałby błąd 404.
 const LICENSE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
 
+/// Czy adres można otworzyć w przeglądarce: tylko `http` i `https`, żeby polecenie systemu nie
+/// dostało ścieżki ani innego schematu (add-help-documents D5).
+pub(crate) fn is_web_url(url: &str) -> bool {
+    let starts = |prefix: &str| url.get(..prefix.len()).is_some_and(|s| s.eq_ignore_ascii_case(prefix));
+    starts("http://") || starts("https://")
+}
+
 /// Polecenie systemu otwierające adres w domyślnej przeglądarce.
 pub(crate) fn browser_command(url: &str) -> std::process::Command {
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
@@ -70,7 +77,7 @@ fn link(label: impl Into<String>, url: &'static str, size: u32) -> El<'static> {
     rich_text![span(label.into()).link(url).underline(true)]
         .size(size)
         .style(|t: &Theme| iced::widget::text::Style { color: Some(t.extended_palette().primary.base.color) })
-        .on_link_click(Message::OpenUrl)
+        .on_link_click(|url: &'static str| Message::OpenUrl(url.into()))
         .into()
 }
 
@@ -129,6 +136,16 @@ mod tests {
             assert_eq!(program, "rundll32");
         } else {
             assert_eq!(program, "xdg-open");
+        }
+    }
+
+    #[test]
+    fn tylko_adresy_internetowe() {
+        for url in [REPOSITORY, LICENSE_URL, "http://example.com", "HTTP://EXAMPLE.COM", "HttpS://example.com"] {
+            assert!(is_web_url(url), "{url}");
+        }
+        for url in ["", "shortcuts.md", "file:///etc/hosts", "#sekcja", "mailto:a@example.com", "https:", "żółć.md"] {
+            assert!(!is_web_url(url), "{url}");
         }
     }
 

@@ -87,7 +87,11 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
         "menu-help" => {
             // Dziennik: zawsze osobne okno, dostępne także bez logu (add-app-log).
             let log_mark = if app.ws.is_open(WindowKind::AppLog) { "✓" } else { "\u{2003}" };
+            // Dokumenty (add-help-documents): otwarcie okna, bez znacznika.
+            let document = |k: WindowKind| entry(tr!(k.title_key()), Command::ShowWindow(k), true);
             vec![
+                document(WindowKind::Help),
+                document(WindowKind::Changelog),
                 entry(tr!("menu-about"), Command::ToggleWindow(WindowKind::About), true),
                 entry(format!("{log_mark} {}", tr!(WindowKind::AppLog.title_key())), Command::ToggleWindow(WindowKind::AppLog), true),
             ]

@@ -185,8 +185,8 @@ pub enum Message {
     Dxpeditions(crate::online::Cached<Vec<crate::dxpedition::Expedition>>),
     /// Zapis ustawień po opóźnieniu (D5).
     SaveNow,
-    /// Kliknięcie adresu w oknie O programie: otwarcie w przeglądarce systemu.
-    OpenUrl(&'static str),
+    /// Kliknięcie adresu w oknie O programie albo w dokumencie: otwarcie w przeglądarce systemu.
+    OpenUrl(std::borrow::Cow<'static, str>),
     /// Interfejs grafiki i karta, którymi iced rysuje okna (log-graphics-adapter D2).
     GraphicsInfo { backend: String, adapter: String },
     /// Koniec ustalania rozmiaru okna głównego po przełączeniu trybu (D4).
@@ -998,8 +998,10 @@ impl App {
                 self.save_if_changed();
             }
             Message::OpenUrl(url) => {
-                if let Err(e) = crate::ui::browser_command(url).spawn() {
-                    self.core.error(tr!("about-open-failed", url = url, error = e.to_string()));
+                if !crate::ui::is_web_url(&url) {
+                    crate::applog::warn("app", format!("Link {url} not opened: only http and https links are supported"));
+                } else if let Err(e) = crate::ui::browser_command(&url).spawn() {
+                    self.core.error(tr!("about-open-failed", url = url.as_ref(), error = e.to_string()));
                 }
             }
             Message::GraphicsInfo { backend, adapter } => {
@@ -5865,8 +5867,8 @@ mod integration {
             let (mut app, _task) = App::boot_with(settings, None);
             assert!(app.core.log.is_none());
             let entries = crate::menubar::entries(&app, "menu-help");
-            assert_eq!(entries.len(), 2, "O programie i Dziennik");
-            let about = &entries[0];
+            assert_eq!(entries.len(), 4, "Pomoc, Lista zmian, O programie i Dziennik");
+            let about = &entries[2];
             assert!(about.enabled);
             assert_eq!(about.label, tr!("menu-about"));
             for open in [true, false, true] {
@@ -5894,6 +5896,70 @@ mod integration {
                 }
             }
         }
+    }
+
+    /// add-help-documents 2.1 i 2.2: polecenia menu Pomoc bez logu otwierają osobne okna, które
+    /// mogą być otwarte razem; ponowne polecenie ich nie zamyka.
+    #[tokio::test]
+    async fn okna_pomoc_i_lista_zmian() {
+        let docs = [WindowKind::Help, WindowKind::Changelog];
+        for mode in [WindowMode::Single, WindowMode::Multi] {
+            let settings = Settings { window_mode: mode, ..Settings::default().upgraded(Lang::Pl) };
+            let (mut app, _task) = App::boot_with(settings, None);
+            assert!(app.core.log.is_none());
+            let entries = crate::menubar::entries(&app, "menu-help");
+            let commands: Vec<Command> = entries.iter().map(|e| e.command).collect();
+            assert_eq!(
+                commands,
+                [
+                    Command::ShowWindow(WindowKind::Help),
+                    Command::ShowWindow(WindowKind::Changelog),
+                    Command::ToggleWindow(WindowKind::About),
+                    Command::ToggleWindow(WindowKind::AppLog),
+                ]
+            );
+            assert!(entries.iter().all(|e| e.enabled), "dostępne bez logu");
+            let window = crate::menubar::entries(&app, "menu-window");
+            assert!(!window.iter().any(|e| docs.iter().any(|k| e.command == Command::ShowWindow(*k) || e.command == Command::ToggleWindow(*k))));
+
+            let panes = app.ws.dock().panes();
+            for kind in docs {
+                let _task = app.update(Message::Cmd(Command::ShowWindow(kind)));
+                let _task = app.after_update();
+                let id = app.os_windows[&kind];
+                let _task = app.update(Message::Cmd(Command::ShowWindow(kind)));
+                let _task = app.after_update();
+                assert_eq!(app.os_windows.get(&kind), Some(&id), "to samo okno po ponownym poleceniu");
+                drop(app.view(id));
+            }
+            assert!(docs.iter().all(|k| app.ws.is_open(*k) && app.os_windows.contains_key(k)), "oba naraz, {mode:?}");
+            assert_eq!(app.ws.dock().panes(), panes, "układ ramek bez zmian");
+            let titles = docs.map(|k| app.title(app.os_windows[&k]));
+            assert_eq!(titles, ["Pomoc – OxiLog", "Lista zmian – OxiLog"]);
+
+            let id = app.os_windows[&WindowKind::Help];
+            let _task = app.update(Message::Event(id, iced::Event::Window(window::Event::CloseRequested), false));
+            let _task = app.after_update();
+            assert!(!app.ws.is_open(WindowKind::Help) && !app.os_windows.contains_key(&WindowKind::Help));
+            assert!(app.os_windows.contains_key(&WindowKind::Changelog), "drugie okno zostaje");
+        }
+        let en = crate::i18n::Localizer::new(Lang::En);
+        let names = ["window-help", "window-changelog", "menu-about", "window-app-log"].map(|k| en.format(k, None));
+        assert_eq!(names, ["Help", "Changelog", "About OxiLog", "Program log"]);
+    }
+
+    /// add-help-documents 1.1: odnośnik spoza http i https nie trafia do systemu, tylko do Dziennika.
+    #[tokio::test]
+    async fn odnosnik_do_pliku_nie_jest_otwierany() {
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        let status = app.core.status.clone();
+        let _task = app.update(Message::OpenUrl("shortcuts.md".into()));
+        let expected = "Link shortcuts.md not opened: only http and https links are supported";
+        let logged = crate::applog::with(|l| {
+            l.shown(crate::applog::Level::Debug).any(|e| e.level == crate::applog::Level::Warn && e.source == "app" && e.text == expected)
+        });
+        assert!(logged);
+        assert_eq!(app.core.status, status, "bez błędu na pasku stanu");
     }
 
     /// add-clublog-upload 1.1, scenariusz „Brak tokenu”: polecenie niedostępne, a sekcja

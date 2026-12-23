@@ -197,17 +197,17 @@ Na Windows i Linuksie menu SHALL występować w kolejności: Log, Operator, Cont
 - **THEN** menu występują w kolejności OxiLog, Log, Operator, Contest, Dyplomy, Okno, Pomoc
 
 ### Requirement: Zawartość menu Pomoc i Okno
-Menu Pomoc SHALL zawierać polecenie „Dziennik”, a na Windows i Linuksie także „O programie OxiLog”, które na macOS pozostaje w menu OxiLog. Menu Okno MUST zawierać okna robocze, tryb okien i wygląd, bez poleceń „Dziennik” i „Przełącz tryb Standard / Contest”.
+Menu Pomoc SHALL zawierać kolejno polecenia „Pomoc” i „Lista zmian”, a po nich „Dziennik”; na Windows i Linuksie przed „Dziennikiem” jest także „O programie OxiLog”, które na macOS pozostaje w menu OxiLog. Menu Okno MUST zawierać okna robocze, tryb okien i wygląd, bez poleceń „Pomoc”, „Lista zmian”, „Dziennik” i „Przełącz tryb Standard / Contest”.
 
 #### Scenario: Menu Pomoc na Windows i Linuksie
 - **GIVEN** program na Windows albo Linuksie z interfejsem po angielsku
 - **WHEN** użytkownik otwiera menu Help
-- **THEN** menu zawiera „About OxiLog” i „Program log”
+- **THEN** menu zawiera kolejno „Help”, „Changelog”, „About OxiLog” i „Program log”
 
 #### Scenario: Menu Pomoc na macOS
 - **GIVEN** program na macOS
 - **WHEN** użytkownik otwiera menu Pomoc
-- **THEN** menu zawiera „Dziennik”, a „O programie OxiLog” jest w menu OxiLog
+- **THEN** menu zawiera kolejno „Pomoc”, „Lista zmian” i „Dziennik”, a „O programie OxiLog” jest w menu OxiLog
 
 ### Requirement: Okna dialogowe okna głównego na wierzchu
 W trybie wielookienkowym otwarcie okna dialogowego pokazywanego w oknie głównym (Operator, wybór zawodów, informacje o logu, import, eksport, raport) SHALL przenieść okno główne na wierzch i uaktywnić je, także gdy było zasłonięte albo zminimalizowane. Ponowne wywołanie polecenia, którego okno dialogowe jest już otwarte, MUST zrobić to samo i MUST NOT zmieniać jego treści. Kolejne komunikaty programu MUST NOT ponownie uaktywniać okna głównego, gdy użytkownik przeszedł do innego okna.
