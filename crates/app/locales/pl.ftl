@@ -282,7 +282,10 @@ col-grid = Lokator
 col-name = Imię
 col-qth = QTH
 col-profile = Profil QSO
-col-sort-hint = Kliknij, żeby sortować; ponowne kliknięcie odwraca kierunek. Prawy przycisk myszy: wybór kolumn.
+col-sort-hint =
+    Kliknij, żeby sortować; ponowne kliknięcie odwraca kierunek.
+    Przeciągnij krawędź, żeby zmienić szerokość; dwuklik przywraca domyślną.
+    Prawy przycisk myszy: wybór kolumn.
 col-band-rx = Pasmo odb.
 col-khz-rx = kHz odb.
 col-prop = Prop.

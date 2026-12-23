@@ -256,6 +256,10 @@ pub enum Message {
     ColumnMenu(Option<crate::column_menu::ColumnMenu>),
     ColumnShow(QsoTable, Column, bool),
     ColumnsReset(QsoTable),
+    /// Ruch przeciąganej krawędzi kolumny, puszczenie przycisku i dwuklik na krawędzi.
+    ColumnDrag(crate::column_resize::ColumnDrag),
+    ColumnDragEnd,
+    ColumnAutoWidth(QsoTable, Column),
     RowClick(Uuid),
     RowOpen(Uuid),
     Scrolled(TableId, f32, f32),
@@ -517,6 +521,8 @@ pub struct App {
     pub bandmap_menu: Option<crate::bandmap::MenuPlace>,
     /// Otwarte menu kolumn tabeli QSO.
     pub column_menu: Option<crate::column_menu::ColumnMenu>,
+    /// Trwające przeciąganie krawędzi kolumny; do ustawień trafia po puszczeniu przycisku.
+    pub column_drag: Option<crate::column_resize::ColumnDrag>,
     /// Radio: kanał poleceń zadania, bieżący stan (`None`: brak połączenia) i ostatnia
     /// wartość z radia dla reguły podążania (add-rig-control D3).
     rig_cmd: Option<tokio::sync::mpsc::UnboundedSender<crate::rig::RigCommand>>,
@@ -760,6 +766,7 @@ impl App {
             bandmap_hidden: Default::default(),
             bandmap_menu: None,
             column_menu: None,
+            column_drag: None,
             rig_cmd: None,
             rig_state: None,
             rig_last: None,
@@ -1277,6 +1284,13 @@ impl App {
                 self.settings.reset_columns(table);
                 self.reset_hidden_sort();
             }
+            Message::ColumnDrag(drag) => self.column_drag = Some(drag),
+            Message::ColumnDragEnd => {
+                if let Some(drag) = self.column_drag.take() {
+                    self.settings.set_column_width(drag.table, drag.column, Some(drag.width));
+                }
+            }
+            Message::ColumnAutoWidth(table, column) => self.settings.set_column_width(table, column, None),
             Message::RowClick(id) => {
                 self.spot_armed = false;
                 if let Some(log) = &mut self.core.log {
@@ -2002,6 +2016,7 @@ impl App {
         self.ws.switch(mode);
         self.panes = None;
         self.column_menu = None;
+        self.column_drag = None;
     }
 
     pub fn set_language(&mut self, lang: Lang) {
@@ -3509,6 +3524,11 @@ impl App {
         if fx.opened || self.core.log.is_none() || self.column_menu.is_some_and(|m| !self.ws.is_open(m.table.window())) {
             self.column_menu = None;
         }
+        // Przerwane przeciąganie nie zmienia szerokości (resize-qso-table-columns D5).
+        let contest = self.core.log.as_ref().map(|log| log.contest_profile.is_some());
+        if fx.opened || self.column_drag.as_ref().is_some_and(|d| !self.ws.is_open(d.table.window()) || contest != Some(d.contest)) {
+            self.column_drag = None;
+        }
         #[cfg(target_os = "macos")]
         crate::run_keys::set_active(self.focused.is_some_and(|id| self.contest_keys(id)));
         if fx.show_profiles_tab {
@@ -3905,6 +3925,10 @@ fn solar_debug_text(call: &str, time: &str, given: SolarIndices, out: SolarIndic
 #[cfg(test)]
 #[path = "column_menu_tests.rs"]
 mod column_menu_tests;
+
+#[cfg(test)]
+#[path = "column_resize_tests.rs"]
+mod column_resize_tests;
 
 #[cfg(test)]
 mod integration {

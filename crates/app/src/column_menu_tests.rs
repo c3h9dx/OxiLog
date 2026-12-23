@@ -15,7 +15,7 @@ use super::*;
 use crate::column_menu::ColumnMenu;
 use crate::listview::Sort;
 
-const SIZE: Size = Size::new(1400.0, 800.0);
+pub(super) const SIZE: Size = Size::new(1400.0, 800.0);
 
 fn record(call: &str, minute: u8, profile: Uuid) -> QsoRecord {
     QsoRecord {
@@ -31,7 +31,7 @@ fn record(call: &str, minute: u8, profile: Uuid) -> QsoRecord {
 }
 
 /// Program z logiem: dwa QSO z DL1ABC i jedno z OK1XYZ, w profilu „Dom”.
-async fn boot(mode: WindowMode) -> (App, PathBuf, Uuid) {
+pub(super) async fn boot(mode: WindowMode) -> (App, PathBuf, Uuid) {
     let (path, _, profile) = log_with_profile("Dom").await;
     let book = open_book(&path).await;
     book.import_qsos(vec![record("DL1ABC", 1, profile), record("OK1XYZ", 2, profile), record("DL1ABC", 3, profile)], None).await.unwrap();
@@ -46,7 +46,7 @@ async fn boot(mode: WindowMode) -> (App, PathBuf, Uuid) {
     (app, path, profile)
 }
 
-fn send(app: &mut App, message: Message) {
+pub(super) fn send(app: &mut App, message: Message) {
     let _task = app.update(message);
 }
 
@@ -55,7 +55,7 @@ fn names(app: &App, table: QsoTable) -> Vec<&'static str> {
     app.settings.visible_columns(table, contest).into_iter().map(Column::name).collect()
 }
 
-fn sort(app: &App) -> Sort {
+pub(super) fn sort(app: &App) -> Sort {
     app.core.log.as_ref().unwrap().sort
 }
 

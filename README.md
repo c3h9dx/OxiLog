@@ -158,10 +158,11 @@ Kolumny tabel w oknach **Log** i **Last QSO** wybierasz w menu, które otwiera p
 
 - Menu ma wszystkie dane QSO, które program obsługuje, w grupach: Łączność, Korespondent, Potwierdzenia i wysyłka, Operator i Profil QSO, Wymiana w zawodach. Zmiana działa od razu, a menu zostaje otwarte. Zamyka je Esc albo kliknięcie obok.
 - Kolejność kolumn jest stała, taka jak w menu. Co najmniej jedna kolumna zostaje wybrana.
-- Domyślnie Log pokazuje czas UTC, znak, częstotliwość, pasmo, emisję, RST nadany i odebrany, lokator, imię i QTH korespondenta, operatora, znak i lokator stacji oraz Profil QSO. Last QSO pokazuje czas UTC, znak, pasmo, emisję, operatora i Profil QSO. **Przywróć domyślne** na końcu menu wraca do tych kolumn w danym oknie.
+- Domyślnie Log pokazuje czas UTC, znak, częstotliwość, pasmo, emisję, RST nadany i odebrany, lokator, imię i QTH korespondenta, operatora, znak i lokator stacji oraz Profil QSO. Last QSO pokazuje czas UTC, znak, pasmo, emisję, operatora i Profil QSO. **Przywróć domyślne** na końcu menu wraca do tych kolumn i do domyślnych szerokości w danym oknie.
+- Szerokość kolumny zmieniasz, przeciągając jej prawą krawędź w nagłówku, w granicach od 40 do 1000 pikseli. Kolumna trzyma potem tę szerokość także po zmianie rozmiaru okna, a wolne miejsce biorą pozostałe. Dwuklik na krawędzi przywraca domyślną szerokość tej kolumny. Ukryta kolumna pamięta swoją szerokość.
 - Ukrycie kolumny, według której posortowany jest Log, przywraca sortowanie od najnowszych QSO.
 - W trybie Contest obowiązuje ten sam wybór, a numer nadany, numer odebrany, wymiana nadana i wymiana odebrana są zawsze widoczne na końcu obu tabel.
-- Wybór jest wspólny dla wszystkich logów i zapisany w `settings.ron` w polu `columns`. Nieznaną nazwę kolumny program pomija i zapisuje ostrzeżenie w Dzienniku.
+- Wybór i szerokości są wspólne dla wszystkich logów i zapisane w `settings.ron` w polu `columns`. Nieznaną nazwę kolumny i niedozwoloną szerokość program pomija i zapisuje ostrzeżenie w Dzienniku.
 
 Karta **Emisje** w Ustawieniach zawiera emisje w grupach CW, Fonia i Cyfrowe. Zaznaczone są na liście emisji w New QSO w zawodach, których definicja nie podaje emisji. Filtra Band Mapy karta nie zmienia. Na początku zaznaczone są CW, SSB, AM, FM, FT8, FT4, RTTY, PSK31, JT65, Q65 i MSK144. Odznaczenie emisji nie zmienia zapisanych QSO, importu ani eksportu, a QSO w tej emisji nadal można zapisać.
 

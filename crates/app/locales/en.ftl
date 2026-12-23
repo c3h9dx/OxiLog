@@ -281,7 +281,10 @@ col-grid = Grid
 col-name = Name
 col-qth = QTH
 col-profile = QSO Profile
-col-sort-hint = Click to sort; click again to reverse the order. Right-click to choose columns.
+col-sort-hint =
+    Click to sort; click again to reverse the order.
+    Drag an edge to resize; double-click it to restore the default width.
+    Right-click to choose columns.
 col-band-rx = RX band
 col-khz-rx = RX kHz
 col-prop = Prop.

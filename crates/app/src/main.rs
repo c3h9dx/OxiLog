@@ -12,6 +12,7 @@ mod awards;
 mod bandmap;
 mod cluster;
 mod column_menu;
+mod column_resize;
 mod dock;
 mod fields;
 mod geom;

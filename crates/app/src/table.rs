@@ -11,6 +11,7 @@ use oxilog_core::station_fields::STATION_FIELDS;
 
 use crate::app::{App, Message, TableId};
 use crate::column_menu::HeaderArea;
+use crate::column_resize::ResizeHandles;
 use crate::fields::{format_khz, format_value};
 use crate::i18n::field_label;
 use crate::listview::{Column, QsoTable};
@@ -44,6 +45,14 @@ pub fn fit_widths(base: &[f32], available: f32) -> Vec<f32> {
         *last = available - preceding.iter().sum::<f32>();
     }
     widths
+}
+
+/// Szerokości kolumn, z których część jest stała: te się nie zmieniają, a miejsce, które
+/// zostaje, dzielą pozostałe (resize-qso-table-columns D2).
+fn column_widths(base: &[f32], fixed: &[Option<f32>], available: f32) -> Vec<f32> {
+    let free: Vec<f32> = base.iter().zip(fixed).filter(|(_, f)| f.is_none()).map(|(&b, _)| b).collect();
+    let mut free = fit_widths(&free, available - fixed.iter().flatten().sum::<f32>()).into_iter();
+    fixed.iter().map(|f| f.or_else(|| free.next()).unwrap_or_default()).collect()
 }
 
 /// Podstawowa szerokość kolumny.
@@ -227,23 +236,29 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
         QsoTable::Log => (&log.view, TableId::Log),
         QsoTable::Last => (&log.last.1, TableId::Last),
     };
-    let columns = app.settings.visible_columns(table, log.contest_profile.is_some());
+    let contest = log.contest_profile.is_some();
+    let columns = app.settings.visible_columns(table, contest);
     let base: Vec<f32> = columns.iter().map(|&c| base_width(c)).collect();
-    let base_width = base.iter().sum::<f32>();
+    let drag = app.column_drag.as_ref().filter(|d| d.table == table);
+    let fixed: Vec<Option<f32>> =
+        columns.iter().map(|&c| drag.and_then(|d| d.fixed(c)).or_else(|| app.settings.column_width(table, c))).collect();
+    let needed: f32 = base.iter().zip(&fixed).map(|(b, f)| f.unwrap_or(*b)).sum();
+    let needed = needed.max(drag.map_or(0.0, |d| d.content));
     let body_height = (size.height - ROW_H - HEADER_RULE_H).max(0.0);
     let rows_height = idx.len() as f32 * ROW_H;
     let needs_vertical = rows_height > body_height
-        || (size.width < base_width && rows_height > (body_height - HORIZONTAL_SCROLLBAR_H).max(0.0));
+        || (size.width < needed && rows_height > (body_height - HORIZONTAL_SCROLLBAR_H).max(0.0));
     let gutter = if needs_vertical { SCROLLBAR_W } else { 0.0 };
     let available = (size.width - gutter).max(0.0);
-    let viewport_height = if available < base_width {
+    let viewport_height = if available < needed {
         (body_height - HORIZONTAL_SCROLLBAR_H).max(0.0)
     } else {
         body_height
     };
 
-    let widths = fit_widths(&base, available);
-    let total: f32 = widths.iter().sum();
+    let widths = column_widths(&base, &fixed, available);
+    // Same stałe kolumny mogą być węższe niż okno; wiersze i tak sięgają jego krawędzi.
+    let total = needed.max(available);
     let scroll_width = total + gutter;
 
     let header = row(columns.iter().zip(&widths).map(|(&col, &w)| {
@@ -260,6 +275,14 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
         let b = button(label).padding(0).style(button::text).on_press(Message::SortBy(col));
         cell(tooltip(b, container(text(tr!("col-sort-hint")).size(12)).padding(4).style(container::rounded_box), tooltip::Position::Bottom), w)
     }));
+    let header = Element::new(ResizeHandles {
+        header: header.into(),
+        table,
+        columns: columns.iter().copied().zip(widths.iter().copied()).collect(),
+        content: if needed > available { needed } else { 0.0 },
+        contest,
+        dragging: drag.is_some(),
+    });
 
     let offset = app.scroll[which as usize].offset.min((rows_height - viewport_height).max(0.0));
     let first = ((offset / ROW_H).floor().max(0.0) as usize).min(idx.len());
@@ -272,7 +295,7 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
     for (n, &i) in idx[first..first + count].iter().enumerate() {
         let q = &log.rows[i];
         let cells = columns.iter().zip(&widths).map(|(&col, &w)| {
-            let mut t = text(cell_text(q, col)).size(13);
+            let mut t = text(cell_text(q, col)).size(13).wrapping(text::Wrapping::None);
             if col == Column::Call {
                 t = t.font(bold());
             }
@@ -280,7 +303,7 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
         });
         let selected = log.selected == Some(q.id);
         let odd = (first + n) % 2 == 1;
-        let line = container(row(cells)).style(move |t: &Theme| {
+        let line = container(row(cells)).width(total).style(move |t: &Theme| {
             let p = t.extended_palette();
             let bg = if selected {
                 Some(p.primary.weak.color)
@@ -384,6 +407,22 @@ mod tests {
                 assert!((widths.iter().sum::<f32>() - available).abs() < 0.01, "{} kolumn, {available}", base.len());
                 assert!(widths.iter().zip(&base).all(|(a, b)| *a >= b.floor()), "żadna kolumna nie maleje");
             }
+        }
+    }
+
+    /// resize-qso-table-columns 1.3: podział miejsca przy kolumnach stałych.
+    #[test]
+    fn szerokosci_ze_stalymi() {
+        let base = [100.0, 200.0, 100.0];
+        for available in [100.0, 400.0, 1000.0] {
+            assert_eq!(column_widths(&base, &[None; 3], available), fit_widths(&base, available), "bez stałych");
+        }
+        let some = [None, Some(300.0), None];
+        assert_eq!(column_widths(&base, &some, 900.0), [300.0, 300.0, 300.0]);
+        assert_eq!(column_widths(&base, &some, 450.0), [100.0, 300.0, 100.0], "węższe niż suma");
+        let all = [Some(50.0), Some(60.0), Some(70.0)];
+        for available in [100.0, 1000.0] {
+            assert_eq!(column_widths(&base, &all, available), [50.0, 60.0, 70.0]);
         }
     }
 

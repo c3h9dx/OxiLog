@@ -217,16 +217,29 @@ pub struct Settings {
 
 /// Wybrane kolumny okien Log i Last QSO według [`Column::name`]. Teksty, bo nieznany wariant
 /// enuma unieważniłby cały plik ustawień.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QsoColumns {
     log: BTreeSet<String>,
     last_qso: BTreeSet<String>,
+    /// Ręczne szerokości w pikselach (resize-qso-table-columns D1). `f32`, bo ujemna albo
+    /// ułamkowa liczba w polu całkowitym unieważniłaby cały plik.
+    log_widths: BTreeMap<String, f32>,
+    last_qso_widths: BTreeMap<String, f32>,
 }
+
+/// Granice ręcznej szerokości kolumny.
+pub const COLUMN_MIN: f32 = 40.0;
+pub const COLUMN_MAX: f32 = 1000.0;
 
 impl Default for QsoColumns {
     fn default() -> Self {
-        Self { log: default_columns(QsoTable::Log), last_qso: default_columns(QsoTable::Last) }
+        Self {
+            log: default_columns(QsoTable::Log),
+            last_qso: default_columns(QsoTable::Last),
+            log_widths: BTreeMap::new(),
+            last_qso_widths: BTreeMap::new(),
+        }
     }
 }
 
@@ -242,6 +255,20 @@ impl QsoColumns {
         match table {
             QsoTable::Log => &mut self.log,
             QsoTable::Last => &mut self.last_qso,
+        }
+    }
+
+    fn widths(&self, table: QsoTable) -> &BTreeMap<String, f32> {
+        match table {
+            QsoTable::Log => &self.log_widths,
+            QsoTable::Last => &self.last_qso_widths,
+        }
+    }
+
+    fn widths_mut(&mut self, table: QsoTable) -> &mut BTreeMap<String, f32> {
+        match table {
+            QsoTable::Log => &mut self.log_widths,
+            QsoTable::Last => &mut self.last_qso_widths,
         }
     }
 }
@@ -453,12 +480,28 @@ impl Settings {
         }
     }
 
+    /// Ręczna szerokość kolumny, także ukrytej.
+    pub fn column_width(&self, table: QsoTable, column: Column) -> Option<f32> {
+        self.columns.widths(table).get(column.name()).copied()
+    }
+
+    /// Ustala ręczną szerokość kolumny w dozwolonych granicach albo ją usuwa.
+    pub fn set_column_width(&mut self, table: QsoTable, column: Column, width: Option<f32>) {
+        let widths = self.columns.widths_mut(table);
+        match width {
+            Some(width) => widths.insert(column.name().to_owned(), width.round().clamp(COLUMN_MIN, COLUMN_MAX)),
+            None => widths.remove(column.name()),
+        };
+    }
+
+    /// Czy tabela ma domyślne kolumny i żadnej ręcznej szerokości.
     pub fn has_default_columns(&self, table: QsoTable) -> bool {
-        *self.columns.get(table) == default_columns(table)
+        *self.columns.get(table) == default_columns(table) && self.columns.widths(table).is_empty()
     }
 
     pub fn reset_columns(&mut self, table: QsoTable) {
         *self.columns.get_mut(table) = default_columns(table);
+        self.columns.widths_mut(table).clear();
     }
 
     /// Ustawienia po wczytaniu: brakujące pola dostały wartości domyślne, a język
@@ -478,17 +521,30 @@ impl Settings {
             ok
         });
         for (table, window) in [(QsoTable::Log, "Log"), (QsoTable::Last, "Last QSO")] {
-            let columns = self.columns.get_mut(table);
-            columns.retain(|name| {
+            let known = |name: &str| {
                 let known = Column::ALL.iter().any(|c| c.name() == name);
                 if !known {
                     crate::applog::warn("settings", format!("Unknown column {name} for {window} in the settings file; ignored"));
                 }
                 known
-            });
+            };
+            let columns = self.columns.get_mut(table);
+            columns.retain(|name| known(name));
             if columns.is_empty() {
                 *columns = default_columns(table);
             }
+            self.columns.widths_mut(table).retain(|name, width| {
+                if !known(name) {
+                    return false;
+                }
+                // Także `NaN` i nieskończoność.
+                let ok = (COLUMN_MIN..=COLUMN_MAX).contains(width);
+                if !ok {
+                    let text = format!("Invalid width of column {name} for {window} in the settings file; using default");
+                    crate::applog::warn("settings", text);
+                }
+                ok
+            });
         }
         self
     }
@@ -608,6 +664,53 @@ mod tests {
         // Same nieznane nazwy: kolumny domyślne.
         let settings = ron::from_str::<Settings>("(columns:(last_qso:[\"abc\"]))").unwrap().upgraded(Lang::Pl);
         assert_eq!(names(&settings, QsoTable::Last), LAST);
+    }
+
+    /// resize-qso-table-columns 1.1: zapis i odczyt, niezależne okna, granice, „Ukrycie i ponowne
+    /// pokazanie” i „Przywrócenie szerokości”.
+    #[test]
+    fn szerokosci_kolumn() {
+        use QsoTable::{Last, Log};
+        let mut settings = Settings::default().upgraded(Lang::Pl);
+        assert_eq!((settings.column_width(Log, Column::Call), settings.has_default_columns(Log)), (None, true));
+        settings.set_column_width(Log, Column::Call, Some(150.4));
+        settings.set_column_width(Last, Column::Call, Some(70.0));
+        let mut settings = ron::from_str::<Settings>(&ron::to_string(&settings).unwrap()).unwrap().upgraded(Lang::Pl);
+        assert_eq!((settings.column_width(Log, Column::Call), settings.column_width(Last, Column::Call)), (Some(150.0), Some(70.0)));
+
+        for (width, stored) in [(1.0, COLUMN_MIN), (5000.0, COLUMN_MAX), (300.0, 300.0)] {
+            settings.set_column_width(Log, Column::Comment, Some(width));
+            assert_eq!(settings.column_width(Log, Column::Comment), Some(stored));
+        }
+        settings.show_column(Log, Column::Comment, true);
+        settings.show_column(Log, Column::Comment, false);
+        settings.show_column(Log, Column::Comment, true);
+        assert_eq!(settings.column_width(Log, Column::Comment), Some(300.0));
+
+        assert!(!settings.has_default_columns(Last), "sama szerokość włącza przywracanie");
+        settings.reset_columns(Last);
+        assert_eq!((settings.column_width(Last, Column::Call), settings.has_default_columns(Last)), (None, true));
+        assert_eq!(settings.column_width(Log, Column::Call), Some(150.0));
+        settings.set_column_width(Log, Column::Call, None);
+        assert_eq!((settings.column_width(Log, Column::Call), settings.column_width(Log, Column::Comment)), (None, Some(300.0)));
+    }
+
+    /// resize-qso-table-columns 1.2: „Nieznana kolumna i szerokość poza granicami”.
+    #[test]
+    fn bledne_szerokosci_w_pliku() {
+        let text = "(station_name:\"RUN1\",columns:(log_widths:{\"xyz\":100,\"call\":5,\"name\":200,\"band\":NaN,\"mode\":inf,\"qth\":-80.5}))";
+        let settings = ron::from_str::<Settings>(text).unwrap().upgraded(Lang::Pl);
+        assert_eq!((settings.station_name.as_str(), names(&settings, QsoTable::Log)), ("RUN1", LOG.to_vec()));
+        let widths: Vec<_> = Column::ALL.into_iter().filter_map(|c| Some((c, settings.column_width(QsoTable::Log, c)?))).collect();
+        assert_eq!(widths, [(Column::Name, 200.0)]);
+        let warn = crate::applog::Level::Warn;
+        for entry in [
+            "Unknown column xyz for Log in the settings file; ignored",
+            "Invalid width of column call for Log in the settings file; using default",
+            "Invalid width of column band for Log in the settings file; using default",
+        ] {
+            assert!(crate::applog::with(|log| log.shown(warn).any(|e| e.level == warn && e.source == "settings" && e.text == entry)), "{entry}");
+        }
     }
 
     /// add-qso-table-columns: „Last QSO w zawodach” i „Wymiana w trybie Standard”.
