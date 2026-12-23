@@ -2,15 +2,15 @@
 
 ## Purpose
 
-Profil QSO opisuje konfigurację i lokalizację stacji (znak stacji, lokalizacja, referencje programów dyplomowych, sprzęt, moc) i dostarcza tych danych wszystkim QSO, które są z nim powiązane.
+Profil QSO opisuje konfigurację i lokalizację stacji (znak stacji, lokalizacja, referencje programów dyplomowych) i dostarcza tych danych wszystkim QSO, które są z nim powiązane.
 
 ## Requirements
 
 ### Requirement: Pola Profilu QSO
-Profil QSO SHALL zawierać nazwę, znak stacji oraz pola stacji: lokator, lokatory graniczne (`MY_VUCC_GRIDS`), QTH, DXCC, strefę CQ, strefę ITU, województwo, powiat, szerokość i długość geograficzną, wysokość n.p.m., referencje SOTA, POTA, WWFF i IOTA, inny program dyplomowy (nazwa i referencja), sprzęt, antenę, moc i identyfikator zawodów (`CONTEST_ID`). Pola stacji MAY pozostać puste.
+Profil QSO SHALL zawierać nazwę, znak stacji oraz pola stacji: lokator, lokatory graniczne (`MY_VUCC_GRIDS`), QTH, DXCC, strefę CQ, strefę ITU, województwo, powiat, referencje SOTA, POTA, WWFF i IOTA, inny program lub wydarzenie (`MY_SIG`) z referencją (`MY_SIG_INFO`) i identyfikator zawodów (`CONTEST_ID`). Profil MUST NOT zawierać mocy, sprzętu, anteny, współrzędnych ani wysokości n.p.m. Pola stacji MAY pozostać puste.
 
 #### Scenario: Utworzenie Profilu QSO aktywacji
-- **WHEN** użytkownik tworzy Profil QSO o nazwie „SOTA SP/BZ-001” ze znakiem SP9XYZ/P, lokatorem KN09ab, referencją SOTA SP/BZ-001 i mocą 5 W
+- **WHEN** użytkownik tworzy Profil QSO o nazwie „SOTA SP/BZ-001” ze znakiem SP9XYZ/P, lokatorem KN09ab i referencją SOTA SP/BZ-001
 - **THEN** program zapisuje Profil QSO z tymi wartościami i pokazuje go na liście Profili QSO
 
 #### Scenario: Profil QSO nie zawiera operatora

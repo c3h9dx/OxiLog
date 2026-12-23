@@ -394,6 +394,8 @@ pub struct EditQso {
     pub name: String,
     pub qth: String,
     pub comment: String,
+    /// Moc w watach.
+    pub tx_pwr: String,
     /// Kod propagacji ADIF; pusty = brak.
     pub prop_mode: String,
     pub sat_name: String,
@@ -436,6 +438,7 @@ impl EditQso {
             name: String::new(),
             qth: String::new(),
             comment: String::new(),
+            tx_pwr: String::new(),
             prop_mode: String::new(),
             sat_name: String::new(),
             freq_rx_khz: String::new(),
@@ -472,6 +475,7 @@ impl EditQso {
         self.name = q.name.clone().unwrap_or_default();
         self.qth = q.qth.clone().unwrap_or_default();
         self.comment = q.comment.clone().unwrap_or_default();
+        self.tx_pwr = q.tx_pwr.map(|p| p.to_string()).unwrap_or_default();
         self.prop_mode = q.prop.prop_mode.clone().unwrap_or_default();
         self.sat_name = q.prop.sat_name.clone().unwrap_or_default();
         self.freq_rx_khz = crate::fields::format_khz(q.prop.freq_rx);
@@ -491,7 +495,7 @@ impl EditQso {
         self.qso = Some(q);
     }
 
-    /// W formularzu jest wybrany Profil QSO (pola chronione tylko do odczytu).
+    /// W formularzu jest wybrany Profil QSO (dane stacji tylko do odczytu).
     pub fn has_profile(&self) -> bool {
         self.profile.is_some()
     }
@@ -613,6 +617,8 @@ pub struct Entry {
     pub qth: String,
     /// Komentarz do QSO; tylko w układzie Standard (add-sota-csv-export).
     pub comment: String,
+    /// Moc w watach; tylko w układzie Standard, czyszczona po zapisie (trim-station-fields D3).
+    pub tx_pwr: String,
     pub refs: RefFields,
     /// Propagacja i odbiór (add-qso-propagation-entry D5): zostają po zapisie QSO, znikają po
     /// wybraniu spotu. Tylko w układzie Standard.
@@ -811,6 +817,7 @@ impl Default for Entry {
             name: String::new(),
             qth: String::new(),
             comment: String::new(),
+            tx_pwr: String::new(),
             refs: RefFields::default(),
             prop_mode: String::new(),
             sat_name: String::new(),

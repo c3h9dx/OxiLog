@@ -521,6 +521,7 @@ pub mod tests {
             name: Some("Hans".to_owned()),
             qth: Some("Berlin".to_owned()),
             comment: None,
+            tx_pwr: None,
             solar: Default::default(),
             prop: Default::default(),
             refs: Default::default(),

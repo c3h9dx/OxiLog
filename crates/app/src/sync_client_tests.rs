@@ -118,7 +118,7 @@ async fn wysylka_ze_zgoda() {
     assert_eq!(q, [question]);
     assert_eq!(send_profiles(server.address(), vec![p.clone()], q).await, Ok(Sent::Done { created: 1, already_present: 0 }));
 
-    let diff = ProfileDiff { id: p.id, name: p.name.clone(), differences: vec![FieldDiff { field: "MY_RIG".into(), master: None, slave: Some("KX2".into()) }] };
+    let diff = ProfileDiff { id: p.id, name: p.name.clone(), differences: vec![FieldDiff { field: "MY_CITY".into(), master: None, slave: Some("Tarnow".into()) }] };
     let answer = Answer::Differ(vec![diff.clone()]);
     let server = Server::start(move |_| Some(answer.clone())).await;
     assert_eq!(send_profiles(server.address(), vec![p], vec![]).await, Ok(Sent::Differ(vec![diff])));

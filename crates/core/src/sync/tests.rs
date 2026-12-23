@@ -123,7 +123,7 @@ fn roznica_kazdego_pola() {
         ("IOTA", |r| r.qso.refs.iota = Some("EU-132".into())),
         ("OPERATOR", |r| r.operator = None),
         ("NOTES", |r| r.adif_extra = Some("<NOTES:4>abcd".into())),
-        ("TX_PWR", |r| r.qso.overrides.set("tx_pwr", 5.0).unwrap()),
+        ("TX_PWR", |r| r.qso.tx_pwr = Some(5.0)),
         ("MY_GRIDSQUARE", |r| r.qso.overrides.set("my_grid", "KN09AC").unwrap()),
     ];
     let p = profile("Dom", "KN09AB");

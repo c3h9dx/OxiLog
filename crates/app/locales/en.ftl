@@ -17,9 +17,9 @@ adif-import-file = File: { $file }
 adif-import-reading = Reading the file…
 adif-import-records = Records in the file: { $count }
 adif-import-profile = QSO Profile of the imported contacts
-adif-import-hint = Station data from the file (e.g. STATION_CALLSIGN, MY_GRIDSQUARE, TX_PWR) replaces the Profile values in these QSOs. Back up the log file before a large import.
+adif-import-hint = Station data from the file (e.g. STATION_CALLSIGN, MY_GRIDSQUARE, MY_POTA_REF) replaces the Profile values in these QSOs. Back up the log file before a large import.
 adif-import-auto = Auto (profile from the station data in the file)
-adif-import-auto-hint = Each QSO goes to the profile with the same 14 own-station values (call, CONTEST_ID, locator, boundary locators, QTH, DXCC, zones, state, county, SOTA/POTA/WWFF/IOTA references); a missing profile is created, named after the contest when the QSO has a CONTEST_ID. Every record must have STATION_CALLSIGN. Back up the log file before a large import.
+adif-import-auto-hint = Each QSO goes to the profile with the same 16 own-station values (call, CONTEST_ID, locator, boundary locators, QTH, DXCC, zones, state, county, SOTA/POTA/WWFF/IOTA references, other program or event with its reference) and, for a file from OxiLog, also the same name. A missing profile is created with the name from the file or, without one, named after the contest when the QSO has a CONTEST_ID. Every record must have STATION_CALLSIGN. Back up the log file before a large import.
 adif-report-profiles-created = QSO Profiles created: { $count }
 adif-report-overrides = QSOs with station data different from the profile (details in the Program log): { $count }
 error-missing-station-call = Record { $record } has no STATION_CALLSIGN field. Auto import needs the station call in every record; choose a QSO Profile to import this file.
@@ -33,6 +33,8 @@ adif-report-imported = Imported QSOs: { $count }
 adif-report-duplicates = Duplicates (skipped): { $count }
 adif-report-rejected = Rejected records: { $count }
 adif-report-rejected-line = record { $number }: { $reason }
+adif-report-duplicate-log = record { $number }: { $qso } – duplicate of the QSO in the log at { $time }
+adif-report-duplicate-record = record { $number }: { $qso } – duplicate of record { $first }
 adif-report-extra = Fields kept in QSOs as additional fields:
 adif-report-no-extra = Additional fields: none
 adif-reject-no-call = no callsign
@@ -265,7 +267,7 @@ entry-freq-rx = RX freq. [kHz]
 entry-vucc-grids = Boundary locators
 entry-propagation = Propagation and reception
 entry-station = Station data for this QSO
-entry-station-hint = An empty field inherits the value from the active QSO Profile (grey text). A typed value overrides it in this QSO only.
+entry-station-hint = Station data comes from the active QSO Profile and is read-only. Power belongs to the QSO and is cleared after saving.
 
 ## QSO table
 
@@ -296,7 +298,7 @@ edit-save = Save changes
 edit-cancel = Cancel
 edit-delete = Delete QSO
 edit-delete-confirm = Delete the QSO with { $call }?
-edit-station-hint = Station data: an empty field inherits the QSO Profile value (grey text); ↺ removes the override.
+edit-station-hint = Station data comes from the QSO Profile and is read-only; it can be changed in a QSO without a profile. Power belongs to the QSO.
 edit-dxcc-hint = DXCC entity of the other station, set when saving; a manual correction is not changed by recalculation.
 edit-dxcc-not-on-list = not on the entity list
 edit-qsl-hint = Received confirmations; an empty date means today.
@@ -317,9 +319,7 @@ panel-filters = Filters
 ## Station field rows
 
 field-overridden-hint = Value overridden in this QSO
-field-inherited-hint = Value inherited from the QSO Profile
 field-protected-hint = This field comes from the QSO Profile; change it in the profile.
-field-undo = Undo override (inherit from the profile)
 
 ## Operator
 
@@ -382,17 +382,12 @@ field-my_cq_zone = CQ zone
 field-my_itu_zone = ITU zone
 field-my_state = State / province
 field-my_cnty = County
-field-my_lat = Latitude
-field-my_lon = Longitude
-field-my_altitude = Altitude [m]
 field-my_sota_ref = SOTA reference
 field-my_pota_ref = POTA reference
 field-my_wwff_ref = WWFF reference
 field-my_iota = IOTA reference
-field-my_sig = Other award program
-field-my_sig_info = Other program reference
-field-my_rig = Rig
-field-my_antenna = Antenna
+field-my_sig = Other program or event
+field-my_sig_info = Program or event reference
 field-tx_pwr = Power [W]
 field-contest_id = Contest ID
 
@@ -407,7 +402,6 @@ error-log-exists = File { $path } already exists. Choose another name for the ne
 error-log-not-found = Log file { $path } not found.
 error-required = Field “{ $field }”: the field is required.
 error-not-positive = Field “{ $field }”: must be greater than zero.
-error-no-profile-to-inherit = Field “{ $field }”: the QSO is not linked to a QSO Profile.
 error-protected-by-profile = Field “{ $field }” comes from the QSO Profile and cannot be changed in a single QSO.
 error-not-a-grid = Field “{ $field }”: enter a Maidenhead locator of 2, 4, 6 or 8 characters, e.g. JO90AB.
 error-not-a-reference = Field “{ $field }”: invalid reference format, e.g. { $example }.

@@ -183,7 +183,6 @@ pub fn core_error(err: &Error) -> String {
             let key = match kind {
                 Invalid::Required => "error-required",
                 Invalid::NotPositive => "error-not-positive",
-                Invalid::NoProfileToInherit => "error-no-profile-to-inherit",
                 Invalid::ProtectedByProfile => "error-protected-by-profile",
                 Invalid::NotAGrid => "error-not-a-grid",
                 Invalid::NotAGridList => "error-not-a-grid-list",
@@ -281,6 +280,7 @@ mod tests {
             oxilog_core::field::FREQ,
             oxilog_core::field::BAND_OR_FREQ,
             oxilog_core::field::MODE,
+            oxilog_core::field::TX_PWR,
             oxilog_core::field::DXCC,
             "cnty",
             oxilog_core::field::CONT,
@@ -294,6 +294,22 @@ mod tests {
         ];
         for column in oxilog_core::station_fields::STATION_FIELDS.iter().map(|f| f.column).chain(core) {
             assert!(en.contains(&format!("field-{column}")), "brak nazwy pola {column}");
+        }
+        // trim-station-fields 3.1: pola usunięte z obsługi nie mają nazw.
+        for column in ["my_lat", "my_lon", "my_altitude", "my_rig", "my_antenna"] {
+            assert!(!en.contains(&format!("field-{column}")), "zbędna nazwa pola {column}");
+        }
+    }
+
+    /// trim-station-fields 3.1: `MY_SIG` i `MY_SIG_INFO` w obu językach.
+    #[test]
+    fn nazwy_innego_programu() {
+        for (lang, sig, info) in [
+            (Lang::Pl, "Inny program lub wydarzenie", "Referencja programu lub wydarzenia"),
+            (Lang::En, "Other program or event", "Program or event reference"),
+        ] {
+            set_lang(lang);
+            assert_eq!((field_label("my_sig").as_str(), field_label("my_sig_info").as_str()), (sig, info));
         }
     }
 

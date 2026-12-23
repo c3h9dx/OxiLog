@@ -36,11 +36,6 @@ pub(crate) mod sync_app;
 pub const STATUS_H: f32 = 30.0;
 /// Identyfikator pola znaku w New QSO (fokus po zapisie).
 pub const CALL_ID: &str = "entry-call";
-/// Pole własnej stacji chronione przy powiązanym profilu (enforce-qso-profile-fields).
-fn is_protected(column: &str) -> bool {
-    oxilog_core::station_fields::by_column(column).is_some_and(|f| f.protected)
-}
-
 pub const RECEIVED_RST_ID: &str = "contest-received-rst";
 pub const SENT_RST_ID: &str = "contest-sent-rst";
 pub const SENT_GROUP_ID: &str = "contest-sent-group";
@@ -97,6 +92,8 @@ pub enum EntryField {
     Qth,
     /// Komentarz do QSO (add-sota-csv-export).
     Comment,
+    /// Moc w watach, w sekcji danych stacji (trim-station-fields D3).
+    TxPwr,
     /// Propagacja i odbiór (add-qso-propagation-entry 3.1).
     PropMode,
     SatName,
@@ -125,6 +122,8 @@ pub enum EditField {
     Name,
     Qth,
     Comment,
+    /// Moc w watach (trim-station-fields D3).
+    TxPwr,
     /// Propagacja i satelita (add-vucc-award 2.1).
     PropMode,
     SatName,
@@ -1099,6 +1098,7 @@ impl App {
                         EntryField::Name => &mut e.name,
                         EntryField::Qth => &mut e.qth,
                         EntryField::Comment => &mut e.comment,
+                        EntryField::TxPwr => &mut e.tx_pwr,
                         EntryField::PropMode => &mut e.prop_mode,
                         EntryField::SatName => &mut e.sat_name,
                         EntryField::FreqRx => &mut e.freq_rx_khz,
@@ -1137,8 +1137,8 @@ impl App {
             Message::EntryOverride(col, v) => {
                 self.entry_active = true;
                 if let Some(log) = &mut self.core.log {
-                    // Pole chronione przy aktywnym profilu jest tylko do odczytu.
-                    if !(log.session.active_profile().is_some() && is_protected(col)) {
+                    // Przy aktywnym profilu dane stacji są tylko do odczytu.
+                    if log.session.active_profile().is_none() {
                         log.entry.overrides.insert(col, v);
                     }
                 }
@@ -1507,6 +1507,7 @@ impl App {
                         EditField::Name => &mut e.name,
                         EditField::Qth => &mut e.qth,
                         EditField::Comment => &mut e.comment,
+                        EditField::TxPwr => &mut e.tx_pwr,
                         EditField::PropMode => &mut e.prop_mode,
                         EditField::SatName => &mut e.sat_name,
                         EditField::FreqRx => &mut e.freq_rx_khz,
@@ -1539,7 +1540,7 @@ impl App {
             Message::EditOverride(col, v) => {
                 self.entry_active = false;
                 if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut())
-                    && !(e.has_profile() && is_protected(col))
+                    && !e.has_profile()
                 {
                     e.overrides.insert(col, v);
                 }
@@ -2172,9 +2173,11 @@ impl App {
         let Some(log) = &self.core.log else { return false };
         let e = &log.entry;
         let result = (|| {
-            // Pola chronione pochodzą z aktywnego profilu (enforce-qso-profile-fields).
-            let inherit = log.session.active_profile().is_some();
-            let overrides = parse_station(STATION_FIELDS.iter().filter(|f| !(inherit && f.protected)).map(|f| (f, &e.overrides[f.column])))?;
+            // Dane stacji pochodzą z aktywnego profilu (enforce-qso-profile-fields).
+            let overrides = match log.session.active_profile() {
+                Some(_) => Default::default(),
+                None => parse_station(STATION_FIELDS.iter().map(|f| (f, &e.overrides[f.column])))?,
+            };
             let mut qso = NewQso {
                 call: e.call.clone(),
                 freq_hz: parse_khz(&e.freq_khz)?,
@@ -2192,6 +2195,9 @@ impl App {
                 name: Some(e.name.clone()),
                 qth: Some(e.qth.clone()),
                 comment: Some(e.comment.clone()),
+                // Układ Contest nie ma pola mocy: wartość z układu Standard nie trafia do QSO
+                // (trim-station-fields D3).
+                tx_pwr: if self.active_contest.is_some() { None } else { crate::fields::parse_power(&e.tx_pwr)? },
                 solar: self.qso_solar(e.call.trim(), &oxilog_core::time::now_utc(), SolarIndices::default()),
                 // Układ Contest nie pokazuje propagacji, więc wartości z układu Standard zostają
                 // tylko w formularzu (add-qso-propagation-entry D5).
@@ -2280,8 +2286,8 @@ impl App {
             let mut ops = Vec::new();
             for f in STATION_FIELDS {
                 let text = &edit.overrides[f.column];
-                // Wyjątek importu w polu chronionym zostaje bez zmian.
-                if (edit.has_profile() && f.protected) || text.trim() == edit.saved_override(f.column).trim() {
+                // Przy profilu wyjątek z importu zostaje bez zmian.
+                if edit.has_profile() || text.trim() == edit.saved_override(f.column).trim() {
                     continue;
                 }
                 let column = f.column.to_owned();
@@ -2314,6 +2320,7 @@ impl App {
                 name: Some(edit.name.clone()),
                 qth: Some(edit.qth.clone()),
                 comment: Some(edit.comment.clone()),
+                tx_pwr: crate::fields::parse_power(&edit.tx_pwr)?,
                 prop_mode: Some(edit.prop_mode.clone()),
                 sat_name: Some(edit.sat_name.clone()),
                 band_rx: Some(edit.band_rx.clone()),
@@ -3896,7 +3903,7 @@ mod integration {
         let mut ids = Vec::new();
         for (call, minute, eqsl, station) in qsos {
             let id = Uuid::now_v7();
-            // Inny znak stacji to wyjątek z importu (ręcznie pola chronionego nie da się zmienić).
+            // Inny znak stacji to wyjątek z importu (ręcznie pola stacji nie da się zmienić).
             let mut overrides = oxilog_core::StationValues::new();
             if let Some(station) = station {
                 overrides.set("station_call", *station).unwrap();
@@ -4548,10 +4555,10 @@ mod integration {
         let before = log_count(Info, "app", &["Import ADIF zakończony: zaimportowane QSO: 1."]);
         let adif = std::sync::Arc::new(oxilog_core::adif::parse(b"<EOH><CALL:5>DL1AB<QSO_DATE:8>20261201<TIME_ON:4>1200<BAND:3>20M<MODE:2>CW<EOR>").unwrap());
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let summary = log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=1, profiles_created=0"]);
+        let summary = log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=1, duplicates=0, profiles_created=0"]);
         app.core.send(Request::ImportAdif { adif, profile: oxilog_core::ImportProfile::Profile(profile), contests: Default::default(), progress }, Kind::AdifImport);
         until(&mut app, |_| log_count(Info, "app", &["Import ADIF zakończony: zaimportowane QSO: 1."]) > before).await;
-        assert!(log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=1, profiles_created=0"]) > summary, "podsumowanie INFO z trybem");
+        assert!(log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=1, duplicates=0, profiles_created=0"]) > summary, "podsumowanie INFO z trybem");
 
         // Zamknięcie logu.
         let before = log_count(Info, "app", &["Zamknięto log."]);
@@ -4835,10 +4842,11 @@ mod integration {
     }
 
     /// enforce-qso-profile-fields 1.2: w New QSO z aktywnym profilem i w Edycji QSO powiązanego
-    /// QSO pola chronione są tylko do odczytu; moc można nadpisać, a wyjątek z importu zostaje
-    /// po edycji raportu.
+    /// QSO dane stacji są tylko do odczytu, moc jest edytowalna, a wyjątek z importu zostaje
+    /// po edycji mocy. Scenariusze „Moc wpisana przy QSO”, „Niepoprawna moc” i „Dane stacji
+    /// w Edycji QSO” (trim-station-fields 3.2).
     #[tokio::test]
-    async fn pola_chronione_w_formularzach() {
+    async fn dane_stacji_i_moc_w_formularzach() {
         use oxilog_core::model::QsoRecord;
         let (path, _, profile) = log_with_profile("Dom").await;
         let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
@@ -4853,40 +4861,63 @@ mod integration {
         let _task = app.handle(Message::PickProfile(profile));
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
 
-        // New QSO: znak i lokator stacji ignorowane, moc przyjęta; zapis bez wyjątku lokatora.
+        // New QSO: dane stacji ignorowane, moc przyjęta i czyszczona po zapisie.
         let _task = app.handle(Message::ToggleStation);
         let _task = app.handle(Message::EntryOverride("my_grid", "KO00".into()));
         let _task = app.handle(Message::EntryOverride("station_call", "SP9ABC/P".into()));
-        let _task = app.handle(Message::EntryOverride("tx_pwr", "5".into()));
+        let _task = app.handle(Message::EntryOverride("my_sig", "WCA".into()));
         let entry = &app.core.log.as_ref().unwrap().entry;
-        assert_eq!((entry.overrides["my_grid"].as_str(), entry.overrides["station_call"].as_str(), entry.overrides["tx_pwr"].as_str()), ("", "", "5"));
+        assert!(entry.overrides.values().all(String::is_empty), "{:?}", entry.overrides);
+        assert_eq!(entry.tx_pwr, "", "bez podpowiedzi mocy");
         drop(app.view(app.main_id));
         let _task = app.handle(Message::Entry(EntryField::Call, "DL2ABC".into()));
         let _task = app.handle(Message::Entry(EntryField::Freq, "14025".into()));
+        for bad in ["-5", "QRP"] {
+            let _task = app.handle(Message::Entry(EntryField::TxPwr, bad.into()));
+            assert!(!app.submit_qso());
+            let (message, error) = app.core.status.clone().unwrap();
+            assert!(error && message.contains("Moc [W]"), "{message}");
+        }
+        let _task = app.handle(Message::Entry(EntryField::TxPwr, "10".into()));
         let _task = app.handle(Message::EntrySubmit);
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 2).await;
-        let new_id = app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == "DL2ABC").unwrap().id;
+        assert_eq!(app.core.log.as_ref().unwrap().entry.tx_pwr, "");
+        let _task = app.handle(Message::Entry(EntryField::Call, "DL3ABC".into()));
+        let _task = app.handle(Message::EntrySubmit);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 3).await;
+        let id_of = |app: &App, call: &str| app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == call).unwrap().id;
+        let (new_id, next_id) = (id_of(&app, "DL2ABC"), id_of(&app, "DL3ABC"));
         let edit_loaded = |app: &App| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|e| e.qso.is_some());
         let _task = app.open_edit(new_id);
         until(&mut app, edit_loaded).await;
         let saved = app.core.log.as_ref().unwrap().edit.as_ref().unwrap().qso.clone().unwrap();
-        assert!(saved.is_overridden("tx_pwr") && !saved.is_overridden("my_grid") && !saved.is_overridden("station_call"));
+        assert_eq!((saved.tx_pwr, saved.overridden.is_empty()), (Some(10.0), true));
         let _task = app.handle(Message::Close(WindowKind::EditQso));
         app.core.log.as_mut().unwrap().edit = None;
+        let _task = app.open_edit(next_id);
+        until(&mut app, edit_loaded).await;
+        assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().tx_pwr, "", "kolejne QSO bez mocy");
+        app.core.log.as_mut().unwrap().edit = None;
 
-        // Edycja QSO z wyjątkiem z importu: pole chronione ignorowane, raport zapisany.
+        // Edycja QSO z wyjątkiem z importu: pole stacji ignorowane, moc z przecinkiem zapisana.
         let _task = app.open_edit(imported);
         until(&mut app, edit_loaded).await;
         assert!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().has_profile());
         let _task = app.handle(Message::EditOverride("my_grid", String::new()));
         assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().overrides["my_grid"], "JO90");
         drop(app.view(app.main_id));
-        let _task = app.handle(Message::Edit(EditField::RstRcvd, "559".into()));
+        let _task = app.handle(Message::Edit(EditField::TxPwr, "-5".into()));
+        let _task = app.handle(Message::EditSave);
+        assert!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().error.as_ref().unwrap().contains("Moc [W]"));
+        let _task = app.handle(Message::Edit(EditField::TxPwr, "5,5".into()));
         let _task = app.handle(Message::EditSave);
         until(&mut app, |app| app.core.log.as_ref().unwrap().edit.is_none()).await;
-        let book = &app.core.log.as_ref().unwrap().rows;
-        let row = book.iter().find(|r| r.id == imported).unwrap();
-        assert_eq!((row.my_grid.as_deref(), row.is_overridden("my_grid")), (Some("JO90"), true));
+        let _task = app.open_edit(imported);
+        until(&mut app, edit_loaded).await;
+        let edit = app.core.log.as_ref().unwrap().edit.as_ref().unwrap();
+        let saved = edit.qso.as_ref().unwrap();
+        assert_eq!((saved.tx_pwr, edit.tx_pwr.as_str(), saved.profile_id), (Some(5.5), "5.5", Some(profile)));
+        assert_eq!((saved.station.text("my_grid"), saved.is_overridden("my_grid")), (Some("JO90"), true));
         drop(app);
         let _ = std::fs::remove_file(path);
     }
@@ -4980,7 +5011,7 @@ mod integration {
         // Dziennik jest wspólny dla równoległych testów: liczone tylko wpisy tego pliku.
         let ssb_warns = || ["SP9SSB", "SUBMODE", "DL5ABC"].iter().map(|p| log_count(Warn, "adif", &[p])).sum::<usize>();
         let warns = ssb_warns();
-        let imported = log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=5, profiles_created=1"]);
+        let imported = log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=5, duplicates=0, profiles_created=1"]);
         let _task = app.handle(Message::AdifImportFile(Some(file.clone())));
         let _task = app.handle(Message::AdifParsed(crate::adif_app::read(file.clone())));
         let _task = app.handle(Message::AdifProfile(ImportProfile::Auto));
@@ -4990,7 +5021,7 @@ mod integration {
                 && app.core.log.as_ref().unwrap().rows.len() == 5
         })
         .await;
-        assert!(log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=5, profiles_created=1"]) > imported);
+        assert!(log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=5, duplicates=0, profiles_created=1"]) > imported);
         assert_eq!(ssb_warns(), warns, "brak wstęgi przy SSB nie jest ostrzeżeniem");
         let stored = |app: &App, call: &str| {
             app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == call).unwrap().mode.clone()
@@ -5104,11 +5135,11 @@ mod integration {
         let _task = app.handle(Message::AdifImportClose);
 
         // Auto w pustym logu: nowy profil.
-        let summary = log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=1, profiles_created=1"]);
+        let summary = log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=1, duplicates=0, profiles_created=1"]);
         run(&mut app, file("auto", first), ImportProfile::Auto);
         until(&mut app, done).await;
         until(&mut app, |app| app.core.log.as_ref().unwrap().profiles.len() == 1).await;
-        assert!(log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=1, profiles_created=1"]) > summary);
+        assert!(log_count(Info, "adif", &["ADIF import completed: mode=auto, imported=1, duplicates=0, profiles_created=1"]) > summary);
         let created = app.core.log.as_ref().unwrap().profiles[0].clone();
         assert_eq!(created.name, "SP9NEW JO90");
         let _task = app.handle(Message::AdifImportClose);
@@ -5124,7 +5155,7 @@ mod integration {
         run(&mut app, file("chosen", &format!("{more}{without}")), ImportProfile::Profile(created.id));
         until(&mut app, |app| done(app) && app.core.log.as_ref().unwrap().rows.len() == 3).await;
         assert!(log_count(Warn, "adif", &["ADIF import: record 1, profile SP9NEW JO90, MY_GRIDSQUARE: profile JO82, imported JO90"]) > warn);
-        assert!(log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=2, profiles_created=0"]) > 0);
+        assert!(log_count(Info, "adif", &["ADIF import completed: mode=profile, imported=2, duplicates=0, profiles_created=0"]) > 0);
         drop(app);
         let _ = std::fs::remove_file(path);
     }
@@ -5150,6 +5181,96 @@ mod integration {
         let _ = std::fs::remove_file(path);
     }
 
+    /// exact-adif-duplicates 2.3, „Import z duplikatami”: jedno podsumowanie INFO z liczbą
+    /// duplikatów, bez wpisów o pojedynczych, i duplikaty w raporcie.
+    #[tokio::test]
+    async fn import_adif_z_duplikatami_w_dzienniku() {
+        use crate::adif_app::ImportStage;
+        use crate::applog::Level::{Debug, Error, Info, Warn};
+        let path = std::env::temp_dir().join(format!("oxilog-dup-{}.oxilog", Uuid::now_v7()));
+        oxilog_core::Log::create_sqlite(&path).await.unwrap().close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        let rec = |time: &str| format!("<CALL:6>DL9DUP<QSO_DATE:8>20261220<TIME_ON:{}>{time}<BAND:3>20m<MODE:2>CW<STATION_CALLSIGN:6>SP9DUP<EOR>\n", time.len());
+        let text: String = ["183000", "183300", "183000", "1833", "183300"].into_iter().map(rec).collect();
+        let file = std::env::temp_dir().join(format!("oxilog-dup-{}.adi", Uuid::now_v7()));
+        std::fs::write(&file, text).unwrap();
+        let summary = "ADIF import completed: mode=auto, imported=2, duplicates=3, profiles_created=1";
+        let before = log_count(Info, "adif", &[summary]);
+        let _task = app.handle(Message::AdifImportFile(Some(file.clone())));
+        let _task = app.handle(Message::AdifParsed(crate::adif_app::read(file.clone())));
+        let _task = app.handle(Message::AdifImportStart);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done(_)))).await;
+        assert_eq!(log_count(Info, "adif", &[summary]), before + 1);
+        for level in [Debug, Info, Warn, Error] {
+            assert_eq!(log_count(level, "adif", &["DL9DUP"]), 0);
+        }
+        let ImportStage::Done(lines) = &app.core.log.as_ref().unwrap().adif_import.as_ref().unwrap().stage else { panic!() };
+        assert_eq!(lines.iter().filter(|l| l.contains("DL9DUP")).count(), 3, "{lines:?}");
+        drop(app);
+        let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// add-adif-profile-name 2.3: eksport całego logu i import w Auto do nowego logu odtwarza
+    /// nazwy i dane profili oraz przypisanie QSO, także profili o tych samych danych; 1.1,
+    /// „Wysyłka do serwisu”: rekordy dla LoTW, eQSL i Club Log nie mają nazwy profilu.
+    #[tokio::test]
+    async fn eksport_i_import_calego_logu_z_profilami() {
+        use crate::adif_app::ImportStage;
+        use crate::applog::Level::Info;
+        let source = std::env::temp_dir().join(format!("oxilog-src-{}.oxilog", Uuid::now_v7()));
+        let mut book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&source).await.unwrap(), false);
+        let station = |grid: &str| oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap().with("my_grid", grid).unwrap();
+        let mut expected = Vec::new();
+        for (i, (name, grid)) in [("SP DX 2025", "JO90"), ("SP DX 2026", "JO90"), ("Góry Świętokrzyskie", "KO00")].into_iter().enumerate() {
+            let profile = book.create_profile(name, station(grid)).await.unwrap();
+            book.set_active_profile(profile.id).await.unwrap();
+            for n in 0..2 {
+                let call = format!("DL{i}AB{n}");
+                let q = book.save_qso(oxilog_core::NewQso { call: call.clone(), freq_hz: Some(14_025_000), mode: "CW".into(), ..Default::default() }).await.unwrap();
+                for record in [crate::lotw::record(&q), crate::eqsl::record(&q, None), crate::clublog::record(&q)] {
+                    assert!(record.contains(&call) && !record.contains("OXILOG") && !record.contains(name), "{record}");
+                }
+                expected.push((call, name.to_owned(), profile.station.clone()));
+            }
+        }
+        let file = std::env::temp_dir().join(format!("oxilog-src-{}.adi", Uuid::now_v7()));
+        book.export_adif_file(None, &file, None).await.unwrap();
+        book.close().await;
+
+        let path = std::env::temp_dir().join(format!("oxilog-dst-{}.oxilog", Uuid::now_v7()));
+        oxilog_core::Log::create_sqlite(&path).await.unwrap().close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.is_some()).await;
+        let summary = "ADIF import completed: mode=auto, imported=6, duplicates=0, profiles_created=3";
+        let before = log_count(Info, "adif", &[summary]);
+        let _task = app.handle(Message::AdifImportFile(Some(file.clone())));
+        let _task = app.handle(Message::AdifParsed(crate::adif_app::read(file.clone())));
+        let _task = app.handle(Message::AdifImportStart);
+        until(&mut app, |app| {
+            let log = app.core.log.as_ref().unwrap();
+            log.adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done(_))) && log.rows.len() == 6 && log.profiles.len() == 3
+        })
+        .await;
+        assert_eq!(log_count(Info, "adif", &[summary]), before + 1);
+        let log = app.core.log.as_ref().unwrap();
+        let mut restored: Vec<_> = log
+            .rows
+            .iter()
+            .map(|r| {
+                let p = log.profiles.iter().find(|p| Some(p.id) == r.profile_id).unwrap();
+                (r.call.clone(), p.name.clone(), p.station.clone())
+            })
+            .collect();
+        restored.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(restored, expected);
+        drop(app);
+        for f in [source, file, path] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
     /// add-qso-edit-profile-picker 2.1: podgląd danych stacji z wybranego profilu, powrót do
     /// zapisanego profilu z jego wyjątkiem, anulowanie, zapis z wpisem INFO i QSO bez profilu.
     #[tokio::test]
@@ -5167,7 +5288,7 @@ mod integration {
         let (path, _, home) = log_with_profile("Dom").await;
         let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
         let station = |call: &str, grid: &str| oxilog_core::StationValues::new().with("station_call", call).unwrap().with("my_grid", grid).unwrap();
-        let away = book.create_profile("Wakacje", station("SP9ABC/P", "JO82").with("tx_pwr", 100_i64).unwrap()).await.unwrap().id;
+        let away = book.create_profile("Wakacje", station("SP9ABC/P", "JO82")).await.unwrap().id;
         let (linked, loose) = (Uuid::now_v7(), Uuid::now_v7());
         let call = format!("DL{}", &linked.simple().to_string()[26..]).to_uppercase();
         let record = |id, call: &str, profile_id, overrides, code| QsoRecord {
@@ -5180,7 +5301,7 @@ mod integration {
             upload: UploadStatus { clublog: SentState { code, date: None }, ..Default::default() },
             adif_extra: None,
         };
-        let exception = oxilog_core::StationValues::new().with("my_grid", "JO91").unwrap().with("tx_pwr", 5_i64).unwrap();
+        let exception = oxilog_core::StationValues::new().with("my_grid", "JO91").unwrap();
         let records = vec![record(linked, &call, Some(home), exception, Some('Y')), record(loose, "OK1ABC", None, station("SP9OLD", "JO70"), None)];
         book.import_qsos(records, None).await.unwrap();
         book.close().await;
@@ -5193,7 +5314,6 @@ mod integration {
         assert_eq!(shown(&app, "my_grid"), ("JO91".into(), true));
         let _task = app.handle(Message::EditQsoProfile(away));
         assert_eq!((shown(&app, "my_grid"), shown(&app, "station_call")), (("JO82".into(), false), ("SP9ABC/P".into(), false)));
-        assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().overrides["tx_pwr"], "5", "nadpisanie mocy zostaje");
         drop(app.view(app.main_id));
         let _task = app.handle(Message::EditQsoProfile(home));
         assert_eq!(shown(&app, "my_grid"), ("JO91".into(), true), "powrót do zapisanego profilu");
@@ -5215,6 +5335,8 @@ mod integration {
         assert!(!app.core.log.as_ref().unwrap().edit.as_ref().unwrap().has_profile());
         drop(app.view(app.main_id));
         let _task = app.handle(Message::EditOverride("my_grid", "KN09".into()));
+        assert_eq!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().overrides["my_grid"], "KN09");
+        let _task = app.handle(Message::Edit(EditField::TxPwr, "5".into()));
         let _task = app.handle(Message::EditQsoProfile(away));
         assert!(app.core.log.as_ref().unwrap().edit.as_ref().unwrap().has_profile());
         drop(app.view(app.main_id));
@@ -5223,6 +5345,33 @@ mod integration {
         open(&mut app, loose).await;
         let saved = app.core.log.as_ref().unwrap().edit.as_ref().unwrap().qso.clone().unwrap();
         assert_eq!((saved.profile_id, saved.station.text("station_call"), saved.overridden.is_empty()), (Some(away), Some("SP9ABC/P"), true));
+        assert_eq!(saved.tx_pwr, Some(5.0), "moc zostaje przy zmianie profilu");
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// trim-station-fields 3.3: „Pozycja z lokatora profilu”, „Zmiana aktywnego profilu” i „Profil
+    /// bez pozycji” na mapie.
+    #[tokio::test]
+    async fn pozycja_stacji_z_aktywnego_profilu() {
+        let (path, _, no_grid) = log_with_profile("Bez lokatora").await;
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let mut with_grid = Vec::new();
+        for (name, grid) in [("Dom", "KN09"), ("SOTA", "JO90")] {
+            let station = oxilog_core::StationValues::new().with("station_call", "SP9ABC").unwrap().with("my_grid", grid).unwrap();
+            with_grid.push((book.create_profile(name, station).await.unwrap().id, oxilog_core::geo::grid_center(grid)));
+        }
+        book.close().await;
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 3)).await;
+        let _task = app.handle(Message::Entry(EntryField::Grid, "JO62".into()));
+        for (profile, expected) in with_grid.into_iter().chain([(no_grid, None)]) {
+            let _task = app.handle(Message::PickProfile(profile));
+            until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(profile)).await;
+            let (me, dx) = crate::map::positions(&app);
+            assert_eq!(me, expected);
+            assert!(dx.is_some());
+        }
         drop(app);
         let _ = std::fs::remove_file(path);
     }
@@ -8288,6 +8437,34 @@ mod integration {
         let url = format!("sqlite://{}?mode=ro", path.display());
         let mut db = <sqlx::SqliteConnection as sqlx::Connection>::connect(&url).await.unwrap();
         sqlx::query("SELECT cnty FROM qso WHERE call = ?").bind(call).fetch_one(&mut db).await.unwrap().get(0)
+    }
+
+    /// trim-station-fields 3.2 i 4.1: „Pierwsze QSO w ARRL DX”, „Kolejne QSO”, „Moc w wymianie”
+    /// i „Moc wpisana przed wejściem w zawody” (także niepoprawna nie blokuje zapisu).
+    #[tokio::test]
+    async fn moc_w_arrl_dx() {
+        for typed in ["100", "QRP"] {
+            let (mut app, path, catalog) = app_in_test_contest_with("arrl-dx-cw", &[(EntryField::TxPwr, typed)]).await;
+            let cty = oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap();
+            app.cty = Some(std::sync::Arc::new(cty));
+            app.big_cty = app.cty.clone();
+            assert_eq!(app.contest_group_text(true), "", "moc bez podpowiedzi");
+            let _task = app.handle(Message::ContestGroup { sent: true, value: "100".into() });
+            for call in ["W1AW", "K1ABC"] {
+                let _task = app.update(Message::Entry(EntryField::Call, call.into()));
+                assert_eq!(app.contest_group_text(true), "100");
+                let _task = app.handle(Message::ContestGroup { sent: false, value: "CT".into() });
+                assert!(app.submit_qso(), "{:?}", app.core.status);
+                until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|r| r.call == call)).await;
+                assert_eq!(exchange_columns(&path, call).await.1.as_deref(), Some("100"));
+            }
+            let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+            assert!(book.qsos().await.unwrap().iter().all(|q| q.tx_pwr.is_none()));
+            book.close().await;
+            drop(app);
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_dir_all(catalog);
+        }
     }
 
     /// redesign-contest-qso-entry 1.2–1.4, 2.3: grupy z profilu i licznika, Spacja i Tab,

@@ -9,11 +9,15 @@ use uuid::Uuid;
 
 use crate::adif::format_mhz;
 use crate::error::{Error, Result};
-use crate::logbook::{DUPLICATE_WINDOW_SECS, validate_profile, validate_qso};
+use crate::logbook::{validate_profile, validate_qso};
 use crate::model::{ContactedRefs, NewQso, Propagation, QsoProfile, QsoRecord, SolarIndices, UploadService, new_id};
 use crate::station_fields::STATION_FIELDS;
 use crate::time::{is_adif_date, is_utc, parse_utc};
 use crate::values::{StationValues, Value};
+
+/// Podwójnie zalogowane QSO: ten sam znak, pasmo i emisja w odległości najwyżej 5 minut. Dwa
+/// komputery tej samej stacji mogą niezależnie zapisać tę samą łączność.
+const DUPLICATE_WINDOW_SECS: i64 = 300;
 
 /// Profile i QSO logu odczytane w jednej chwili (design D1). QSO mają surowe nadpisania
 /// pól stacji, a nie wartości efektywne.
@@ -180,7 +184,7 @@ pub fn profile_differences(master: &QsoProfile, slave: &QsoProfile) -> Vec<Field
 }
 
 fn same_profile(a: &QsoProfile, b: &QsoProfile) -> bool {
-    a.name == b.name && STATION_FIELDS.iter().all(|f| same_value(a.station.get(f.column), b.station.get(f.column)))
+    a.name == b.name && a.station.same_as(&b.station)
 }
 
 /// Taki sam profil o innym identyfikatorze; przy kilku najmniejszy identyfikator.
@@ -210,6 +214,7 @@ fn contact_fields(r: &QsoRecord) -> Vec<(&'static str, Option<String>)> {
         name,
         qth,
         comment,
+        tx_pwr,
         solar,
         prop,
         refs,
@@ -238,6 +243,7 @@ fn contact_fields(r: &QsoRecord) -> Vec<(&'static str, Option<String>)> {
         ("NAME", name.clone()),
         ("QTH", qth.clone()),
         ("COMMENT", comment.clone()),
+        ("TX_PWR", tx_pwr.map(|p| p.to_string())),
         ("SFI", int(sfi)),
         ("K_INDEX", int(k_index)),
         ("A_INDEX", int(a_index)),

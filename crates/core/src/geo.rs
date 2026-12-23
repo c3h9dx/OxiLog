@@ -5,7 +5,7 @@
 //! więc wyniki są powtarzalne w testach.
 
 use crate::logbook::is_maidenhead;
-use crate::values::{StationValues, Value};
+use crate::values::StationValues;
 
 /// Średni promień Ziemi w kilometrach.
 pub const EARTH_RADIUS_KM: f64 = 6371.0;
@@ -45,18 +45,9 @@ pub fn grid_center(grid: &str) -> Option<LatLon> {
     Some(LatLon::new(lat + last.1 / 2.0, lon + last.0 / 2.0))
 }
 
-/// Pozycja stacji z pól profilu (map-view): współrzędne `my_lat` i `my_lon` mają
-/// pierwszeństwo, potem środek lokatora `my_grid`.
+/// Pozycja stacji (map-view): środek lokatora `my_grid`.
 pub fn station_position(station: &StationValues) -> Option<LatLon> {
-    let real = |c| match station.get(c) {
-        Some(Value::Real(v)) => Some(*v),
-        Some(Value::Integer(v)) => Some(*v as f64),
-        _ => None,
-    };
-    match (real("my_lat"), real("my_lon")) {
-        (Some(lat), Some(lon)) => Some(LatLon::new(lat, lon)),
-        _ => station.text("my_grid").and_then(grid_center),
-    }
+    station.text("my_grid").and_then(grid_center)
 }
 
 /// Azymut początkowy (stopnie od północy, 0–360, krótka droga) i odległość
@@ -204,12 +195,10 @@ mod tests {
     fn pozycja_stacji_z_profilu() {
         let grid = StationValues::new().with("my_grid", "KN09").unwrap();
         assert_eq!(station_position(&grid), Some(LatLon::new(49.5, 21.0)));
-        let coords = StationValues::new().with("my_lat", 50.06).unwrap().with("my_lon", 19.94).unwrap();
-        assert_eq!(station_position(&coords), Some(LatLon::new(50.06, 19.94)));
-        let both = coords.clone().with("my_grid", "KN09").unwrap();
-        assert_eq!(station_position(&both), Some(LatLon::new(50.06, 19.94)), "współrzędne przed lokatorem");
-        let only_lat = StationValues::new().with("my_lat", 50.0).unwrap().with("my_grid", "JO90").unwrap();
-        assert_eq!(station_position(&only_lat), Some(LatLon::new(50.5, 19.0)));
+        let square = StationValues::new().with("my_grid", "JO90").unwrap();
+        assert_eq!(station_position(&square), Some(LatLon::new(50.5, 19.0)));
+        let no_grid = StationValues::new().with("station_call", "SP9ABC").unwrap();
+        assert_eq!(station_position(&no_grid), None);
         assert_eq!(station_position(&StationValues::new()), None);
     }
 

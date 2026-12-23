@@ -94,20 +94,32 @@ async fn nadpisanie_lokatora() {
     assert_eq!(lb.qso(q.id).await.unwrap().station.text("my_grid"), Some("KN09AC"));
 }
 
+/// trim-station-fields 1.2: „Nadpisanie mocy”, „Moc wpisana przy QSO”, „Poprawka mocy w Edycji
+/// QSO”, „Niepoprawna moc” i „Moc przy operacjach na profilu”.
 #[tokio::test]
-async fn nadpisanie_mocy() {
-    let mut st = station(&[("station_call", "SP9XYZ")]);
-    st.set("tx_pwr", 100.0).unwrap();
-    let mut lb = logbook().await;
-    let p = lb.create_profile("Dom", st).await.unwrap();
-    lb.set_active_profile(p.id).await.unwrap();
-
-    let mut q = qso("DL1ABC");
-    q.overrides.set("tx_pwr", 10.0).unwrap();
-    let low = lb.save_qso(q).await.unwrap();
+async fn moc_w_qso() {
+    let (mut lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let low = lb.save_qso(NewQso { tx_pwr: Some(10.0), ..qso("DL1ABC") }).await.unwrap();
     let next = save(&lb, "DL2ABC").await;
-    assert_eq!(low.station.get("tx_pwr"), Some(&Value::Real(10.0)));
-    assert_eq!(next.station.get("tx_pwr"), Some(&Value::Real(100.0)));
+    assert_eq!((low.tx_pwr, next.tx_pwr), (Some(10.0), None));
+    assert!(low.overridden.is_empty());
+
+    let q = lb.edit_qso(low.id, QsoEdit { tx_pwr: Some(5.5), ..low.to_edit() }).await.unwrap();
+    assert_eq!((q.tx_pwr, q.profile_id, q.overridden.is_empty()), (Some(5.5), Some(p.id), true));
+    for bad in [-5.0, f64::NAN, f64::INFINITY] {
+        let invalid = |r: oxilog_core::Result<oxilog_core::Qso>| matches!(r, Err(Error::Validation { field: "tx_pwr", kind: Invalid::OutOfRange }));
+        assert!(invalid(lb.save_qso(NewQso { tx_pwr: Some(bad), ..qso("DL3ABC") }).await));
+        assert!(invalid(lb.edit_qso(q.id, QsoEdit { tx_pwr: Some(bad), ..q.to_edit() }).await));
+    }
+    assert_eq!(lb.qsos().await.unwrap().len(), 2);
+
+    lb.restore_profile_data(p.id, Confirm::No).await.unwrap();
+    assert_eq!(lb.qso(q.id).await.unwrap().tx_pwr, Some(5.5));
+    lb.delete_profile(p.id, oxilog_core::DeleteMode::KeepQsos, Confirm::No).await.unwrap();
+    let q = lb.qso(q.id).await.unwrap();
+    assert_eq!((q.tx_pwr, q.profile_id), (Some(5.5), None));
+    let q = lb.edit_qso(q.id, QsoEdit { tx_pwr: None, ..q.to_edit() }).await.unwrap();
+    assert_eq!(q.tx_pwr, None);
 }
 
 #[tokio::test]
@@ -123,22 +135,7 @@ async fn rozroznienie_pol_w_podgladzie_qso() {
     assert!(!q.is_overridden("station_call"));
 }
 
-// ---- Cofnięcie nadpisania (6.3) ----
-
-#[tokio::test]
-async fn powrot_do_wartosci_z_profilu() {
-    let mut st = station(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]);
-    st.set("tx_pwr", 50.0).unwrap();
-    let mut lb = logbook().await;
-    let p = lb.create_profile("Dom", st).await.unwrap();
-    lb.set_active_profile(p.id).await.unwrap();
-    let q = save(&lb, "DL1ABC").await;
-    let q = lb.set_qso_override(q.id, "tx_pwr", 5.0).await.unwrap();
-    assert!(q.is_overridden("tx_pwr"));
-    let q = lb.clear_qso_override(q.id, "tx_pwr").await.unwrap();
-    assert_eq!(q.station.get("tx_pwr"), Some(&Value::Real(50.0)));
-    assert!(!q.is_overridden("tx_pwr"));
-}
+// ---- Pola stacji tylko do odczytu ----
 
 /// enforce-qso-profile-fields 1.2: w QSO z profilem pól chronionych nie da się nadpisać ani
 /// cofnąć ich wyjątku; edycja raportu zachowuje wyjątek z importu, a QSO bez profilu
@@ -170,13 +167,33 @@ async fn pola_chronione_w_pojedynczym_qso() {
     assert_eq!(free.station.text("my_grid"), Some("JO91"));
 }
 
+/// trim-station-fields 1.1: żadnego z 16 pól nie da się nadpisać w QSO z profilem, ani w nowym,
+/// ani w zapisanym; „Inny program z profilu”.
 #[tokio::test]
-async fn cofniecie_nadpisania_bez_profilu_jest_odrzucane() {
-    let (mut lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
+async fn zadnego_pola_stacji_nie_da_sie_nadpisac() {
+    let (mut lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_sig", "wca"), ("my_sig_info", "SP-00123")]).await;
     let q = save(&lb, "DL1ABC").await;
+    assert_eq!((q.station.text("my_sig"), q.station.text("my_sig_info")), (Some("WCA"), Some("SP-00123")));
+    assert!(q.overridden.is_empty());
+    for f in oxilog_core::station_fields::STATION_FIELDS {
+        let value = match f.ty {
+            oxilog_core::station_fields::FieldType::Integer => Value::Integer(5),
+            _ if f.column == "my_vucc_grids" => "KN09,KN19".into(),
+            _ => "KN09".into(),
+        };
+        let refused = |r: oxilog_core::Result<oxilog_core::Qso>| {
+            matches!(r, Err(Error::Validation { field, kind: Invalid::ProtectedByProfile }) if field == f.column)
+        };
+        let overrides = oxilog_core::StationValues::new().with(f.column, value.clone()).unwrap();
+        assert!(refused(lb.save_qso(NewQso { overrides, ..qso("DL2ABC") }).await), "{}", f.column);
+        assert!(refused(lb.set_qso_override(q.id, f.column, value).await), "{}", f.column);
+        assert!(refused(lb.clear_qso_override(q.id, f.column).await), "{}", f.column);
+    }
+    assert_eq!(lb.qso(q.id).await.unwrap(), q);
+
+    // Bez profilu to zwykłe pole: można je też wyczyścić.
     lb.delete_profile(p.id, oxilog_core::DeleteMode::KeepQsos, Confirm::No).await.unwrap();
-    assert!(matches!(lb.clear_qso_override(q.id, "my_grid").await, Err(Error::Validation { field: "my_grid", kind: Invalid::NoProfileToInherit })));
-    assert_eq!(lb.qso(q.id).await.unwrap().station.text("my_grid"), Some("KN09AB"));
+    assert_eq!(lb.clear_qso_override(q.id, "my_sig").await.unwrap().station.text("my_sig"), None);
 }
 
 // ---- Lokator korespondenta (add-workspace) -------------------------------------------
@@ -497,20 +514,19 @@ async fn identyfikator_zawodow_korzysta_z_regul_profilu() {
 
 // ---- Zmiana Profilu QSO w edycji (add-qso-edit-profile-picker 1.1) ----
 
-/// Przeniesienie do innego (także zablokowanego) profilu: pola chronione z nowego profilu
-/// zamiast wyjątku z importu, nadpisana moc zostaje, antena bez nadpisania z nowego profilu.
+/// Przeniesienie do innego (także zablokowanego) profilu: pola stacji z nowego profilu
+/// zamiast wyjątku z importu, moc QSO zostaje.
 #[tokio::test]
 async fn zmiana_profilu_qso() {
     let mut lb = logbook().await;
-    let home = profile(&lb, "Dom", &[("station_call", "SP9ABC"), ("my_grid", "JO90"), ("my_antenna", "Yagi")]).await;
-    let mut station = station(&[("station_call", "SP9ABC/1"), ("my_grid", "JO82"), ("my_antenna", "GP")]);
-    station.set("tx_pwr", 100.0).unwrap();
+    let home = profile(&lb, "Dom", &[("station_call", "SP9ABC"), ("my_grid", "JO90"), ("my_city", "Krakow")]).await;
+    let station = station(&[("station_call", "SP9ABC/1"), ("my_grid", "JO82"), ("my_sig", "WCA")]);
     let away = lb.create_profile("Wakacje", station).await.unwrap();
     lb.set_profile_locked(away.id, true).await.unwrap();
     lb.set_active_profile(home.id).await.unwrap();
     let mut new = qso("DL1ABC");
     new.overrides.set("my_grid", "JO91").unwrap();
-    new.overrides.set("tx_pwr", 5.0).unwrap();
+    new.tx_pwr = Some(5.0);
     let saved = save_imported(&lb, new).await;
     assert!(saved.is_overridden("my_grid"));
 
@@ -525,9 +541,8 @@ async fn zmiana_profilu_qso() {
 
     let q = lb.edit_qso(saved.id, QsoEdit { profile_id: Some(away.id), ..saved.to_edit() }).await.unwrap();
     assert_eq!(q.profile_id, Some(away.id));
-    assert_eq!((q.station.text("station_call"), q.station.text("my_grid"), q.station.text("my_antenna")), (Some("SP9ABC/1"), Some("JO82"), Some("GP")));
-    assert_eq!(q.station.get("tx_pwr"), Some(&Value::Real(5.0)));
-    assert_eq!(q.overridden.iter().copied().collect::<Vec<_>>(), ["tx_pwr"]);
+    assert_eq!((q.station.text("station_call"), q.station.text("my_grid"), q.station.text("my_sig")), (Some("SP9ABC/1"), Some("JO82"), Some("WCA")));
+    assert_eq!((q.tx_pwr, q.overridden.is_empty()), (Some(5.0), true));
     assert_eq!((&q.operator, q.to_edit()), (&saved.operator, saved.to_edit()), "operator i pola łączności bez zmian");
 }
 
@@ -537,11 +552,11 @@ async fn przypisanie_profilu_qso_bez_profilu() {
     let lb = logbook().await;
     let home = profile(&lb, "Dom", &[("station_call", "SP9ABC"), ("my_grid", "JO90")]).await;
     let mut new = qso("DL1ABC");
-    new.overrides = station(&[("station_call", "SP9OLD"), ("my_city", "Tarnow"), ("my_rig", "K3")]);
+    new.overrides = station(&[("station_call", "SP9OLD"), ("my_city", "Tarnow"), ("my_sig", "WCA")]);
     let saved = save_imported(&lb, new).await;
     assert_eq!(saved.profile_id, None);
     let q = lb.edit_qso(saved.id, QsoEdit { profile_id: Some(home.id), ..saved.to_edit() }).await.unwrap();
     assert_eq!(q.profile_id, Some(home.id));
     assert_eq!((q.station.text("station_call"), q.station.text("my_grid"), q.station.text("my_city")), (Some("SP9ABC"), Some("JO90"), None));
-    assert_eq!((q.station.text("my_rig"), q.is_overridden("my_rig")), (Some("K3"), true));
+    assert_eq!((q.station.text("my_sig"), q.overridden.is_empty()), (None, true));
 }

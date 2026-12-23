@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use oxilog_core::adif::{Field, Reject, get, parse};
+use oxilog_core::adif::{Duplicate, DuplicateOf, Field, Reject, get, parse};
 use oxilog_core::model::{NewQso, QsoRecord};
 use oxilog_core::{Error, Logbook, QsoProfile};
 
@@ -32,7 +32,7 @@ const REKORD: &str = "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>2
 async fn import_z_danymi_stacji() {
     let (lb, p) = z_profilem(&[("station_call", "SP9XYZ"), ("my_grid", "JO82")]).await;
     let r = import(&lb, &p, "<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<MY_GRIDSQUARE:4>JO90<EOR>").await;
-    assert_eq!((r.records, r.imported, r.duplicates), (1, 1, 0));
+    assert_eq!((r.records, r.imported, r.duplicates.len()), (1, 1, 0));
     let q = lb.qsos().await.unwrap().remove(0);
     assert_eq!(q.call, "DL1ABC");
     assert_eq!(q.qso_time, "2024-05-01T18:30:00Z");
@@ -61,27 +61,80 @@ async fn ponowny_import_tego_samego_pliku() {
     let text = format!("{REKORD}<CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1900<FREQ:5>7.030<MODE:2>CW<EOR>");
     assert_eq!(import(&lb, &p, &text).await.imported, 2);
     let r = import(&lb, &p, &text).await;
-    assert_eq!((r.imported, r.duplicates), (0, 2));
+    assert_eq!((r.imported, r.duplicates.len()), (0, 2));
     assert_eq!(lb.qsos().await.unwrap().len(), 2);
 }
 
-#[tokio::test]
-async fn duplikaty_w_pliku_i_granica_pieciu_minut() {
+/// Rekord z DL1ABC z 2026-12-20 o podanym `TIME_ON`.
+fn o_czasie(time: &str, band: &str, mode: &str) -> String {
+    format!("<CALL:6>DL1ABC<QSO_DATE:8>20261220<TIME_ON:{}>{time}<BAND:{}>{band}<MODE:{}>{mode}<EOR>\n", time.len(), band.len(), mode.len())
+}
+
+/// exact-adif-duplicates 1.2 i 2.1: import kolejnych plików do jednego logu; wynik ostatniego to
+/// liczba nowych QSO i duplikaty (numer rekordu, pochodzenie).
+async fn importy(files: &[&[&str]]) -> (u64, Vec<(usize, DuplicateOf)>) {
     let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
-    let rec = |t: &str, band: &str, mode: &str| {
-        format!("<CALL:6>DL1ABC<QSO_DATE:8>20240501<TIME_ON:{}>{t}<BAND:{}>{band}<MODE:{}>{mode}<EOR>\n", t.len(), band.len(), mode.len())
-    };
-    let text = [
-        rec("183000", "20m", "CW"),
-        rec("183500", "20m", "CW"), // 300 s: duplikat
-        rec("182501", "20m", "CW"), // 299 s wcześniej: duplikat
-        rec("183501", "20m", "CW"), // 301 s: nowe QSO
-        rec("183000", "40m", "CW"), // inne pasmo
-        rec("183000", "20m", "SSB"), // inna emisja
-    ]
-    .concat();
+    let mut last = Default::default();
+    for times in files {
+        let text: String = times.iter().map(|t| o_czasie(t, "20m", "CW")).collect();
+        last = import(&lb, &p, &text).await;
+    }
+    (last.imported, last.duplicates.into_iter().map(|d| (d.record, d.of)).collect())
+}
+
+fn w_logu(time: &str) -> DuplicateOf {
+    DuplicateOf::Log { qso_time: format!("2026-12-20T{time}Z") }
+}
+
+#[tokio::test]
+async fn duplikat_ma_ten_sam_czas() {
+    use DuplicateOf::Record;
+    // „Dwa bliskie QSO w pliku” i „Bliskie QSO w logu”; ta sama minuta z sekundami to za mało.
+    assert_eq!(importy(&[&["123000", "123300", "123001"]]).await, (3, vec![]));
+    assert_eq!(importy(&[&["123000"], &["123001"]]).await, (1, vec![]));
+    assert_eq!(importy(&[&["183000", "183000"]]).await, (1, vec![(2, Record(1))]));
+    // „Rekord bez sekund”: wystarcza minuta, ale nie sąsiednia.
+    assert_eq!(importy(&[&["183042"], &["1830", "1831"]]).await, (1, vec![(1, w_logu("18:30:42"))]));
+    assert_eq!(importy(&[&["183059"], &["1831", "1829"]]).await, (2, vec![]));
+    // „Rekord bez sekund wcześniej w pliku”, w obu kolejnościach.
+    assert_eq!(importy(&[&["1830", "183042"]]).await, (1, vec![(2, Record(1))]));
+    assert_eq!(importy(&[&["183042", "1830"]]).await, (1, vec![(2, Record(1))]));
+    // Czas `183000` w pliku jest dokładny, więc 18:30:42 to inne QSO.
+    assert_eq!(importy(&[&["183000", "183042"]]).await, (2, vec![]));
+    // Kilka pasujących QSO: najpierw równy czas, potem najwcześniejsze.
+    assert_eq!(importy(&[&["183020", "183010"], &["1830"]]).await, (0, vec![(1, w_logu("18:30:10"))]));
+    assert_eq!(importy(&[&["1829", "183020", "183000"], &["183020", "1830"]]).await, (0, vec![(1, w_logu("18:30:20")), (2, w_logu("18:30:00"))]));
+}
+
+#[tokio::test]
+async fn inne_pasmo_i_emisja_to_nie_duplikat() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let text = [o_czasie("1830", "20m", "CW"), o_czasie("1830", "40m", "CW"), o_czasie("1830", "20m", "SSB")].concat();
     let r = import(&lb, &p, &text).await;
-    assert_eq!((r.imported, r.duplicates), (4, 2));
+    assert_eq!((r.imported, r.duplicates.len()), (3, 0));
+}
+
+/// exact-adif-duplicates 2.1: „Duplikat QSO z logu” i „Duplikat w pliku” z danymi rekordu.
+#[tokio::test]
+async fn dane_pominietych_duplikatow() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    import(&lb, &p, &o_czasie("183042", "20m", "CW")).await;
+    let text = [o_czasie("1900", "20m", "CW"), o_czasie("1830", "20m", "CW"), o_czasie("190015", "20m", "CW")].concat();
+    let r = import(&lb, &p, &text).await;
+    let duplicate = |record, time: &str, has_seconds, of| Duplicate {
+        record,
+        call: "DL1ABC".into(),
+        band: Some("20M".into()),
+        mode: "CW".into(),
+        qso_time: format!("2026-12-20T{time}Z"),
+        has_seconds,
+        of,
+    };
+    assert_eq!(r.imported, 1);
+    assert_eq!(
+        r.duplicates,
+        [duplicate(2, "18:30:00", false, w_logu("18:30:42")), duplicate(3, "19:00:15", true, DuplicateOf::Record(1))]
+    );
 }
 
 #[tokio::test]
@@ -91,7 +144,7 @@ async fn duplikat_z_istniejacym_qso_bez_pasma() {
     let q = save(&lb, "DL1ABC").await;
     let (date, time) = (q.qso_time[..10].replace('-', ""), q.qso_time[11..19].replace(':', ""));
     let r = import(&lb, &p, &format!("<CALL:6>DL1ABC<QSO_DATE:8>{date}<TIME_ON:6>{time}<BAND:3>20M<MODE:2>CW<EOR>")).await;
-    assert_eq!((r.imported, r.duplicates), (0, 1));
+    assert_eq!((r.imported, r.duplicates.len()), (0, 1));
 }
 
 #[tokio::test]
@@ -342,7 +395,7 @@ async fn pomiar_importu_i_eksportu_100000_qso() {
         "plik {:.1} MB: odczyt {parsed:?}; import {} QSO ({} duplikatów) {imported:?}; eksport {n} QSO ({:.1} MB) {exported:?}",
         text.len() as f64 / 1e6,
         r.imported,
-        r.duplicates,
+        r.duplicates.len(),
         size as f64 / 1e6
     );
     lb.close().await;
@@ -412,4 +465,53 @@ async fn hrabstwo_w_imporcie_i_eksporcie() {
     assert_eq!((qsos[0].cnty.as_deref(), qsos[1].cnty.as_deref()), (Some("CT,HARTFORD"), None));
     let a = export(&lb, None).await;
     assert_eq!((get(&a.records[0], "CNTY"), get(&a.records[1], "CNTY")), (Some("CT,HARTFORD"), None));
+}
+
+// ---- Moc i nieobsługiwane dane stacji (trim-station-fields 2.1) ----
+
+fn rekord(extra: &[(&str, &str)]) -> String {
+    let fields: String = extra.iter().map(|(n, v)| format!("<{n}:{}>{v}", v.len())).collect();
+    REKORD.replace("<EOR>", &format!("{fields}<EOR>"))
+}
+
+/// Scenariusze „Import i eksport mocy” i „Moc tekstem”; wartość z pól dodatkowych znika, gdy
+/// użytkownik wpisze moc.
+#[tokio::test]
+async fn moc_w_adif() {
+    for (value, power) in [("5.5", Some(5.5)), ("0", Some(0.0)), ("QRP", None), ("-5", None), ("inf", None)] {
+        let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+        let r = import(&lb, &p, &rekord(&[("TX_PWR", value)])).await;
+        assert_eq!((r.imported, r.warnings.len()), (1, 0));
+        assert_eq!(r.extra_fields.contains_key("TX_PWR"), power.is_none(), "{value}");
+        let q = lb.qsos().await.unwrap().remove(0);
+        assert_eq!(q.tx_pwr, power, "{value}");
+        assert!(q.overridden.is_empty());
+        assert_eq!(get(&export(&lb, None).await.records[0], "TX_PWR"), Some(value));
+
+        let q = lb.edit_qso(q.id, oxilog_core::QsoEdit { tx_pwr: Some(10.0), ..q.to_edit() }).await.unwrap();
+        assert_eq!(get(&export(&lb, None).await.records[0], "TX_PWR"), Some("10"));
+        lb.edit_qso(q.id, oxilog_core::QsoEdit { tx_pwr: None, ..q.to_edit() }).await.unwrap();
+        assert_eq!(get(&export(&lb, None).await.records[0], "TX_PWR"), None, "{value} nie wraca po wyczyszczeniu mocy");
+    }
+}
+
+/// Scenariusze „Sprzęt i współrzędne z innego programu” i „Różny sprzęt w jednym profilu”.
+#[tokio::test]
+async fn nieobslugiwane_dane_stacji() {
+    const FIELDS: [(&str, &str); 5] =
+        [("MY_RIG", "IC-7300"), ("MY_ANTENNA", "Dipole"), ("MY_LAT", "N050 03.900"), ("MY_LON", "E019 56.400"), ("MY_ALTITUDE", "219")];
+    let lb = logbook().await;
+    let mut all = vec![("STATION_CALLSIGN", "SP9XYZ")];
+    all.extend(FIELDS);
+    let text = rekord(&all) + &rekord(&[("STATION_CALLSIGN", "SP9XYZ"), ("MY_RIG", "KX2")]).replace("DL1ABC", "DL2ABC");
+    let r = lb.import_adif(&parse(text.as_bytes()).unwrap(), oxilog_core::ImportProfile::Auto, None).await.unwrap();
+    assert_eq!((r.imported, r.profiles_created), (2, 1));
+    let names: Vec<_> = r.extra_fields.keys().map(String::as_str).collect();
+    assert_eq!(names, ["MY_ALTITUDE", "MY_ANTENNA", "MY_LAT", "MY_LON", "MY_RIG"]);
+    let out = export(&lb, None).await;
+    let rec = |call: &str| out.records.iter().find(|r| get(r, "CALL") == Some(call)).unwrap();
+    for (name, value) in FIELDS {
+        assert_eq!(get(rec("DL1ABC"), name), Some(value));
+    }
+    assert_eq!(get(rec("DL2ABC"), "MY_RIG"), Some("KX2"));
 }

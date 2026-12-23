@@ -10,7 +10,6 @@ use crate::station_fields::{FieldType, STATION_FIELDS, StationField, by_column};
 pub enum Value {
     Text(String),
     Integer(i64),
-    Real(f64),
 }
 
 impl std::fmt::Display for Value {
@@ -18,20 +17,17 @@ impl std::fmt::Display for Value {
         match self {
             Value::Text(s) => f.write_str(s),
             Value::Integer(v) => write!(f, "{v}"),
-            Value::Real(v) => write!(f, "{v}"),
         }
     }
 }
 
 impl Value {
     /// Równość wartości znormalizowanych: tekst po usunięciu spacji z brzegów
-    /// z rozróżnieniem wielkości liter, liczby rzeczywiste z tolerancją 1e-6.
+    /// z rozróżnieniem wielkości liter.
     pub fn same_as(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::Text(a), Value::Text(b)) => a.trim() == b.trim(),
             (Value::Integer(a), Value::Integer(b)) => a == b,
-            (Value::Real(a), Value::Real(b)) => (a - b).abs() <= 1e-6,
-            (Value::Real(a), Value::Integer(b)) | (Value::Integer(b), Value::Real(a)) => (a - *b as f64).abs() <= 1e-6,
             _ => false,
         }
     }
@@ -53,12 +49,6 @@ impl From<&str> for Value {
 impl From<i64> for Value {
     fn from(v: i64) -> Self {
         Value::Integer(v)
-    }
-}
-
-impl From<f64> for Value {
-    fn from(v: f64) -> Self {
-        Value::Real(v)
     }
 }
 
@@ -121,23 +111,13 @@ impl StationValues {
         self.0.retain(|column, v| !base.get(column).is_some_and(|b| v.same_as(b)));
     }
 
-    /// Wartości pól chronionych (klucz profilu przy imporcie Auto).
-    pub fn protected_part(&self) -> StationValues {
-        StationValues(self.0.iter().filter(|(c, _)| by_column(c).is_some_and(|f| f.protected)).map(|(c, v)| (*c, v.clone())).collect())
-    }
-
-    /// Te same wartości wszystkich pól chronionych; brak pola równa się tylko brakowi.
-    pub fn same_protected(&self, other: &StationValues) -> bool {
-        crate::station_fields::protected().all(|f| match (self.get(f.column), other.get(f.column)) {
+    /// Te same wartości wszystkich pól; brak pola równa się tylko brakowi.
+    pub fn same_as(&self, other: &StationValues) -> bool {
+        STATION_FIELDS.iter().all(|f| match (self.get(f.column), other.get(f.column)) {
             (None, None) => true,
             (Some(a), Some(b)) => a.same_as(b),
             _ => false,
         })
-    }
-
-    /// Usuwa wartości pól chronionych (QSO dziedziczy je z profilu).
-    pub fn remove_protected(&mut self) {
-        self.0.retain(|c, _| !by_column(c).is_some_and(|f| f.protected));
     }
 
     pub(crate) fn insert_raw(&mut self, column: &'static str, value: Value) {
@@ -162,8 +142,6 @@ fn normalize(field: &'static StationField, value: Value) -> Result<Option<Value>
             }
         }
         (FieldType::Integer, Value::Integer(v)) => Some(Value::Integer(v)),
-        (FieldType::Real, Value::Real(v)) if v.is_finite() => Some(Value::Real(v)),
-        (FieldType::Real, Value::Integer(v)) => Some(Value::Real(v as f64)),
         _ => return Err(Error::WrongType(field.column)),
     })
 }
@@ -178,13 +156,13 @@ mod tests {
             .with("station_call", " sp9xyz/p ").unwrap()
             .with("my_grid", "KN09ab").unwrap()
             .with("my_city", "Bielsko-Biała").unwrap()
-            .with("tx_pwr", 5_i64).unwrap()
-            .with("my_rig", "  ").unwrap();
+            .with("my_dxcc", 269_i64).unwrap()
+            .with("my_state", "  ").unwrap();
         assert_eq!(v.text("station_call"), Some("SP9XYZ/P"));
         assert_eq!(v.text("my_grid"), Some("KN09AB"));
         assert_eq!(v.text("my_city"), Some("Bielsko-Biała"));
-        assert_eq!(v.get("tx_pwr"), Some(&Value::Real(5.0)));
-        assert_eq!(v.get("my_rig"), None, "pusty tekst oznacza brak wartości");
+        assert_eq!(v.get("my_dxcc"), Some(&Value::Integer(269)));
+        assert_eq!(v.get("my_state"), None, "pusty tekst oznacza brak wartości");
     }
 
     #[test]

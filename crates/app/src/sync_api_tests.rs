@@ -21,7 +21,6 @@ pub(crate) fn full_profile() -> QsoProfile {
             FieldType::Text if f.column == "my_vucc_grids" => Ok(()),
             FieldType::Text => station.set(f.column, format!("X{i}").as_str()),
             FieldType::Integer => station.set(f.column, i as i64),
-            FieldType::Real => station.set(f.column, i as f64 + 0.25),
         }
         .unwrap();
     }
@@ -55,11 +54,12 @@ pub(crate) fn full_qso(profile: &QsoProfile) -> QsoRecord {
             name: s("Hans"),
             qth: s("Berlin"),
             comment: s("tnx \"QSO\"\n73"),
+            tx_pwr: Some(5.5),
             solar: SolarIndices { sfi: Some(145), k_index: Some(3), a_index: Some(12) },
             prop: Propagation { prop_mode: s("SAT"), sat_name: s("RS-44"), band_rx: s("2M"), freq_rx: Some(145_950_000), vucc_grids: s("JO80,JO81") },
             refs: ContactedRefs { sota_ref: s("DM/BW-001"), pota_ref: s("DE-0001"), wwff_ref: s("DLFF-0001"), iota: s("EU-042") },
             dxcc: DxccFields { dxcc: Some(230), cont: s("EU"), cqz: Some(14), ituz: Some(28) },
-            overrides: StationValues::new().with("tx_pwr", 5.5).unwrap().with("my_rig", "KX2").unwrap(),
+            overrides: StationValues::new().with("my_grid", "KN09AC").unwrap().with("my_sig", "WCA").unwrap(),
         },
         qsl: Confirmations { lotw: rcvd("20261221"), eqsl: rcvd("20261222"), card: rcvd("20261223") },
         upload: UploadStatus { lotw: sent('Y', "20261220"), eqsl: sent('I', "20261220"), clublog: sent('M', "20261220") },
@@ -148,12 +148,28 @@ fn brakujace_i_nieznane_pole() {
 fn niepoprawne_wartosci_pol_stacji() {
     let good = to_json(&Profile::from(&full_profile()));
     assert!(decode::<Profile>(good.to_string().as_bytes()).is_ok());
-    for (column, value) in [("my_grid", json!("kn09ab")), ("my_dxcc", json!("269")), ("tx_pwr", json!("5")), ("my_city", json!(5)), ("my_rig", json!(""))] {
+    for (column, value) in [("my_grid", json!("kn09ab")), ("my_dxcc", json!("269")), ("my_city", json!(5)), ("my_state", json!("")), ("my_rig", json!("KX2"))] {
         let mut data = good.clone();
         data["station"][column] = value;
         let e = decode::<Profile>(data.to_string().as_bytes()).unwrap_err();
         assert!(e.detail.contains(column), "{e:?}");
     }
+}
+
+/// trim-station-fields 4.2: moc jest wymaganym polem QSO, a nie stacji.
+#[test]
+fn moc_w_qso() {
+    let p = full_profile();
+    let good = to_json(&Snapshot::from(&LogSnapshot { profiles: vec![p.clone()], qsos: vec![full_qso(&p)] }));
+    assert_eq!(good["qsos"][0]["tx_pwr"], json!(5.5));
+    let refused = |change: &dyn Fn(&mut Json)| {
+        let mut data = good.clone();
+        change(&mut data);
+        decode::<Snapshot>(data.to_string().as_bytes()).is_err()
+    };
+    assert!(refused(&|d| _ = d["qsos"][0].as_object_mut().unwrap().remove("tx_pwr")));
+    assert!(refused(&|d| d["qsos"][0]["tx_pwr"] = json!("5")));
+    assert!(refused(&|d| d["profiles"][0]["station"]["tx_pwr"] = json!(5)));
 }
 
 /// Opis zna każdy rodzaj błędu i każdą kolumnę stacji.

@@ -294,6 +294,8 @@ pub struct NewQso {
     pub qth: Option<String>,
     /// Komentarz do QSO (ADIF `COMMENT`).
     pub comment: Option<String>,
+    /// Moc nadawania w watach (ADIF `TX_PWR`); należy tylko do QSO, nie do profilu.
+    pub tx_pwr: Option<f64>,
     /// SFI, K i A w chwili QSO (add-qso-space-weather).
     pub solar: SolarIndices,
     pub prop: Propagation,
@@ -328,6 +330,8 @@ pub struct QsoEdit {
     pub name: Option<String>,
     pub qth: Option<String>,
     pub comment: Option<String>,
+    /// Moc nadawania w watach (ADIF `TX_PWR`).
+    pub tx_pwr: Option<f64>,
     /// Kod propagacji (ADIF `PROP_MODE`).
     pub prop_mode: Option<String>,
     /// Nazwa satelity (ADIF `SAT_NAME`).
@@ -393,7 +397,7 @@ impl QsoRow {
     }
 }
 
-/// Wartość pola chronionego otrzymana z WSJT-X, różna od profilu i pominięta przy zapisie:
+/// Wartość pola stacji otrzymana z WSJT-X, różna od profilu i pominięta przy zapisie:
 /// QSO dziedziczy wartość profilu (enforce-qso-profile-fields).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StationDiff {
@@ -403,7 +407,7 @@ pub struct StationDiff {
     pub received: crate::values::Value,
 }
 
-/// QSO zapisane z `LoggedADIF` z pominiętymi różnicami pól chronionych.
+/// QSO zapisane z `LoggedADIF` z pominiętymi różnicami pól stacji.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoggedAdifSaved {
     pub qso: Qso,
@@ -416,6 +420,9 @@ pub struct LoggedAdifSaved {
 pub struct ImportItem {
     pub record: QsoRecord,
     pub auto: bool,
+    /// Nazwa profilu z pliku; w trybie Auto profil musi mieć też tę nazwę
+    /// (add-adif-profile-name D4).
+    pub profile_name: Option<String>,
 }
 
 /// Wynik zapisu importu.
@@ -464,6 +471,8 @@ pub struct Qso {
     pub name: Option<String>,
     pub qth: Option<String>,
     pub comment: Option<String>,
+    /// Moc nadawania w watach (ADIF `TX_PWR`).
+    pub tx_pwr: Option<f64>,
     pub solar: SolarIndices,
     pub prop: Propagation,
     pub refs: ContactedRefs,
@@ -503,6 +512,7 @@ impl Qso {
             name: self.name.clone(),
             qth: self.qth.clone(),
             comment: self.comment.clone(),
+            tx_pwr: self.tx_pwr,
             prop_mode: self.prop.prop_mode.clone(),
             sat_name: self.prop.sat_name.clone(),
             band_rx: self.prop.band_rx.clone(),

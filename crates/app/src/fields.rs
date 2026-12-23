@@ -9,7 +9,6 @@ pub fn format_value(v: Option<&Value>) -> String {
         None => String::new(),
         Some(Value::Text(s)) => s.clone(),
         Some(Value::Integer(i)) => i.to_string(),
-        Some(Value::Real(r)) => r.to_string(),
     }
 }
 
@@ -25,13 +24,6 @@ pub fn parse_value(field: &StationField, text: &str) -> Result<Option<Value>, St
             .parse::<i64>()
             .map(|v| Some(Value::Integer(v)))
             .map_err(|_| tr!("error-integer", field = crate::i18n::field_label(field.column))),
-        FieldType::Real => t
-            .replace(',', ".")
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| Some(Value::Real(v)))
-            .ok_or_else(|| tr!("error-number", field = crate::i18n::field_label(field.column))),
     }
 }
 
@@ -46,6 +38,20 @@ pub fn parse_station<'a>(
         }
     }
     Ok(v)
+}
+
+/// Moc w watach, z kropką albo przecinkiem dziesiętnym; zakres jak w rdzeniu.
+pub fn parse_power(text: &str) -> Result<Option<f64>, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let field = oxilog_core::field::TX_PWR;
+    match t.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()) {
+        None => Err(tr!("error-number", field = crate::i18n::field_label(field))),
+        Some(v) if v < 0.0 => Err(crate::i18n::core_error(&oxilog_core::Error::Validation { field, kind: oxilog_core::Invalid::OutOfRange })),
+        v => Ok(v),
+    }
 }
 
 /// Częstotliwość wpisana w kHz (np. „14025” albo „14025,5”) jako liczba Hz.
@@ -100,11 +106,21 @@ mod tests {
 
     #[test]
     fn parsowanie_wartosci() {
-        let pwr = by_column("tx_pwr").unwrap();
-        assert_eq!(parse_value(pwr, "5,5").unwrap(), Some(Value::Real(5.5)));
-        assert_eq!(parse_value(pwr, " ").unwrap(), None);
-        assert!(parse_value(by_column("my_dxcc").unwrap(), "SP").is_err());
-        assert_eq!(format_value(Some(&Value::Real(5.0))), "5");
+        let dxcc = by_column("my_dxcc").unwrap();
+        assert_eq!(parse_value(dxcc, "269").unwrap(), Some(Value::Integer(269)));
+        assert_eq!(parse_value(dxcc, " ").unwrap(), None);
+        assert!(parse_value(dxcc, "SP").is_err());
+        assert_eq!(format_value(Some(&Value::Integer(5))), "5");
+    }
+
+    #[test]
+    fn moc() {
+        for (text, power) in [("10", Some(10.0)), ("5,5", Some(5.5)), (" 0.5 ", Some(0.5)), ("0", Some(0.0)), (" ", None)] {
+            assert_eq!(parse_power(text), Ok(power), "{text}");
+        }
+        for bad in ["-5", "QRP", "inf", "NaN", "5 W"] {
+            assert!(parse_power(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

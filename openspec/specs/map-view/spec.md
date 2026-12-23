@@ -31,10 +31,10 @@ Dane mapy SHALL być częścią programu. Okno Mapa MUST działać w pełni bez 
 - **THEN** mapa pokazuje kontury kontynentów i granice państw
 
 ### Requirement: Pozycja własnej stacji
-Okno Mapa SHALL zaznaczać pozycję własnej stacji z aktywnego Profilu QSO: szerokość i długość geograficzną, a gdy profil ich nie ma, środek lokatora stacji. Gdy nie ma aktywnego profilu albo profil nie określa pozycji, mapa MUST NOT pokazywać znacznika własnej stacji ani azymutu i odległości.
+Okno Mapa SHALL zaznaczać pozycję własnej stacji w środku lokatora stacji z aktywnego Profilu QSO. Gdy nie ma aktywnego profilu albo profil nie ma lokatora, mapa MUST NOT pokazywać znacznika własnej stacji ani azymutu i odległości.
 
 #### Scenario: Pozycja z lokatora profilu
-- **GIVEN** aktywny Profil QSO z lokatorem KN09 i bez współrzędnych
+- **GIVEN** aktywny Profil QSO z lokatorem KN09
 - **WHEN** użytkownik otwiera okno Mapa
 - **THEN** mapa zaznacza własną stację w środku pola KN09
 
@@ -44,7 +44,7 @@ Okno Mapa SHALL zaznaczać pozycję własnej stacji z aktywnego Profilu QSO: sze
 - **THEN** znacznik własnej stacji przenosi się na pozycję z profilu SOTA
 
 #### Scenario: Profil bez pozycji
-- **GIVEN** aktywny Profil QSO bez lokatora i bez współrzędnych, w New QSO wpisany lokator JO62
+- **GIVEN** aktywny Profil QSO bez lokatora, w New QSO wpisany lokator JO62
 - **WHEN** użytkownik otwiera okno Mapa
 - **THEN** mapa zaznacza tylko korespondenta, bez znacznika własnej stacji i bez azymutu i odległości
 

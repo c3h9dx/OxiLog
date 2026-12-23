@@ -38,18 +38,12 @@ CREATE TABLE qso_profile (
     my_itu_zone  INTEGER,
     my_state     TEXT,
     my_cnty      TEXT,
-    my_lat       REAL,
-    my_lon       REAL,
-    my_altitude  REAL,
     my_sota_ref  TEXT,
     my_pota_ref  TEXT,
     my_wwff_ref  TEXT,
     my_iota      TEXT,
     my_sig       TEXT,
-    my_sig_info  TEXT,
-    my_rig       TEXT,
-    my_antenna   TEXT,
-    tx_pwr       REAL
+    my_sig_info  TEXT
 );
 
 -- QSO. Pola stacji to nadpisania: NULL oznacza „dziedzicz z profilu” (design.md, D5).
@@ -64,6 +58,8 @@ CREATE TABLE qso (
     rst_sent   TEXT,
     rst_rcvd   TEXT,
     operator   TEXT,
+    -- Moc nadawania w watach (ADIF TX_PWR); pole QSO, nie profilu. NULL = brak.
+    tx_pwr     REAL CHECK (tx_pwr >= 0),
     -- Imię i QTH korespondenta (ADIF NAME, QTH; add-callbook-lookup D1). NULL = brak.
     name       TEXT,
     qth        TEXT,
@@ -97,18 +93,12 @@ CREATE TABLE qso (
     my_itu_zone  INTEGER,
     my_state     TEXT,
     my_cnty      TEXT,
-    my_lat       REAL,
-    my_lon       REAL,
-    my_altitude  REAL,
     my_sota_ref  TEXT,
     my_pota_ref  TEXT,
     my_wwff_ref  TEXT,
     my_iota      TEXT,
     my_sig       TEXT,
     my_sig_info  TEXT,
-    my_rig       TEXT,
-    my_antenna   TEXT,
-    tx_pwr       REAL,
     CHECK (freq_hz IS NOT NULL OR band IS NOT NULL)
 );
 
@@ -141,6 +131,7 @@ SELECT
     q.rst_sent,
     q.rst_rcvd,
     q.operator,
+    q.tx_pwr,
     COALESCE(q.station_call, p.station_call) AS station_call,
     COALESCE(q.my_grid, p.my_grid) AS my_grid,
     COALESCE(q.my_city, p.my_city) AS my_city,
@@ -149,17 +140,11 @@ SELECT
     COALESCE(q.my_itu_zone, p.my_itu_zone) AS my_itu_zone,
     COALESCE(q.my_state, p.my_state) AS my_state,
     COALESCE(q.my_cnty, p.my_cnty) AS my_cnty,
-    COALESCE(q.my_lat, p.my_lat) AS my_lat,
-    COALESCE(q.my_lon, p.my_lon) AS my_lon,
-    COALESCE(q.my_altitude, p.my_altitude) AS my_altitude,
     COALESCE(q.my_sota_ref, p.my_sota_ref) AS my_sota_ref,
     COALESCE(q.my_pota_ref, p.my_pota_ref) AS my_pota_ref,
     COALESCE(q.my_wwff_ref, p.my_wwff_ref) AS my_wwff_ref,
     COALESCE(q.my_iota, p.my_iota) AS my_iota,
     COALESCE(q.my_sig, p.my_sig) AS my_sig,
-    COALESCE(q.my_sig_info, p.my_sig_info) AS my_sig_info,
-    COALESCE(q.my_rig, p.my_rig) AS my_rig,
-    COALESCE(q.my_antenna, p.my_antenna) AS my_antenna,
-    COALESCE(q.tx_pwr, p.tx_pwr) AS tx_pwr
+    COALESCE(q.my_sig_info, p.my_sig_info) AS my_sig_info
 FROM qso AS q
 LEFT JOIN qso_profile AS p ON p.id = q.profile_id;

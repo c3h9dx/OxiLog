@@ -7,12 +7,12 @@ Określa okno New QSO w układzie Standard: pola wpisu łączności, pracę z kl
 ## Requirements
 
 ### Requirement: Układ Standard okna New QSO
-Okno New QSO w układzie Standard SHALL zawierać pola: znak korespondenta, częstotliwość, pasmo, emisja, RST nadany, RST odebrany, lokator korespondenta, referencje korespondenta (SOTA, POTA, WWFF, IOTA), rozwijaną sekcję propagacji i odbioru oraz rozwijaną sekcję danych stacji z wszystkimi polami Profilu QSO.
+Okno New QSO w układzie Standard SHALL zawierać pola: znak korespondenta, częstotliwość, pasmo, emisja, RST nadany, RST odebrany, lokator korespondenta, referencje korespondenta (SOTA, POTA, WWFF, IOTA), rozwijaną sekcję propagacji i odbioru oraz rozwijaną sekcję danych stacji z wszystkimi polami Profilu QSO i mocą.
 
 #### Scenario: Pola okna New QSO
 - **GIVEN** otwarty log i aktywny Profil QSO
 - **WHEN** użytkownik otwiera okno New QSO
-- **THEN** okno pokazuje pola wpisu łączności, a w sekcji danych stacji wartości z aktywnego Profilu QSO jako podpowiedzi
+- **THEN** okno pokazuje pola wpisu łączności, a w sekcji danych stacji wartości z aktywnego Profilu QSO i puste, edytowalne pole mocy
 
 ### Requirement: Wpis QSO z klawiatury
 Użytkownik SHALL móc wpisać i zapisać QSO wyłącznie klawiaturą: Tab przechodzi między polami, Enter zapisuje QSO, Esc czyści pola łączności. Po zapisie kursor MUST wrócić do pola znaku korespondenta.
@@ -23,7 +23,7 @@ Użytkownik SHALL móc wpisać i zapisać QSO wyłącznie klawiaturą: Tab przec
 - **THEN** program zapisuje QSO, czyści znak i raporty, a kursor jest w polu znaku
 
 ### Requirement: Pola zachowywane między łącznościami
-Po zapisie QSO pola częstotliwości, pasma, emisji, propagacji, satelity oraz częstotliwości i pasma odbioru SHALL zachować wartości, a pola znaku, raportów RST, lokatora korespondenta, lokatorów granicznych korespondenta, referencji korespondenta i nadpisań danych stacji MUST zostać wyczyszczone.
+Po zapisie QSO pola częstotliwości, pasma, emisji, propagacji, satelity oraz częstotliwości i pasma odbioru SHALL zachować wartości, a pola znaku, raportów RST, lokatora korespondenta, lokatorów granicznych korespondenta, referencji korespondenta i mocy MUST zostać wyczyszczone.
 
 #### Scenario: Kolejne QSO na tej samej częstotliwości
 - **GIVEN** zapisane QSO na 14062 kHz w CW
@@ -676,3 +676,16 @@ Kliknięcie prawym przyciskiem myszy przycisku F1–F8 SHALL otworzyć Ustawieni
 - **GIVEN** emisja CW, Run i ustawiona treść F1
 - **WHEN** operator klika przycisk F1 prawym przyciskiem myszy
 - **THEN** otwarta jest karta Komunikaty z kursorem w treści F1 zestawu Run, a program niczego nie nadaje
+
+### Requirement: Moc w układzie Contest
+Układ Contest nie ma pola mocy, więc QSO zapisane w tym układzie MUST NOT mieć mocy (`TX_PWR`), także wpisanej wcześniej w układzie Standard. Moc podana w grupie nadawanej MUST trafiać tylko do wymiany.
+
+#### Scenario: Moc wpisana przed wejściem w zawody
+- **GIVEN** moc 100 wpisana w New QSO w układzie Standard, bez zapisu QSO
+- **WHEN** użytkownik przechodzi do układu Contest i zapisuje QSO
+- **THEN** QSO nie ma mocy
+
+#### Scenario: Moc w wymianie
+- **GIVEN** aktywne zawody ARRL DX CW dla stacji z Polski
+- **WHEN** operator zapisuje QSO z grupą nadawaną 100
+- **THEN** QSO ma `STX_STRING` 100 i nie ma `TX_PWR`

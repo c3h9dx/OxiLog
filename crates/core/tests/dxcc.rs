@@ -198,6 +198,18 @@ async fn dane_korespondenta_z_raportu_lotw() {
     assert_eq!((d.dxcc, d.cont, d.cqz), (Some(81), None, Some(8)));
 }
 
+/// exact-adif-duplicates 1.3, „Potwierdzenie z innym czasem”: reguła duplikatów importu ADIF nie
+/// dotyczy potwierdzeń.
+#[tokio::test]
+async fn potwierdzenie_eqsl_z_innym_czasem() {
+    let lb = z_profilem().await;
+    let q = qso_o(&lb, "DL1ABC", "2026-12-01T12:30:00Z", "20M", "CW").await;
+    let f = b"<CALL:6>DL1ABC<BAND:3>20M<MODE:2>CW<QSO_DATE:8>20261201<TIME_ON:4>1240<EOR>";
+    let r = lb.import_confirmations(QslSource::Eqsl, f, None).await.unwrap();
+    assert!(r.unmatched.is_empty(), "{:?}", r.unmatched);
+    assert!(lb.qso(q.id).await.unwrap().qsl.eqsl.rcvd);
+}
+
 #[tokio::test]
 async fn import_bez_pasujacego_qso_i_plik_innego_rodzaju() {
     let lb = z_profilem().await;

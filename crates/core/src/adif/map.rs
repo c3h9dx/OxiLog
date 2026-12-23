@@ -12,12 +12,20 @@ use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQs
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
 
+/// Pole programu z nazwą Profilu QSO (add-adif-profile-name D1). Jest tylko w plikach eksportu,
+/// a nie w rekordach dla serwisów.
+pub const PROFILE_NAME_FIELD: &str = "APP_OXILOG_PROFILE_NAME";
+
 /// Rekord przyjęty do importu: QSO z czasem, operatorem, potwierdzeniami i polami dodatkowymi.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportedQso {
     /// Czas UTC `YYYY-MM-DDTHH:MM:SSZ` z `QSO_DATE` i `TIME_ON`.
     pub qso_time: String,
+    /// `TIME_ON` miał sekundy; bez nich `qso_time` ma sekundy `00` (exact-adif-duplicates D1).
+    pub has_seconds: bool,
     pub operator: Option<String>,
+    /// Nazwa Profilu QSO z [`PROFILE_NAME_FIELD`], bez spacji na brzegach.
+    pub profile_name: Option<String>,
     /// Pola łączności; `overrides` to pola stacji z rekordu.
     pub qso: NewQso,
     pub qsl: Confirmations,
@@ -65,38 +73,6 @@ pub(crate) fn format_mhz(hz: i64) -> String {
     format!("{}.{}", hz / 1_000_000, if frac.is_empty() { "0" } else { frac })
 }
 
-/// Lokalizacja ADIF (`N052 12.345`, `E021 00.000`) albo stopnie dziesiętne jako stopnie.
-fn parse_location(s: &str, lat: bool) -> Option<f64> {
-    let s = s.trim();
-    let (sign, rest) = match s.chars().next()?.to_ascii_uppercase() {
-        'N' if lat => (1.0, &s[1..]),
-        'S' if lat => (-1.0, &s[1..]),
-        'E' if !lat => (1.0, &s[1..]),
-        'W' if !lat => (-1.0, &s[1..]),
-        _ => {
-            let v: f64 = s.parse().ok()?;
-            return (v.is_finite() && v.abs() <= if lat { 90.0 } else { 180.0 }).then_some(v);
-        }
-    };
-    let (deg, min) = rest.trim().split_once(' ')?;
-    let deg: f64 = deg.parse().ok()?;
-    let min: f64 = min.trim().parse().ok()?;
-    let v = sign * (deg + min / 60.0);
-    (deg.fract() == 0.0 && (0.0..60.0).contains(&min) && v.abs() <= if lat { 90.0 } else { 180.0 }).then_some(v)
-}
-
-/// Stopnie jako lokalizacja ADIF `XDDD MM.MMM`.
-fn format_location(v: f64, lat: bool) -> String {
-    let hemi = match (lat, v < 0.0) {
-        (true, false) => 'N',
-        (true, true) => 'S',
-        (false, false) => 'E',
-        (false, true) => 'W',
-    };
-    let total = (v.abs() * 60_000.0).round() as i64; // tysięczne części minuty
-    format!("{hemi}{:03} {:02}.{:03}", total / 60_000, total % 60_000 / 1000, total % 1000)
-}
-
 /// Pola dodatkowe zapisane w kolumnie `adif_extra`: fragment ADIF bez typów, pola rozdzielone spacją.
 pub fn encode_fields(fields: &[Field]) -> Option<String> {
     if fields.is_empty() {
@@ -122,15 +98,10 @@ pub(crate) fn int_in(v: &str, lo: i64, hi: i64) -> Option<i64> {
 }
 
 /// Pole stacji z tekstu ADIF; `None`, gdy wartość ma zły typ.
-fn station_value(ty: FieldType, column: &str, v: &str) -> Option<Value> {
+fn station_value(ty: FieldType, v: &str) -> Option<Value> {
     match ty {
         FieldType::Text => Some(Value::Text(v.to_owned())),
         FieldType::Integer => v.parse::<i64>().ok().map(Value::Integer),
-        FieldType::Real => match column {
-            "my_lat" => parse_location(v, true).map(Value::Real),
-            "my_lon" => parse_location(v, false).map(Value::Real),
-            _ => v.parse::<f64>().ok().filter(|f| f.is_finite()).map(Value::Real),
-        },
     }
 }
 
@@ -141,6 +112,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     let mut q = NewQso::default();
     let mut overrides = StationValues::new();
     let (mut call, mut date, mut time, mut band, mut mode, mut submode, mut operator) = (None, None, None, None, None, None, None);
+    let mut profile_name: Option<String> = None;
     let mut freq: Option<(i64, &Field)> = None;
     // Sprzeczne pary sprawdzamy po całym rekordzie: kolejność pól jest dowolna (add-vucc-award D3).
     let mut freq_rx: Option<(i64, &Field)> = None;
@@ -154,6 +126,12 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
         // Kraj korespondenta niesie `DXCC`; `COUNTRY` pomijamy, także powtórzone, zamiast
         // zachowywać je w polach dodatkowych (remove-qso-country D4).
         if v.is_empty() || f.name == "COUNTRY" {
+            continue;
+        }
+        // Powtórzona nazwa profilu nie zostaje polem dodatkowym: w eksporcie byłaby nieaktualna
+        // (add-adif-profile-name D3).
+        if f.name == PROFILE_NAME_FIELD {
+            profile_name.get_or_insert_with(|| v.to_owned());
             continue;
         }
         if !seen.insert(f.name.as_str()) {
@@ -189,6 +167,11 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             "QTH" => q.qth = Some(v.to_owned()),
             // Komentarz do QSO: kolumna (add-sota-csv-export).
             "COMMENT" => q.comment = Some(v.to_owned()),
+            // Moc należy do QSO, nie do profilu; wartość inna niż liczba nieujemna zostaje dodatkowa.
+            "TX_PWR" => {
+                q.tx_pwr = v.parse::<f64>().ok().filter(|p| p.is_finite() && *p >= 0.0);
+                keep(q.tx_pwr.is_some());
+            }
             // Pogoda kosmiczna w chwili QSO; wartość spoza zakresu ADIF zostaje dodatkowa.
             "SFI" => {
                 q.solar.sfi = int_in(v, 0, 300);
@@ -292,7 +275,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             "QSLRDATE" => qsl_dates[2] = Some(f),
             name => match STATION_FIELDS.iter().find(|s| s.adif == name) {
                 Some(s) => {
-                    let ok = station_value(s.ty, s.column, v).is_some_and(|val| overrides.set(s.column, val).is_ok());
+                    let ok = station_value(s.ty, v).is_some_and(|val| overrides.set(s.column, val).is_ok());
                     keep(ok);
                 }
                 None => keep(false),
@@ -331,14 +314,14 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     }
 
     q.call = call.ok_or(Reject::NoCall)?;
-    let qso_time = match (date, time) {
+    let (qso_time, has_seconds) = match (date, time) {
         (Some(d), Some(t)) if crate::time::is_adif_date(d) && matches!(t.len(), 4 | 6) && t.bytes().all(|c| c.is_ascii_digit()) => {
             let s = if t.len() == 4 { "00" } else { &t[4..6] };
             let utc = format!("{}-{}-{}T{}:{}:{s}Z", &d[..4], &d[4..6], &d[6..], &t[..2], &t[2..4]);
             if !crate::time::is_utc(&utc) {
                 return Err(Reject::NoTime);
             }
-            utc
+            (utc, t.len() == 6)
         }
         _ => return Err(Reject::NoTime),
     };
@@ -361,7 +344,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     q.band = band;
     q.mode = log_mode(mode.as_deref(), submode.as_deref()).ok_or(Reject::NoMode)?;
     q.overrides = overrides;
-    Ok(ImportedQso { qso_time, operator, qso: q, qsl, upload, extra })
+    Ok(ImportedQso { qso_time, has_seconds, operator, profile_name, qso: q, qsl, upload, extra })
 }
 
 /// Serwis pola stanu albo daty wysłania.
@@ -424,6 +407,7 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     push(&mut out, "NAME", q.name.clone());
     push(&mut out, "QTH", q.qth.clone());
     push(&mut out, "COMMENT", q.comment.clone());
+    push(&mut out, "TX_PWR", q.tx_pwr.map(|p| p.to_string()));
     for (_, name, value, _) in q.solar.fields() {
         push(&mut out, name, value.map(|v| v.to_string()));
     }
@@ -445,22 +429,16 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     }
     push(&mut out, "OPERATOR", q.operator.clone());
     for s in STATION_FIELDS {
-        let value = q.station.get(s.column).map(|v| match (v, s.column) {
-            (Value::Real(r), "my_lat") => format_location(*r, true),
-            (Value::Real(r), "my_lon") => format_location(*r, false),
-            (Value::Text(t), _) => t.clone(),
-            (Value::Integer(i), _) => i.to_string(),
-            (Value::Real(r), _) => r.to_string(),
-        });
-        push(&mut out, s.adif, value);
+        push(&mut out, s.adif, q.station.get(s.column).map(Value::to_string));
     }
     out
 }
 
 /// Rekord eksportu: pola z kolumn, a po nich pola dodatkowe bez tych, które eksport już
-/// zapisał z kolumn (D3).
-pub fn export_record(q: &Qso, adif_extra: Option<&str>) -> Vec<Field> {
+/// zapisał z kolumn (D3). `profile_name` to nazwa Profilu QSO tej łączności.
+pub fn export_record(q: &Qso, profile_name: Option<&str>, adif_extra: Option<&str>) -> Vec<Field> {
     let mut out = from_qso(q);
+    push(&mut out, PROFILE_NAME_FIELD, profile_name.map(str::to_owned));
     if let Some(extra) = adif_extra {
         let written: HashSet<String> = out.iter().map(|f| f.name.clone()).collect();
         out.extend(decode_fields(extra).into_iter().filter(|f| !written.contains(&f.name)));
@@ -504,6 +482,7 @@ mod tests {
             name: i.qso.name.clone(),
             qth: i.qso.qth.clone(),
             comment: i.qso.comment.clone(),
+            tx_pwr: i.qso.tx_pwr,
             solar: i.qso.solar,
             prop: i.qso.prop.clone(),
             refs: i.qso.refs.clone(),
@@ -537,6 +516,17 @@ mod tests {
         assert_eq!(to_qso(&r).unwrap_err(), Reject::NoTime);
         r[2].value = "18".into();
         assert_eq!(to_qso(&r).unwrap_err(), Reject::NoTime);
+    }
+
+    /// exact-adif-duplicates 1.1: `183000` to dokładny czas, `1830` nie.
+    #[test]
+    fn sekundy_w_time_on() {
+        for (time, utc, has_seconds) in
+            [("1830", "2024-05-01T18:30:00Z", false), ("183000", "2024-05-01T18:30:00Z", true), ("183042", "2024-05-01T18:30:42Z", true)]
+        {
+            let q = to_qso(&rec(&[("CALL", "DL1ABC"), ("QSO_DATE", "20240501"), ("TIME_ON", time), ("BAND", "20m"), ("MODE", "CW")])).unwrap();
+            assert_eq!((q.qso_time.as_str(), q.has_seconds), (utc, has_seconds), "{time}");
+        }
     }
 
     #[test]
@@ -615,14 +605,13 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(q.qso.overrides.text("my_grid"), Some("JO90"));
-        assert_eq!(q.qso.overrides.get("tx_pwr"), Some(&Value::Real(100.0)));
-        assert!((q.qso.overrides.get("my_lat").and_then(|v| if let Value::Real(r) = v { Some(*r) } else { None }).unwrap() - 50.065).abs() < 1e-9);
+        assert_eq!(q.qso.tx_pwr, Some(100.0));
         assert_eq!(q.qso.overrides.get("my_dxcc"), None);
         assert_eq!(q.qsl.lotw, Confirmation { rcvd: true, date: Some("20240602".into()) });
         assert_eq!(q.qsl.card, Confirmation::default());
         assert_eq!(
             q.extra,
-            rec(&[("MY_DXCC", "abc"), ("NAME", "Drugi"), ("QSL_RCVD", "N"), ("QSLRDATE", "20240601")])
+            rec(&[("MY_DXCC", "abc"), ("MY_LAT", "N050 03.900"), ("NAME", "Drugi"), ("QSL_RCVD", "N"), ("QSLRDATE", "20240601")])
         );
         assert_eq!(q.qso.name.as_deref(), Some("Hans"), "pierwsze NAME jest polem QSO, powtórzone zostaje dodatkowe");
     }
@@ -661,22 +650,22 @@ mod tests {
             ("SRX_STRING", "15"),
             ("OPERATOR", "SP9ABC"),
             ("STATION_CALLSIGN", "SP9XYZ"),
-            ("MY_LAT", "N050 03.900"),
-            ("MY_LON", "W019 56.123"),
+            ("MY_SIG", "WCA"),
+            ("MY_SIG_INFO", "SP-00123"),
             ("TX_PWR", "5.5"),
             ("EQSL_QSL_RCVD", "Y"),
             ("EQSL_QSLRDATE", "20240601"),
         ]);
         let q = to_qso(&r).unwrap();
         let f = from_qso(&qso_from(&q));
-        assert_eq!(field(&f, "MY_LAT"), Some("N050 03.900"));
-        assert_eq!(field(&f, "MY_LON"), Some("W019 56.123"));
+        assert_eq!((field(&f, "MY_SIG"), field(&f, "MY_SIG_INFO")), (Some("WCA"), Some("SP-00123")));
         assert_eq!(field(&f, "TX_PWR"), Some("5.5"));
         assert_eq!(field(&f, "QSO_DATE"), Some("20240501"));
         assert_eq!(field(&f, "TIME_ON"), Some("183000"));
         assert_eq!(field(&f, "BAND"), Some("20m"));
         let again = to_qso(&f).unwrap();
-        assert_eq!(again, q);
+        // Eksport zapisuje TIME_ON zawsze z sekundami.
+        assert_eq!(again, ImportedQso { has_seconds: true, ..q });
     }
 
     /// remove-qso-country: `COUNTRY` nie trafia do QSO, pól dodatkowych ani eksportu i nie
@@ -686,13 +675,31 @@ mod tests {
         let r = |fields: &[(&str, &str)]| {
             let q = to_qso(&base(&[&[("BAND", "20m"), ("MODE", "CW")], fields].concat())).unwrap();
             assert!(q.extra.is_empty(), "{:?}", q.extra);
-            let f = export_record(&qso_from(&q), encode_fields(&q.extra).as_deref());
+            let f = export_record(&qso_from(&q), None, encode_fields(&q.extra).as_deref());
             assert_eq!(field(&f, "COUNTRY"), None);
             (q.qso.dxcc.dxcc, field(&f, "DXCC").map(str::to_owned))
         };
         assert_eq!(r(&[("DXCC", "230"), ("COUNTRY", "GERMANY")]), (Some(230), Some("230".into())));
         assert_eq!(r(&[("COUNTRY", "GERMANY"), ("COUNTRY", "DL")]), (None, None));
         assert_eq!(r(&[("DXCC", "81"), ("COUNTRY", "GERMANY")]), (Some(81), Some("81".into())));
+    }
+
+    /// add-adif-profile-name 1.2: pierwsza niepusta nazwa bez spacji na brzegach; żadne wystąpienie
+    /// nie zostaje polem dodatkowym.
+    #[test]
+    fn nazwa_profilu_z_pliku() {
+        for (names, expected) in [
+            (&[][..], None),
+            (&["  SP DX 2025 "], Some("SP DX 2025")),
+            (&["", "  "], None),
+            (&["", "Dom", "Wakacje"], Some("Dom")),
+        ] {
+            let mut r = base(&[("BAND", "20m"), ("MODE", "CW")]);
+            r.extend(names.iter().map(|n| Field { name: PROFILE_NAME_FIELD.into(), value: (*n).into() }));
+            let q = to_qso(&r).unwrap();
+            assert_eq!(q.profile_name.as_deref(), expected, "{names:?}");
+            assert!(q.extra.is_empty(), "{:?}", q.extra);
+        }
     }
 
     #[test]
@@ -702,12 +709,12 @@ mod tests {
         assert_eq!(extra, "<GRIDSQUARE:3>JO9 <QSL_VIA:3>tnx");
         assert_eq!(decode_fields(&extra), q.extra);
         let mut qso = qso_from(&q);
-        let f = export_record(&qso, Some(&extra));
+        let f = export_record(&qso, None, Some(&extra));
         assert_eq!(field(&f, "GRIDSQUARE"), Some("JO9"));
         assert_eq!(field(&f, "QSL_VIA"), Some("tnx"));
         // Lokator poprawiony później w Edycji QSO zastępuje niepoprawny z pliku.
         qso.grid = Some("JO62".into());
-        let f = export_record(&qso, Some(&extra));
+        let f = export_record(&qso, None, Some(&extra));
         assert_eq!(f.iter().filter(|x| x.name == "GRIDSQUARE").count(), 1);
         assert_eq!(field(&f, "GRIDSQUARE"), Some("JO62"));
         assert_eq!(encode_fields(&[]), None);
@@ -738,7 +745,7 @@ mod tests {
         };
         assert_eq!(q.qso.prop, expected);
         assert_eq!(q.qso.overrides.text("my_vucc_grids"), Some("KN09,KN19"));
-        let f = export_record(&qso_from(&q), None);
+        let f = export_record(&qso_from(&q), None, None);
         for (name, value) in [
             ("PROP_MODE", "SAT"),
             ("SAT_NAME", "RS-44"),
@@ -750,9 +757,10 @@ mod tests {
             assert_eq!(field(&f, name), Some(value), "{name}");
             assert_eq!(f.iter().filter(|f| f.name == name).count(), 1, "{name} raz w rekordzie");
         }
-        assert_eq!(to_qso(&f).unwrap(), q);
+        // Eksport zapisuje TIME_ON zawsze z sekundami.
+        assert_eq!(to_qso(&f).unwrap(), ImportedQso { has_seconds: true, ..q });
         // Puste pola nie trafiają do eksportu.
-        let f = export_record(&qso_from(&to_qso(&base(&[("BAND", "2m"), ("MODE", "CW")])).unwrap()), None);
+        let f = export_record(&qso_from(&to_qso(&base(&[("BAND", "2m"), ("MODE", "CW")])).unwrap()), None, None);
         assert!(["PROP_MODE", "SAT_NAME", "BAND_RX", "FREQ_RX", "VUCC_GRIDS", "MY_VUCC_GRIDS"].iter().all(|n| field(&f, n).is_none()));
     }
 
@@ -796,13 +804,13 @@ mod tests {
         let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("COMMENT", "PSE QSL direct")])).unwrap();
         assert_eq!(q.qso.comment.as_deref(), Some("PSE QSL direct"));
         assert!(q.extra.iter().all(|f| f.name != "COMMENT"), "{:?}", q.extra);
-        let f = export_record(&qso_from(&q), None);
+        let f = export_record(&qso_from(&q), None, None);
         assert_eq!(f.iter().filter(|x| x.name == "COMMENT").count(), 1);
         assert_eq!(field(&f, "COMMENT"), Some("PSE QSL direct"));
     }
 
     #[test]
-    fn czestotliwosc_i_lokalizacja() {
+    fn czestotliwosc() {
         assert_eq!(parse_mhz("7.0125"), Some(7_012_500));
         assert_eq!(parse_mhz("14"), Some(14_000_000));
         assert_eq!(parse_mhz("0.1357"), Some(135_700));
@@ -812,10 +820,5 @@ mod tests {
         assert_eq!(format_mhz(7_012_500), "7.0125");
         assert_eq!(format_mhz(14_000_000), "14.0");
         assert_eq!(format_mhz(135_700), "0.1357");
-        assert_eq!(parse_location("S033 30.000", true), Some(-33.5));
-        assert_eq!(parse_location("52.25", true), Some(52.25));
-        assert_eq!(parse_location("N095 00.000", true), None);
-        assert_eq!(format_location(-33.5, true), "S033 30.000");
-        assert_eq!(format_location(19.0, false), "E019 00.000");
     }
 }

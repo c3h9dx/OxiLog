@@ -16,8 +16,6 @@ pub enum Invalid {
     Required,
     /// Liczba musi być większa od zera.
     NotPositive,
-    /// QSO nie jest powiązane z Profilem QSO, więc pole nie ma skąd dziedziczyć.
-    NoProfileToInherit,
     /// Pole własnej stacji pochodzi z Profilu QSO powiązanego z łącznością i nie może być
     /// zmienione w pojedynczym QSO (enforce-qso-profile-fields).
     ProtectedByProfile,
@@ -57,6 +55,8 @@ pub mod field {
     pub const QTH: &str = "qth";
     /// Komentarz do QSO (kolumna `qso.comment`, ADIF `COMMENT`).
     pub const COMMENT: &str = "comment";
+    /// Moc nadawania w watach (kolumna `qso.tx_pwr`, ADIF `TX_PWR`).
+    pub const TX_PWR: &str = "tx_pwr";
     /// Propagacja, satelita, odbiór i lokatory graniczne (add-vucc-award D3).
     pub const PROP_MODE: &str = "prop_mode";
     pub const SAT_NAME: &str = "sat_name";

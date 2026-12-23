@@ -5,14 +5,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oxilog_core::ImportProfile;
-use oxilog_core::adif::{Adif, ImportSummary, Reject};
+use oxilog_core::adif::{Adif, Duplicate, DuplicateOf, ImportSummary, Reject};
 use uuid::Uuid;
 
 use crate::i18n::field_label;
 use crate::state::OpenLog;
 
-/// Najwięcej rekordów odrzuconych wypisanych w raporcie (reszta jako „i N więcej”).
-const REJECTED_SHOWN: usize = 500;
+/// Najwięcej rekordów odrzuconych i, osobno, duplikatów wypisanych w raporcie (reszta jako
+/// „i N więcej”).
+const RECORDS_SHOWN: usize = 500;
 
 /// Etap okna importu.
 pub enum ImportStage {
@@ -82,12 +83,34 @@ pub fn reject_reason(r: Reject) -> String {
     }
 }
 
+/// Pominięty duplikat w raporcie (exact-adif-duplicates D4); czas bez sekund, gdy nie ma ich
+/// w pliku.
+fn duplicate_line(d: &Duplicate) -> String {
+    let time = |utc: &str, len: usize| utc.get(..len).unwrap_or(utc).replace('T', " ");
+    let mut qso = vec![d.call.clone()];
+    qso.extend(d.band.clone());
+    qso.extend([d.mode.clone(), time(&d.qso_time, if d.has_seconds { 19 } else { 16 })]);
+    let qso = qso.join(" ");
+    match &d.of {
+        DuplicateOf::Log { qso_time } => tr!("adif-report-duplicate-log", number = d.record, qso = qso, time = time(qso_time, 19)),
+        DuplicateOf::Record(first) => tr!("adif-report-duplicate-record", number = d.record, qso = qso, first = *first),
+    }
+}
+
+/// Dopisuje wcięte wiersze rekordów, najwyżej [`RECORDS_SHOWN`], i liczbę pozostałych.
+fn push_records<T>(lines: &mut Vec<String>, records: &[T], line: impl Fn(&T) -> String) {
+    lines.extend(records.iter().take(RECORDS_SHOWN).map(|r| format!("  {}", line(r))));
+    if records.len() > RECORDS_SHOWN {
+        lines.push(tr!("report-qsl-more", count = records.len() - RECORDS_SHOWN));
+    }
+}
+
 /// Wiersze raportu importu.
 pub fn report_lines(r: &ImportSummary) -> Vec<String> {
     let mut lines = vec![
         tr!("adif-report-records", count = r.records),
         tr!("adif-report-imported", count = r.imported),
-        tr!("adif-report-duplicates", count = r.duplicates),
+        tr!("adif-report-duplicates", count = r.duplicates.len()),
         tr!("adif-report-rejected", count = r.rejected.len()),
     ];
     if r.profiles_created > 0 {
@@ -96,10 +119,8 @@ pub fn report_lines(r: &ImportSummary) -> Vec<String> {
     if !r.warnings.is_empty() {
         lines.push(tr!("adif-report-overrides", count = r.warnings.len()));
     }
-    lines.extend(r.rejected.iter().take(REJECTED_SHOWN).map(|(n, why)| format!("  {}", tr!("adif-report-rejected-line", number = *n, reason = reject_reason(*why)))));
-    if r.rejected.len() > REJECTED_SHOWN {
-        lines.push(tr!("report-qsl-more", count = r.rejected.len() - REJECTED_SHOWN));
-    }
+    push_records(&mut lines, &r.rejected, |(n, why)| tr!("adif-report-rejected-line", number = *n, reason = reject_reason(*why)));
+    push_records(&mut lines, &r.duplicates, duplicate_line);
     if r.extra_fields.is_empty() {
         lines.push(tr!("adif-report-no-extra"));
     } else {
@@ -110,7 +131,8 @@ pub fn report_lines(r: &ImportSummary) -> Vec<String> {
 }
 
 /// Wpisy Dziennika po udanym imporcie (po zatwierdzeniu transakcji): WARN dla każdej
-/// zapisanej różnicy od wskazanego profilu i podsumowanie INFO z trybem.
+/// zapisanej różnicy od wskazanego profilu i podsumowanie INFO z trybem. Pojedyncze duplikaty
+/// są tylko w raporcie (exact-adif-duplicates D5).
 pub fn log_import(r: &ImportSummary) {
     for warning in &r.warnings {
         crate::applog::warn("adif", warning.clone());
@@ -118,7 +140,7 @@ pub fn log_import(r: &ImportSummary) {
     let mode = if r.auto { "auto" } else { "profile" };
     crate::applog::info(
         "adif",
-        format!("ADIF import completed: mode={mode}, imported={}, profiles_created={}", r.imported, r.profiles_created),
+        format!("ADIF import completed: mode={mode}, imported={}, duplicates={}, profiles_created={}", r.imported, r.duplicates.len(), r.profiles_created),
     );
 }
 
@@ -161,5 +183,40 @@ mod tests {
         let lines = report_lines(&r);
         assert!(lines.iter().any(|l| l.contains('2') && l.contains("brak emisji")), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("COMMENT: 2")), "{lines:?}");
+    }
+
+    fn duplicate(record: usize, has_seconds: bool, of: DuplicateOf) -> Duplicate {
+        let (call, band, mode) = ("DL1ABC".into(), Some("20M".into()), "CW".into());
+        Duplicate { record, call, band, mode, qso_time: "2026-12-20T18:30:00Z".into(), has_seconds, of }
+    }
+
+    /// exact-adif-duplicates 2.2: „Duplikat QSO z logu” i „Duplikat w pliku”, w obu językach.
+    #[test]
+    fn raport_z_duplikatami() {
+        use crate::i18n::{Lang, set_lang};
+        let log = DuplicateOf::Log { qso_time: "2026-12-20T18:30:42Z".into() };
+        let duplicates = vec![duplicate(2, false, log), duplicate(3, true, DuplicateOf::Record(1))];
+        let r = ImportSummary { records: 3, imported: 1, duplicates, ..Default::default() };
+        for (lang, expected) in [
+            (Lang::En, ["  record 2: DL1ABC 20M CW 2026-12-20 18:30 – duplicate of the QSO in the log at 2026-12-20 18:30:42", "  record 3: DL1ABC 20M CW 2026-12-20 18:30:00 – duplicate of record 1"]),
+            (Lang::Pl, ["  rekord 2: DL1ABC 20M CW 2026-12-20 18:30 – duplikat QSO z logu z 2026-12-20 18:30:42", "  rekord 3: DL1ABC 20M CW 2026-12-20 18:30:00 – duplikat rekordu 1"]),
+        ] {
+            set_lang(lang);
+            let lines = report_lines(&r);
+            assert!(lines.iter().filter(|l| l.starts_with("  ")).eq(expected.iter()), "{lines:?}");
+        }
+    }
+
+    /// „Duża liczba duplikatów”: pierwsze 500 i liczba pozostałych.
+    #[test]
+    fn raport_z_wieloma_duplikatami() {
+        crate::i18n::set_lang(crate::i18n::Lang::Pl);
+        let duplicates = (1..=1200).map(|n| duplicate(n, true, DuplicateOf::Record(1))).collect();
+        let lines = report_lines(&ImportSummary { records: 1200, duplicates, ..Default::default() });
+        assert!(lines.contains(&tr!("adif-report-duplicates", count = 1200)), "{:?}", &lines[..5]);
+        let shown: Vec<_> = lines.iter().filter(|l| l.starts_with("  rekord ")).collect();
+        assert_eq!(shown.len(), 500);
+        assert!(shown[499].starts_with("  rekord 500:"));
+        assert!(lines.contains(&"… i 700 więcej".to_owned()));
     }
 }

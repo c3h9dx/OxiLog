@@ -59,7 +59,7 @@ pub trait QsoRepository {
     fn insert_qsos(&self, records: &[QsoRecord], progress: Option<&AtomicU64>) -> impl Future<Output = Result<u64>> + Send;
     /// Zapis importu w jednej transakcji z blokadą zapisu (enforce-qso-profile-fields):
     /// rekordy Auto dostają pierwszy w kolejności identyfikatora profil o tych samych polach
-    /// chronionych albo nowy profil z tymi polami; błąd wycofuje profile i QSO.
+    /// stacji (i nazwie, gdy podał ją plik) albo nowy profil z tymi danymi; błąd wycofuje profile i QSO.
     fn insert_import(&self, items: &[ImportItem], contests: &ContestNames, progress: Option<&AtomicU64>) -> impl Future<Output = Result<ImportWrite>> + Send;
     /// Wstawia QSO, jeśli w logu nie ma QSO z tym samym znakiem, czasem, pasmem i emisją
     /// (wielkość liter bez znaczenia); sprawdzenie i wstawienie w jednej transakcji
@@ -160,11 +160,6 @@ fn bind_value<'q>(q: Q<'q>, ty: FieldType, v: Option<Value>) -> Q<'q> {
     match ty {
         FieldType::Text => q.bind(v.and_then(|v| v.as_text().map(str::to_owned))),
         FieldType::Integer => q.bind(v.and_then(|v| if let Value::Integer(i) = v { Some(i) } else { None })),
-        FieldType::Real => q.bind(v.and_then(|v| match v {
-            Value::Real(r) => Some(r),
-            Value::Integer(i) => Some(i as f64),
-            Value::Text(_) => None,
-        })),
     }
 }
 
@@ -175,7 +170,6 @@ fn read_station(row: &SqliteRow) -> Result<StationValues> {
         let value = match f.ty {
             FieldType::Text => row.try_get::<Option<String>, _>(f.column)?.map(Value::Text),
             FieldType::Integer => row.try_get::<Option<i64>, _>(f.column)?.map(Value::Integer),
-            FieldType::Real => row.try_get::<Option<f64>, _>(f.column)?.map(Value::Real),
         };
         if let Some(value) = value {
             v.insert_raw(f.column, value);
@@ -253,6 +247,7 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
         name: row.try_get("name")?,
         qth: row.try_get("qth")?,
         comment: row.try_get("comment")?,
+        tx_pwr: row.try_get("tx_pwr")?,
         solar: crate::model::SolarIndices { sfi: row.try_get("sfi")?, k_index: row.try_get("k_index")?, a_index: row.try_get("a_index")? },
         prop: Propagation {
             prop_mode: row.try_get("prop_mode")?,
@@ -309,11 +304,11 @@ async fn read_snapshot(conn: &mut sqlx::SqliteConnection) -> Result<LogSnapshot>
 fn record(q: Qso, adif_extra: Option<String>) -> QsoRecord {
     let Qso {
         id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty,
-        grid, name, qth, comment, solar, prop, refs, dxcc, qsl, upload, operator, station, overridden: _,
+        grid, name, qth, comment, tx_pwr, solar, prop, refs, dxcc, qsl, upload, operator, station, overridden: _,
     } = q;
     let qso = NewQso {
         call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment,
-        solar, prop, refs, dxcc, overrides: station,
+        tx_pwr, solar, prop, refs, dxcc, overrides: station,
     };
     QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, adif_extra }
 }
@@ -406,13 +401,13 @@ fn auto_profile_name(station: &StationValues, taken: &[QsoProfile], contests: &C
 
 fn insert_query(r: &QsoRecord) -> Q<'_> {
     let sql = format!(
-        "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth, comment, sfi, k_index, a_index,
+        "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth, comment, tx_pwr, sfi, k_index, a_index,
              prop_mode, sat_name, band_rx, freq_rx, vucc_grids,
              sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, stx_string, srx_string, stx, srx, state, cnty, operator,
              lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate,
              lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date,
              adif_extra, {})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
         cols(""),
         ", ?".repeat(STATION_FIELDS.len())
     );
@@ -430,6 +425,7 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.qso.name.clone())
         .bind(r.qso.qth.clone())
         .bind(r.qso.comment.clone())
+        .bind(r.qso.tx_pwr)
         .bind(r.qso.solar.sfi)
         .bind(r.qso.solar.k_index)
         .bind(r.qso.solar.a_index)
@@ -970,20 +966,23 @@ impl QsoRepository for SqliteStore {
         for (i, item) in items.iter().enumerate() {
             if item.auto {
                 let mut r = item.record.clone();
-                let key = r.qso.overrides.protected_part();
-                let profile = match profiles.iter().find(|p| p.station.same_protected(&key)) {
-                    Some(p) => p.clone(),
+                // QSO dziedziczy wszystkie dane stacji z dopasowanego profilu.
+                let key = std::mem::take(&mut r.qso.overrides);
+                let name = item.profile_name.as_deref();
+                let profile = match profiles.iter().find(|p| name.is_none_or(|n| p.name == n) && p.station.same_as(&key)) {
+                    Some(p) => p.id,
                     None => {
-                        let p = QsoProfile { id: crate::model::new_id(), name: auto_profile_name(&key, &profiles, contests), locked: false, station: key };
+                        // Nazwa z pliku bez dopisku, także zajęta: następny plik ma do niej pasować.
+                        let name = name.map_or_else(|| auto_profile_name(&key, &profiles, contests), str::to_owned);
+                        let p = QsoProfile { id: crate::model::new_id(), name, locked: false, station: key };
                         profile_insert_query(&p).execute(&mut *tx).await?;
                         out.profiles_created += 1;
-                        profiles.push(p.clone());
-                        p
+                        let id = p.id;
+                        profiles.push(p);
+                        id
                     }
                 };
-                r.profile_id = Some(profile.id);
-                r.qso.overrides.remove_protected();
-                r.qso.overrides.retain_different(&profile.station);
+                r.profile_id = Some(profile);
                 insert_query(&r).execute(&mut *tx).await?;
             } else {
                 insert_query(&item.record).execute(&mut *tx).await?;
@@ -1054,15 +1053,15 @@ impl QsoRepository for SqliteStore {
     }
 
     async fn update_qso(&self, id: Uuid, e: &QsoEdit, upload: &UploadStatus, adif_extra: Option<Option<String>>) -> Result<bool> {
-        // Nowy profil: pola chronione tracą wyjątki i dziedziczą jego wartości.
+        // Nowy profil: pola stacji tracą wyjątki i dziedziczą jego wartości.
         let profile = if e.profile_id.is_some() {
-            let inherit: String = crate::station_fields::protected().map(|f| format!(", {} = NULL", f.column)).collect();
+            let inherit: String = STATION_FIELDS.iter().map(|f| format!(", {} = NULL", f.column)).collect();
             format!("profile_id = ?{inherit}, ")
         } else {
             String::new()
         };
         let sql = format!(
-            "UPDATE qso SET {profile}call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?, comment = ?,
+            "UPDATE qso SET {profile}call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?, comment = ?, tx_pwr = ?,
                  prop_mode = ?, sat_name = ?, band_rx = ?, freq_rx = ?, vucc_grids = ?,
                  sota_ref = ?, pota_ref = ?, wwff_ref = ?, iota = ?,
                  dxcc = ?, cont = ?, cqz = ?, ituz = ?, stx_string = ?, srx_string = ?, stx = ?, srx = ?, state = ?, cnty = ?,
@@ -1088,6 +1087,7 @@ impl QsoRepository for SqliteStore {
         .bind(e.name.clone())
         .bind(e.qth.clone())
         .bind(e.comment.clone())
+        .bind(e.tx_pwr)
         .bind(e.prop_mode.clone())
         .bind(e.sat_name.clone())
         .bind(e.band_rx.clone())

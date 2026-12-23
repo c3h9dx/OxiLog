@@ -57,7 +57,6 @@ pub(crate) mod awards_view;
 
 const SIZE: u32 = 13;
 const STATION_LABEL_WIDTH: f32 = 190.0;
-const UNDO_WIDTH: f32 = 28.0;
 const OPERATOR_LIST_ID: &str = "operator-list";
 const OPERATOR_ROW_HEIGHT: f32 = 28.0;
 /// Odstęp między wierszami listy operatorów, jak na liście Dyplomów.
@@ -339,8 +338,6 @@ fn modal<'a>(base: El<'a>, dialog: Option<El<'a>>, width: f32) -> El<'a> {
     stack![base, opaque(backdrop)].into()
 }
 
-/// Wiersz pola danych stacji (New QSO, Edycja QSO): nazwa (kolor = nadpisane), pole
-/// z podpowiedzią wartości dziedziczonej i przycisk cofnięcia nadpisania.
 /// Pole własnej stacji tylko do odczytu: wartość efektywna, z oznaczeniem wyjątku z importu.
 fn station_field_readonly<'a>(f: &'static StationField, value: String, overridden: bool) -> El<'a> {
     let name: El<'a> = if overridden {
@@ -349,38 +346,17 @@ fn station_field_readonly<'a>(f: &'static StationField, value: String, overridde
         tip(label(field_label(f.column)), tr!("field-protected-hint"))
     };
     let shown = if value.is_empty() { weak(tr!("value-none")) } else { label(value) };
-    row![container(name).width(STATION_LABEL_WIDTH), container(shown).width(Fill).padding(4), Space::new().width(UNDO_WIDTH)]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .into()
+    row![container(name).width(STATION_LABEL_WIDTH), container(shown).width(Fill).padding(4)].spacing(4).align_y(Alignment::Center).into()
 }
 
-fn station_field_line<'a>(
-    f: &'static StationField,
-    value: &str,
-    hint: &str,
-    on_input: impl Fn(String) -> Message + Clone + 'a,
-    submit: Option<Message>,
-) -> El<'a> {
-    let overridden = !value.trim().is_empty();
-    let name: El<'a> = if overridden {
-        tip(text(format!("● {}", field_label(f.column))).size(SIZE).color(OVERRIDDEN), tr!("field-overridden-hint"))
-    } else {
-        tip(label(field_label(f.column)), tr!("field-inherited-hint"))
-    };
-    let mut field = text_input(hint, value).on_input(on_input.clone()).width(Fill).size(SIZE).padding(4).style(style::field);
+/// Edytowalny wiersz sekcji danych stacji (New QSO, Edycja QSO): pole stacji w QSO bez profilu
+/// albo moc.
+fn station_field_line<'a>(column: &'static str, value: &str, on_input: impl Fn(String) -> Message + 'a, submit: Option<Message>) -> El<'a> {
+    let mut field = text_input("", value).on_input(on_input).width(Fill).size(SIZE).padding(4).style(style::field);
     if let Some(m) = submit {
         field = field.on_submit(m);
     }
-    let undo: El<'a> = if overridden {
-        tip(button(text("↺").size(SIZE)).padding([2, 6]).style(button::text).on_press(on_input(String::new())), tr!("field-undo"))
-    } else {
-        Space::new().width(UNDO_WIDTH).into()
-    };
-    row![container(name).width(STATION_LABEL_WIDTH), field, container(undo).width(UNDO_WIDTH)]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .into()
+    row![container(label(field_label(column))).width(STATION_LABEL_WIDTH), field].spacing(4).align_y(Alignment::Center).into()
 }
 
 impl App {
@@ -1515,20 +1491,16 @@ impl App {
             let profile = log.active_profile();
             let station = profile.map(|p| p.station.clone()).unwrap_or_default();
             for f in STATION_FIELDS {
-                let hint = format_value(station.get(f.column));
-                if profile.is_some() && f.protected {
-                    col = col.push(station_field_readonly(f, hint, false));
-                    continue;
-                }
                 let column = f.column;
-                col = col.push(station_field_line(
-                    f,
-                    &e.overrides[f.column],
-                    &hint,
-                    move |s| Message::EntryOverride(column, s),
-                    Some(Message::EntrySubmit),
-                ));
+                col = col.push(if profile.is_some() {
+                    station_field_readonly(f, format_value(station.get(column)), false)
+                } else {
+                    station_field_line(column, &e.overrides[column], move |s| Message::EntryOverride(column, s), Some(Message::EntrySubmit))
+                });
             }
+            // Moc należy do QSO, więc jest edytowalna także przy profilu (trim-station-fields D3).
+            let power = |s| Message::Entry(EntryField::TxPwr, s);
+            col = col.push(station_field_line(oxilog_core::field::TX_PWR, &e.tx_pwr, power, Some(Message::EntrySubmit)));
         }
         vscroll(col).height(Fill).into()
     }
@@ -1738,22 +1710,20 @@ impl App {
                     .style(style::pick)
                     .text_size(SIZE)
                     .width(Fill),
-                Space::new().width(UNDO_WIDTH),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
         );
         for f in STATION_FIELDS {
-            let (value, overridden) = edit.station_value(profiles, f.column);
-            if edit.has_profile() && f.protected {
-                form = form.push(station_field_readonly(f, value, overridden));
-                continue;
-            }
-            // Pole bez nadpisania pokazuje wartość dziedziczoną z profilu jako podpowiedź.
-            let hint = if overridden { String::new() } else { value };
             let column = f.column;
-            form = form.push(station_field_line(f, &edit.overrides[f.column], &hint, move |s| Message::EditOverride(column, s), None));
+            form = form.push(if edit.has_profile() {
+                let (value, overridden) = edit.station_value(profiles, column);
+                station_field_readonly(f, value, overridden)
+            } else {
+                station_field_line(column, &edit.overrides[column], move |s| Message::EditOverride(column, s), None)
+            });
         }
+        form = form.push(station_field_line(oxilog_core::field::TX_PWR, &edit.tx_pwr, |s| Message::Edit(EditField::TxPwr, s), None));
         let mut bottom = column![].spacing(6);
         if let Some(err) = &edit.error {
             bottom = bottom.push(error(err.clone()));

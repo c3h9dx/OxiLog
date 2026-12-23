@@ -83,14 +83,10 @@ async fn bez_profilu_i_nadpisanie_danych_stacji() {
 #[tokio::test]
 async fn pola_zgodne_z_profilem_dziedziczone() {
     let lb = logbook().await;
-    let station = station(&[("station_call", "SP9XYZ"), ("my_grid", "JO90"), ("my_city", "Kraków")])
-        .with("my_lat", 50.06)
-        .unwrap()
-        .with("my_lon", 19.94)
-        .unwrap();
+    let station = station(&[("station_call", "SP9XYZ"), ("my_grid", "JO90"), ("my_city", "Kraków")]);
     let dom = lb.create_profile("Dom", station).await.unwrap();
-    // Wszystkie pola zgodne, znak małymi literami, współrzędne w formacie ADIF.
-    let same = "<station_callsign:6>sp9xyz <my_gridsquare:4>JO90 <my_city:7>Kraków <my_lat:11>N050 03.600 <my_lon:11>E019 56.400 ";
+    // Wszystkie pola zgodne, znak małymi literami.
+    let same = "<station_callsign:6>sp9xyz <my_gridsquare:4>JO90 <my_city:7>Kraków ";
     let q = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "123445", same), Some(dom.id), None).await.unwrap().unwrap().qso;
     assert!(q.overridden.is_empty(), "brak nadpisań: {:?}", q.overridden);
     assert_eq!((q.station.text("station_call"), q.station.text("my_grid")), (Some("SP9XYZ"), Some("JO90")));
@@ -102,15 +98,32 @@ async fn pola_zgodne_z_profilem_dziedziczone() {
     assert_eq!(saved.qso.station.text("my_grid"), Some("JO90"));
     assert_eq!(saved.kept_profile.iter().map(|d| d.column).collect::<Vec<_>>(), ["my_grid"]);
 
-    // Pole niechronione nieobecne w profilu zostaje nadpisaniem; chronione QTH z inną
-    // wielkością liter jest różnicą, ale dziedziczy z profilu.
-    let extra = "<my_rig:6>IC7300 <my_city:7>KRAKÓW ";
+    // MY_SIG nieobecne w profilu i QTH z inną wielkością liter są różnicami, ale QSO
+    // dziedziczy z profilu.
+    let extra = "<my_sig:3>WCA <my_city:7>KRAKÓW ";
     let saved = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "131500", extra), Some(dom.id), None).await.unwrap().unwrap();
-    assert_eq!(saved.qso.overridden.iter().copied().collect::<Vec<_>>(), vec!["my_rig"]);
-    assert_eq!(saved.kept_profile.iter().map(|d| d.column).collect::<Vec<_>>(), ["my_city"]);
+    assert!(saved.qso.overridden.is_empty());
+    assert_eq!(saved.qso.station.text("my_sig"), None);
+    assert_eq!(saved.kept_profile.iter().map(|d| d.column).collect::<Vec<_>>(), ["my_city", "my_sig"]);
     // Brak pól stacji w komunikacie: bez różnic.
     let none = lb.save_logged_adif(&wsjtx_adif("JA1ABC", "133000", ""), Some(dom.id), None).await.unwrap().unwrap();
     assert!(none.kept_profile.is_empty() && none.qso.overridden.is_empty());
+}
+
+/// trim-station-fields 2.3, „Moc i radio w rekordzie”: z profilem i bez niego moc jest polem QSO,
+/// a radio polem dodatkowym; bez różnic do ostrzeżenia.
+#[tokio::test]
+async fn moc_i_radio_z_wsjtx() {
+    let lb = logbook().await;
+    let dom = profile(&lb, "Dom", &[("station_call", "SP9XYZ")]).await;
+    for (time, profile) in [("123445", Some(dom.id)), ("130000", None)] {
+        let adif = wsjtx_adif("JA1ABC", time, "<tx_pwr:2>50 <my_rig:6>IC7300 ");
+        let saved = lb.save_logged_adif(&adif, profile, None).await.unwrap().unwrap();
+        assert_eq!((saved.qso.tx_pwr, saved.kept_profile.len(), saved.qso.overridden.len()), (Some(50.0), 0, 0));
+        let extra = lb.adif_extra(saved.qso.id).await.unwrap();
+        assert!(extra.iter().any(|f| f.name == "MY_RIG" && f.value == "IC7300"), "{extra:?}");
+        assert!(extra.iter().all(|f| f.name != "TX_PWR"));
+    }
 }
 
 /// enforce-qso-profile-fields 2.1: jawna wartość przy pustym polu profilu jest różnicą, a QSO

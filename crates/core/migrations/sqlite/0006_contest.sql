@@ -26,6 +26,7 @@ SELECT
     q.state,
     q.contest_id,
     q.operator,
+    q.tx_pwr,
     q.grid,
     q.sota_ref,
     q.pota_ref,
@@ -49,17 +50,11 @@ SELECT
     COALESCE(q.my_itu_zone, p.my_itu_zone) AS my_itu_zone,
     COALESCE(q.my_state, p.my_state) AS my_state,
     COALESCE(q.my_cnty, p.my_cnty) AS my_cnty,
-    COALESCE(q.my_lat, p.my_lat) AS my_lat,
-    COALESCE(q.my_lon, p.my_lon) AS my_lon,
-    COALESCE(q.my_altitude, p.my_altitude) AS my_altitude,
     COALESCE(q.my_sota_ref, p.my_sota_ref) AS my_sota_ref,
     COALESCE(q.my_pota_ref, p.my_pota_ref) AS my_pota_ref,
     COALESCE(q.my_wwff_ref, p.my_wwff_ref) AS my_wwff_ref,
     COALESCE(q.my_iota, p.my_iota) AS my_iota,
     COALESCE(q.my_sig, p.my_sig) AS my_sig,
-    COALESCE(q.my_sig_info, p.my_sig_info) AS my_sig_info,
-    COALESCE(q.my_rig, p.my_rig) AS my_rig,
-    COALESCE(q.my_antenna, p.my_antenna) AS my_antenna,
-    COALESCE(q.tx_pwr, p.tx_pwr) AS tx_pwr
+    COALESCE(q.my_sig_info, p.my_sig_info) AS my_sig_info
 FROM qso AS q
 LEFT JOIN qso_profile AS p ON p.id = q.profile_id;

@@ -279,18 +279,12 @@
           "my_itu_zone",
           "my_state",
           "my_cnty",
-          "my_lat",
-          "my_lon",
-          "my_altitude",
           "my_sota_ref",
           "my_pota_ref",
           "my_wwff_ref",
           "my_iota",
           "my_sig",
-          "my_sig_info",
-          "my_rig",
-          "my_antenna",
-          "tx_pwr"
+          "my_sig_info"
         ],
         "properties": {
           "station_call": {
@@ -353,24 +347,6 @@
               "null"
             ]
           },
-          "my_lat": {
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "my_lon": {
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "my_altitude": {
-            "type": [
-              "number",
-              "null"
-            ]
-          },
           "my_sota_ref": {
             "type": [
               "string",
@@ -406,24 +382,6 @@
               "string",
               "null"
             ]
-          },
-          "my_rig": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "my_antenna": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "tx_pwr": {
-            "type": [
-              "number",
-              "null"
-            ]
           }
         }
       },
@@ -452,6 +410,7 @@
           "name",
           "qth",
           "comment",
+          "tx_pwr",
           "sfi",
           "k_index",
           "a_index",
@@ -595,6 +554,14 @@
               "string",
               "null"
             ]
+          },
+          "tx_pwr": {
+            "description": "Moc nadawania w watach.",
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
           },
           "sfi": {
             "type": [

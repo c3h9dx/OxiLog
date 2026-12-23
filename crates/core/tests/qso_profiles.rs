@@ -2,15 +2,14 @@
 
 mod common;
 use common::*;
-use oxilog_core::{Confirm, DeleteMode, Error, Invalid, Value};
+use oxilog_core::{Confirm, DeleteMode, Error, Invalid};
 
 // ---- Pola Profilu QSO (5.1) ----
 
 #[tokio::test]
 async fn utworzenie_profilu_qso_aktywacji() {
     let lb = logbook().await;
-    let mut st = station(&[("station_call", "SP9XYZ/P"), ("my_grid", "KN09ab"), ("my_sota_ref", "SP/BZ-001")]);
-    st.set("tx_pwr", 5.0).unwrap();
+    let st = station(&[("station_call", "SP9XYZ/P"), ("my_grid", "KN09ab"), ("my_sota_ref", "SP/BZ-001")]);
     let p = lb.create_profile("SOTA SP/BZ-001", st).await.unwrap();
 
     let list = lb.profiles().await.unwrap();
@@ -21,7 +20,6 @@ async fn utworzenie_profilu_qso_aktywacji() {
     assert_eq!(saved.station.text("station_call"), Some("SP9XYZ/P"));
     assert_eq!(saved.station.text("my_grid"), Some("KN09AB"));
     assert_eq!(saved.station.text("my_sota_ref"), Some("SP/BZ-001"));
-    assert_eq!(saved.station.get("tx_pwr"), Some(&Value::Real(5.0)));
 }
 
 #[tokio::test]

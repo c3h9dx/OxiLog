@@ -83,6 +83,7 @@ Zasady migracji:
 | `name` | `TEXT` | imię korespondenta (ADIF `NAME`), bez spacji na brzegach; NULL = brak |
 | `qth` | `TEXT` | QTH korespondenta (ADIF `QTH`), bez spacji na brzegach; NULL = brak |
 | `comment` | `TEXT` | komentarz do QSO (ADIF `COMMENT`), jeden wiersz bez spacji na brzegach; NULL = brak |
+| `tx_pwr` | `REAL` | moc nadawania w watach (ADIF `TX_PWR`), liczba nieujemna; NULL = brak. Należy tylko do QSO: profil jej nie ma |
 | `prop_mode` | `TEXT` | propagacja (ADIF `PROP_MODE`): kod ze słownika ADIF 3.1.8 wielkimi literami, np. `SAT`, `ES`; NULL = brak. W wersji 8, jak cztery następne kolumny |
 | `sat_name` | `TEXT` | nazwa satelity (ADIF `SAT_NAME`), np. `RS-44`, bez spacji na brzegach; NULL = brak |
 | `band_rx` | `TEXT` | pasmo odbioru (ADIF `BAND_RX`), zapis jak `band`; NULL = to samo co nadawania albo nieznane |
@@ -141,24 +142,18 @@ Te same kolumny występują w `qso_profile`, `qso` i `qso_effective`. Ich nazwy 
 | `my_itu_zone` | `MY_ITU_ZONE` | `INTEGER` | `integer` | Strefa ITU |
 | `my_state` | `MY_STATE` | `TEXT` | `text` | Województwo |
 | `my_cnty` | `MY_CNTY` | `TEXT` | `text` | Powiat |
-| `my_lat` | `MY_LAT` | `REAL` | `double precision` | Szerokość geograficzna |
-| `my_lon` | `MY_LON` | `REAL` | `double precision` | Długość geograficzna |
-| `my_altitude` | `MY_ALTITUDE` | `REAL` | `double precision` | Wysokość n.p.m. [m] |
 | `my_sota_ref` | `MY_SOTA_REF` | `TEXT` | `text` | Referencja SOTA |
 | `my_pota_ref` | `MY_POTA_REF` | `TEXT` | `text` | Referencja POTA |
 | `my_wwff_ref` | `MY_WWFF_REF` | `TEXT` | `text` | Referencja WWFF |
 | `my_iota` | `MY_IOTA` | `TEXT` | `text` | Referencja IOTA |
-| `my_sig` | `MY_SIG` | `TEXT` | `text` | Inny program dyplomowy |
-| `my_sig_info` | `MY_SIG_INFO` | `TEXT` | `text` | Referencja innego programu |
-| `my_rig` | `MY_RIG` | `TEXT` | `text` | Sprzęt |
-| `my_antenna` | `MY_ANTENNA` | `TEXT` | `text` | Antena |
-| `tx_pwr` | `TX_PWR` | `REAL` | `double precision` | Moc [W] |
+| `my_sig` | `MY_SIG` | `TEXT` | `text` | Inny program lub wydarzenie |
+| `my_sig_info` | `MY_SIG_INFO` | `TEXT` | `text` | Referencja programu lub wydarzenia |
 
-Współrzędne są w stopniach dziesiętnych (dodatnie na północ i wschód), wysokość w metrach, moc w watach.
+W QSO powiązanym z profilem program nie pozwala ich zmienić; nadpisanie powstaje tylko przy imporcie ADIF do wskazanego profilu.
 
 ## Widok `qso_effective` (zalecany sposób odczytu QSO)
 
-Widok ma kolumny tabeli `qso` (bez zmian) i wszystkie pola stacji z **wartościami efektywnymi**:
+Widok ma kolumny tabeli `qso` (bez zmian, także `tx_pwr`) i wszystkie pola stacji z **wartościami efektywnymi**:
 
 ```sql
 COALESCE(qso.<pole>, qso_profile.<pole>) AS <pole>

@@ -172,6 +172,10 @@ async fn komentarz_po_wyslaniu_bez_m() {
     assert!(!r.clublog_modified);
     assert_eq!(r.qso.upload.clublog.code, Some('Y'));
     assert_eq!(r.qso.comment.as_deref(), Some("tnx"));
+    // Tak samo moc (trim-station-fields, „Zmiana mocy po wysłaniu”).
+    let r = lb.edit_qso_checked(q.id, oxilog_core::QsoEdit { tx_pwr: Some(50.0), ..r.qso.to_edit() }).await.unwrap();
+    assert!(!r.clublog_modified);
+    assert_eq!((r.qso.upload.clublog.code, r.qso.tx_pwr), (Some('Y'), Some(50.0)));
 }
 
 /// qsl-confirmations „Zmiana tylko potwierdzenia”, stan `N` i ręczny wybór stanu Club Log.

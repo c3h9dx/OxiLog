@@ -121,7 +121,7 @@ async fn odczyt_logu() {
 async fn wysylka_profili_i_bledy() {
     let p = full_profile();
     let question = ProfileQuestion { kind: oxilog_core::sync::QuestionKind::Duplicate, master: p.clone(), slave: p.clone() };
-    let diff = ProfileDiff { id: p.id, name: p.name.clone(), differences: vec![oxilog_core::sync::FieldDiff { field: "MY_RIG".into(), master: None, slave: Some("KX2".into()) }] };
+    let diff = ProfileDiff { id: p.id, name: p.name.clone(), differences: vec![oxilog_core::sync::FieldDiff { field: "MY_CITY".into(), master: None, slave: Some("Tarnow".into()) }] };
     let answers = [
         (Answer::Profiles { created: 1, already_present: 0 }, 200, ""),
         (Answer::NeedsApproval(vec![question]), 409, "approval-required"),

@@ -10,7 +10,7 @@
 mod map;
 
 pub(crate) use map::{format_mhz, int_in};
-pub use map::{ImportedQso, Reject, decode_fields, encode_fields, export_record, from_qso, to_qso};
+pub use map::{ImportedQso, PROFILE_NAME_FIELD, Reject, decode_fields, encode_fields, export_record, from_qso, to_qso};
 
 /// Pole ADIF: nazwa wielkimi literami i wartość.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +32,8 @@ pub struct ImportSummary {
     /// Liczba rekordów w pliku.
     pub records: usize,
     pub imported: u64,
-    pub duplicates: u64,
+    /// Pominięte duplikaty w kolejności z pliku.
+    pub duplicates: Vec<Duplicate>,
     /// Rekordy pominięte: numer rekordu (od 1) i powód.
     pub rejected: Vec<(usize, Reject)>,
     /// Pola zachowane jako dodatkowe w zaimportowanych QSO, z liczbą wystąpień.
@@ -44,6 +45,29 @@ pub struct ImportSummary {
     /// Zapisane różnice danych stacji od wskazanego profilu (wpisy WARN Dziennika, po
     /// angielsku), np. `ADIF import: record 1, profile Dom, MY_GRIDSQUARE: profile JO82, imported JO90`.
     pub warnings: Vec<String>,
+}
+
+/// Rekord pominięty przy imporcie jako duplikat (exact-adif-duplicates D4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Duplicate {
+    /// Numer rekordu (od 1).
+    pub record: usize,
+    pub call: String,
+    pub band: Option<String>,
+    pub mode: String,
+    /// Czas UTC rekordu; bez sekund w pliku ma sekundy `00` i `has_seconds` = `false`.
+    pub qso_time: String,
+    pub has_seconds: bool,
+    pub of: DuplicateOf,
+}
+
+/// QSO, z którym powtarza się pominięty rekord.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DuplicateOf {
+    /// QSO z logu o podanym czasie UTC.
+    Log { qso_time: String },
+    /// Wcześniejszy rekord pliku o podanym numerze (od 1).
+    Record(usize),
 }
 
 /// Błąd odczytu pliku ADIF.

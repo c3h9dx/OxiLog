@@ -74,7 +74,7 @@ async fn migawka_zachowuje_wszystkie_dane() {
         adif_extra: Some("<NOTES:4>abcd".into()),
     };
     full.qso.overrides.set("my_grid", "JO90").unwrap();
-    full.qso.overrides.set("tx_pwr", 5.0).unwrap();
+    full.qso.tx_pwr = Some(5.0);
     full.qso.dxcc.dxcc = Some(230);
     full.qso.solar.k_index = Some(3);
     full.qso.prop.prop_mode = Some("ES".into());

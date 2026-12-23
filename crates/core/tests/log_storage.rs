@@ -95,7 +95,7 @@ async fn identyfikator_nie_zmienia_sie_przy_edycji() {
     let p = profile(&lb, "Dom", &[("station_call", "SP9XYZ"), ("my_grid", "KN09AB")]).await;
     lb.set_active_profile(p.id).await.unwrap();
     let q = save_imported(&lb, oxilog_core::NewQso { overrides: station(&[("my_grid", "KN09AC")]), ..qso("DL1ABC") }).await;
-    let edited = lb.set_qso_override(q.id, "tx_pwr", 5.0).await.unwrap();
+    let edited = lb.edit_qso(q.id, oxilog_core::QsoEdit { tx_pwr: Some(5.0), ..q.to_edit() }).await.unwrap();
     assert_eq!(edited.id, q.id);
     let st = station(&[("station_call", "SP9XYZ"), ("my_grid", "KN09AD")]);
     lb.edit_profile(p.id, "Dom 2", st, oxilog_core::Confirm::No).await.unwrap();

@@ -19,7 +19,7 @@ async fn main() -> oxilog_core::Result<()> {
     let sota = book
         .create_profile(
             "SOTA SP/BZ-001",
-            StationValues::new().with("station_call", "SP9XYZ/P")?.with("my_sota_ref", "SP/BZ-001")?.with("tx_pwr", 5.0)?,
+            StationValues::new().with("station_call", "SP9XYZ/P")?.with("my_sota_ref", "SP/BZ-001")?,
         )
         .await?;
     let bands = [("20M", 14_025_000), ("40M", 7_030_000), ("80M", 3_550_000), ("15M", 21_050_000)];

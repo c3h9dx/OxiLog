@@ -64,12 +64,17 @@ Okno Last QSO SHALL pokazywać, w takim samym układzie kolumn jak Log, wyłącz
 - **THEN** okno Last QSO pokazuje te trzy QSO
 
 ### Requirement: Edycja QSO z listy
-Dwukrotne kliknięcie QSO w oknie Log albo Last QSO SHALL otwierać okno Edycja QSO, w którym można zmienić pola łączności i nadpisania danych stacji oraz cofnąć nadpisanie. Edycja MUST stosować reguły zapisu QSO i nadpisań danych stacji. W trybie jednookienkowym Edycja QSO MUST otwierać się jako okno dialogowe nad ramkami, a w trybie wielookienkowym jako osobne okno systemowe.
+Dwukrotne kliknięcie QSO w oknie Log albo Last QSO SHALL otwierać okno Edycja QSO, w którym można zmienić pola łączności, moc i Profil QSO, a w QSO bez profilu także dane stacji. Edycja MUST stosować reguły zapisu QSO i danych stacji. W trybie jednookienkowym Edycja QSO MUST otwierać się jako okno dialogowe nad ramkami, a w trybie wielookienkowym jako osobne okno systemowe.
 
 #### Scenario: Cofnięcie nadpisania w Edycji QSO
-- **GIVEN** QSO z nadpisanym lokatorem stacji
-- **WHEN** użytkownik otwiera Edycję QSO i cofa nadpisanie lokatora
-- **THEN** QSO znów dziedziczy lokator z Profilu QSO, a wyróżnienie znika w oknie Log
+- **GIVEN** QSO w profilu „Dom” z lokatorem stacji z importu, innym niż w profilu
+- **WHEN** użytkownik wybiera w Edycji QSO profil „Wakacje” i zapisuje QSO
+- **THEN** QSO dziedziczy lokator z profilu „Wakacje”, a wyróżnienie znika w oknie Log
+
+#### Scenario: Dane stacji w Edycji QSO
+- **GIVEN** jedno QSO w profilu „Dom” i jedno bez profilu
+- **WHEN** użytkownik otwiera każde z nich w Edycji QSO
+- **THEN** w pierwszym dane stacji są tylko do odczytu, a moc edytowalna, w drugim edytowalne są dane stacji i moc
 
 #### Scenario: Edycja QSO w trybie jednookienkowym
 - **GIVEN** tryb jednookienkowy, ramki New QSO i Log

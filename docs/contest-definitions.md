@@ -255,7 +255,7 @@ Nazwy `zone`, `province`, `region`, `power`, `itu_or_hq`, `commune`, `department
 
 **`from_profile`:** nazwa kolumny Profilu QSO:
 
-`station_call`, `my_grid`, `my_city`, `my_dxcc`, `my_cq_zone`, `my_itu_zone`, `my_state`, `my_cnty`, `my_lat`, `my_lon`, `my_altitude`, `my_sota_ref`, `my_pota_ref`, `my_wwff_ref`, `my_iota`, `my_sig`, `my_sig_info`, `my_rig`, `my_antenna`, `tx_pwr`.
+`station_call`, `my_grid`, `my_city`, `my_dxcc`, `my_cq_zone`, `my_itu_zone`, `my_state`, `my_cnty`, `my_sota_ref`, `my_pota_ref`, `my_wwff_ref`, `my_iota`, `my_sig`, `my_sig_info`.
 
 Działa tylko w `sent`. W `rcvd` program je pomija.
 

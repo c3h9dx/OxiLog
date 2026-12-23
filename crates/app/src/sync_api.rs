@@ -98,6 +98,8 @@ pub struct Qso {
     #[serde(deserialize_with = "required")]
     pub comment: Option<String>,
     #[serde(deserialize_with = "required")]
+    pub tx_pwr: Option<f64>,
+    #[serde(deserialize_with = "required")]
     pub sfi: Option<i64>,
     #[serde(deserialize_with = "required")]
     pub k_index: Option<i64>,
@@ -324,7 +326,6 @@ impl Serialize for Station {
                 None => map.serialize_entry(f.column, &None::<()>)?,
                 Some(Value::Text(v)) => map.serialize_entry(f.column, v)?,
                 Some(Value::Integer(v)) => map.serialize_entry(f.column, v)?,
-                Some(Value::Real(v)) => map.serialize_entry(f.column, v)?,
             }
         }
         map.end()
@@ -341,7 +342,6 @@ impl<'de> Deserialize<'de> for Station {
                 (serde_json::Value::Null, _) => continue,
                 (serde_json::Value::String(v), FieldType::Text) => Value::Text(v),
                 (v, FieldType::Integer) => Value::Integer(v.as_i64().ok_or_else(bad)?),
-                (v, FieldType::Real) => Value::Real(v.as_f64().ok_or_else(bad)?),
                 _ => return Err(bad()),
             };
             out.set(f.column, value.clone()).map_err(|_| bad())?;
@@ -375,7 +375,7 @@ impl From<&QsoRecord> for Qso {
     fn from(r: &QsoRecord) -> Self {
         let QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, adif_extra } = r.clone();
         let NewQso {
-            call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment,
+            call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, tx_pwr,
             solar: SolarIndices { sfi, k_index, a_index },
             prop: Propagation { prop_mode, sat_name, band_rx, freq_rx, vucc_grids },
             refs: ContactedRefs { sota_ref, pota_ref, wwff_ref, iota },
@@ -394,7 +394,7 @@ impl From<&QsoRecord> for Qso {
             adif_extra.as_deref().map(decode_fields).unwrap_or_default().into_iter().map(|Field { name, value }| ExtraField { name, value }).collect();
         let station = Station(overrides);
         Self {
-            id, profile_id, qso_time, operator, call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, sfi, k_index, a_index, prop_mode, sat_name, band_rx, freq_rx, vucc_grids, sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate, lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date, adif_extra, station
+            id, profile_id, qso_time, operator, call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, tx_pwr, sfi, k_index, a_index, prop_mode, sat_name, band_rx, freq_rx, vucc_grids, sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate, lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date, adif_extra, station
         }
     }
 }
@@ -402,7 +402,7 @@ impl From<&QsoRecord> for Qso {
 impl From<Qso> for QsoRecord {
     fn from(q: Qso) -> Self {
         let Qso {
-            id, profile_id, qso_time, operator, call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, sfi, k_index, a_index, prop_mode, sat_name, band_rx, freq_rx, vucc_grids, sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate, lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date, adif_extra, station
+            id, profile_id, qso_time, operator, call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, tx_pwr, sfi, k_index, a_index, prop_mode, sat_name, band_rx, freq_rx, vucc_grids, sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate, lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date, adif_extra, station
         } = q;
         let extra: Vec<Field> = adif_extra.into_iter().map(|ExtraField { name, value }| Field { name, value }).collect();
         Self {
@@ -411,7 +411,7 @@ impl From<Qso> for QsoRecord {
             qso_time,
             operator,
             qso: NewQso {
-                call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment,
+                call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, tx_pwr,
                 solar: SolarIndices { sfi, k_index, a_index },
                 prop: Propagation { prop_mode, sat_name, band_rx, freq_rx, vucc_grids },
                 refs: ContactedRefs { sota_ref, pota_ref, wwff_ref, iota },

@@ -17,9 +17,9 @@ adif-import-file = Plik: { $file }
 adif-import-reading = Odczyt pliku…
 adif-import-records = Rekordy w pliku: { $count }
 adif-import-profile = Profil QSO zaimportowanych łączności
-adif-import-hint = Dane stacji z pliku (np. STATION_CALLSIGN, MY_GRIDSQUARE, TX_PWR) zastąpią w tych QSO wartości z Profilu. Przed dużym importem zrób kopię pliku logu.
+adif-import-hint = Dane stacji z pliku (np. STATION_CALLSIGN, MY_GRIDSQUARE, MY_POTA_REF) zastąpią w tych QSO wartości z Profilu. Przed dużym importem zrób kopię pliku logu.
 adif-import-auto = Auto (profil według danych stacji z pliku)
-adif-import-auto-hint = Każde QSO trafia do profilu o tych samych 14 danych własnej stacji (znak, CONTEST_ID, lokator, lokatory graniczne, QTH, DXCC, strefy, województwo, powiat, referencje SOTA/POTA/WWFF/IOTA); brakujący profil zostanie utworzony, z nazwą zawodów, gdy QSO ma CONTEST_ID. Każdy rekord musi mieć STATION_CALLSIGN. Przed dużym importem zrób kopię pliku logu.
+adif-import-auto-hint = Każde QSO trafia do profilu o tych samych 16 danych własnej stacji (znak, CONTEST_ID, lokator, lokatory graniczne, QTH, DXCC, strefy, województwo, powiat, referencje SOTA/POTA/WWFF/IOTA, inny program lub wydarzenie z referencją), a w pliku z OxiLog także o tej samej nazwie. Brakujący profil zostanie utworzony, z nazwą z pliku, a bez niej z nazwą zawodów, gdy QSO ma CONTEST_ID. Każdy rekord musi mieć STATION_CALLSIGN. Przed dużym importem zrób kopię pliku logu.
 adif-report-profiles-created = Utworzone Profile QSO: { $count }
 adif-report-overrides = QSO z danymi stacji różnymi od profilu (szczegóły w Dzienniku): { $count }
 error-missing-station-call = Rekord { $record } nie ma pola STATION_CALLSIGN. Import Auto wymaga znaku stacji w każdym rekordzie; wybierz Profil QSO, aby zaimportować ten plik.
@@ -33,6 +33,8 @@ adif-report-imported = Zaimportowane QSO: { $count }
 adif-report-duplicates = Duplikaty (pominięte): { $count }
 adif-report-rejected = Rekordy odrzucone: { $count }
 adif-report-rejected-line = rekord { $number }: { $reason }
+adif-report-duplicate-log = rekord { $number }: { $qso } – duplikat QSO z logu z { $time }
+adif-report-duplicate-record = rekord { $number }: { $qso } – duplikat rekordu { $first }
 adif-report-extra = Pola zachowane w QSO jako dodatkowe:
 adif-report-no-extra = Pola dodatkowe: brak
 adif-reject-no-call = brak znaku
@@ -266,7 +268,7 @@ entry-freq-rx = Częst. odbioru [kHz]
 entry-vucc-grids = Lokatory graniczne
 entry-propagation = Propagacja i odbiór
 entry-station = Dane stacji w tym QSO
-entry-station-hint = Puste pole dziedziczy wartość z aktywnego Profilu QSO (szary tekst). Wpisana wartość nadpisuje ją tylko w tym QSO.
+entry-station-hint = Dane stacji pochodzą z aktywnego Profilu QSO i są tylko do odczytu. Moc należy do QSO i po zapisie jest czyszczona.
 
 ## Tabela i podgląd QSO
 
@@ -297,7 +299,7 @@ edit-save = Zapisz zmiany
 edit-cancel = Anuluj
 edit-delete = Usuń QSO
 edit-delete-confirm = Czy usunąć łączność z { $call }?
-edit-station-hint = Dane stacji: puste pole dziedziczy wartość z Profilu QSO (szary tekst); ↺ cofa nadpisanie.
+edit-station-hint = Dane stacji pochodzą z Profilu QSO i są tylko do odczytu; w QSO bez profilu można je zmienić. Moc należy do QSO.
 edit-dxcc-hint = Kraj DXCC korespondenta ustalony przy zapisie; poprawka ręczna nie jest zmieniana przez przeliczenie.
 edit-dxcc-not-on-list = nie ma na liście krajów
 edit-qsl-hint = Otrzymane potwierdzenia; pusta data oznacza dzisiejszą.
@@ -318,9 +320,7 @@ panel-filters = Filtry
 ## Wiersze pól stacji
 
 field-overridden-hint = Wartość nadpisana w tym QSO
-field-inherited-hint = Wartość dziedziczona z Profilu QSO
 field-protected-hint = Pole pochodzi z Profilu QSO; zmienia się je w profilu.
-field-undo = Cofnij nadpisanie (dziedzicz z profilu)
 
 ## Operator
 
@@ -383,17 +383,12 @@ field-my_cq_zone = Strefa CQ
 field-my_itu_zone = Strefa ITU
 field-my_state = Województwo
 field-my_cnty = Powiat
-field-my_lat = Szerokość geograficzna
-field-my_lon = Długość geograficzna
-field-my_altitude = Wysokość n.p.m. [m]
 field-my_sota_ref = Referencja SOTA
 field-my_pota_ref = Referencja POTA
 field-my_wwff_ref = Referencja WWFF
 field-my_iota = Referencja IOTA
-field-my_sig = Inny program dyplomowy
-field-my_sig_info = Referencja innego programu
-field-my_rig = Sprzęt
-field-my_antenna = Antena
+field-my_sig = Inny program lub wydarzenie
+field-my_sig_info = Referencja programu lub wydarzenia
 field-tx_pwr = Moc [W]
 field-contest_id = Identyfikator zawodów
 
@@ -408,7 +403,6 @@ error-log-exists = Plik { $path } już istnieje. Wybierz inną nazwę nowego log
 error-log-not-found = Nie znaleziono pliku logu { $path }.
 error-required = Pole „{ $field }”: pole jest wymagane.
 error-not-positive = Pole „{ $field }”: musi być większe od zera.
-error-no-profile-to-inherit = Pole „{ $field }”: QSO nie jest powiązane z Profilem QSO.
 error-protected-by-profile = Pole „{ $field }” pochodzi z Profilu QSO i nie można go zmienić w pojedynczym QSO.
 error-not-a-grid = Pole „{ $field }”: wpisz lokator Maidenhead o długości 2, 4, 6 albo 8 znaków, np. JO90AB.
 error-not-a-reference = Pole „{ $field }”: niepoprawny format referencji, np. { $example }.
