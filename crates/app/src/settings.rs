@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::dock::Dock;
 use crate::geom::Rect;
 use crate::i18n::Lang;
+use crate::listview::{Column, ColumnGroup, QsoTable};
 
 /// Bieżąca wersja formatu ustawień.
 pub const SETTINGS_VERSION: u32 = 3;
@@ -210,6 +211,50 @@ pub struct Settings {
     pub services: ServicesSettings,
     /// Ostatni adres udostępnionego logu, z którym program się połączył (add-log-sync-network).
     pub sync_address: String,
+    /// Kolumny tabel QSO (add-qso-table-columns D3). Do odczytu służy [`Settings::visible_columns`].
+    pub columns: QsoColumns,
+}
+
+/// Wybrane kolumny okien Log i Last QSO według [`Column::name`]. Teksty, bo nieznany wariant
+/// enuma unieważniłby cały plik ustawień.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QsoColumns {
+    log: BTreeSet<String>,
+    last_qso: BTreeSet<String>,
+}
+
+impl Default for QsoColumns {
+    fn default() -> Self {
+        Self { log: default_columns(QsoTable::Log), last_qso: default_columns(QsoTable::Last) }
+    }
+}
+
+impl QsoColumns {
+    fn get(&self, table: QsoTable) -> &BTreeSet<String> {
+        match table {
+            QsoTable::Log => &self.log,
+            QsoTable::Last => &self.last_qso,
+        }
+    }
+
+    fn get_mut(&mut self, table: QsoTable) -> &mut BTreeSet<String> {
+        match table {
+            QsoTable::Log => &mut self.log,
+            QsoTable::Last => &mut self.last_qso,
+        }
+    }
+}
+
+fn default_columns(table: QsoTable) -> BTreeSet<String> {
+    let names: &[&str] = match table {
+        QsoTable::Log => &[
+            "qso_time", "call", "freq_hz", "band", "mode", "rst_sent", "rst_rcvd", "grid", "name", "qth", "operator",
+            "station_call", "my_grid", "profile_name",
+        ],
+        QsoTable::Last => &["qso_time", "call", "band", "mode", "operator", "profile_name"],
+    };
+    names.iter().map(|&name| name.to_owned()).collect()
 }
 
 /// Dane logowania serwisu: przełącznik, login jawny i hasło zaszyfrowane w pliku ustawień.
@@ -327,6 +372,7 @@ impl Default for Settings {
             wsjtx: crate::wsjtx::WsjtxSettings::default(),
             services: ServicesSettings::default(),
             sync_address: String::new(),
+            columns: QsoColumns::default(),
         }
     }
 }
@@ -380,6 +426,41 @@ impl Settings {
         }
     }
 
+    /// Czy kolumna jest w zapisanym wyborze, niezależnie od trybu pracy.
+    pub fn column_selected(&self, table: QsoTable, column: Column) -> bool {
+        self.columns.get(table).contains(column.name())
+    }
+
+    /// Kolumny tabeli w stałej kolejności; w trybie Contest zawsze także numery i wymiana.
+    pub fn visible_columns(&self, table: QsoTable, contest: bool) -> Vec<Column> {
+        Column::ALL
+            .into_iter()
+            .filter(|&c| self.column_selected(table, c) || (contest && c.group() == ColumnGroup::Exchange))
+            .collect()
+    }
+
+    /// Czy to jedyna wybrana kolumna tabeli, której nie można odznaczyć.
+    pub fn is_only_column(&self, table: QsoTable, column: Column) -> bool {
+        self.columns.get(table).len() == 1 && self.column_selected(table, column)
+    }
+
+    /// Zmiana jednej kolumny. Ostatnia wybrana kolumna zostaje.
+    pub fn show_column(&mut self, table: QsoTable, column: Column, on: bool) {
+        if on {
+            self.columns.get_mut(table).insert(column.name().to_owned());
+        } else if !self.is_only_column(table, column) {
+            self.columns.get_mut(table).remove(column.name());
+        }
+    }
+
+    pub fn has_default_columns(&self, table: QsoTable) -> bool {
+        *self.columns.get(table) == default_columns(table)
+    }
+
+    pub fn reset_columns(&mut self, table: QsoTable) {
+        *self.columns.get_mut(table) = default_columns(table);
+    }
+
     /// Ustawienia po wczytaniu: brakujące pola dostały wartości domyślne, a język
     /// przy pierwszym uruchomieniu pochodzi z systemu.
     pub fn upgraded(mut self, system_lang: Lang) -> Self {
@@ -396,6 +477,19 @@ impl Settings {
             }
             ok
         });
+        for (table, window) in [(QsoTable::Log, "Log"), (QsoTable::Last, "Last QSO")] {
+            let columns = self.columns.get_mut(table);
+            columns.retain(|name| {
+                let known = Column::ALL.iter().any(|c| c.name() == name);
+                if !known {
+                    crate::applog::warn("settings", format!("Unknown column {name} for {window} in the settings file; ignored"));
+                }
+                known
+            });
+            if columns.is_empty() {
+                *columns = default_columns(table);
+            }
+        }
         self
     }
 
@@ -454,6 +548,80 @@ mod tests {
             let loaded: Settings = ron::from_str(&ron::to_string(&settings).unwrap()).unwrap();
             assert_eq!(loaded, settings);
         }
+    }
+
+    fn names(settings: &Settings, table: QsoTable) -> Vec<&'static str> {
+        settings.visible_columns(table, false).into_iter().map(Column::name).collect()
+    }
+
+    const LOG: [&str; 14] = [
+        "qso_time", "call", "freq_hz", "band", "mode", "rst_sent", "rst_rcvd", "grid", "name", "qth", "operator", "station_call",
+        "my_grid", "profile_name",
+    ];
+    const LAST: [&str; 6] = ["qso_time", "call", "band", "mode", "operator", "profile_name"];
+
+    /// add-qso-table-columns 2.2: domyślne zestawy, także gdy plik ma tylko jedno okno.
+    #[test]
+    fn kolumny_domyslne() {
+        for (text, log, last) in [
+            ("()", &LOG[..], &LAST[..]),
+            ("(columns:(last_qso:[\"call\"]))", &LOG[..], &["call"][..]),
+            ("(columns:(log:[\"call\",\"stx\"]))", &["call", "stx"][..], &LAST[..]),
+        ] {
+            let settings = ron::from_str::<Settings>(text).unwrap().upgraded(Lang::Pl);
+            assert_eq!((names(&settings, QsoTable::Log), names(&settings, QsoTable::Last)), (log.to_vec(), last.to_vec()), "{text}");
+        }
+    }
+
+    /// add-qso-table-columns 2.2: niezależne okna, zapis i odczyt, przywracanie i ostatnia kolumna.
+    #[test]
+    fn wybor_kolumn() {
+        let mut settings = Settings::default().upgraded(Lang::Pl);
+        settings.show_column(QsoTable::Last, Column::Operator, false);
+        settings.show_column(QsoTable::Log, Column::Qth, false);
+        // Kolejność stała, niezależnie od kolejności zaznaczania („Kolejność po dodaniu kolumny”).
+        settings.show_column(QsoTable::Last, Column::Freq, true);
+        let loaded = ron::from_str::<Settings>(&ron::to_string(&settings).unwrap()).unwrap().upgraded(Lang::Pl);
+        assert_eq!(loaded, settings);
+        assert_eq!(names(&loaded, QsoTable::Last), ["qso_time", "call", "freq_hz", "band", "mode", "profile_name"]);
+        assert_eq!(names(&loaded, QsoTable::Log), LOG.into_iter().filter(|n| *n != "qth").collect::<Vec<_>>());
+
+        settings.reset_columns(QsoTable::Last);
+        assert!(settings.has_default_columns(QsoTable::Last) && !settings.has_default_columns(QsoTable::Log));
+        for column in Column::ALL {
+            settings.show_column(QsoTable::Last, column, false);
+        }
+        assert_eq!(names(&settings, QsoTable::Last), ["profile_name"], "ostatnia kolumna zostaje");
+        assert!(settings.is_only_column(QsoTable::Last, Column::Profile));
+    }
+
+    /// add-qso-table-columns: „Nieznana kolumna w pliku ustawień” i „Pusty wybór w pliku ustawień”.
+    #[test]
+    fn bledny_wybor_kolumn_w_pliku() {
+        let text = "(station_name:\"RUN1\",columns:(log:[],last_qso:[\"call\",\"xyz\"]))";
+        let settings = ron::from_str::<Settings>(text).unwrap().upgraded(Lang::Pl);
+        assert_eq!(settings.station_name, "RUN1");
+        assert_eq!((names(&settings, QsoTable::Log), names(&settings, QsoTable::Last)), (LOG.to_vec(), vec!["call"]));
+        let entry = "Unknown column xyz for Last QSO in the settings file; ignored";
+        let warn = crate::applog::Level::Warn;
+        assert!(crate::applog::with(|log| log.shown(warn).any(|e| e.level == warn && e.source == "settings" && e.text == entry)));
+        // Same nieznane nazwy: kolumny domyślne.
+        let settings = ron::from_str::<Settings>("(columns:(last_qso:[\"abc\"]))").unwrap().upgraded(Lang::Pl);
+        assert_eq!(names(&settings, QsoTable::Last), LAST);
+    }
+
+    /// add-qso-table-columns: „Last QSO w zawodach” i „Wymiana w trybie Standard”.
+    #[test]
+    fn kolumny_wymiany() {
+        let mut settings = Settings::default().upgraded(Lang::Pl);
+        let exchange = [Column::Stx, Column::Srx, Column::StxText, Column::SrxText];
+        let contest = settings.visible_columns(QsoTable::Last, true);
+        assert_eq!(contest[..6].iter().map(|c| c.name()).collect::<Vec<_>>(), LAST);
+        assert_eq!(contest[6..], exchange);
+        assert_eq!(names(&settings, QsoTable::Last), LAST, "zapisany wybór bez zmian");
+        settings.show_column(QsoTable::Log, Column::Srx, true);
+        assert_eq!(settings.visible_columns(QsoTable::Log, false).last(), Some(&Column::Srx));
+        assert_eq!(settings.visible_columns(QsoTable::Log, true)[14..], exchange);
     }
 
     #[test]

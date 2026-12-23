@@ -11,6 +11,7 @@ mod applog;
 mod awards;
 mod bandmap;
 mod cluster;
+mod column_menu;
 mod dock;
 mod fields;
 mod geom;

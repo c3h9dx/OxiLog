@@ -4,12 +4,21 @@
 
 use std::cmp::Ordering;
 
-use oxilog_core::QsoRow;
+use oxilog_core::model::{Confirmation, SentState, SentView, UploadService};
+use oxilog_core::station_fields::STATION_FIELDS;
+use oxilog_core::{QsoRow, Value};
 use uuid::Uuid;
 
-/// Kolumna okna Log (kolejność jak w tabeli).
+/// Tabela QSO z własnym wyborem kolumn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QsoTable {
+    Log,
+    Last,
+}
+
+/// Kolumna tabeli QSO (add-qso-table-columns D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SortColumn {
+pub enum Column {
     #[default]
     Time,
     Call,
@@ -18,43 +27,221 @@ pub enum SortColumn {
     Mode,
     RstSent,
     RstRcvd,
+    BandRx,
+    FreqRx,
+    PropMode,
+    SatName,
+    Power,
+    Sfi,
+    KIndex,
+    AIndex,
+    Grid,
+    Name,
+    Qth,
+    VuccGrids,
+    State,
+    Cnty,
+    Dxcc,
+    Cont,
+    CqZone,
+    ItuZone,
+    Sota,
+    Pota,
+    Wwff,
+    Iota,
+    Comment,
+    LotwRcvd,
+    EqslRcvd,
+    CardRcvd,
+    Sent(UploadService),
+    Operator,
+    /// Pole stacji: pozycja w [`STATION_FIELDS`].
+    Station(usize),
+    Profile,
     Stx,
     Srx,
     StxText,
     SrxText,
-    Grid,
-    Name,
-    Qth,
-    Operator,
-    StationCall,
-    MyGrid,
-    Profile,
 }
 
-impl SortColumn {
+/// Grupa kolumn w menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnGroup {
+    Qso,
+    Contact,
+    Confirmations,
+    Station,
+    /// Ostatnia, żeby w trybie Contest numery i wymiana stały na końcu tabeli.
+    Exchange,
+}
+
+const BEFORE_STATION: [Column; 37] = [
+    Column::Time, Column::Call, Column::Freq, Column::Band, Column::Mode, Column::RstSent, Column::RstRcvd, Column::BandRx,
+    Column::FreqRx, Column::PropMode, Column::SatName, Column::Power, Column::Sfi, Column::KIndex, Column::AIndex,
+    Column::Grid, Column::Name, Column::Qth, Column::VuccGrids, Column::State, Column::Cnty, Column::Dxcc, Column::Cont,
+    Column::CqZone, Column::ItuZone, Column::Sota, Column::Pota, Column::Wwff, Column::Iota, Column::Comment,
+    Column::LotwRcvd, Column::EqslRcvd, Column::CardRcvd,
+    Column::Sent(UploadService::Lotw), Column::Sent(UploadService::Eqsl), Column::Sent(UploadService::ClubLog),
+    Column::Operator,
+];
+const AFTER_STATION: [Column; 5] = [Column::Profile, Column::Stx, Column::Srx, Column::StxText, Column::SrxText];
+const COLUMNS: usize = BEFORE_STATION.len() + STATION_FIELDS.len() + AFTER_STATION.len();
+
+impl Column {
+    /// Wszystkie kolumny w kolejności menu i tabeli. Nowe pole stacji trafia tu samo.
+    pub const ALL: [Column; COLUMNS] = {
+        let mut all = [Column::Time; COLUMNS];
+        let mut i = 0;
+        while i < COLUMNS {
+            all[i] = if i < BEFORE_STATION.len() {
+                BEFORE_STATION[i]
+            } else if i < BEFORE_STATION.len() + STATION_FIELDS.len() {
+                Column::Station(i - BEFORE_STATION.len())
+            } else {
+                AFTER_STATION[i - BEFORE_STATION.len() - STATION_FIELDS.len()]
+            };
+            i += 1;
+        }
+        all
+    };
+
+    pub fn group(self) -> ColumnGroup {
+        use Column::*;
+        match self {
+            Time | Call | Freq | Band | Mode | RstSent | RstRcvd | BandRx | FreqRx | PropMode | SatName | Power | Sfi | KIndex | AIndex => {
+                ColumnGroup::Qso
+            }
+            Grid | Name | Qth | VuccGrids | State | Cnty | Dxcc | Cont | CqZone | ItuZone | Sota | Pota | Wwff | Iota | Comment => {
+                ColumnGroup::Contact
+            }
+            LotwRcvd | EqslRcvd | CardRcvd | Sent(_) => ColumnGroup::Confirmations,
+            Operator | Station(_) | Profile => ColumnGroup::Station,
+            Stx | Srx | StxText | SrxText => ColumnGroup::Exchange,
+        }
+    }
+
+    /// Nazwa w pliku ustawień: kolumna widoku `qso_effective`, a dla potwierdzeń i wysłań
+    /// kolumna z datą.
+    pub fn name(self) -> &'static str {
+        match self {
+            Column::Time => "qso_time",
+            Column::Call => "call",
+            Column::Freq => "freq_hz",
+            Column::Band => "band",
+            Column::Mode => "mode",
+            Column::RstSent => "rst_sent",
+            Column::RstRcvd => "rst_rcvd",
+            Column::BandRx => "band_rx",
+            Column::FreqRx => "freq_rx",
+            Column::PropMode => "prop_mode",
+            Column::SatName => "sat_name",
+            Column::Power => "tx_pwr",
+            Column::Sfi => "sfi",
+            Column::KIndex => "k_index",
+            Column::AIndex => "a_index",
+            Column::Grid => "grid",
+            Column::Name => "name",
+            Column::Qth => "qth",
+            Column::VuccGrids => "vucc_grids",
+            Column::State => "state",
+            Column::Cnty => "cnty",
+            Column::Dxcc => "dxcc",
+            Column::Cont => "cont",
+            Column::CqZone => "cqz",
+            Column::ItuZone => "ituz",
+            Column::Sota => "sota_ref",
+            Column::Pota => "pota_ref",
+            Column::Wwff => "wwff_ref",
+            Column::Iota => "iota",
+            Column::Comment => "comment",
+            Column::LotwRcvd => "lotw_qslrdate",
+            Column::EqslRcvd => "eqsl_qslrdate",
+            Column::CardRcvd => "qslrdate",
+            Column::Sent(service) => service.columns().1,
+            Column::Operator => "operator",
+            Column::Station(i) => STATION_FIELDS[i].column,
+            Column::Profile => "profile_name",
+            Column::Stx => "stx",
+            Column::Srx => "srx",
+            Column::StxText => "stx_string",
+            Column::SrxText => "srx_string",
+        }
+    }
+
     fn compare(self, a: &QsoRow, b: &QsoRow) -> Ordering {
         fn opt(a: &Option<String>, b: &Option<String>) -> Ordering {
             a.as_deref().unwrap_or("").cmp(b.as_deref().unwrap_or(""))
         }
+        /// Bez potwierdzenia, potwierdzone bez daty, potem według dat.
+        fn rcvd(a: &Confirmation, b: &Confirmation) -> Ordering {
+            (a.rcvd, &a.date).cmp(&(b.rcvd, &b.date))
+        }
+        /// Najpierw QSO niewysłane, według stanu, potem wysłane według dat.
+        fn sent(service: UploadService, a: &SentState, b: &SentState) -> Ordering {
+            let key = |s: &SentState| match s.view(service) {
+                SentView::Pending => 0,
+                SentView::Excluded => 1,
+                SentView::Modified => 2,
+                SentView::Sent => 3,
+            };
+            key(a).cmp(&key(b)).then_with(|| a.date.cmp(&b.date))
+        }
+        fn station(a: Option<&Value>, b: Option<&Value>) -> Ordering {
+            match (a, b) {
+                (Some(Value::Integer(a)), Some(Value::Integer(b))) => a.cmp(b),
+                (Some(Value::Text(a)), Some(Value::Text(b))) => a.cmp(b),
+                // Pole ma jeden typ, więc zostaje tylko brak wartości.
+                (a, b) => a.is_some().cmp(&b.is_some()),
+            }
+        }
         match self {
-            SortColumn::Time => a.qso_time.cmp(&b.qso_time),
-            SortColumn::Call => a.call.cmp(&b.call),
-            SortColumn::Freq => a.freq_hz.cmp(&b.freq_hz),
-            SortColumn::Band => opt(&a.band, &b.band),
-            SortColumn::Mode => a.mode.cmp(&b.mode),
-            SortColumn::RstSent => opt(&a.rst_sent, &b.rst_sent),
-            SortColumn::RstRcvd => opt(&a.rst_rcvd, &b.rst_rcvd),
-            SortColumn::Stx => a.stx.cmp(&b.stx),
-            SortColumn::Srx => a.srx.cmp(&b.srx),
-            SortColumn::StxText => opt(&a.stx_string, &b.stx_string),
-            SortColumn::SrxText => opt(&a.srx_string, &b.srx_string),
-            SortColumn::Grid => opt(&a.grid, &b.grid),
-            SortColumn::Name => opt(&a.name, &b.name),
-            SortColumn::Qth => opt(&a.qth, &b.qth),
-            SortColumn::Operator => opt(&a.operator, &b.operator),
-            SortColumn::StationCall => opt(&a.station_call, &b.station_call),
-            SortColumn::MyGrid => opt(&a.my_grid, &b.my_grid),
-            SortColumn::Profile => opt(&a.profile_name, &b.profile_name),
+            Column::Time => a.qso_time.cmp(&b.qso_time),
+            Column::Call => a.call.cmp(&b.call),
+            Column::Freq => a.freq_hz.cmp(&b.freq_hz),
+            Column::Band => opt(&a.band, &b.band),
+            Column::Mode => a.mode.cmp(&b.mode),
+            Column::RstSent => opt(&a.rst_sent, &b.rst_sent),
+            Column::RstRcvd => opt(&a.rst_rcvd, &b.rst_rcvd),
+            Column::BandRx => opt(&a.prop.band_rx, &b.prop.band_rx),
+            Column::FreqRx => a.prop.freq_rx.cmp(&b.prop.freq_rx),
+            Column::PropMode => opt(&a.prop.prop_mode, &b.prop.prop_mode),
+            Column::SatName => opt(&a.prop.sat_name, &b.prop.sat_name),
+            Column::Power => {
+                let power = |r: &QsoRow| r.tx_pwr.unwrap_or(f64::NEG_INFINITY);
+                power(a).total_cmp(&power(b))
+            }
+            Column::Sfi => a.solar.sfi.cmp(&b.solar.sfi),
+            Column::KIndex => a.solar.k_index.cmp(&b.solar.k_index),
+            Column::AIndex => a.solar.a_index.cmp(&b.solar.a_index),
+            Column::Grid => opt(&a.grid, &b.grid),
+            Column::Name => opt(&a.name, &b.name),
+            Column::Qth => opt(&a.qth, &b.qth),
+            Column::VuccGrids => opt(&a.prop.vucc_grids, &b.prop.vucc_grids),
+            Column::State => opt(&a.state, &b.state),
+            Column::Cnty => opt(&a.cnty, &b.cnty),
+            Column::Dxcc => a.dxcc.dxcc.cmp(&b.dxcc.dxcc),
+            Column::Cont => opt(&a.dxcc.cont, &b.dxcc.cont),
+            Column::CqZone => a.dxcc.cqz.cmp(&b.dxcc.cqz),
+            Column::ItuZone => a.dxcc.ituz.cmp(&b.dxcc.ituz),
+            Column::Sota => opt(&a.refs.sota_ref, &b.refs.sota_ref),
+            Column::Pota => opt(&a.refs.pota_ref, &b.refs.pota_ref),
+            Column::Wwff => opt(&a.refs.wwff_ref, &b.refs.wwff_ref),
+            Column::Iota => opt(&a.refs.iota, &b.refs.iota),
+            Column::Comment => opt(&a.comment, &b.comment),
+            Column::LotwRcvd => rcvd(&a.qsl.lotw, &b.qsl.lotw),
+            Column::EqslRcvd => rcvd(&a.qsl.eqsl, &b.qsl.eqsl),
+            Column::CardRcvd => rcvd(&a.qsl.card, &b.qsl.card),
+            Column::Sent(service) => sent(service, a.upload.get(service), b.upload.get(service)),
+            Column::Operator => opt(&a.operator, &b.operator),
+            Column::Station(i) => {
+                let column = STATION_FIELDS[i].column;
+                station(a.station.get(column), b.station.get(column))
+            }
+            Column::Profile => opt(&a.profile_name, &b.profile_name),
+            Column::Stx => a.stx.cmp(&b.stx),
+            Column::Srx => a.srx.cmp(&b.srx),
+            Column::StxText => opt(&a.stx_string, &b.stx_string),
+            Column::SrxText => opt(&a.srx_string, &b.srx_string),
         }
     }
 }
@@ -62,19 +249,19 @@ impl SortColumn {
 /// Sortowanie listy. Domyślnie według czasu UTC, od najnowszych (log-view).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sort {
-    pub column: SortColumn,
+    pub column: Column,
     pub ascending: bool,
 }
 
 impl Default for Sort {
     fn default() -> Self {
-        Self { column: SortColumn::Time, ascending: false }
+        Self { column: Column::Time, ascending: false }
     }
 }
 
 impl Sort {
     /// Kliknięcie nagłówka: ta sama kolumna odwraca kierunek, inna sortuje rosnąco.
-    pub fn click(&mut self, column: SortColumn) {
+    pub fn click(&mut self, column: Column) {
         if self.column == column {
             self.ascending = !self.ascending;
         } else {
@@ -162,35 +349,54 @@ pub fn distinct<'a>(rows: &'a [QsoRow], f: impl Fn(&'a QsoRow) -> Option<&'a str
     set.into_iter().map(str::to_owned).collect()
 }
 
+/// Wiersz z samymi polami wymaganymi, do testów.
+#[cfg(test)]
+pub(crate) fn test_row(call: &str, time: &str, mode: &str) -> QsoRow {
+    QsoRow {
+        id: Uuid::now_v7(),
+        qso_time: time.into(),
+        call: call.into(),
+        freq_hz: None,
+        band: None,
+        mode: mode.into(),
+        rst_sent: None,
+        rst_rcvd: None,
+        stx_string: None,
+        srx_string: None,
+        stx: None,
+        srx: None,
+        state: None,
+        cnty: None,
+        grid: None,
+        name: None,
+        qth: None,
+        comment: None,
+        tx_pwr: None,
+        solar: Default::default(),
+        prop: Default::default(),
+        refs: Default::default(),
+        dxcc: Default::default(),
+        qsl: Default::default(),
+        upload: Default::default(),
+        operator: None,
+        profile_id: None,
+        profile_name: None,
+        station: Default::default(),
+        overridden: 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn row(call: &str, time: &str, band: &str, mode: &str) -> QsoRow {
         QsoRow {
-            id: Uuid::now_v7(),
-            qso_time: time.into(),
-            call: call.into(),
             freq_hz: Some(14_025_000),
             band: Some(band.into()),
-            mode: mode.into(),
             rst_sent: Some("599".into()),
             rst_rcvd: Some("579".into()),
-            stx_string: None,
-            srx_string: None,
-            stx: None,
-            srx: None,
-            state: None,
-            contest_id: None,
-            grid: None,
-            name: None,
-            qth: None,
-            operator: None,
-            station_call: Some("SP9XYZ".into()),
-            my_grid: Some("KN09AB".into()),
-            profile_id: None,
-            profile_name: None,
-            overridden: 0,
+            ..test_row(call, time, mode)
         }
     }
 
@@ -218,10 +424,10 @@ mod tests {
     fn sortowanie_wedlug_znaku() {
         let rows = sample();
         let mut sort = Sort::default();
-        sort.click(SortColumn::Call);
+        sort.click(Column::Call);
         assert!(sort.ascending);
         assert_eq!(calls(&rows, &view(&rows, &Filter::default(), sort)), ["DL1ABC", "DL1ABC", "OK1XYZ", "SP9ABC"]);
-        sort.click(SortColumn::Call);
+        sort.click(Column::Call);
         assert!(!sort.ascending, "ponowne kliknięcie odwraca kierunek");
         assert_eq!(calls(&rows, &view(&rows, &Filter::default(), sort)), ["SP9ABC", "OK1XYZ", "DL1ABC", "DL1ABC"]);
     }
@@ -234,7 +440,7 @@ mod tests {
             r.name = name.map(str::to_owned);
         }
         let mut sort = Sort::default();
-        sort.click(SortColumn::Name);
+        sort.click(Column::Name);
         let names: Vec<_> = view(&rows, &Filter::default(), sort).iter().map(|&i| rows[i].name.clone()).collect();
         assert_eq!(names.iter().flatten().collect::<Vec<_>>(), ["Anna", "Hans", "Zenon"]);
         assert_eq!(names.len(), 4, "QSO bez imienia zostaje na liście");
@@ -299,6 +505,82 @@ mod tests {
         assert_eq!(distinct(&rows, |r| Some(r.mode.as_str())), ["CW", "SSB"]);
     }
 
+    /// add-qso-table-columns 2.1: 58 kolumn, niepowtarzalne nazwy, wszystkie pola stacji,
+    /// grupy po kolei.
+    #[test]
+    fn lista_kolumn() {
+        let names: std::collections::BTreeSet<_> = Column::ALL.iter().map(|c| c.name()).collect();
+        assert_eq!((Column::ALL.len(), names.len()), (58, 58));
+        assert!(STATION_FIELDS.iter().all(|f| names.contains(f.column)));
+        let mut groups: Vec<_> = Column::ALL.iter().map(|c| c.group()).collect();
+        groups.dedup();
+        use ColumnGroup::*;
+        assert_eq!(groups, [Qso, Contact, Confirmations, Station, Exchange]);
+        let sizes = groups.iter().map(|g| Column::ALL.iter().filter(|c| c.group() == *g).count()).collect::<Vec<_>>();
+        assert_eq!(sizes, [15, 15, 6, 18, 4]);
+    }
+
+    fn sorted(rows: &[QsoRow], column: Column) -> Vec<String> {
+        calls(rows, &view(rows, &Filter::default(), Sort { column, ascending: true }))
+    }
+
+    /// add-qso-table-columns: „Sortowanie według mocy”; liczby pól stacji też nie jak tekst.
+    #[test]
+    fn sortowanie_liczb() {
+        let mut rows = sample();
+        for (row, (power, zone)) in rows.iter_mut().zip([(Some(5.0), Some(5)), (Some(100.0), Some(15)), (Some(20.0), None), (None, Some(28))]) {
+            row.tx_pwr = power;
+            row.call = power.map_or("brak".into(), |p| p.to_string());
+            if let Some(zone) = zone {
+                row.station = std::sync::Arc::new(oxilog_core::StationValues::new().with("my_cq_zone", zone as i64).unwrap());
+            }
+        }
+        assert_eq!(sorted(&rows, Column::Power), ["brak", "5", "20", "100"]);
+        let zone = Column::ALL.into_iter().find(|c| c.name() == "my_cq_zone").unwrap();
+        assert_eq!(sorted(&rows, zone), ["20", "5", "100", "brak"]);
+    }
+
+    #[test]
+    fn sortowanie_wedlug_dat_potwierdzen() {
+        let mut rows = sample();
+        let confirmed = |date: Option<&str>| Confirmation { rcvd: true, date: date.map(str::to_owned) };
+        for (row, call) in rows.iter_mut().zip(["A", "B", "C", "D"]) {
+            row.call = call.into();
+        }
+        rows[0].qsl.lotw = confirmed(Some("20260503"));
+        rows[1].qsl.lotw = confirmed(Some("20251231"));
+        rows[2].qsl.lotw = confirmed(None);
+        assert_eq!(sorted(&rows, Column::LotwRcvd), ["D", "C", "B", "A"]);
+        let sent = |code, date: Option<&str>| SentState { code: Some(code), date: date.map(str::to_owned) };
+        rows[0].upload.clublog = sent('Y', Some("20260503"));
+        rows[1].upload.clublog = sent('Y', Some("20251231"));
+        rows[2].upload.clublog = sent('M', Some("20270101"));
+        assert_eq!(sorted(&rows, Column::Sent(UploadService::ClubLog)), ["D", "C", "B", "A"]);
+    }
+
+    /// add-qso-table-columns 5.1: sortowanie według każdej kolumny i wyszukiwanie na logu
+    /// z `crates/core/examples/generate.rs`. Uruchomienie:
+    /// `OXILOG_LOG=plik.oxilog cargo test -p oxilog-app --config 'profile.dev.package.oxilog-app.opt-level=3'
+    /// pomiar_kolumn -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn pomiar_kolumn_na_logu() {
+        let path = std::path::PathBuf::from(std::env::var("OXILOG_LOG").expect("OXILOG_LOG"));
+        let book = oxilog_core::Logbook::new(oxilog_core::Log::open_sqlite(&path).await.unwrap(), false);
+        let rows = book.qso_rows().await.unwrap();
+        book.close().await;
+        let timed = |filter: &Filter, column| {
+            let started = std::time::Instant::now();
+            let found = view(&rows, filter, Sort { column, ascending: true }).len();
+            (started.elapsed(), found)
+        };
+        let all = Column::ALL.map(|c| (timed(&Filter::default(), c).0, c));
+        let (slowest, column) = all.into_iter().max_by_key(|(t, _)| *t).unwrap();
+        let (search, found) = timed(&Filter { search: "abc".into(), ..Filter::default() }, column);
+        println!("{} wierszy; najwolniejsze sortowanie: {column:?} {slowest:?}; wyszukiwanie ({found}): {search:?}", rows.len());
+        assert!(slowest.max(search).as_secs_f64() < 0.5);
+    }
+
     /// Wymaganie „Wydajność listy”: sortowanie i filtr na 100 000 wierszy poniżej 0,5 s (release).
     /// Uruchomienie: `cargo test --release -p oxilog-app wydajnosc`.
     #[test]
@@ -313,7 +595,7 @@ mod tests {
             .collect();
         let started = std::time::Instant::now();
         let mut sort = Sort::default();
-        sort.click(SortColumn::Call);
+        sort.click(Column::Call);
         let sorted = view(&rows, &Filter::default(), sort);
         let filtered = view(&rows, &Filter { search: "abc".into(), band: Some("20M".into()), ..Filter::default() }, sort);
         let elapsed = started.elapsed();

@@ -361,8 +361,7 @@ async fn wiersze_listy_zgodne_z_rekordem() {
         assert_eq!(r.grid, q.grid);
         assert_eq!((&r.name, &r.qth), (&q.name, &q.qth));
         assert_eq!(r.operator, q.operator);
-        assert_eq!(r.station_call.as_deref(), q.station.text("station_call"));
-        assert_eq!(r.my_grid.as_deref(), q.station.text("my_grid"));
+        assert_eq!(*r.station, q.station);
         assert_eq!(r.profile_id, q.profile_id);
         for col in ["station_call", "my_grid"] {
             assert_eq!(r.is_overridden(col), q.is_overridden(col), "{} {col}", q.call);
@@ -374,6 +373,121 @@ async fn wiersze_listy_zgodne_z_rekordem() {
     assert!(rows[1].is_overridden("my_grid") && !rows[1].is_overridden("station_call"));
     assert!(rows[2].is_overridden("station_call") && !rows[2].is_overridden("my_grid"));
     let _ = (a, b, c);
+}
+
+/// Wiersz listy ma te same wartości i nadpisania co pełne QSO. Rozkład bez `..`: nowe pole QSO
+/// musi trafić do wiersza albo świadomie zostać pominięte.
+fn assert_row_matches(r: &oxilog_core::QsoRow, q: &oxilog_core::Qso) {
+    let oxilog_core::Qso {
+        id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty,
+        grid, name, qth, comment, tx_pwr, solar, prop, refs, dxcc, qsl, upload, operator, station, overridden,
+    } = q;
+    assert_eq!((&r.id, &r.profile_id, &r.call, &r.qso_time), (id, profile_id, call, qso_time));
+    assert_eq!((&r.freq_hz, &r.band, &r.mode, &r.rst_sent, &r.rst_rcvd), (freq_hz, band, mode, rst_sent, rst_rcvd));
+    assert_eq!((&r.stx_string, &r.srx_string, &r.stx, &r.srx), (stx_string, srx_string, stx, srx));
+    assert_eq!((&r.state, &r.cnty, &r.grid, &r.name, &r.qth, &r.comment), (state, cnty, grid, name, qth, comment));
+    assert_eq!((&r.tx_pwr, &r.solar, &r.prop, &r.refs, &r.dxcc), (tx_pwr, solar, prop, refs, dxcc));
+    assert_eq!((&r.qsl, &r.upload, &r.operator, &*r.station), (qsl, upload, operator, station));
+    for f in oxilog_core::station_fields::STATION_FIELDS {
+        assert_eq!(r.is_overridden(f.column), overridden.contains(f.column), "{call} {}", f.column);
+    }
+}
+
+/// add-qso-table-columns 1.1: wszystkie pola wiersza dla QSO z profilem, z nadpisaniami
+/// i bez profilu.
+#[tokio::test]
+async fn pelny_wiersz_listy() {
+    use oxilog_core::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, Propagation, QsoRecord, SentState, SolarIndices, UploadStatus};
+    use oxilog_core::station_fields::{FieldType, STATION_FIELDS};
+
+    let full = |suffix: &str, number: i64| {
+        let mut v = oxilog_core::StationValues::new();
+        for f in STATION_FIELDS {
+            match (f.column, f.ty) {
+                (_, FieldType::Integer) => v.set(f.column, number).unwrap(),
+                ("station_call", _) => v.set(f.column, format!("SP9{suffix}").as_str()).unwrap(),
+                ("my_grid", _) => v.set(f.column, format!("KN0{number}AB").as_str()).unwrap(),
+                ("my_vucc_grids", _) => v.set(f.column, format!("KN0{number},KN1{number}").as_str()).unwrap(),
+                ("my_sota_ref", _) => v.set(f.column, format!("SP/BZ-00{number}").as_str()).unwrap(),
+                ("my_pota_ref", _) => v.set(f.column, format!("PL-000{number}").as_str()).unwrap(),
+                ("my_wwff_ref", _) => v.set(f.column, format!("SPFF-000{number}").as_str()).unwrap(),
+                ("my_iota", _) => v.set(f.column, format!("EU-00{number}").as_str()).unwrap(),
+                (column, _) => v.set(column, format!("{column} {suffix}").as_str()).unwrap(),
+            }
+        }
+        v
+    };
+    let mut lb = logbook().await;
+    let home = lb.create_profile("Dom", full("DOM", 1)).await.unwrap();
+    lb.set_active_profile(home.id).await.unwrap();
+    let text = |s: &str| Some(s.to_owned());
+    let confirmed = |d: &str| Confirmation { rcvd: true, date: text(d) };
+    let sent = |c, d: &str| SentState { code: Some(c), date: text(d) };
+    let record = |n: u8, profile_id, overrides| QsoRecord {
+        id: uuid::Uuid::now_v7(),
+        profile_id,
+        qso_time: format!("2026-05-01T10:0{n}:00Z"),
+        operator: text("SP9OP"),
+        qso: NewQso {
+            call: format!("DL{n}ABC"),
+            freq_hz: Some(145_900_000),
+            band: text("2M"),
+            mode: "CW".into(),
+            rst_sent: text("599"),
+            rst_rcvd: text("579"),
+            stx_string: text("A"),
+            srx_string: text("B"),
+            stx: Some(7),
+            srx: Some(15),
+            state: text("CT"),
+            cnty: text("CT,HARTFORD"),
+            grid: text("JO62QM"),
+            name: text("Hans"),
+            qth: text("Berlin"),
+            comment: text("dzięki"),
+            tx_pwr: Some(5.5),
+            solar: SolarIndices { sfi: Some(150), k_index: Some(3), a_index: Some(12) },
+            prop: Propagation {
+                prop_mode: text("SAT"),
+                sat_name: text("RS-44"),
+                band_rx: text("70CM"),
+                freq_rx: Some(435_640_000),
+                vucc_grids: text("JO62,JO72"),
+            },
+            refs: ContactedRefs { sota_ref: text("DM/BW-001"), pota_ref: text("DE-0001"), wwff_ref: text("DLFF-0001"), iota: text("EU-005") },
+            dxcc: DxccFields { dxcc: Some(230), cont: text("EU"), cqz: Some(14), ituz: Some(28) },
+            overrides,
+        },
+        qsl: Confirmations { lotw: confirmed("20260503"), eqsl: confirmed("20260504"), card: confirmed("20260505") },
+        upload: UploadStatus { lotw: sent('Y', "20260501"), eqsl: sent('Y', "20260502"), clublog: sent('M', "20260506") },
+        adif_extra: None,
+    };
+    let records = vec![
+        record(1, Some(home.id), Default::default()),
+        record(2, Some(home.id), Default::default()),
+        record(3, Some(home.id), full("INNY", 2)),
+        record(4, Some(home.id), station(&[("my_city", "Kraków"), ("my_sig_info", "X")])),
+        record(5, None, full("SAM", 3)),
+        record(6, None, station(&[("station_call", "SP9NIC")])),
+    ];
+    lb.import_qsos(records, None).await.unwrap();
+
+    let rows = lb.qso_rows().await.unwrap();
+    let qsos = lb.qsos().await.unwrap();
+    assert_eq!((rows.len(), qsos.len()), (6, 6));
+    for (r, q) in rows.iter().zip(&qsos) {
+        assert_row_matches(r, q);
+        assert_eq!(lb.qso_row(q.id).await.unwrap(), *r);
+    }
+    // Nadpisania każdego pola albo tylko wskazanych; reszta z profilu.
+    let overridden = |i: usize| STATION_FIELDS.iter().filter(|f| rows[i].is_overridden(f.column)).map(|f| f.column).collect::<Vec<_>>();
+    assert_eq!([0, 2, 4].map(|i| overridden(i).len()), [0, STATION_FIELDS.len(), STATION_FIELDS.len()]);
+    assert_eq!(overridden(3), ["my_city", "my_sig_info"]);
+    assert_eq!((rows[3].station.text("my_city"), rows[3].station.text("my_grid")), (Some("Kraków"), Some("KN01AB")));
+    assert_eq!((rows[0].profile_name.as_deref(), rows[4].profile_name.as_deref()), (Some("Dom"), None));
+    // Wspólny obiekt pól stacji tylko dla QSO bez nadpisań z tego samego profilu.
+    assert!(std::sync::Arc::ptr_eq(&rows[0].station, &rows[1].station));
+    assert!(!std::sync::Arc::ptr_eq(&rows[0].station, &rows[3].station));
 }
 
 // ---- Referencje korespondenta (add-dx-cluster 1.1) ----
@@ -468,7 +582,7 @@ async fn zapis_i_edycja_pol_zawodow() {
     let row = lb.qso_row(saved.id).await.unwrap();
     assert_eq!((row.stx, row.srx), (Some(7), Some(123)));
     assert_eq!(row.srx_string.as_deref(), Some("K"));
-    assert_eq!(row.contest_id.as_deref(), Some("SP-DX"));
+    assert_eq!(row.station.text("contest_id"), Some("SP-DX"));
     assert!(!row.is_overridden("contest_id"));
 
     let edited = lb.edit_qso(saved.id, QsoEdit {
@@ -495,10 +609,10 @@ async fn identyfikator_zawodow_korzysta_z_regul_profilu() {
     station.set("contest_id", "CQ-WW-CW").unwrap();
     lb.edit_profile(profile.id, &profile.name, station, Confirm::Yes { affected: 1 }).await.unwrap();
     let row = lb.qso_row(inherited.id).await.unwrap();
-    assert_eq!(row.contest_id.as_deref(), Some("CQ-WW-CW"));
+    assert_eq!(row.station.text("contest_id"), Some("CQ-WW-CW"));
     assert!(!row.is_overridden("contest_id"));
     let row = lb.qso_row(overridden.id).await.unwrap();
-    assert_eq!(row.contest_id.as_deref(), Some("ARRL-DX-CW"));
+    assert_eq!(row.station.text("contest_id"), Some("ARRL-DX-CW"));
     assert!(row.is_overridden("contest_id"));
 
     lb.restore_profile_data(profile.id, Confirm::Yes { affected: 1 }).await.unwrap();

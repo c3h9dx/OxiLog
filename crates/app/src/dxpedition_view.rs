@@ -33,7 +33,7 @@ fn cell(content: El<'static>, width: f32) -> El<'static> {
     container(content).width(width).height(ROW_H).padding([3, 4]).clip(true).into()
 }
 
-fn line(r: &Row, widths: [f32; WIDTHS.len()]) -> El<'static> {
+fn line(r: &Row, widths: &[f32]) -> El<'static> {
     let (active, spotted) = (r.active, r.spotted);
     let mut calls = text(calls_text(r)).size(13);
     if spotted {
@@ -41,7 +41,7 @@ fn line(r: &Row, widths: [f32; WIDTHS.len()]) -> El<'static> {
     }
     let cells: [El<'static>; WIDTHS.len()] =
         [text(r.expedition.entity.clone()).size(13).into(), calls.into(), text(r.dates()).size(13).into()];
-    container(row(cells.into_iter().zip(widths).map(|(c, w)| cell(c, w))))
+    container(row(cells.into_iter().zip(widths).map(|(c, &w)| cell(c, w))))
         .style(move |t: &Theme| {
             let mark = style::expedition_row(t, active, spotted);
             container::Style { background: mark.map(|p| p.color.into()), text_color: mark.map(|p| p.text), ..Default::default() }
@@ -68,8 +68,8 @@ impl App {
         let widths = fit_widths(&WIDTHS, available - SCROLLBAR_W);
         let total = widths.iter().sum::<f32>() + SCROLLBAR_W;
         let names = [tr!("dxpedition-col-entity"), tr!("dxpedition-col-call"), tr!("dxpedition-col-dates")];
-        let header = row(names.into_iter().zip(widths).map(|(n, w)| cell(text(n).font(bold()).size(13).into(), w)));
-        let body = scrollable(column(rows.iter().map(|r| line(r, widths)))).width(total).height(Fill);
+        let header = row(names.into_iter().zip(&widths).map(|(n, &w)| cell(text(n).font(bold()).size(13).into(), w)));
+        let body = scrollable(column(rows.iter().map(|r| line(r, &widths)))).width(total).height(Fill);
         scrollable(column![header, rule::horizontal(1), body].width(Length::Fixed(total)).height(Fill))
             .direction(Direction::Horizontal(Scrollbar::default()))
             .width(Fill)

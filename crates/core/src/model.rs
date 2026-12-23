@@ -1,9 +1,11 @@
 //! Model domeny: Profil QSO i QSO.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use uuid::Uuid;
 
+use crate::station_fields::STATION_FIELDS;
 use crate::values::StationValues;
 
 /// Nowy, globalnie unikalny identyfikator rekordu (UUID v7; design.md, D4).
@@ -349,7 +351,8 @@ pub struct QsoEdit {
     pub upload: UploadEdit,
 }
 
-/// Lekki wiersz listy QSO (okna Log i Last QSO; design.md D6 zmiany `add-workspace`).
+/// Wiersz listy QSO (okna Log i Last QSO) ze wszystkimi danymi, które można pokazać w kolumnach
+/// (add-qso-table-columns D2).
 ///
 /// Wartości są efektywne. Pełny rekord [`Qso`] pobiera się dopiero do edycji.
 #[derive(Debug, Clone, PartialEq)]
@@ -367,33 +370,34 @@ pub struct QsoRow {
     pub stx: Option<i64>,
     pub srx: Option<i64>,
     pub state: Option<String>,
-    pub contest_id: Option<String>,
+    pub cnty: Option<String>,
     pub grid: Option<String>,
     pub name: Option<String>,
     pub qth: Option<String>,
+    pub comment: Option<String>,
+    pub tx_pwr: Option<f64>,
+    pub solar: SolarIndices,
+    pub prop: Propagation,
+    pub refs: ContactedRefs,
+    pub dxcc: DxccFields,
+    pub qsl: Confirmations,
+    pub upload: UploadStatus,
     pub operator: Option<String>,
-    pub station_call: Option<String>,
-    pub my_grid: Option<String>,
     pub profile_id: Option<Uuid>,
     pub profile_name: Option<String>,
-    /// Maska nadpisanych pól profilu dostępnych w wierszu.
-    pub overridden: u8,
+    /// Pola stacji. QSO bez nadpisań z tego samego profilu dzielą na liście jeden obiekt.
+    pub station: Arc<StationValues>,
+    /// Maska nadpisanych pól stacji: bit to pozycja w [`STATION_FIELDS`].
+    pub overridden: u16,
 }
 
-impl QsoRow {
-    pub const OVR_STATION_CALL: u8 = 1;
-    pub const OVR_MY_GRID: u8 = 2;
-    pub const OVR_CONTEST_ID: u8 = 4;
+// Każde pole stacji ma bit w masce nadpisań.
+const _: () = assert!(STATION_FIELDS.len() <= u16::BITS as usize);
 
-    /// Czy pole stacji o podanej kolumnie jest nadpisane w tym QSO (tylko kolumny wiersza).
+impl QsoRow {
+    /// Czy pole stacji o podanej kolumnie jest nadpisane w tym QSO.
     pub fn is_overridden(&self, column: &str) -> bool {
-        let bit = match column {
-            "station_call" => Self::OVR_STATION_CALL,
-            "my_grid" => Self::OVR_MY_GRID,
-            "contest_id" => Self::OVR_CONTEST_ID,
-            _ => return false,
-        };
-        self.overridden & bit != 0
+        STATION_FIELDS.iter().position(|f| f.column == column).is_some_and(|bit| self.overridden & (1 << bit) != 0)
     }
 }
 

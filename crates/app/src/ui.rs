@@ -12,11 +12,12 @@ use oxilog_core::{Backend, QsoProfile};
 use oxilog_core::station_fields::{STATION_FIELDS, StationField};
 use uuid::Uuid;
 
-use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, FRAME_SPACING, FRAMES_PAD, Message, OPERATOR_ID, RECEIVED_RST_ID, TableId};
+use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, FRAME_SPACING, FRAMES_PAD, Message, OPERATOR_ID, RECEIVED_RST_ID};
 use crate::fields::format_value;
 use crate::i18n::{Lang, backend_label, field_label};
 use crate::settings::{WindowKind, WindowMode};
 use crate::state::{ContestField, RefKind, SettingsTab};
+use crate::listview::QsoTable;
 use crate::table::{OVERRIDDEN, bold, table};
 use crate::style::{self, WINDOW_RADIUS, rounded};
 
@@ -375,7 +376,11 @@ impl App {
         match self.os_kind(id) {
             Some(k) => {
                 let body = container(self.contents(k)).padding(8).width(Fill).height(Fill);
-                if k == WindowKind::Settings { self.settings_dialogs(body.into()) } else { body.into() }
+                match k {
+                    WindowKind::Settings => self.settings_dialogs(body.into()),
+                    WindowKind::Log | WindowKind::LastQso => self.with_column_menu(id, body.into()),
+                    _ => body.into(),
+                }
             }
             None => Space::new().into(),
         }
@@ -399,6 +404,7 @@ impl App {
         if self.menu_bar {
             view = self.menu_dropdown(view);
         }
+        view = self.with_column_menu(self.main_id, view);
         // Okna dialogowe nad ramkami (D3). Warstwy są zawsze, także w trybie wielookienkowym,
         // żeby przełączenie trybu nie przebudowywało drzewa widżetów okna głównego.
         let single = mode == WindowMode::Single;
@@ -570,11 +576,8 @@ impl App {
     fn contents(&self, kind: WindowKind) -> El<'_> {
         match kind {
             WindowKind::NewQso => self.entry_panel(),
-            WindowKind::Log => column![self.log_filters(), table(self, TableId::Log)].spacing(6).into(),
-            WindowKind::LastQso => {
-                let call = self.core.log.as_ref().map(|l| l.entry.call.trim().to_uppercase()).unwrap_or_default();
-                if call.is_empty() { label(tr!("last-qso-empty")) } else { table(self, TableId::Last) }
-            }
+            WindowKind::Log => column![self.log_filters(), table(self, QsoTable::Log)].spacing(6).into(),
+            WindowKind::LastQso => table(self, QsoTable::Last),
             WindowKind::Map => crate::map::map_window(self),
             WindowKind::Cluster => self.cluster_window(),
             WindowKind::BandMap => crate::bandmap::band_map_window(self),

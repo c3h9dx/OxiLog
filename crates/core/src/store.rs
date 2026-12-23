@@ -3,7 +3,9 @@
 //! Repozytoria tylko zapisują i czytają dane. Reguły ze specyfikacji (walidacja,
 //! potwierdzenia, sesja) są w [`crate::logbook`].
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures_util::TryStreamExt;
@@ -14,7 +16,7 @@ use uuid::Uuid;
 use crate::error::{Error, Result};
 use crate::qsl::{ContactDetails, DetailsUpdate, MatchRow, QslSource};
 use crate::contest::ContestNames;
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, NewQso, Propagation, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, UploadService, UploadStatus, WorkedRow};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, NewQso, Propagation, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, SolarIndices, UploadService, UploadStatus, WorkedRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, SyncOutcome};
 use crate::values::{StationValues, Value};
@@ -220,6 +222,46 @@ fn sent_code(s: &SentState) -> Option<String> {
     s.code.map(String::from)
 }
 
+fn read_solar(row: &SqliteRow) -> Result<SolarIndices> {
+    Ok(SolarIndices { sfi: row.try_get("sfi")?, k_index: row.try_get("k_index")?, a_index: row.try_get("a_index")? })
+}
+
+fn read_prop(row: &SqliteRow) -> Result<Propagation> {
+    Ok(Propagation {
+        prop_mode: row.try_get("prop_mode")?,
+        sat_name: row.try_get("sat_name")?,
+        band_rx: row.try_get("band_rx")?,
+        freq_rx: row.try_get("freq_rx")?,
+        vucc_grids: row.try_get("vucc_grids")?,
+    })
+}
+
+fn read_refs(row: &SqliteRow) -> Result<ContactedRefs> {
+    Ok(ContactedRefs {
+        sota_ref: row.try_get("sota_ref")?,
+        pota_ref: row.try_get("pota_ref")?,
+        wwff_ref: row.try_get("wwff_ref")?,
+        iota: row.try_get("iota")?,
+    })
+}
+
+fn read_dxcc(row: &SqliteRow) -> Result<DxccFields> {
+    Ok(DxccFields {
+        dxcc: row.try_get::<Option<i64>, _>("dxcc")?.and_then(|v| u16::try_from(v).ok()),
+        cont: row.try_get("cont")?,
+        cqz: row.try_get::<Option<i64>, _>("cqz")?.and_then(|v| u8::try_from(v).ok()),
+        ituz: row.try_get::<Option<i64>, _>("ituz")?.and_then(|v| u8::try_from(v).ok()),
+    })
+}
+
+fn read_confirmations(row: &SqliteRow) -> Result<Confirmations> {
+    Ok(Confirmations {
+        lotw: read_qsl(row, "lotw_qsl_rcvd", "lotw_qslrdate")?,
+        eqsl: read_qsl(row, "eqsl_qsl_rcvd", "eqsl_qslrdate")?,
+        card: read_qsl(row, "qsl_rcvd", "qslrdate")?,
+    })
+}
+
 fn read_qso(row: &SqliteRow) -> Result<Qso> {
     let mut overridden = std::collections::BTreeSet::new();
     for f in STATION_FIELDS {
@@ -248,31 +290,11 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
         qth: row.try_get("qth")?,
         comment: row.try_get("comment")?,
         tx_pwr: row.try_get("tx_pwr")?,
-        solar: crate::model::SolarIndices { sfi: row.try_get("sfi")?, k_index: row.try_get("k_index")?, a_index: row.try_get("a_index")? },
-        prop: Propagation {
-            prop_mode: row.try_get("prop_mode")?,
-            sat_name: row.try_get("sat_name")?,
-            band_rx: row.try_get("band_rx")?,
-            freq_rx: row.try_get("freq_rx")?,
-            vucc_grids: row.try_get("vucc_grids")?,
-        },
-        refs: ContactedRefs {
-            sota_ref: row.try_get("sota_ref")?,
-            pota_ref: row.try_get("pota_ref")?,
-            wwff_ref: row.try_get("wwff_ref")?,
-            iota: row.try_get("iota")?,
-        },
-        dxcc: DxccFields {
-            dxcc: row.try_get::<Option<i64>, _>("dxcc")?.and_then(|v| u16::try_from(v).ok()),
-            cont: row.try_get("cont")?,
-            cqz: row.try_get::<Option<i64>, _>("cqz")?.and_then(|v| u8::try_from(v).ok()),
-            ituz: row.try_get::<Option<i64>, _>("ituz")?.and_then(|v| u8::try_from(v).ok()),
-        },
-        qsl: Confirmations {
-            lotw: read_qsl(row, "lotw_qsl_rcvd", "lotw_qslrdate")?,
-            eqsl: read_qsl(row, "eqsl_qsl_rcvd", "eqsl_qslrdate")?,
-            card: read_qsl(row, "qsl_rcvd", "qslrdate")?,
-        },
+        solar: read_solar(row)?,
+        prop: read_prop(row)?,
+        refs: read_refs(row)?,
+        dxcc: read_dxcc(row)?,
+        qsl: read_confirmations(row)?,
         upload: read_upload(row)?,
         operator: row.try_get("operator")?,
         station: read_station(row)?,
@@ -319,32 +341,47 @@ fn qso_select(where_order: &str) -> String {
     format!("SELECT e.*, {flags} FROM qso_effective AS e JOIN qso AS q ON q.id = e.id {where_order}")
 }
 
-/// Zapytanie o lekkie wiersze listy QSO.
+/// Kolumny wiersza listy poza polami stacji i nazwą profilu.
+const ROW_COLUMNS: &str = "e.id, e.profile_id, e.qso_time, e.call, e.freq_hz, e.band, e.mode, e.rst_sent, e.rst_rcvd,
+    e.stx_string, e.srx_string, e.stx, e.srx, e.state, e.cnty, e.grid, e.name, e.qth, e.comment, e.tx_pwr,
+    e.sfi, e.k_index, e.a_index, e.prop_mode, e.sat_name, e.band_rx, e.freq_rx, e.vucc_grids,
+    e.sota_ref, e.pota_ref, e.wwff_ref, e.iota, e.dxcc, e.cont, e.cqz, e.ituz,
+    e.lotw_qsl_rcvd, e.lotw_qslrdate, e.eqsl_qsl_rcvd, e.eqsl_qslrdate, e.qsl_rcvd, e.qslrdate,
+    e.lotw_qsl_sent, e.lotw_qslsdate, e.eqsl_qsl_sent, e.eqsl_qslsdate,
+    e.clublog_qso_upload_status, e.clublog_qso_upload_date, e.operator";
+
+/// Zapytanie o wiersze listy QSO. Maska nadpisań ma bit na pozycję w `STATION_FIELDS`.
 fn row_select(where_order: &str) -> String {
+    let mask: Vec<_> =
+        STATION_FIELDS.iter().enumerate().map(|(bit, f)| format!("((q.{} IS NOT NULL) << {bit})", f.column)).collect();
     format!(
-        "SELECT e.id, e.qso_time, e.call, e.freq_hz, e.band, e.mode, e.rst_sent, e.rst_rcvd, e.grid, e.name, e.qth,
-                e.stx_string, e.srx_string, e.stx, e.srx, e.state, e.contest_id,
-                e.operator, e.station_call, e.my_grid, e.profile_id, p.name AS profile_name,
-                (q.station_call IS NOT NULL) AS o_station_call, (q.my_grid IS NOT NULL) AS o_my_grid,
-                (q.contest_id IS NOT NULL) AS o_contest_id
+        "SELECT {ROW_COLUMNS}, {}, p.name AS profile_name, ({}) AS overridden
          FROM qso_effective AS e
          JOIN qso AS q ON q.id = e.id
          LEFT JOIN qso_profile AS p ON p.id = e.profile_id
-         {where_order}"
+         {where_order}",
+        cols("e."),
+        mask.join(" | ")
     )
 }
 
-fn read_row(row: &SqliteRow) -> Result<QsoRow> {
-    let mut overridden = 0;
-    if row.try_get::<i64, _>("o_station_call")? != 0 {
-        overridden |= QsoRow::OVR_STATION_CALL;
-    }
-    if row.try_get::<i64, _>("o_my_grid")? != 0 {
-        overridden |= QsoRow::OVR_MY_GRID;
-    }
-    if row.try_get::<i64, _>("o_contest_id")? != 0 {
-        overridden |= QsoRow::OVR_CONTEST_ID;
-    }
+/// Pola stacji wspólne dla wierszy bez nadpisań, według profilu (add-qso-table-columns D2).
+type SharedStations = HashMap<Option<Uuid>, Arc<StationValues>>;
+
+fn read_row(row: &SqliteRow, shared: &mut SharedStations) -> Result<QsoRow> {
+    let profile_id = row.try_get::<Option<String>, _>("profile_id")?.as_deref().map(parse_id).transpose()?;
+    let mask: i64 = row.try_get("overridden")?;
+    let overridden = u16::try_from(mask).map_err(|_| Error::Corrupt(format!("invalid override mask {mask}")))?;
+    let station = match shared.get(&profile_id) {
+        Some(station) if overridden == 0 => station.clone(),
+        _ => {
+            let station = Arc::new(read_station(row)?);
+            if overridden == 0 {
+                shared.insert(profile_id, station.clone());
+            }
+            station
+        }
+    };
     Ok(QsoRow {
         id: parse_id(row.try_get("id")?)?,
         qso_time: row.try_get("qso_time")?,
@@ -359,15 +396,22 @@ fn read_row(row: &SqliteRow) -> Result<QsoRow> {
         stx: row.try_get("stx")?,
         srx: row.try_get("srx")?,
         state: row.try_get("state")?,
-        contest_id: row.try_get("contest_id")?,
+        cnty: row.try_get("cnty")?,
         grid: row.try_get("grid")?,
         name: row.try_get("name")?,
         qth: row.try_get("qth")?,
+        comment: row.try_get("comment")?,
+        tx_pwr: row.try_get("tx_pwr")?,
+        solar: read_solar(row)?,
+        prop: read_prop(row)?,
+        refs: read_refs(row)?,
+        dxcc: read_dxcc(row)?,
+        qsl: read_confirmations(row)?,
+        upload: read_upload(row)?,
         operator: row.try_get("operator")?,
-        station_call: row.try_get("station_call")?,
-        my_grid: row.try_get("my_grid")?,
-        profile_id: row.try_get::<Option<String>, _>("profile_id")?.as_deref().map(parse_id).transpose()?,
+        profile_id,
         profile_name: row.try_get("profile_name")?,
+        station,
         overridden,
     })
 }
@@ -1138,9 +1182,10 @@ impl QsoRepository for SqliteStore {
     async fn list_qso_rows(&self) -> Result<Vec<QsoRow>> {
         // Strumieniowo: surowe wiersze bazy nie są trzymane w pamięci wszystkie naraz (D6).
         let mut out = Vec::new();
+        let mut shared = SharedStations::new();
         let mut rows = sqlx::query(AssertSqlSafe(row_select("ORDER BY e.qso_time, e.id"))).fetch(&self.pool);
         while let Some(row) = rows.try_next().await? {
-            out.push(read_row(&row)?);
+            out.push(read_row(&row, &mut shared)?);
         }
         out.shrink_to_fit();
         Ok(out)
@@ -1151,7 +1196,7 @@ impl QsoRepository for SqliteStore {
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await?;
-        row.as_ref().map(read_row).transpose()
+        row.as_ref().map(|row| read_row(row, &mut SharedStations::new())).transpose()
     }
 
     async fn set_qso_override(&self, id: Uuid, column: &'static str, value: Option<Value>) -> Result<bool> {

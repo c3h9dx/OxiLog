@@ -252,8 +252,8 @@ mod tests {
     #[test]
     fn brak_nieuzywanych_kluczy() {
         // Klucze nieużywane już przed zmianą `rework-map-window`; zostają do osobnego przeglądu.
-        const KNOWN_UNUSED: [&str; 11] = [
-            "col-pota", "col-sota", "map-name", "panel-entry", "panel-filters", "panel-menu",
+        const KNOWN_UNUSED: [&str; 9] = [
+            "map-name", "panel-entry", "panel-filters", "panel-menu",
             "panel-qso-list", "panel-start", "panel-status", "panel-workspace", "profiles-active-radio",
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

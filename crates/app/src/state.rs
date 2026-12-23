@@ -1088,10 +1088,10 @@ pub struct Core {
 
 impl Core {
     /// Po zapisie potwierdzeń (z pliku i z serwisu): nadpisane dane i niezgodne lokatory w
-    /// Dzienniku, nowe zestawienie DXCC i dyplomów, a po zmianie danych korespondenta także lista QSO (lokator, stan).
+    /// Dzienniku, nowe zestawienie DXCC i dyplomów, a po zmianie potwierdzeń albo danych korespondenta także lista QSO.
     fn confirmations_applied(&mut self, r: &oxilog_core::qsl::ImportReport) {
         crate::services::log(&crate::services::confirmation_warnings(r));
-        if r.details_changed.is_some_and(|n| n > 0) {
+        if r.confirmed > 0 || r.details_changed.is_some_and(|n| n > 0) {
             self.send(Request::ListQsoRows, Kind::Load);
         }
         self.reload_worked();
@@ -1332,6 +1332,8 @@ impl Core {
             }
             Reply::DxccRecalc(r) => {
                 self.info(tr!("msg-dxcc-recalc-done"));
+                // Kraj, kontynent i strefy są w kolumnach listy (add-qso-table-columns D2).
+                self.send(Request::ListQsoRows, Kind::Load);
                 self.reload_worked();
                 if let Some(log) = &mut self.log {
                     log.show_report(

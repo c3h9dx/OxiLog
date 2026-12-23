@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::fields::{parse_khz, parse_station, parse_value};
 use crate::geom::{Rect, Vec2, pos2, vec2};
 use crate::i18n::Lang;
-use crate::listview::SortColumn;
+use crate::listview::{Column, QsoTable};
 use crate::settings::{WorkMode, STATION_NAME_MAX, Settings, WindowKind, WindowMode, validate_station_name};
 use crate::state::{Command, ContestField, Core, DeleteDialog, EditQso, Effects, Kind, ProfileEditor, RefKind, SettingsTab};
 use crate::windows::{Workspace, clamp_rect};
@@ -251,7 +251,11 @@ pub enum Message {
     DateFrom(String),
     DateTo(String),
     ClearFilters,
-    SortBy(SortColumn),
+    SortBy(Column),
+    /// Menu kolumn tabeli QSO: otwarcie prawym przyciskiem na nagłówku albo zamknięcie.
+    ColumnMenu(Option<crate::column_menu::ColumnMenu>),
+    ColumnShow(QsoTable, Column, bool),
+    ColumnsReset(QsoTable),
     RowClick(Uuid),
     RowOpen(Uuid),
     Scrolled(TableId, f32, f32),
@@ -511,6 +515,8 @@ pub struct App {
     pub bandmap_hidden: std::collections::HashSet<u64>,
     /// Otwarte menu podręczne Band Mapy.
     pub bandmap_menu: Option<crate::bandmap::MenuPlace>,
+    /// Otwarte menu kolumn tabeli QSO.
+    pub column_menu: Option<crate::column_menu::ColumnMenu>,
     /// Radio: kanał poleceń zadania, bieżący stan (`None`: brak połączenia) i ostatnia
     /// wartość z radia dla reguły podążania (add-rig-control D3).
     rig_cmd: Option<tokio::sync::mpsc::UnboundedSender<crate::rig::RigCommand>>,
@@ -753,6 +759,7 @@ impl App {
             bandmap_key: Default::default(),
             bandmap_hidden: Default::default(),
             bandmap_menu: None,
+            column_menu: None,
             rig_cmd: None,
             rig_state: None,
             rig_last: None,
@@ -871,6 +878,11 @@ impl App {
         self.core.log.is_some()
             && self.ws.is_open(WindowKind::BandMap)
             && crate::bandmap::my_freq(self).is_some_and(|f| crate::bandmap::band_of(self, f).is_some())
+    }
+
+    /// Okno systemowe danego rodzaju (tryb wielookienkowy).
+    pub(crate) fn os_window(&self, kind: WindowKind) -> Option<window::Id> {
+        self.os_windows.get(&kind).copied()
     }
 
     /// Rodzaj okna systemowego o danym identyfikatorze (tryb wielookienkowy).
@@ -1255,6 +1267,15 @@ impl App {
                     log.sort.click(col);
                     log.rows_changed();
                 }
+            }
+            Message::ColumnMenu(menu) => self.column_menu = menu,
+            Message::ColumnShow(table, column, on) => {
+                self.settings.show_column(table, column, on);
+                self.reset_hidden_sort();
+            }
+            Message::ColumnsReset(table) => {
+                self.settings.reset_columns(table);
+                self.reset_hidden_sort();
             }
             Message::RowClick(id) => {
                 self.spot_armed = false;
@@ -1980,6 +2001,7 @@ impl App {
         self.settings.window_mode = mode;
         self.ws.switch(mode);
         self.panes = None;
+        self.column_menu = None;
     }
 
     pub fn set_language(&mut self, lang: Lang) {
@@ -2544,6 +2566,14 @@ impl App {
                 // (add-bandmap-clear-menu D5).
                 keyboard::Key::Named(Named::Escape) if self.bandmap_menu.is_some() && self.band_map_window_id(id) => {
                     self.bandmap_menu = None;
+                }
+                // Tak samo menu kolumn; okno dialogowe nad nim ma pierwszeństwo
+                // (add-qso-table-columns D6).
+                keyboard::Key::Named(Named::Escape)
+                    if self.column_menu.is_some_and(|m| self.table_window(m.table) == id)
+                        && !(id == self.main_id && (self.contest_picker.is_some() || self.top_dialog().is_some())) =>
+                {
+                    self.column_menu = None;
                 }
                 keyboard::Key::Character("l") if cfg!(not(target_os = "macos")) && modifiers.command() => {
                     return self.run(Command::ToggleWorkMode);
@@ -3414,6 +3444,8 @@ impl App {
             && !uploaded.is_empty()
         {
             self.core.send(Request::MarkUploaded { service, ids: uploaded, date: oxilog_core::time::today_adif() }, Kind::Load);
+            // Stany wysłania w kolumnach; rdzeń wykonuje polecenia po kolei.
+            self.core.send(Request::ListQsoRows, Kind::Load);
         }
         crate::services::log(&report.warnings(id));
         if let Some(log) = &mut self.core.log {
@@ -3473,6 +3505,9 @@ impl App {
         self.refresh_spot_marks(fx.dxcc_changed || fx.opened);
         if self.bandmap_menu.is_some() && !self.band_map_has_scale() {
             self.bandmap_menu = None;
+        }
+        if fx.opened || self.core.log.is_none() || self.column_menu.is_some_and(|m| !self.ws.is_open(m.table.window())) {
+            self.column_menu = None;
         }
         #[cfg(target_os = "macos")]
         crate::run_keys::set_active(self.focused.is_some_and(|id| self.contest_keys(id)));
@@ -3866,6 +3901,10 @@ fn solar_debug_text(call: &str, time: &str, given: SolarIndices, out: SolarIndic
     }
     text
 }
+
+#[cfg(test)]
+#[path = "column_menu_tests.rs"]
+mod column_menu_tests;
 
 #[cfg(test)]
 mod integration {
@@ -4777,7 +4816,7 @@ mod integration {
         std::fs::remove_file(path).unwrap();
     }
 
-    fn operator_key(key: Named, modifiers: keyboard::Modifiers) -> Event {
+    pub(super) fn operator_key(key: Named, modifiers: keyboard::Modifiers) -> Event {
         let key = keyboard::Key::Named(key);
         Event::Keyboard(keyboard::Event::KeyPressed {
             modified_key: key.clone(),
@@ -5307,7 +5346,7 @@ mod integration {
         book.close().await;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 2 && log.profiles.len() == 2)).await;
-        let grid = |app: &App, id| app.core.log.as_ref().unwrap().rows.iter().find(|r| r.id == id).unwrap().my_grid.clone();
+        let grid = |app: &App, id| app.core.log.as_ref().unwrap().rows.iter().find(|r| r.id == id).unwrap().station.text("my_grid").map(str::to_owned);
 
         // Podgląd i anulowanie: QSO bez zmian.
         open(&mut app, linked).await;
@@ -5927,7 +5966,7 @@ mod integration {
         let log = app.core.log.as_ref().unwrap();
         let row = log.rows.iter().find(|row| row.profile_id == Some(profile)).unwrap();
         let id = row.id;
-        assert_eq!(row.contest_id.as_deref(), Some("CQ-WW-CW"));
+        assert_eq!(row.station.text("contest_id"), Some("CQ-WW-CW"));
         assert!(!row.is_overridden("contest_id"));
         assert_eq!(row.stx_string.as_deref(), Some("15"));
         assert_eq!(row.srx_string.as_deref(), Some("25"));
@@ -7255,7 +7294,7 @@ mod integration {
         crate::rig::tune_command(true, true, khz * 1000, Some("CW")).unwrap()
     }
 
-    fn finish(app: App, path: PathBuf, catalog: PathBuf) {
+    pub(super) fn finish(app: App, path: PathBuf, catalog: PathBuf) {
         drop(app);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(catalog);
@@ -8381,7 +8420,7 @@ mod integration {
     }
 
     /// Jak [`app_in_test_contest`], z polami `typed` wpisanymi w New QSO przed wejściem w zawody.
-    async fn app_in_test_contest_with(id: &str, typed: &[(EntryField, &str)]) -> (App, PathBuf, PathBuf) {
+    pub(super) async fn app_in_test_contest_with(id: &str, typed: &[(EntryField, &str)]) -> (App, PathBuf, PathBuf) {
         app_in_test_contest_as(id, typed, "SP9ABC", 269).await
     }
 

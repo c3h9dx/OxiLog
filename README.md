@@ -154,6 +154,15 @@ Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapami�
 
 `settings.ron` jest plikiem tekstowym w formacie RON. Możesz go edytować po zamknięciu programu, np. zmienić nazwę stanowiska na `station_name: "RUN1"`. Warto wcześniej zachować kopię pliku. Brakujące pola przyjmują wartości domyślne. Jeśli plik ma błąd składni, program uruchomi się z ustawieniami domyślnymi.
 
+Kolumny tabel w oknach **Log** i **Last QSO** wybierasz w menu, które otwiera prawy przycisk myszy na nagłówku tabeli. Każde z tych okien ma własny wybór.
+
+- Menu ma wszystkie dane QSO, które program obsługuje, w grupach: Łączność, Korespondent, Potwierdzenia i wysyłka, Operator i Profil QSO, Wymiana w zawodach. Zmiana działa od razu, a menu zostaje otwarte. Zamyka je Esc albo kliknięcie obok.
+- Kolejność kolumn jest stała, taka jak w menu. Co najmniej jedna kolumna zostaje wybrana.
+- Domyślnie Log pokazuje czas UTC, znak, częstotliwość, pasmo, emisję, RST nadany i odebrany, lokator, imię i QTH korespondenta, operatora, znak i lokator stacji oraz Profil QSO. Last QSO pokazuje czas UTC, znak, pasmo, emisję, operatora i Profil QSO. **Przywróć domyślne** na końcu menu wraca do tych kolumn w danym oknie.
+- Ukrycie kolumny, według której posortowany jest Log, przywraca sortowanie od najnowszych QSO.
+- W trybie Contest obowiązuje ten sam wybór, a numer nadany, numer odebrany, wymiana nadana i wymiana odebrana są zawsze widoczne na końcu obu tabel.
+- Wybór jest wspólny dla wszystkich logów i zapisany w `settings.ron` w polu `columns`. Nieznaną nazwę kolumny program pomija i zapisuje ostrzeżenie w Dzienniku.
+
 Karta **Emisje** w Ustawieniach zawiera emisje w grupach CW, Fonia i Cyfrowe. Zaznaczone są na liście emisji w New QSO w zawodach, których definicja nie podaje emisji. Filtra Band Mapy karta nie zmienia. Na początku zaznaczone są CW, SSB, AM, FM, FT8, FT4, RTTY, PSK31, JT65, Q65 i MSK144. Odznaczenie emisji nie zmienia zapisanych QSO, importu ani eksportu, a QSO w tej emisji nadal można zapisać.
 
 Karta **QRG** w Ustawieniach to tabela granic pasm od 160 m do 2 m. Każde pasmo ma cztery częstotliwości w kHz: początek pasma, koniec CW (początek emisji cyfrowych), koniec cyfrowych (początek fonii) i koniec pasma. Dwie równe sąsiednie wartości oznaczają, że pasmo nie ma danego segmentu, np. fonii na 30 m. Wartości domyślne są dla 1. Regionu IARU, a przycisk **Przywróć domyślne** wraca do nich na wszystkich pasmach.
