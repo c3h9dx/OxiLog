@@ -479,9 +479,14 @@ pub struct App {
     pub contest_mode: OperatingMode,
     /// Częstotliwość i emisja z ostatniego wyjścia z Run, dla Alt+Q (add-contest-bandmap-jump D5).
     run_place: Option<(i64, String)>,
-    /// Okno z fokusem klawiatury: monitor zdarzeń macOS nie podaje okna iced.
-    #[cfg(target_os = "macos")]
+    /// Okno z fokusem klawiatury; puste, gdy aktywny jest inny program.
     focused: Option<window::Id>,
+    /// Okna dialogowe okna głównego otwarte przy ostatnim sprawdzeniu (raise-main-dialogs D1).
+    dialogs_seen: [bool; 9],
+    /// Prośba o uaktywnienie okna głównego po ponownym poleceniu (raise-main-dialogs D2).
+    raise_main: bool,
+    /// Raport czeka na powrót użytkownika do programu (raise-main-dialogs D3).
+    raise_on_return: bool,
     pub cw_error: Option<String>,
     cw_until: Option<std::time::Instant>,
     duplicate_key: Option<(Uuid, Uuid, String, String, String)>,
@@ -712,8 +717,10 @@ impl App {
             entry_active: true,
             contest_mode: OperatingMode::Run,
             run_place: None,
-            #[cfg(target_os = "macos")]
             focused: None,
+            dialogs_seen: [false; 9],
+            raise_main: false,
+            raise_on_return: false,
             cw_error: None,
             cw_until: None,
             duplicate_key: None,
@@ -1560,6 +1567,7 @@ impl App {
                 let Some(path) = path else { return Task::none() };
                 let Some(log) = &mut self.core.log else { return Task::none() };
                 log.adif_import = Some(crate::adif_app::AdifImport::new(&path));
+                self.raise_main = true;
                 return Task::perform(
                     async move { tokio::task::spawn_blocking(move || crate::adif_app::read(path)).await.unwrap_or_else(|e| Err(e.to_string())) },
                     Message::AdifParsed,
@@ -1806,6 +1814,7 @@ impl App {
             Command::ReturnToRun => return self.return_to_run(),
             Command::ToggleRun => return self.handle(Message::ToggleRun),
             Command::LogInfo => {
+                self.raise_main = true;
                 if let Some(log) = &mut self.core.log {
                     log.show_info = true;
                 }
@@ -1818,6 +1827,7 @@ impl App {
                 None => self.core.error(tr!("dxcc-unavailable")),
             },
             Command::ImportConfirmations => {
+                self.raise_main = true;
                 if let Some(log) = &mut self.core.log {
                     log.import_dialog = true;
                 }
@@ -1826,14 +1836,19 @@ impl App {
             Command::ServiceDownload(id) => self.service_download(id),
             Command::ImportAdif => {
                 if self.core.log.as_ref().is_some_and(|l| l.adif_import.as_ref().is_some_and(|i| i.busy())) {
+                    self.raise_main = true;
                     return Task::none();
                 }
                 // Okno wyboru pliku asynchronicznie, jak przy imporcie potwierdzeń.
                 let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]).pick_file();
                 return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::AdifImportFile);
             }
-            Command::ExportCabrillo => return self.open_cabrillo(),
+            Command::ExportCabrillo => {
+                self.raise_main = true;
+                return self.open_cabrillo();
+            }
             Command::ExportSota => {
+                self.raise_main = true;
                 if let Some(log) = &mut self.core.log
                     && log.sota_export.is_none()
                 {
@@ -1841,6 +1856,7 @@ impl App {
                 }
             }
             Command::ExportAdif => {
+                self.raise_main = true;
                 if let Some(log) = &mut self.core.log
                     && log.adif_export.is_none()
                 {
@@ -1849,8 +1865,14 @@ impl App {
             }
             Command::CloseLog => self.core.send(Request::CloseLog, Kind::Close),
             Command::ChangeOperator => {
-                if self.core.log.is_some() {
-                    self.core.send(Request::RequestOperatorChange, Kind::Session);
+                if let Some(log) = &mut self.core.log {
+                    if log.session.operator_pending() {
+                        // Okno już otwarte: wraca na wierzch z kursorem w polu.
+                        log.focus_operator = true;
+                        self.raise_main = true;
+                    } else {
+                        self.core.send(Request::RequestOperatorChange, Kind::Session);
+                    }
                 }
             }
             Command::Settings => {
@@ -2285,12 +2307,60 @@ impl App {
         })
     }
 
+    /// Otwarte okna dialogowe rysowane zawsze w oknie głównym, w kolejności z `main_view`.
+    /// Raport jest osobno w `report_shown`, bo nowy może zastąpić poprzedni.
+    fn main_dialogs(&self) -> [bool; 9] {
+        let log = self.core.log.as_ref();
+        let open = |f: fn(&crate::state::OpenLog) -> bool| log.is_some_and(f);
+        [
+            open(|l| l.show_info),
+            open(|l| l.report.is_some()),
+            open(|l| l.import_dialog),
+            open(|l| l.adif_import.is_some()),
+            open(|l| l.adif_export.is_some()),
+            open(|l| l.sota_export.is_some()),
+            open(|l| l.cabrillo.is_some()),
+            self.contest_picker.is_some(),
+            self.operator_dialog_open(),
+        ]
+    }
+
+    /// Fokus po otwarciu okna dialogowego okna głównego (raise-main-dialogs D1–D3):
+    /// w trybie wielookienkowym okno główne na wierzch, a przy oknie Operator kursor w polu.
+    fn main_dialog_focus(&mut self) -> Task<Message> {
+        const REPORT: usize = 1;
+        let open = self.main_dialogs();
+        let seen = std::mem::replace(&mut self.dialogs_seen, open);
+        let opened = (0..open.len()).any(|i| i != REPORT && open[i] && !seen[i]);
+        let mut raise = std::mem::take(&mut self.raise_main) || opened;
+        let mut focus = Task::none();
+        if let Some(log) = &mut self.core.log {
+            // Raport przychodzi po czasie i nie odbiera klawiatury innemu programowi.
+            self.raise_on_return |= std::mem::take(&mut log.report_shown);
+            if log.session.operator_pending() && std::mem::take(&mut log.focus_operator) {
+                focus = operation::focus(OPERATOR_ID);
+            }
+        }
+        if self.focused.is_some() {
+            raise |= std::mem::take(&mut self.raise_on_return);
+        }
+        if !open.contains(&true) || self.ws.mode() == WindowMode::Single {
+            self.raise_on_return = false;
+            return focus;
+        }
+        if !raise {
+            return focus;
+        }
+        self.raise_on_return = false;
+        // `gain_focus` pomija okno zminimalizowane.
+        window::minimize(self.main_id, false).chain(window::gain_focus(self.main_id)).chain(focus)
+    }
+
     fn operator_dialog_open(&self) -> bool {
         self.core.log.as_ref().is_some_and(|log| log.session.operator_pending())
     }
 
     fn on_event(&mut self, id: window::Id, e: Event, captured: bool) -> Task<Message> {
-        #[cfg(target_os = "macos")]
         match e {
             Event::Window(window::Event::Focused) | Event::Keyboard(_) => self.focused = Some(id),
             Event::Window(window::Event::Unfocused) if self.focused == Some(id) => self.focused = None,
@@ -3199,7 +3269,7 @@ impl App {
         }
         crate::services::log(&report.warnings(id));
         if let Some(log) = &mut self.core.log {
-            log.report = Some((tr!("report-upload-title", service = id.name()), report.lines()));
+            log.show_report(tr!("report-upload-title", service = id.name()), report.lines());
         }
         // Przerwana wysyłka (D4): przyjęte QSO są już oznaczone, a błąd kończy działanie tak jak
         // błąd całej wysyłki (`AuthRejected` blokuje serwis).
@@ -3271,14 +3341,11 @@ impl App {
             if log.edit.is_none() {
                 self.ws.close(WindowKind::EditQso);
             }
-            if log.session.operator_pending() {
-                if std::mem::take(&mut log.focus_operator) {
-                    tasks.push(operation::focus(OPERATOR_ID));
-                }
-            } else if std::mem::take(&mut log.entry.focus_call) {
+            if !log.session.operator_pending() && std::mem::take(&mut log.entry.focus_call) {
                 tasks.push(operation::focus(CALL_ID));
             }
         }
+        tasks.push(self.main_dialog_focus());
 
         // Zmiana trybu pracy, skądkolwiek przyszła: układ okien tego trybu (work-mode-layouts D3).
         if self.ws.work_mode() != self.settings.work_mode {
@@ -6634,6 +6701,155 @@ mod integration {
         assert_eq!(entry_now(&app), at("OK1XYZ", 14_031));
         assert!(on_scale(&app, "20M").contains(&"DL1ABC".to_owned()));
         finish(app, path, catalog);
+    }
+
+    /// Uaktywnienie okna głównego: cofnięcie minimalizacji i fokus.
+    const RAISE: usize = 2;
+
+    async fn app_with_windows(window_mode: WindowMode, multi_op: bool) -> (App, PathBuf) {
+        let (path, _, _) = log_with_profile("Okna").await;
+        let (mut app, _task) = App::boot_with(Settings { window_mode, multi_op, ..Settings::default() }, Some(path.clone()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.profiles.len() == 1)).await;
+        app.focused = Some(window::Id::unique());
+        (app, path)
+    }
+
+    /// Odpowiedzi rdzenia bez `after_update`, żeby test sam odebrał polecenia fokusu.
+    async fn poll_until(app: &mut App, done: impl Fn(&App) -> bool) {
+        for _ in 0..250 {
+            app.core.poll(&mut Effects::default());
+            if done(app) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("brak odpowiedzi rdzenia");
+    }
+
+    /// raise-main-dialogs 1.1, 1.2: każde okno dialogowe okna głównego wychodzi na wierzch raz,
+    /// a ponowne polecenie robi to znowu bez zmiany treści.
+    #[tokio::test]
+    async fn okna_dialogowe_okna_glownego_na_wierzchu() {
+        let (mut app, path) = app_with_windows(WindowMode::Multi, false).await;
+        assert_eq!(app.main_dialog_focus().units(), 0);
+        for command in [Command::LogInfo, Command::ImportConfirmations, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo] {
+            let _task = app.run(command);
+            assert_eq!(app.main_dialog_focus().units(), RAISE, "{command:?}");
+            assert_eq!(app.main_dialog_focus().units(), 0, "{command:?}: następne komunikaty");
+        }
+        {
+            let log = app.core.log.as_mut().unwrap();
+            log.adif_export.as_mut().unwrap().scope = crate::adif_app::ExportScope::Visible;
+            log.sota_export.as_mut().unwrap().scope = crate::adif_app::ExportScope::Visible;
+        }
+        let token = app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap().token;
+        for command in [Command::LogInfo, Command::ImportConfirmations, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo] {
+            let _task = app.run(command);
+            assert_eq!(app.main_dialog_focus().units(), RAISE, "{command:?}: ponownie");
+        }
+        let log = app.core.log.as_mut().unwrap();
+        assert!(log.adif_export.as_ref().unwrap().scope == crate::adif_app::ExportScope::Visible);
+        assert!(log.sota_export.as_ref().unwrap().scope == crate::adif_app::ExportScope::Visible);
+        assert_eq!(log.cabrillo.as_ref().unwrap().token, token);
+        // Zamknięcie jednego okna odsłania inne, ale nie zabiera fokusu.
+        log.cabrillo = None;
+        assert_eq!(app.main_dialog_focus().units(), 0);
+
+        // Import ADIF: po wyborze pliku, ponownie w trakcie importu i po nowym pliku.
+        // Zaraz po systemowym oknie wyboru pliku fokus może być jeszcze nieznany.
+        app.focused = None;
+        for _ in 0..2 {
+            let _task = app.handle(Message::AdifImportFile(Some("test.adi".into())));
+            assert_eq!(app.main_dialog_focus().units(), RAISE);
+        }
+        let _task = app.run(Command::ImportAdif);
+        assert_eq!(app.main_dialog_focus().units(), RAISE);
+        assert_eq!(app.core.log.as_ref().unwrap().adif_import.as_ref().unwrap().file, "test.adi");
+
+        // Wybór zawodów: zwykła droga przez `update` zużywa prośbę, a zaznaczenie zostaje.
+        let catalog = oxilog_core::contest::Catalog::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contests"));
+        let _task = app.run(Command::ToggleWorkMode);
+        assert_eq!(app.main_dialog_focus().units(), RAISE);
+        app.contest_catalog = catalog;
+        app.choose_contest("cq-ww-cw".into());
+        let _task = app.run(Command::ToggleWorkMode);
+        assert_eq!(app.main_dialog_focus().units(), RAISE);
+        assert_eq!(app.contest_picker.as_ref().unwrap().selected.as_deref(), Some("cq-ww-cw"));
+        let _task = app.run(Command::ToggleWorkMode);
+        let _task = app.after_update();
+        assert_eq!(app.main_dialog_focus().units(), 0);
+        drop(app);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// raise-main-dialogs 1.3: raport nie odbiera klawiatury innemu programowi.
+    #[tokio::test]
+    async fn raport_czeka_na_powrot_do_programu() {
+        let (mut app, path) = app_with_windows(WindowMode::Multi, false).await;
+        let log_window = window::Id::unique();
+        let report = |app: &mut App| app.core.log.as_mut().unwrap().show_report("Raport".into(), vec![]);
+        report(&mut app);
+        assert_eq!(app.main_dialog_focus().units(), RAISE, "aktywne okno programu");
+        report(&mut app);
+        assert_eq!(app.main_dialog_focus().units(), RAISE, "nowy raport w miejsce poprzedniego");
+
+        let window_event = |e| Message::Event(log_window, Event::Window(e), false);
+        let _task = app.handle(window_event(window::Event::Focused));
+        let _task = app.handle(window_event(window::Event::Unfocused));
+        report(&mut app);
+        assert_eq!(app.main_dialog_focus().units(), 0);
+        assert_eq!(app.main_dialog_focus().units(), 0);
+        let _task = app.handle(window_event(window::Event::Focused));
+        assert_eq!(app.main_dialog_focus().units(), RAISE);
+        assert_eq!(app.main_dialog_focus().units(), 0);
+
+        // Raport zamknięty przed powrotem.
+        let _task = app.handle(window_event(window::Event::Unfocused));
+        report(&mut app);
+        assert_eq!(app.main_dialog_focus().units(), 0);
+        let _task = app.handle(Message::ReportClose);
+        assert_eq!(app.main_dialog_focus().units(), 0);
+        let _task = app.handle(window_event(window::Event::Focused));
+        assert_eq!(app.main_dialog_focus().units(), 0);
+        drop(app);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// raise-main-dialogs 2.1: okno Operator na wierzchu z kursorem w polu nowego operatora.
+    #[tokio::test]
+    async fn okno_operator_na_wierzchu_z_kursorem() {
+        for (mode, raise) in [(WindowMode::Multi, RAISE), (WindowMode::Single, 0)] {
+            let (mut app, path) = app_with_windows(mode, false).await;
+            let _task = app.run(Command::ChangeOperator);
+            poll_until(&mut app, App::operator_dialog_open).await;
+            assert_eq!(app.main_dialog_focus().units(), raise + 1, "{mode:?}");
+            assert_eq!(app.main_dialog_focus().units(), 0, "{mode:?}: następne komunikaty");
+
+            // Ponowny skrót: znak i wyróżnienie zostają, a do rdzenia nic nie idzie.
+            app.core.log.as_mut().unwrap().new_operator = "SP9G".into();
+            app.core.log.as_mut().unwrap().highlighted_operator = Some(None);
+            let _task = app.run(Command::ChangeOperator);
+            assert_eq!(app.main_dialog_focus().units(), raise + 1, "{mode:?}: ponowny skrót");
+            let log = app.core.log.as_ref().unwrap();
+            assert_eq!((log.new_operator.as_str(), &log.highlighted_operator), ("SP9G", &Some(None)));
+
+            // Włączenie multi-op bez operatora.
+            let _task = app.handle(Message::OpChoose(None));
+            until(&mut app, |app| !app.operator_dialog_open()).await;
+            let _task = app.handle(Message::MultiOp(true));
+            poll_until(&mut app, App::operator_dialog_open).await;
+            assert_eq!(app.main_dialog_focus().units(), raise + 1, "{mode:?}: multi-op");
+            drop(app);
+            std::fs::remove_file(path).unwrap();
+
+            // Początek sesji multi-op.
+            let (path, _, _) = log_with_profile("Sesja").await;
+            let (mut app, _task) = App::boot_with(Settings { window_mode: mode, multi_op: true, ..Settings::default() }, Some(path.clone()));
+            poll_until(&mut app, App::operator_dialog_open).await;
+            assert_eq!(app.main_dialog_focus().units(), raise + 1, "{mode:?}: początek sesji");
+            drop(app);
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     /// add-contest-bandmap-jump 2.2, 3.3: kiedy skok oraz Alt+Q i Alt+U działają.

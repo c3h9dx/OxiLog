@@ -851,6 +851,8 @@ pub struct OpenLog {
     pub new_operator: String,
     pub highlighted_operator: Option<Option<String>>,
     pub focus_operator: bool,
+    /// Raport pokazany od ostatniego sprawdzenia okien dialogowych (raise-main-dialogs D1).
+    pub report_shown: bool,
     pub show_info: bool,
     /// Raport z polecenia (przeliczenie DXCC, import potwierdzeń): tytuł i wiersze.
     pub report: Option<(String, Vec<String>)>,
@@ -871,6 +873,12 @@ pub struct OpenLog {
 }
 
 impl OpenLog {
+    /// Pokazuje raport w oknie głównym.
+    pub fn show_report(&mut self, title: String, lines: Vec<String>) {
+        self.report = Some((title, lines));
+        self.report_shown = true;
+    }
+
     pub fn new(info: LogInfo, session: Session) -> Self {
         let focus_operator = session.operator_pending();
         Self {
@@ -902,6 +910,7 @@ impl OpenLog {
             new_operator: String::new(),
             highlighted_operator: None,
             focus_operator,
+            report_shown: false,
             show_info: false,
             report: None,
             import_dialog: false,
@@ -1228,7 +1237,7 @@ impl Core {
                 self.info(tr!("msg-qsl-import-done", count = r.confirmed));
                 self.confirmations_applied(&r);
                 if let Some(log) = &mut self.log {
-                    log.report = Some((tr!("report-qsl-title"), qsl_report_lines(&r)));
+                    log.show_report(tr!("report-qsl-title"), qsl_report_lines(&r));
                 }
             }
             Reply::PendingUploads { key, pending } => {
@@ -1245,7 +1254,7 @@ impl Core {
                 self.confirmations_applied(&report);
                 if let Some(id) = crate::services::ServiceId::from_key(&key) {
                     if let Some(log) = &mut self.log {
-                        log.report = Some((tr!("report-download-title", service = id.name()), qsl_report_lines(&report)));
+                        log.show_report(tr!("report-download-title", service = id.name()), qsl_report_lines(&report));
                     }
                     fx.service.push(crate::services::ServiceEvent::Downloaded(id, report));
                 }
@@ -1284,13 +1293,13 @@ impl Core {
                 self.info(tr!("msg-dxcc-recalc-done"));
                 self.reload_worked();
                 if let Some(log) = &mut self.log {
-                    log.report = Some((
+                    log.show_report(
                         tr!("report-dxcc-title"),
                         vec![
                             tr!("report-dxcc-filled", count = r.filled),
                             tr!("report-dxcc-unassigned", count = r.unassigned),
                         ],
-                    ));
+                    );
                 }
             }
             Reply::ContestQsos { profile, rows } => fx.contest_rows = Some((profile, rows)),

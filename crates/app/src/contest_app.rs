@@ -131,6 +131,9 @@ impl App {
     pub(crate) fn toggle_contest(&mut self) {
         if self.settings.work_mode == WorkMode::Contest {
             self.leave_contest();
+        } else if self.contest_picker.is_some() {
+            // Wybór już otwarty: wraca na wierzch z zaznaczonymi zawodami.
+            self.raise_main = true;
         } else if self.core.log.is_some() && self.contest_pending.is_none() {
             self.contest_catalog = load_catalog(&self.contest_dirs);
             self.select_contest();
