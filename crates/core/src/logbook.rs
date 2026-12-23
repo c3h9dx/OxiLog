@@ -19,6 +19,7 @@ use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQs
 use crate::session::Session;
 use crate::station_fields::by_column;
 use crate::store::{OperatorRepository, ProfileRepository, QsoRepository};
+use crate::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, SyncOutcome};
 use crate::time::{is_utc, now_utc};
 use crate::values::{StationValues, Value};
 
@@ -77,7 +78,7 @@ fn station_call(station: &StationValues) -> Option<String> {
     station.text("station_call").map(|c| c.trim().to_uppercase())
 }
 
-fn validate_profile(name: &str, station: &StationValues) -> Result<String> {
+pub(crate) fn validate_profile(name: &str, station: &StationValues) -> Result<String> {
     let name = required(name, field::PROFILE_NAME, false)?;
     if station.text("station_call").is_none() {
         return Err(Error::Validation { field: "station_call", kind: Invalid::Required });
@@ -238,7 +239,7 @@ fn validate_upload(u: &UploadEdit) -> Result<UploadEdit> {
     Ok(out)
 }
 
-fn validate_qso(q: NewQso) -> Result<NewQso> {
+pub(crate) fn validate_qso(q: NewQso) -> Result<NewQso> {
     let call = required(&q.call, field::CALL, true)?;
     let band = optional(q.band.as_deref(), true);
     if q.freq_hz.is_some_and(|f| f <= 0) {
@@ -409,6 +410,24 @@ impl Logbook {
     /// Zamyka log.
     pub async fn close(self) {
         self.log.close().await;
+    }
+
+    // ---- Uzgadnianie logów (add-log-sync-import) --------------------------
+
+    /// Profile i QSO logu odczytane w jednej chwili.
+    pub async fn snapshot(&self) -> Result<LogSnapshot> {
+        self.log.store().snapshot().await
+    }
+
+    /// Importuje migawkę logu slave do tego logu (master), w całości albo wcale. Gdy potrzebna
+    /// jest zgoda inna niż `approved`, niczego nie zapisuje i zwraca pytania (design D5).
+    pub async fn sync_import(&self, slave: &LogSnapshot, approved: &[ProfileQuestion]) -> Result<SyncOutcome> {
+        self.log.store().sync_import(slave, approved).await
+    }
+
+    /// Przyjmuje profile z mastera w tym logu (slave), wszystkie albo żadnego (design D7).
+    pub async fn receive_profiles(&self, sent: &[QsoProfile], approved: &[ProfileQuestion]) -> Result<ProfilesOutcome> {
+        self.log.store().receive_profiles(sent, approved).await
     }
 
     // ---- Profile QSO ----------------------------------------------------

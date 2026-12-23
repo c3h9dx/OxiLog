@@ -21,6 +21,7 @@ use crate::log::{Log, LogInfo};
 use crate::logbook::{Confirm, DeleteMode, Logbook};
 use crate::model::{NewQso, Qso, QsoEdit, QsoProfile, QsoRow};
 use crate::session::Session;
+use crate::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, SyncOutcome};
 use crate::values::{StationValues, Value};
 
 /// Polecenie dla rdzenia.
@@ -90,6 +91,13 @@ pub enum Request {
     /// z chwili odbioru; inny otwarty log daje [`Error::LogChanged`].
     /// `solar`: pogoda kosmiczna dla pól, których rekord nie podaje (add-qso-space-weather).
     SaveLoggedAdif { log_id: Uuid, profile: Option<Uuid>, adif: String, cty: Option<Arc<crate::dxcc::CtyList>>, solar: crate::model::SolarIndices },
+    /// Migawka otwartego logu dla drugiego programu (add-log-sync-import D8).
+    SyncSnapshot,
+    /// Import migawki logu slave do logu `log_id`; inny otwarty log daje [`Error::LogChanged`].
+    /// `approved`: pytania z poprzedniej odpowiedzi, na które zgodził się użytkownik.
+    SyncImport { log_id: Uuid, slave: Arc<LogSnapshot>, approved: Vec<ProfileQuestion> },
+    /// Przyjęcie profili z mastera w logu `log_id`, na tych samych zasadach.
+    ReceiveProfiles { log_id: Uuid, profiles: Vec<QsoProfile>, approved: Vec<ProfileQuestion> },
 }
 
 /// Wynik polecenia. Pełny rekord QSO (z DXCC i potwierdzeniami) jest największym wariantem;
@@ -136,6 +144,12 @@ pub enum Reply {
     LastDownload { key: String, last: Option<String> },
     /// Raport potwierdzeń pobranych z serwisu `key`.
     Downloaded { key: String, report: crate::qsl::ImportReport },
+    /// Migawka logu `log_id`.
+    SyncSnapshot { log_id: Uuid, snapshot: Arc<LogSnapshot> },
+    /// Raport importu ze slave albo pytania o profile.
+    SyncImported(SyncOutcome),
+    /// Wynik przyjęcia profili albo pytania o nie.
+    ProfilesReceived(ProfilesOutcome),
 }
 
 /// Identyfikator polecenia, powtarzany w jego wyniku.
@@ -295,6 +309,19 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                         return Err(Error::LogChanged);
                     }
                     Ok(Reply::LoggedAdif(b.save_logged_adif_with(&adif, profile, cty.as_deref(), solar).await?))
+                }
+                R::SyncSnapshot => Ok(Reply::SyncSnapshot { log_id: b.info().log_id, snapshot: Arc::new(b.snapshot().await?) }),
+                R::SyncImport { log_id, slave, approved } => {
+                    if b.info().log_id != log_id {
+                        return Err(Error::LogChanged);
+                    }
+                    Ok(Reply::SyncImported(b.sync_import(&slave, &approved).await?))
+                }
+                R::ReceiveProfiles { log_id, profiles, approved } => {
+                    if b.info().log_id != log_id {
+                        return Err(Error::LogChanged);
+                    }
+                    Ok(Reply::ProfilesReceived(b.receive_profiles(&profiles, &approved).await?))
                 }
                 R::CreateLog { .. } | R::OpenLog { .. } | R::CloseLog => unreachable!("obsłużone wyżej"),
             }

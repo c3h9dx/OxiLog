@@ -25,6 +25,7 @@ pub mod sota;
 pub mod spot;
 pub mod station_fields;
 pub mod store;
+pub mod sync;
 pub mod time;
 pub mod values;
 pub mod vucc;

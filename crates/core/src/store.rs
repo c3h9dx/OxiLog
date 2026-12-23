@@ -14,8 +14,9 @@ use uuid::Uuid;
 use crate::error::{Error, Result};
 use crate::qsl::{ContactDetails, DetailsUpdate, MatchRow, QslSource};
 use crate::contest::ContestNames;
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, Propagation, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, UploadService, UploadStatus, WorkedRow};
+use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, NewQso, Propagation, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, UploadService, UploadStatus, WorkedRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
+use crate::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, SyncOutcome};
 use crate::values::{StationValues, Value};
 use crate::vucc::VuccRow;
 
@@ -284,13 +285,42 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
     })
 }
 
+/// Flagi nadpisań pól stacji z `qso AS q`.
+fn override_flags() -> String {
+    STATION_FIELDS.iter().map(|f| format!("(q.{0} IS NOT NULL) AS o_{0}", f.column)).collect::<Vec<_>>().join(", ")
+}
+
+/// Odczytuje profile i QSO na jednym połączeniu (add-log-sync-import D1). Wiersz z samej
+/// tabeli `qso` ma w kolumnach stacji surowe nadpisania.
+async fn read_snapshot(conn: &mut sqlx::SqliteConnection) -> Result<LogSnapshot> {
+    let rows = sqlx::query("SELECT * FROM qso_profile ORDER BY id").fetch_all(&mut *conn).await?;
+    let profiles = rows.iter().map(read_profile).collect::<Result<_>>()?;
+    let sql = format!("SELECT q.*, {} FROM qso AS q ORDER BY q.qso_time, q.id", override_flags());
+    let mut qsos = Vec::new();
+    let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(&mut *conn);
+    while let Some(row) = rows.try_next().await? {
+        qsos.push(record(read_qso(&row)?, row.try_get("adif_extra")?));
+    }
+    Ok(LogSnapshot { profiles, qsos })
+}
+
+/// Rekord do zapisu z QSO odczytanego z surowymi nadpisaniami. Rozkład bez `..`: nowe pole
+/// QSO musi trafić do migawki.
+fn record(q: Qso, adif_extra: Option<String>) -> QsoRecord {
+    let Qso {
+        id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty,
+        grid, name, qth, comment, solar, prop, refs, dxcc, qsl, upload, operator, station, overridden: _,
+    } = q;
+    let qso = NewQso {
+        call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment,
+        solar, prop, refs, dxcc, overrides: station,
+    };
+    QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, adif_extra }
+}
+
 /// Zapytanie o QSO: wartości efektywne z `qso_effective` i flagi nadpisań z `qso`.
 fn qso_select(where_order: &str) -> String {
-    let flags = STATION_FIELDS
-        .iter()
-        .map(|f| format!("(q.{0} IS NOT NULL) AS o_{0}", f.column))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let flags = override_flags();
     format!("SELECT e.*, {flags} FROM qso_effective AS e JOIN qso AS q ON q.id = e.id {where_order}")
 }
 
@@ -446,6 +476,50 @@ impl SqliteStore {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Profile i QSO odczytane w jednej transakcji, więc równoczesny zapis nie rozdzieli QSO
+    /// od jego profilu.
+    pub(crate) async fn snapshot(&self) -> Result<LogSnapshot> {
+        let mut tx = self.pool.begin().await?;
+        let snapshot = read_snapshot(&mut tx).await?;
+        tx.commit().await?;
+        Ok(snapshot)
+    }
+
+    /// Plan i zapis importu w jednej transakcji z blokadą zapisu (add-log-sync-import D5);
+    /// bez zgody i po błędzie transakcja jest wycofywana.
+    pub(crate) async fn sync_import(&self, slave: &LogSnapshot, approved: &[ProfileQuestion]) -> Result<SyncOutcome> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let master = read_snapshot(&mut tx).await?;
+        let plan = crate::sync::plan(&master, slave)?;
+        if !crate::sync::is_approved(&plan.questions, approved) {
+            return Ok(SyncOutcome::NeedsApproval(plan.questions));
+        }
+        for p in &plan.profiles {
+            profile_insert_query(p).execute(&mut *tx).await?;
+        }
+        for r in &plan.qsos {
+            insert_query(r).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(SyncOutcome::Done(plan.report))
+    }
+
+    /// Przyjęcie profili na slave w jednej transakcji (add-log-sync-import D7).
+    pub(crate) async fn receive_profiles(&self, sent: &[QsoProfile], approved: &[ProfileQuestion]) -> Result<ProfilesOutcome> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let rows = sqlx::query("SELECT * FROM qso_profile ORDER BY id").fetch_all(&mut *tx).await?;
+        let present = rows.iter().map(read_profile).collect::<Result<Vec<_>>>()?;
+        let plan = crate::sync::plan_profiles(&present, sent)?;
+        if !crate::sync::is_approved(&plan.questions, approved) {
+            return Ok(ProfilesOutcome::NeedsApproval(plan.questions));
+        }
+        for p in &plan.profiles {
+            profile_insert_query(p).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(ProfilesOutcome::Done { created: plan.profiles.len() as u64, already_present: plan.already_present })
     }
 }
 

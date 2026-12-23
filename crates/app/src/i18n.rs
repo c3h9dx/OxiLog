@@ -213,6 +213,10 @@ pub fn core_error(err: &Error) -> String {
         Error::NoLogOpen => tr("error-no-log-open"),
         Error::LogChanged => tr("error-log-changed"),
         Error::Corrupt(d) => tr!("error-corrupt", detail = d.as_str()),
+        Error::SyncInvalidData(d) => tr!("error-sync-invalid-data", detail = d.as_str()),
+        Error::SyncProfilesDiffer(p) => {
+            tr!("error-sync-profiles-differ", names = p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))
+        }
         Error::Io(e) => tr!("error-io", detail = e.to_string()),
         Error::Db(e) => tr!("error-db", detail = e.to_string()),
     }

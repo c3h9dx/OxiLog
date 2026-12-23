@@ -155,6 +155,14 @@ pub enum Error {
     #[error("corrupt log data: {0}")]
     Corrupt(String),
 
+    /// Dane logu slave albo wysłane profile są niepoprawne lub niespójne (add-log-sync-import D2).
+    #[error("invalid sync data: {0}")]
+    SyncInvalidData(String),
+
+    /// Profile o tych samych identyfikatorach mają na slave inne dane (add-log-sync-import D7).
+    #[error("{} QSO profile(s) differ on the receiving log", .0.len())]
+    SyncProfilesDiffer(Vec<crate::sync::ProfileDiff>),
+
     /// Błąd odczytu albo zapisu pliku (eksport ADIF).
     #[error("file error: {0}")]
     Io(#[from] std::io::Error),

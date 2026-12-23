@@ -1418,6 +1418,8 @@ impl Core {
                 }
                 _ => {}
             },
+            // Program wysyła te polecenia dopiero od zmiany add-log-sync-network.
+            Reply::SyncSnapshot { .. } | Reply::SyncImported(_) | Reply::ProfilesReceived(_) => {}
         }
     }
 

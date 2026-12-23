@@ -59,7 +59,7 @@ fn parse_mhz(s: &str) -> Option<i64> {
 }
 
 /// Hz jako MHz z kropką, bez zbędnych zer (zawsze co najmniej jedna cyfra po kropce).
-fn format_mhz(hz: i64) -> String {
+pub(crate) fn format_mhz(hz: i64) -> String {
     let frac = format!("{:06}", hz % 1_000_000);
     let frac = frac.trim_end_matches('0');
     format!("{}.{}", hz / 1_000_000, if frac.is_empty() { "0" } else { frac })
