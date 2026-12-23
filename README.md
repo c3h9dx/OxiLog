@@ -152,6 +152,13 @@ Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapami�
 
 Karta **Emisje** w Ustawieniach zawiera emisje, które program pokazuje na listach wyboru, w grupach CW, Fonia i Cyfrowe. Lista jest wspólna dla całego programu; korzysta z niej filtr emisji [Band Mapy](#dx-cluster) i New QSO w zawodach, których definicja nie podaje emisji. Na początku zaznaczone są CW, SSB, AM, FM, FT8, FT4, RTTY, PSK31, JT65, Q65 i MSK144. Odznaczenie emisji nie zmienia zapisanych QSO, importu ani eksportu, a QSO w tej emisji nadal można zapisać.
 
+Karta **QRG** w Ustawieniach to tabela granic pasm od 160 m do 2 m. Każde pasmo ma cztery częstotliwości w kHz: początek pasma, koniec CW (początek emisji cyfrowych), koniec cyfrowych (początek fonii) i koniec pasma. Dwie równe sąsiednie wartości oznaczają, że pasmo nie ma danego segmentu, np. fonii na 30 m. Wartości domyślne są dla 1. Regionu IARU, a przycisk **Przywróć domyślne** wraca do nich na wszystkich pasmach.
+
+- Z tabeli program ustala emisję spotów i to, które spoty pokazuje (zob. [DX Cluster](#dx-cluster)). Band Mapa sięga od początku do końca pasma z tabeli.
+- Domyślnie 40 m kończy się na 7200 kHz, więc spotu na 7225 kHz nie widać. Po wpisaniu 7300 pojawia się od razu.
+- Zmiana działa po wpisaniu poprawnych wartości. Czerwona ramka pokazuje błędne pole; do czasu poprawki obowiązują poprzednie granice.
+- Granice nie zmieniają pasma QSO, zapisu, importu ani eksportu: QSO na 7225 kHz nadal zapisuje się na 40 m. Pasma spoza tabeli nie mają granic.
+
 ## Dziennik programu
 
 Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrzeżenia (WARN), informacje (INFO) i, po uruchomieniu z `--debug`, komunikaty diagnostyczne (DEBUG), np. wyniki sprawdzania znaków w callbookach. Odczyty stanu radia nie mają wpisów. Każdy komunikat z paska stanu trafia też do dziennika, a pasek nadal pokazuje ostatni komunikat.
@@ -234,7 +241,7 @@ Program pobiera obie listy niezależnie co 7 dni (gdy włączone jest „Pobiera
   - prefiks z części znaku łamanego, np. `DL` dla `DL/SP9ABC/P`.
 
   Gdy pełny znak wskazuje inny kraj niż sam prefiks, wiersz podaje też kraj z prefiksu (dla `KL7AR`: Alaska). To tylko informacja: zapisane QSO dostaje kraj i strefy z reguły pokazanej jako wynik. Znaki z `/MM` i `/AM` nie dostają kraju DXCC, także gdy lista ma dla nich wpis pełnego znaku. Jeśli rzeczywiste QTH korespondenta w czasie łączności było inne, popraw kraj i strefy QSO w Edycji QSO. Przelicz DXCC nie zmienia takiej poprawki.
-- **Nowości w Clusterze i na Band Mapie:** czerwony oznacza brak pasującego QSO, pomarańczowy QSO bez potwierdzenia. W Clusterze kolor tekstu znaku DX dotyczy kraju, kolor częstotliwości kraju na paśmie spotu, a kolor emisji kraju na tym paśmie w grupie CW, fonia lub cyfrowe. Kolor tekstu SOTA dotyczy szczytu na dowolnym paśmie. Na Band Mapie kolor ma podpis stacji.
+- **Nowości w Clusterze i na Band Mapie (tryb Standard):** czerwony oznacza brak pasującego QSO, pomarańczowy QSO bez potwierdzenia. W Clusterze kolor tekstu znaku DX dotyczy kraju, kolor częstotliwości kraju na paśmie spotu, a kolor emisji kraju na tym paśmie w grupie CW, fonia lub cyfrowe. Kolor tekstu SOTA dotyczy szczytu na dowolnym paśmie. Na Band Mapie kolor ma podpis stacji.
 - **Mapa:** bez lokatora korespondenta mapa zaznacza środek kraju ze znaku, a azymut na mapie i w New QSO zaczyna się od „≈”.
 
 ## Dyplomy
@@ -405,9 +412,15 @@ Okno Cluster (menu Okno → Cluster) pokazuje spoty z serwerów DX Cluster. Prog
 
 Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
 
-**Filtr emisji Band Mapy:** lista nad skalą wybiera, które spoty pokazuje Band Mapa: „Wszystkie emisje”, grupę „Fonia” albo „Cyfrowe” lub jedną z emisji zaznaczonych w Ustawieniach na karcie Emisje. W trybie Contest są na niej także emisje zawodów, a wybór emisji w New QSO ustawia filtr. Po wyjściu z zawodów emisja spoza listy wraca do „Wszystkie emisje”. Grupy obejmują też emisje odznaczone w Ustawieniach. Spot, którego emisji program nie zna, jest widoczny przy każdym wyborze, a spot w SSB pasuje także do USB i LSB. Wybór jest wspólny dla wszystkich pasm i zostaje po ponownym uruchomieniu. Okna Cluster nie zmienia.
+**Emisja spotu:** program bierze ją z komentarza (np. `CW`, `FT8`) albo z WSJT-X. Gdy jej tam nie ma, sprawdza typowe częstotliwości FT8 i FT4 (np. 7074 i 7047,5 kHz, do 3 kHz powyżej), a na końcu segment pasma z karty **QRG** w Ustawieniach: CW, DIGI albo SSB. DIGI to nieznana emisja cyfrowa: wybranie takiego spotu nie zmienia emisji w New QSO ani w radiu. Stacja SSB na 7074–7077 kHz bez emisji w komentarzu zostanie uznana za FT8.
 
-**Czyszczenie Band Mapy:** prawy przycisk myszy na skali Band Mapy otwiera menu z dwoma poleceniami. „Wyczyść starsze niż 15 min” usuwa ze skali bieżącego pasma spoty rysowane bledziej, także spoza widocznego zakresu, a „Wyczyść wszystkie pasma” usuwa wszystkie. Oba polecenia obejmują też spoty ukryte przez filtr emisji. W oknie Cluster spoty zostają. Wyczyszczona stacja wraca na skalę, gdy przyjdzie jej nowszy spot. Menu zamyka Esc albo kliknięcie obok niego.
+**Granice pasm:** spoty spoza granic z karty QRG są ukryte w oknie Cluster i na Band Mapie, a skok po stacjach je pomija. Po poszerzeniu granic wracają od razu.
+
+**Kolory w zawodach** są takie same w oknie Cluster i na Band Mapie. Czerwony znak oznacza stację, która da punkty. Nowy mnożnik ma zielone tło wiersza w Clusterze i zieloną ramkę na Band Mapie. Oznaczenia są niezależne: stacja warta 0 punktów, która da mnożnik (np. własny kraj w CQ WW), ma samą zieleń. Duplikat nie ma żadnego oznaczenia. Gdy punktów nie da się ustalić, stacja jest czerwona.
+
+**Filtr emisji Band Mapy:** lista nad skalą wybiera, które spoty pokazuje Band Mapa: „Wszystkie emisje”, grupę „Fonia” albo „Cyfrowe” lub jedną z emisji zaznaczonych w Ustawieniach na karcie Emisje. W trybie Contest są na niej także emisje zawodów, a wybór emisji w New QSO ustawia filtr. Po wyjściu z zawodów emisja spoza listy wraca do „Wszystkie emisje”. Grupy obejmują też emisje odznaczone w Ustawieniach. Spot, którego emisji program nie zna, jest widoczny przy każdym wyborze, spot w SSB pasuje także do USB i LSB, a spot DIGI do każdej emisji cyfrowej. Wybór jest wspólny dla wszystkich pasm i zostaje po ponownym uruchomieniu. Okna Cluster nie zmienia.
+
+**Czyszczenie Band Mapy:** prawy przycisk myszy na skali Band Mapy otwiera menu z dwoma poleceniami. „Wyczyść starsze niż 15 min” usuwa ze skali bieżącego pasma spoty rysowane bledziej, także spoza widocznego zakresu, a „Wyczyść wszystkie pasma” usuwa wszystkie. Oba polecenia obejmują też spoty ukryte przez filtr emisji i granice pasma. W oknie Cluster spoty zostają. Wyczyszczona stacja wraca na skalę, gdy przyjdzie jej nowszy spot. Menu zamyka Esc albo kliknięcie obok niego.
 
 Konsola (przycisk „Konsola”) ma osobną historię dla każdego serwera. Wybór serwera przy polu poleceń przełącza historię i ustawia, dokąd idzie polecenie (np. `sh/dx 30`). Historia rozłączonego serwera zostaje do zamknięcia programu, ale polecenia można wysyłać tylko do połączonego.
 

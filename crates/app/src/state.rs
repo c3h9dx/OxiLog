@@ -24,6 +24,8 @@ pub enum SettingsTab {
     Cluster,
     /// Emisje na listach wyboru (add-bandmap-mode-filter D5).
     Modes,
+    /// Granice pasm i segmentów (add-band-segments D10).
+    Qrg,
     Messages,
     /// Konta serwisów internetowych (add-callbook-lookup D5).
     Services,
@@ -90,6 +92,10 @@ pub enum Command {
     ServiceUpload(crate::services::ServiceId),
     /// Log → Serwisy: pobranie potwierdzeń.
     ServiceDownload(crate::services::ServiceId),
+    /// OxiLog → Zakończ na macOS. Systemowa pozycja menu kończy proces z pominięciem programu,
+    /// więc bez wpisów w Dzienniku (add-band-segments D11).
+    #[cfg(target_os = "macos")]
+    Quit,
 }
 
 impl Command {
@@ -717,7 +723,7 @@ impl Entry {
         self.call = s.dx_call.chars().take(15).collect();
         self.band = s.band.unwrap_or_default().to_owned();
         self.set_freq(crate::fields::format_khz(Some(s.freq_hz)));
-        if let Some(m) = s.mode {
+        if let Some(m) = s.exact_mode() {
             self.mode = m.to_owned();
         }
         self.refs.sota = s.sota_ref.clone().unwrap_or_default();
@@ -1826,5 +1832,11 @@ mod tests {
         let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14074.0  JA1XYZ  -12dB  1244Z", 1_797_000_000).unwrap();
         e.apply_spot(&spot);
         assert_eq!((e.mode.as_str(), e.refs.sota.as_str()), ("CW", ""));
+        // Tak samo spot z nieznaną emisją cyfrową (add-band-segments D5).
+        for mode in ["RTTY", "CW", "SSB"] {
+            e.mode = mode.into();
+            e.apply_spot(&oxilog_core::spot::Spot { mode: Some("DIGI"), ..spot.clone() });
+            assert_eq!(e.mode, mode);
+        }
     }
 }

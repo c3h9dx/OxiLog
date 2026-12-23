@@ -283,13 +283,15 @@ fn prefiks_na_spocie() {
             dx_call: call.into(),
             band: Some("20M"),
             mode: Some("CW"),
+            mode_from_freq: false,
+            outside: false,
             freq_hz: 14_025_000,
             spotter: String::new(),
             comment: String::new(),
             sota_ref: None,
             sources: Vec::new(),
         };
-        state.spot_mark(&def, Some(269), Some(&cty), &spot).multiplier
+        state.spot_mark(&def, &StationSide::default(), Some(269), Some(&cty), &spot).multiplier
     };
     assert!(marked("OP4K"));
     assert!(!marked("ON4ABC"), "prefiks już zaliczony, sekcja nieznana");

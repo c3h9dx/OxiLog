@@ -38,7 +38,7 @@ impl App {
     pub(crate) fn cluster_spot_marks(&self, spot: &oxilog_core::spot::Spot) -> (SpotMarks, bool) {
         match self.contest_spot(spot) {
             Some(status) => (
-                SpotMarks { row: status.call_new.then_some(Mark::New), ..Default::default() },
+                SpotMarks { row: status.points.then_some(Mark::New), ..Default::default() },
                 status.multiplier,
             ),
             None => (self.spot_marks.get(&spot.id).copied().unwrap_or_default(), false),
@@ -140,11 +140,16 @@ impl App {
         iced::widget::responsive(move |size| self.spot_table_in(size.width)).into()
     }
 
-    fn spot_table_in(&self, available: f32) -> El<'_> {
+    /// Spoty w tabeli: w granicach pasma z karty QRG, pasujące do filtra pasm i z widocznego źródła.
+    pub(crate) fn cluster_spots(&self) -> Vec<&oxilog_core::spot::Spot> {
         let band = self.core.log.as_ref().map(|l| l.entry.band.as_str()).unwrap_or("");
-        let filter = &self.settings.cluster.band_filter;
         let cluster = &self.settings.cluster;
-        let spots: Vec<_> = self.spots.spots().iter().filter(|s| filter.shows(s.band, band) && cluster.shows(s)).collect();
+        self.spots.spots().iter().filter(|s| !s.outside && cluster.band_filter.shows(s.band, band) && cluster.shows(s)).collect()
+    }
+
+    fn spot_table_in(&self, available: f32) -> El<'_> {
+        let cluster = &self.settings.cluster;
+        let spots = self.cluster_spots();
         if spots.is_empty() {
             return container(weak(tr!("cluster-empty"))).padding(6).height(Fill).into();
         }

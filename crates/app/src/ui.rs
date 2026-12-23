@@ -790,6 +790,7 @@ impl App {
             (SettingsTab::Radio, "settings-tab-radio"),
             (SettingsTab::Cluster, "settings-tab-cluster"),
             (SettingsTab::Modes, "settings-tab-modes"),
+            (SettingsTab::Qrg, "settings-tab-qrg"),
             (SettingsTab::Messages, "settings-tab-messages"),
             (SettingsTab::Services, "settings-tab-services"),
         ]
@@ -807,6 +808,7 @@ impl App {
             SettingsTab::Radio => self.radio_tab(),
             SettingsTab::Cluster => self.cluster_tab(),
             SettingsTab::Modes => self.modes_tab(),
+            SettingsTab::Qrg => self.qrg_tab(),
             SettingsTab::Messages => self.messages_tab(),
             SettingsTab::Services => self.services_tab(),
         };
@@ -835,6 +837,33 @@ impl App {
             col = col.push(strong(title)).push(row(boxes).spacing(6).wrap());
         }
         col.into()
+    }
+
+    /// Karta QRG (add-band-segments D10): granice pasm i segmentów w kHz.
+    fn qrg_tab(&self) -> El<'_> {
+        const BAND_W: f32 = 55.0;
+        const FIELD_W: f32 = 95.0;
+        let titles = [tr!("qrg-start"), tr!("qrg-cw-end"), tr!("qrg-digital-end"), tr!("qrg-end")];
+        let header = titles.into_iter().map(|t| container(strong(t)).width(FIELD_W).into());
+        let mut col = column![
+            weak(tr!("settings-local-note")),
+            weak(tr!("qrg-note")),
+            row![container(strong(tr!("qrg-band"))).width(BAND_W)].extend(header).spacing(6).align_y(Alignment::End),
+        ]
+        .spacing(6);
+        for (band, _) in oxilog_core::segments::DEFAULTS {
+            let error = self.qrg_error(band);
+            let bad = error.as_ref().map(|(i, _)| *i);
+            let fields = self.qrg_texts(band).into_iter().enumerate().map(|(i, value)| {
+                let field = input("", &value, FIELD_W, move |v| Message::QrgField(band, i, v));
+                if bad == Some(i) { field.style(style::field_error).into() } else { field.into() }
+            });
+            col = col.push(row![container(label(band)).width(BAND_W)].extend(fields).spacing(6).align_y(Alignment::Center));
+            if let Some((_, text)) = error {
+                col = col.push(self::error(text));
+            }
+        }
+        col.push(btn(tr!("qrg-reset"), self.qrg_changed().then_some(Message::QrgReset))).into()
     }
 
     fn messages_tab(&self) -> El<'_> {

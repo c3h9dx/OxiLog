@@ -331,7 +331,9 @@ mod tests {
             dx_call: call.into(),
             freq_hz,
             band: oxilog_core::band::band_for_freq(freq_hz),
-            mode: oxilog_core::spot::spot_mode(comment, freq_hz),
+            mode: oxilog_core::spot::mode_from_comment(comment).or_else(|| oxilog_core::segments::BandPlan::default().mode(freq_hz)),
+            mode_from_freq: false,
+            outside: false,
             spotter: "SP1AAA".into(),
             comment: comment.into(),
             sota_ref: sota.map(str::to_owned),
@@ -352,7 +354,7 @@ mod tests {
         let m = s.spot_marks(Some(&cty()), &spot("JA1ABC", 14_025, "", None));
         assert_eq!(m, SpotMarks { row: NEW, band: NEW, mode: NEW, sota: None });
         assert_eq!(m.strongest(), NEW);
-        let m = s.spot_marks(Some(&cty()), &spot("JA1ABC", 14_074, "", None));
+        let m = s.spot_marks(Some(&cty()), &Spot { mode: None, ..spot("JA1ABC", 14_025, "", None) });
         assert_eq!(m, SpotMarks { row: NEW, band: NEW, ..Default::default() });
     }
 
@@ -399,8 +401,7 @@ mod tests {
     #[test]
     fn spot_bez_emisji_i_bez_sota() {
         let s = DxccState::from_rows(vec![w(JA, "20M", "SSB", true, false)], false);
-        let sp = spot("JA1ABC", 14_074, "", None);
-        assert_eq!(sp.mode, None);
+        let sp = Spot { mode: None, ..spot("JA1ABC", 14_074, "", None) };
         assert_eq!(s.spot_marks(Some(&cty()), &sp), SpotMarks::default());
         assert_eq!(DxccState::default().spot_marks(Some(&cty()), &sp), SpotMarks::default(), "zestawienie niewczytane");
     }

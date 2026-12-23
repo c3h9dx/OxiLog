@@ -3,6 +3,7 @@
 
 use crate::band::band_for_freq;
 use crate::refs::find_sota;
+use crate::segments::{BandPlan, DIGI};
 use crate::time::days_from_civil;
 
 /// Spot DX: kto, gdzie i kiedy jest słyszany.
@@ -16,7 +17,14 @@ pub struct Spot {
     pub dx_call: String,
     pub freq_hz: i64,
     pub band: Option<&'static str>,
+    /// Emisja; [`DIGI`] to nieznana emisja cyfrowa. Poza listą tylko podana wprost: w komentarzu
+    /// albo przez WSJT-X. Brakującą ustala [`SpotList`] z częstotliwości.
     pub mode: Option<&'static str>,
+    /// Emisja pochodzi z częstotliwości, więc zmienia się razem z granicami pasm
+    /// (add-band-segments D4). Ustawia [`SpotList`].
+    pub mode_from_freq: bool,
+    /// Częstotliwość poza granicami pasma z karty QRG: spot jest ukryty. Ustawia [`SpotList`].
+    pub outside: bool,
     /// Zgłaszający, bez przyrostków `-#` i `-@`.
     pub spotter: String,
     pub comment: String,
@@ -37,6 +45,19 @@ pub enum SpotSource {
 }
 
 impl Spot {
+    /// Emisja do wpisania w QSO i ustawienia w radiu: nieznana emisja cyfrowa niczego nie zmienia
+    /// (add-band-segments D5).
+    pub fn exact_mode(&self) -> Option<&'static str> {
+        self.mode.filter(|m| *m != DIGI)
+    }
+
+    fn apply_plan(&mut self, plan: &BandPlan) {
+        if self.mode_from_freq {
+            self.mode = plan.mode(self.freq_hz);
+        }
+        self.outside = plan.is_outside(self.freq_hz);
+    }
+
     /// Ten sam spot: ten sam znak DX, zgłaszający i czas, częstotliwość różna najwyżej o 1 kHz.
     /// Dekody WSJT-X o różnych przesunięciach to różne sygnały, więc dla nich częstotliwość
     /// musi być ta sama (`add-wsjt-x-udp`, D3).
@@ -109,7 +130,9 @@ fn build(time: i64, khz: &str, call: &str, comment: &str, spotter: &str) -> Opti
         dx_call,
         freq_hz,
         band: band_for_freq(freq_hz),
-        mode: spot_mode(&comment, freq_hz),
+        mode: mode_from_comment(&comment),
+        mode_from_freq: false,
+        outside: false,
         spotter,
         sota_ref: find_sota(&comment),
         comment,
@@ -156,11 +179,6 @@ fn date(w: &str) -> Option<i64> {
     (it.next().is_none() && (1..=31).contains(&d) && y > 1900).then(|| days_from_civil(y, m, d))
 }
 
-/// Emisja spotu: z komentarza, a gdy jej tam nie ma, z części pasma (D3).
-pub fn spot_mode(comment: &str, freq_hz: i64) -> Option<&'static str> {
-    mode_from_comment(comment).or_else(|| mode_from_band_plan(freq_hz))
-}
-
 /// Pierwsza nazwa emisji w komentarzu jako osobne słowo; USB i LSB to SSB.
 pub fn mode_from_comment(comment: &str) -> Option<&'static str> {
     comment.split(|c: char| !c.is_ascii_alphanumeric()).find_map(|w| {
@@ -179,44 +197,13 @@ pub fn mode_from_comment(comment: &str) -> Option<&'static str> {
     })
 }
 
-/// Uproszczony plan pasm IARU Regionu 1: części telegraficzne i fonii, w Hz (od, do wyłącznie).
-/// Części cyfrowe, radiolatarni i mieszane nie dają emisji.
-const BAND_PLAN: &[(i64, i64, &str)] = &[
-    (1_810_000, 1_838_000, "CW"),
-    (1_843_000, 2_000_000, "SSB"),
-    (3_500_000, 3_570_000, "CW"),
-    (3_600_000, 3_800_000, "SSB"),
-    (5_351_500, 5_354_000, "CW"),
-    (5_354_000, 5_366_000, "SSB"),
-    (7_000_000, 7_040_000, "CW"),
-    (7_060_000, 7_200_000, "SSB"),
-    (10_100_000, 10_130_000, "CW"),
-    (14_000_000, 14_070_000, "CW"),
-    (14_112_000, 14_350_000, "SSB"),
-    (18_068_000, 18_095_000, "CW"),
-    (18_111_000, 18_168_000, "SSB"),
-    (21_000_000, 21_070_000, "CW"),
-    (21_151_000, 21_450_000, "SSB"),
-    (24_890_000, 24_915_000, "CW"),
-    (24_931_000, 24_990_000, "SSB"),
-    (28_000_000, 28_070_000, "CW"),
-    (28_300_000, 29_300_000, "SSB"),
-    (50_000_000, 50_100_000, "CW"),
-    (50_100_000, 50_300_000, "SSB"),
-    (144_000_000, 144_150_000, "CW"),
-    (144_150_000, 144_400_000, "SSB"),
-];
-
-pub fn mode_from_band_plan(freq_hz: i64) -> Option<&'static str> {
-    BAND_PLAN.iter().find(|(from, to, _)| (*from..*to).contains(&freq_hz)).map(|(_, _, mode)| *mode)
-}
-
 /// Lista spotów od najnowszych: bez duplikatów, z ostatnich [`SpotList::MAX_AGE`] sekund,
 /// najwyżej [`SpotList::MAX_LEN`] (dx-cluster, „Lista spotów”).
 #[derive(Debug, Clone, Default)]
 pub struct SpotList {
     spots: Vec<Spot>,
     next_id: u64,
+    plan: BandPlan,
 }
 
 impl SpotList {
@@ -230,6 +217,23 @@ impl SpotList {
 
     pub fn is_empty(&self) -> bool {
         self.spots.is_empty()
+    }
+
+    /// Nowe granice pasm: emisja z częstotliwości i ukrycie wszystkich spotów z listy od nowa.
+    /// Zwraca, czy granice się zmieniły.
+    pub fn set_plan(&mut self, plan: BandPlan) -> bool {
+        if self.plan == plan {
+            return false;
+        }
+        self.plan = plan;
+        for spot in &mut self.spots {
+            spot.apply_plan(&self.plan);
+        }
+        true
+    }
+
+    pub fn plan(&self) -> &BandPlan {
+        &self.plan
     }
 
     /// Dodaje spot, jeśli nie jest duplikatem ani za stary; zwraca, czy lista się zmieniła.
@@ -250,6 +254,8 @@ impl SpotList {
             // Odpowiedź `sh/dx` przychodzi od najnowszych, więc miejsce wynika z czasu, nie z kolejności.
             self.next_id += 1;
             spot.id = self.next_id;
+            spot.mode_from_freq = spot.mode.is_none();
+            spot.apply_plan(&self.plan);
             let at = self.spots.partition_point(|s| s.time > spot.time);
             self.spots.insert(at, spot);
             self.spots.truncate(Self::MAX_LEN);
@@ -323,7 +329,7 @@ mod tests {
         assert_eq!(s[4].comment, "CW up 1");
         assert_eq!(s[5].freq_hz, 7_012_500);
         assert_eq!(s[5].sota_ref.as_deref(), Some("OK/KR-001"));
-        assert_eq!(s[5].mode, Some("CW"), "z części telegraficznej 40M");
+        assert_eq!(s[5].mode, None, "bez nazwy emisji w komentarzu; ustala ją lista");
     }
 
     #[test]
@@ -332,7 +338,7 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!((s[0].dx_call.as_str(), s[0].spotter.as_str(), s[0].band), ("JA1XYZ", "W3LPL", Some("40M")));
         assert_eq!(s[1].comment, "", "spot bez komentarza");
-        assert_eq!(s[1].mode, Some("SSB"), "28 495 kHz to część fonii 10M");
+        assert_eq!(s[1].mode, None);
     }
 
     #[test]
@@ -398,6 +404,8 @@ mod tests {
             freq_hz: 14_025_000,
             band: Some("20M"),
             mode: None,
+            mode_from_freq: false,
+            outside: false,
             spotter: "SP9XYZ".into(),
             comment: String::new(),
             sota_ref: None,
@@ -467,17 +475,48 @@ mod tests {
         assert_eq!(l.spots()[0].dx_call, "DL1099A", "zostają najnowsze");
     }
 
+    /// Emisja spotu z listy przy domyślnych granicach pasm.
+    fn listed_mode(comment: &str, freq_hz: i64) -> Option<&'static str> {
+        let now = at(NOW);
+        let line = format!("DX de SP9XYZ: {:.1} DL1ABC {comment} 1249Z", freq_hz as f64 / 1000.0);
+        let mut l = SpotList::default();
+        assert!(l.add(parse_line(&line, now).unwrap(), now));
+        l.spots()[0].mode
+    }
+
     #[test]
     fn emisja() {
-        assert_eq!(spot_mode("FT8 -12dB", 14_074_000), Some("FT8"));
-        assert_eq!(spot_mode("", 14_205_000), Some("SSB"));
-        assert_eq!(spot_mode("tnx", 14_025_000), Some("CW"));
-        assert_eq!(spot_mode("", 14_074_000), None, "część cyfrowa bez słowa emisji");
-        assert_eq!(spot_mode("USB 59", 7_150_000), Some("SSB"));
-        assert_eq!(spot_mode("lsb", 3_700_000), Some("SSB"));
-        assert_eq!(spot_mode("RTTY contest", 14_085_000), Some("RTTY"));
-        assert_eq!(spot_mode("SSB", 14_025_000), Some("SSB"), "komentarz ma pierwszeństwo");
-        assert_eq!(spot_mode("CQ", 432_200_000), None, "pasmo spoza planu");
-        assert_eq!(spot_mode("CWT", 14_074_000), None, "tylko całe słowa");
+        assert_eq!(listed_mode("FT8 -12dB", 14_074_000), Some("FT8"));
+        assert_eq!(listed_mode("", 14_205_000), Some("SSB"));
+        assert_eq!(listed_mode("tnx", 14_025_000), Some("CW"));
+        assert_eq!(listed_mode("", 7_074_000), Some("FT8"), "typowa częstotliwość w segmencie fonii");
+        assert_eq!(listed_mode("SSB 59", 7_075_000), Some("SSB"), "komentarz ma pierwszeństwo");
+        assert_eq!(listed_mode("USB 59", 7_150_000), Some("SSB"));
+        assert_eq!(listed_mode("lsb", 3_700_000), Some("SSB"));
+        assert_eq!(listed_mode("RTTY contest", 14_085_000), Some("RTTY"));
+        assert_eq!(listed_mode("", 14_085_000), Some(DIGI));
+        assert_eq!(listed_mode("SSB", 14_025_000), Some("SSB"), "komentarz ma pierwszeństwo");
+        assert_eq!(listed_mode("CQ", 432_200_000), None, "pasmo spoza tabeli");
+        assert_eq!(listed_mode("CWT", 14_090_000), Some(DIGI), "tylko całe słowa");
+    }
+
+    /// add-band-segments 2.1: zmiana granic działa na spoty z listy.
+    #[test]
+    fn zmiana_granic_pasm() {
+        let now = at(NOW);
+        let mut l = SpotList::default();
+        let add = |l: &mut SpotList, call: &str, hz: i64, mode| l.add(Spot { freq_hz: hz, mode, sources: vec![SpotSource::Wsjtx], ..spot(call, now - 60) }, now);
+        add(&mut l, "DL1ABC", 7_055_000, None);
+        add(&mut l, "OK1ABC", 7_055_000, Some("RTTY"));
+        add(&mut l, "K1ABC", 7_225_000, None);
+        let of = |l: &SpotList, call: &str| l.spots().iter().find(|s| s.dx_call == call).map(|s| (s.mode, s.outside)).unwrap();
+        assert_eq!((of(&l, "DL1ABC"), of(&l, "OK1ABC"), of(&l, "K1ABC")), ((Some(DIGI), false), (Some("RTTY"), false), (None, true)));
+        assert!(!l.set_plan(BandPlan::default()), "bez zmian");
+        assert!(l.set_plan(BandPlan::with([("40M", [7_000_000, 7_040_000, 7_050_000, 7_300_000].into())])));
+        assert_eq!((of(&l, "DL1ABC"), of(&l, "OK1ABC"), of(&l, "K1ABC")), ((Some("SSB"), false), (Some("RTTY"), false), (Some("SSB"), false)));
+        assert!(l.set_plan(BandPlan::default()));
+        assert_eq!((of(&l, "DL1ABC"), of(&l, "K1ABC")), ((Some(DIGI), false), (None, true)));
+        let exact = |call: &str| l.spots().iter().find(|s| s.dx_call == call).unwrap().exact_mode();
+        assert_eq!((exact("DL1ABC"), exact("OK1ABC")), (None, Some("RTTY")), "DIGI nie jest emisją do QSO");
     }
 }

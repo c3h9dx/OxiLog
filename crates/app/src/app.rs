@@ -13,6 +13,7 @@ use iced::widget::{operation, pane_grid};
 use iced::{Event, Point, Size, Subscription, Task, event, window};
 
 use oxilog_core::entry_messages::OperatingMode;
+use oxilog_core::segments::{BandPlan, LimitError, Segments};
 use oxilog_core::station_fields::STATION_FIELDS;
 use oxilog_core::model::SolarIndices;
 use oxilog_core::{Backend, Confirm, DeleteMode, NewQso, QsoEdit, Request, Service};
@@ -251,6 +252,9 @@ pub enum Message {
     Scrolled(TableId, f32, f32),
     // Ustawienia
     SettingsTab(SettingsTab),
+    /// Wpis na karcie QRG: pasmo, numer granicy (0–3) i tekst.
+    QrgField(&'static str, usize, String),
+    QrgReset,
     Lang(Lang),
     Mode(WindowMode),
     MultiOp(bool),
@@ -520,6 +524,10 @@ pub struct App {
     pub wsjtx: crate::wsjtx::WsjtxState,
     /// Tekst pola portu WSJT-X w Ustawieniach.
     pub wsjtx_port_edit: String,
+    /// Teksty wierszy karty QRG zmienione od jej otwarcia (add-band-segments D10).
+    pub qrg_edit: BTreeMap<&'static str, [String; 4]>,
+    /// Granice pasm z ostatniego wpisu w Dzienniku (D11).
+    qrg_logged: BandPlan,
     /// Oznaczenia nowości spotów według numeru spotu (add-dxcc D4): dopisywane dla nowych
     /// spotów, liczone od nowa po zmianie zestawienia, listy krajów albo ustawienia eQSL.
     pub spot_marks: HashMap<u64, crate::dxcc_state::SpotMarks>,
@@ -681,6 +689,9 @@ impl App {
         // Punkt odniesienia wpisu o zmianie źródła DXCC: tryb z chwili startu.
         let dxcc_source_seen = crate::cty::Source::for_mode(settings.work_mode);
         let contest_dirs = contest_app::ContestDirs::find();
+        let mut spots = oxilog_core::spot::SpotList::default();
+        spots.set_plan(settings.band_plan());
+        let qrg_logged = settings.band_plan();
         let mut app = Self {
             core,
             saved: crate::store::exists().then(|| settings.clone()),
@@ -738,9 +749,11 @@ impl App {
             main_min: MAIN_MIN,
             clusters: BTreeMap::new(),
             cluster_edit,
-            spots: Default::default(),
+            spots,
             wsjtx: Default::default(),
             wsjtx_port_edit,
+            qrg_edit: BTreeMap::new(),
+            qrg_logged,
             spot_marks: HashMap::new(),
             spots_changed: false,
             marks_stale: false,
@@ -1231,6 +1244,9 @@ impl App {
                 if self.settings_tab == SettingsTab::Radio && t != SettingsTab::Radio {
                     self.commit_rig_poll();
                 }
+                if t != SettingsTab::Qrg {
+                    self.leave_qrg();
+                }
                 if t == SettingsTab::Radio && self.settings_tab != t {
                     self.rig_ports = crate::hamlib::serial_ports();
                 }
@@ -1239,6 +1255,24 @@ impl App {
                 if refresh {
                     return self.refresh_tqsl();
                 }
+            }
+            Message::QrgField(band, i, value) => {
+                let mut row = self.qrg_texts(band);
+                row[i] = value;
+                if let Ok(limits) = parse_limits(band, &row) {
+                    self.settings.set_band_limits(band, limits);
+                }
+                self.qrg_edit.insert(band, row);
+                self.apply_band_plan();
+            }
+            Message::QrgReset => {
+                self.qrg_edit.clear();
+                if !self.settings.band_limits.is_empty() {
+                    self.settings.band_limits.clear();
+                    self.apply_band_plan();
+                    crate::applog::info("settings", "Band limits restored to defaults");
+                }
+                self.qrg_logged = self.settings.band_plan();
             }
             Message::Lang(l) => self.set_language(l),
             Message::Mode(m) => self.set_mode(m),
@@ -1696,6 +1730,7 @@ impl App {
             Message::Close(k) => {
                 if k == WindowKind::Settings {
                     self.commit_rig_poll();
+                    self.leave_qrg();
                 }
                 self.ws.close(k);
                 if k == WindowKind::EditQso
@@ -1737,7 +1772,7 @@ impl App {
             Message::Rig(ev) => self.on_rig(ev),
             Message::BandMapZoom(zoom_in) => {
                 if let Some(freq) = crate::bandmap::my_freq(self)
-                    && let Some((band, lo, hi)) = oxilog_core::band::band_range_for_freq(freq)
+                    && let Some((band, (lo, hi), _)) = crate::bandmap::band_of(self, freq)
                 {
                     self.settings.band_map.zoom(band, hi - lo, zoom_in);
                 }
@@ -1890,6 +1925,8 @@ impl App {
                 return self.raise(kind);
             }
             Command::ToggleWorkMode => self.toggle_contest(),
+            #[cfg(target_os = "macos")]
+            Command::Quit => return self.quit(),
             Command::SetTheme(theme) => self.settings.theme = theme,
             Command::ToggleMode => self.set_mode(match self.ws.mode() {
                 WindowMode::Single => WindowMode::Multi,
@@ -1926,6 +1963,7 @@ impl App {
     }
 
     pub fn show_profiles_tab(&mut self) -> Task<Message> {
+        self.leave_qrg();
         self.settings_tab = SettingsTab::Profiles;
         self.ws.open(WindowKind::Settings);
         self.raise(WindowKind::Settings)
@@ -2407,10 +2445,7 @@ impl App {
             }
             Event::Window(window::Event::CloseRequested) => {
                 if id == self.main_id {
-                    crate::applog::info("app", "Closing OxiLog");
-                    self.commit_rig_poll();
-                    self.save_if_changed();
-                    return iced::exit();
+                    return self.quit();
                 }
                 // Zamknięcie okna innego niż główne tylko je ukrywa.
                 if let Some(k) = self.os_kind(id) {
@@ -2772,7 +2807,7 @@ impl App {
         let Some(log) = &mut self.core.log else { return Task::none() };
         log.entry.apply_spot(&spot);
         log.contest_rcvd = None;
-        self.tune(spot.freq_hz, spot.mode);
+        self.tune(spot.freq_hz, spot.exact_mode());
         self.focus_entry()
     }
 
@@ -3107,6 +3142,56 @@ impl App {
             self.settings.rig.poll_ms = ms;
         }
         self.rig_poll_edit = self.settings.rig.poll_ms.to_string();
+    }
+
+    // ---- Karta QRG (add-band-segments) ------------------------------------------------------
+
+    /// Teksty wiersza karty QRG: wpisane przez użytkownika albo obowiązujące granice.
+    pub fn qrg_texts(&self, band: &'static str) -> [String; 4] {
+        self.qrg_edit.get(band).cloned().unwrap_or_else(|| {
+            let limits = self.spots.plan().get(band).map_or([0; 4], |s| s.values());
+            limits.map(|hz| crate::fields::format_khz(Some(hz)))
+        })
+    }
+
+    /// Numer błędnego pola wiersza i przyczyna błędu.
+    pub fn qrg_error(&self, band: &'static str) -> Option<(usize, String)> {
+        parse_limits(band, self.qrg_edit.get(band)?).err()
+    }
+
+    /// Czy jest co przywracać: zmienione granice albo niepoprawny wpis.
+    pub fn qrg_changed(&self) -> bool {
+        !self.settings.band_limits.is_empty() || self.qrg_edit.keys().any(|band| self.qrg_error(band).is_some())
+    }
+
+    /// Granice z ustawień do listy spotów. Oznaczenia nowości zależą od emisji spotu.
+    fn apply_band_plan(&mut self) {
+        if self.spots.set_plan(self.settings.band_plan()) {
+            self.marks_stale = true;
+        }
+    }
+
+    /// Koniec programu: zamknięcie okna głównego albo polecenie Zakończ.
+    fn quit(&mut self) -> Task<Message> {
+        crate::applog::info("app", "Closing OxiLog");
+        self.commit_rig_poll();
+        self.leave_qrg();
+        self.save_if_changed();
+        iced::exit()
+    }
+
+    /// Koniec pracy na karcie QRG: niedokończone wpisy przepadają, a zmienione pasma trafiają
+    /// do Dziennika, po jednym wpisie (D11).
+    fn leave_qrg(&mut self) {
+        self.qrg_edit.clear();
+        let plan = self.settings.band_plan();
+        for ((band, now), (_, before)) in plan.iter().zip(self.qrg_logged.iter()) {
+            if now != before {
+                let values = now.values().map(|hz| crate::fields::format_khz(Some(hz))).join(" / ");
+                crate::applog::info("settings", format!("Band limits changed: {band} {values} kHz"));
+            }
+        }
+        self.qrg_logged = plan;
     }
 
     /// Radio do wpisów Dziennika: `rigctld host:port` albo opis połączenia bezpośredniego.
@@ -3650,6 +3735,25 @@ impl App {
             .is_err()
             .then(|| tr!("settings-station-name-too-long", max = STATION_NAME_MAX))
     }
+}
+
+/// Granice pasma z tekstów wiersza karty QRG; błąd podaje numer pola i przyczynę.
+fn parse_limits(band: &str, row: &[String; 4]) -> Result<Segments, (usize, String)> {
+    let mut values = [0; 4];
+    for (i, (value, text)) in values.iter_mut().zip(row).enumerate() {
+        *value = crate::fields::parse_khz(text).ok().flatten().ok_or_else(|| (i, tr!("qrg-error-number", band = band)))?;
+    }
+    let limits = Segments::from(values);
+    limits.check(band).map_err(|(i, e)| {
+        let khz = |hz| crate::fields::format_khz(Some(hz));
+        let (lo, hi) = oxilog_core::band::band_edges(band).unwrap_or_default();
+        let text = match e {
+            LimitError::OutOfBand => tr!("qrg-error-band", band = band, from = khz(lo), to = khz(hi)),
+            LimitError::Order => tr!("qrg-error-order", band = band),
+        };
+        (i, text)
+    })?;
+    Ok(limits)
 }
 
 pub fn unix_now() -> i64 {
@@ -5538,7 +5642,7 @@ mod integration {
 
         let now = unix_now();
         let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "JA1ABC".into(), freq_hz: 14_025_000, band: Some("20M"),
-            mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new() };
+            mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new(), mode_from_freq: false, outside: false };
         assert!(app.spots.add(spot.clone(), now));
         assert!(app.spots.add(oxilog_core::spot::Spot { band: Some("40M"), freq_hz: 7_025_000, ..spot }, now));
         app.spots_changed = true;
@@ -6406,7 +6510,7 @@ mod integration {
     fn band_spot(call: &str, freq_hz: i64, age_min: i64) -> oxilog_core::spot::Spot {
         oxilog_core::spot::Spot { id: 0, time: unix_now() - age_min * 60, dx_call: call.into(), freq_hz,
             band: oxilog_core::band::band_for_freq(freq_hz), mode: Some("CW"), spotter: "SP9AAA".into(),
-            comment: String::new(), sota_ref: None, sources: Vec::new() }
+            comment: String::new(), sota_ref: None, sources: Vec::new(), mode_from_freq: false, outside: false }
     }
 
     /// Znaki na skali pasma w całej jego szerokości.
@@ -6544,6 +6648,209 @@ mod integration {
         let _task = app.handle(Message::ShowMode("JT9", true));
         let listed = |m| app.settings.mode_list().any(|x| x == m);
         assert!(!listed("PSK31") && listed("JT9") && listed("CW"));
+    }
+
+    /// add-band-segments 3.2–3.4: karta QRG bez otwartego logu, kontrola wpisów i Dziennik.
+    #[tokio::test]
+    async fn karta_qrg_bez_logu() {
+        let (mut app, _task) = App::boot_with(Settings { internet: false, ..Settings::default().upgraded(Lang::Pl) }, None);
+        let entries = |text: &str| crate::applog::with(|l| {
+            l.shown(crate::applog::Level::Info).filter(|e| e.source == "settings" && e.text.contains(text)).count()
+        });
+        for (call, freq) in [("DL1ABC", 7_055_000), ("K1ABC", 7_225_000), ("OK1ABC", 432_200_000)] {
+            app.spots.add(oxilog_core::spot::Spot { mode: None, sources: vec![oxilog_core::spot::SpotSource::Server(1)], ..band_spot(call, freq, 1) }, unix_now());
+        }
+        app.spots_changed = true;
+        let _task = app.after_update();
+        let shown = |app: &App| {
+            let mut calls: Vec<_> = app.cluster_spots().iter().map(|s| (s.dx_call.clone(), s.mode.unwrap_or_default())).collect();
+            calls.sort();
+            calls
+        };
+        let spots = |list: &[(&str, &'static str)]| list.iter().map(|(c, m)| ((*c).to_owned(), *m)).collect::<Vec<_>>();
+        assert_eq!(shown(&app), spots(&[("DL1ABC", "DIGI"), ("OK1ABC", "")]));
+
+        app.ws.open(WindowKind::Settings);
+        let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+        assert_eq!(app.qrg_texts("40M"), ["7000", "7040", "7060", "7200"]);
+        assert_eq!(app.qrg_texts("30M")[2..], ["10150", "10150"]);
+        assert!(!app.qrg_changed());
+
+        // Wpis cyfra po cyfrze: do pełnej wartości obowiązują poprzednie granice.
+        for text in ["7", "73", "730"] {
+            let _task = app.update(Message::QrgField("40M", 3, text.into()));
+            assert_eq!(app.qrg_error("40M").unwrap().0, 3);
+            assert_eq!(shown(&app).len(), 2);
+        }
+        for lang in [Lang::En, Lang::Pl] {
+            crate::i18n::set_lang(lang);
+            drop(app.view(app.main_id));
+        }
+        let _task = app.update(Message::QrgField("40M", 3, "7300".into()));
+        let _task = app.update(Message::QrgField("40M", 2, "7050".into()));
+        assert_eq!(app.qrg_error("40M"), None);
+        assert_eq!(shown(&app), spots(&[("DL1ABC", "SSB"), ("K1ABC", "SSB"), ("OK1ABC", "")]));
+        assert_eq!(entries("7000 / 7040 / 7050 / 7300"), 0, "wpis dopiero po zakończeniu pracy na karcie");
+
+        // Zła kolejność, wartość spoza pasma i tekst.
+        for (i, text) in [(1, "7055"), (3, "7350"), (0, "abc")] {
+            let _task = app.update(Message::QrgField("40M", i, text.into()));
+            assert!(app.qrg_error("40M").is_some(), "{text}");
+            assert_eq!(app.settings.band_plan().get("40M").unwrap().values(), [7_000_000, 7_040_000, 7_050_000, 7_300_000]);
+        }
+        let _task = app.update(Message::SettingsTab(SettingsTab::Modes));
+        assert_eq!(entries("Band limits changed: 40M 7000 / 7040 / 7050 / 7300 kHz"), 1);
+        let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+        assert_eq!((app.qrg_texts("40M"), app.qrg_error("40M")), (["7000", "7040", "7050", "7300"].map(str::to_owned), None));
+        let _task = app.update(Message::Close(WindowKind::Settings));
+        assert_eq!(entries("7000 / 7040 / 7050 / 7300"), 1, "bez zmian bez wpisu");
+
+        // Przywrócenie wszystkich pasm.
+        let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+        let _task = app.update(Message::QrgField("80M", 3, "3775".into()));
+        let before = entries("Band limits restored to defaults");
+        assert!(app.qrg_changed());
+        let _task = app.update(Message::QrgReset);
+        assert!(!app.qrg_changed() && app.settings.band_limits.is_empty());
+        assert_eq!((app.qrg_texts("40M")[3].as_str(), app.qrg_texts("80M")[3].as_str()), ("7200", "3800"));
+        assert_eq!(shown(&app), spots(&[("DL1ABC", "DIGI"), ("OK1ABC", "")]));
+        assert_eq!(entries("Band limits restored to defaults"), before + 1);
+        // Sam niepoprawny wpis też da się przywrócić.
+        let _task = app.update(Message::QrgField("20M", 0, "x".into()));
+        assert!(app.qrg_changed());
+        let _task = app.update(Message::QrgReset);
+        assert_eq!((app.qrg_error("20M"), app.qrg_changed()), (None, false));
+
+        // Zamknięcie Ustawień zapisuje zmianę w Dzienniku.
+        let _task = app.update(Message::QrgField("80M", 3, "3790".into()));
+        let _task = app.update(Message::Close(WindowKind::Settings));
+        assert_eq!(entries("Band limits changed: 80M 3500 / 3570 / 3600 / 3790 kHz"), 1);
+
+        // Zamknięcie programu z otwartą kartą: okno główne i polecenie Zakończ.
+        let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+        let _task = app.update(Message::QrgField("80M", 3, "3780".into()));
+        let _task = app.update(Message::Event(app.main_id, iced::Event::Window(window::Event::CloseRequested), false));
+        assert_eq!(entries("Band limits changed: 80M 3500 / 3570 / 3600 / 3780 kHz"), 1);
+        #[cfg(target_os = "macos")]
+        {
+            let _task = app.update(Message::QrgField("80M", 3, "3770".into()));
+            let _task = app.run(Command::Quit);
+            assert_eq!(entries("Band limits changed: 80M 3500 / 3570 / 3600 / 3770 kHz"), 1);
+        }
+    }
+
+    /// add-band-segments 3.2, 4.2: oznaczenia trybu Standard po zmianie granic i skala w granicach.
+    #[tokio::test]
+    async fn granice_pasm_na_band_mapie() {
+        let (mut app, path, catalog, mut commands) = app_for_jumps(&[("DL1ABC", 7_195)]).await;
+        let range = |app: &App, freq: i64| {
+            let (_, band, span) = crate::bandmap::band_of(app, freq).unwrap();
+            crate::bandmap::scale_range(freq, span, band)
+        };
+        let khz = |r: crate::bandmap::Range| (r.lo / 1000, r.hi / 1000);
+        app.settings.band_map.span_by_band.insert("40M".into(), 50_000);
+        assert_eq!(khz(range(&app, 7_195_000)), (7_150, 7_200));
+
+        // Radio powyżej końca pasma: skala przy granicy, skok w dół działa.
+        app.rig_state = Some(crate::rig::RigState { freq_hz: 7_225_000, mode: "CW".into() });
+        let _task = app.update(Message::Entry(EntryField::Freq, "7225".into()));
+        assert_eq!(khz(range(&app, 7_225_000)), (7_150, 7_200));
+        drop(app.view(app.main_id));
+        jump(&mut app, Named::ArrowUp);
+        assert!(commands.try_recv().is_err());
+        jump(&mut app, Named::ArrowDown);
+        assert_eq!(entry_now(&app), at("DL1ABC", 7_195));
+
+        for _ in 0..10 {
+            let _task = app.update(Message::BandMapZoom(false));
+        }
+        assert_eq!(khz(range(&app, 7_100_000)), (7_000, 7_200), "największe oddalenie");
+        let _task = app.update(Message::QrgField("40M", 3, "7300".into()));
+        assert_eq!(khz(range(&app, 7_299_000)).1, 7_300);
+        let (_, uhf, _) = crate::bandmap::band_of(&app, 432_200_000).unwrap();
+        assert_eq!(uhf, (420_000_000, 450_000_000), "pasmo spoza tabeli");
+
+        // Czyszczenie obejmuje też spoty ukryte przez granice; w Clusterze wracają.
+        let _task = app.update(Message::QrgReset);
+        app.spots.add(oxilog_core::spot::Spot { sources: vec![oxilog_core::spot::SpotSource::Server(1)], ..band_spot("K1ABC", 7_225_000, 1) }, unix_now());
+        let in_cluster = |app: &App| app.cluster_spots().iter().any(|s| s.dx_call == "K1ABC");
+        assert!(!in_cluster(&app));
+        let _task = app.update(Message::BandMapClearAll);
+        let _task = app.update(Message::QrgField("40M", 3, "7300".into()));
+        assert!(in_cluster(&app) && !on_scale(&app, "40M").contains(&"K1ABC".to_owned()));
+
+        // QSO poza granicami zapisuje się z pasmem ADIF.
+        let _task = app.update(Message::QrgReset);
+        let _task = app.update(Message::Entry(EntryField::Freq, "7225".into()));
+        assert_eq!(app.core.log.as_ref().unwrap().entry.band, "40M");
+        finish(app, path, catalog);
+    }
+
+    /// add-band-segments 2.3, 4.3, 5.2, 5.3: spot bez nazwy emisji w zawodach z duplikatami dla
+    /// pasma i emisji oraz te same oznaczenia w Clusterze i na Band Mapie.
+    #[tokio::test]
+    async fn spoty_bez_emisji_w_zawodach() {
+        use crate::dxcc_state::{Mark, SpotMarks};
+        let (mut app, path, catalog) = app_in_test_contest("spdxcontest").await;
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        app.big_cty = app.cty.clone();
+        if !app.ws.is_open(WindowKind::BandMap) {
+            let _task = app.run(Command::ToggleWindow(WindowKind::BandMap));
+        }
+        for (call, freq) in [("DL1ABC", 7_150_000), ("DL2ABC", 7_160_000), ("DL3ABC", 7_050_900)] {
+            app.spots.add(oxilog_core::spot::Spot { mode: None, ..band_spot(call, freq, 1) }, unix_now());
+        }
+        let look = |app: &App, call: &str| {
+            let spot = app.spots.spots().iter().find(|s| s.dx_call == call).unwrap();
+            let (cluster, map) = (app.cluster_spot_marks(spot), crate::bandmap::map_mark(app, spot));
+            assert_eq!((cluster.0.strongest(), cluster.1), map, "te same oznaczenia");
+            assert_eq!(cluster.0, SpotMarks { row: map.0, ..SpotMarks::default() });
+            map
+        };
+        assert_eq!(look(&app, "DL1ABC"), (Some(Mark::New), true));
+        assert_eq!(look(&app, "DL3ABC"), (None, false), "emisja cyfrowa niedozwolona");
+
+        for (field, value) in [(EntryField::Freq, "7140"), (EntryField::Mode, "SSB"), (EntryField::Call, "DL1ABC")] {
+            let _task = app.update(Message::Entry(field, value.into()));
+        }
+        let _task = app.update(Message::ContestGroup { sent: true, value: "K".into() });
+        let _task = app.update(Message::ContestGroup { sent: false, value: "001".into() });
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.active_contest.as_ref().and_then(|a| a.state.as_ref()).is_some_and(|s| s.summary.qsos == 1)).await;
+        assert_eq!(look(&app, "DL1ABC"), (None, false), "duplikat");
+        assert_eq!(look(&app, "DL2ABC"), (Some(Mark::New), false), "punkty bez mnożnika");
+        let _task = app.update(Message::Entry(EntryField::Freq, "7140".into()));
+        jump(&mut app, Named::ArrowUp);
+        assert_eq!(entry_now(&app), at("DL2ABC", 7_160), "skok pomija duplikat");
+
+        // Spot DIGI zmienia tylko częstotliwość, także w radiu.
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        app.rig_cmd = Some(sender);
+        app.settings.rig.enabled = true;
+        app.rig_state = Some(crate::rig::RigState { freq_hz: 7_160_000, mode: "LSB".into() });
+        let id = app.spots.spots().iter().find(|s| s.dx_call == "DL3ABC").unwrap().id;
+        let mode = app.core.log.as_ref().unwrap().entry.mode.clone();
+        let _task = app.open_spot(id);
+        assert_eq!(app.core.log.as_ref().unwrap().entry.mode, mode);
+        assert_eq!(commands.try_recv().unwrap(), crate::rig::RigCommand::Tune { freq_hz: 7_050_900, mode: None });
+        finish(app, path, catalog);
+    }
+
+    /// add-band-segments 3.2: nowa emisja spotu daje nowe oznaczenie w trybie Standard.
+    #[tokio::test]
+    async fn oznaczenia_po_zmianie_granic() {
+        let (mut app, path) = app_with_windows(WindowMode::Single, false).await;
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.dxcc.is_loaded())).await;
+        app.spots.add(oxilog_core::spot::Spot { mode: None, ..band_spot("JA1ABC", 7_225_000, 1) }, unix_now());
+        app.spots_changed = true;
+        let _task = app.after_update();
+        let id = app.spots.spots()[0].id;
+        assert_eq!(app.spot_marks[&id].mode, None);
+        let _task = app.update(Message::QrgField("40M", 3, "7300".into()));
+        assert_eq!(app.spot_marks[&id].mode, Some(crate::dxcc_state::Mark::New));
+        drop(app);
+        let _ = std::fs::remove_file(path);
     }
 
     /// add-bandmap-mode-filter 1.3, 3.1: filtr zmienia tylko skalę Band Mapy.
@@ -7123,12 +7430,12 @@ mod integration {
             let marks = |app: &App, now| app.dxpedition_rows(now).iter().map(|r| (r.active, r.spotted)).collect::<Vec<_>>();
             assert_eq!(marks(&app, unix_now()), [(true, false)]);
 
-            // Spot na 15M przy filtrze 20M i ukrytym źródle: wiersz i tak wyróżniony.
+            // Spot na 40M przy filtrze 20M, ukrytym źródle i poza granicami pasma: wiersz i tak wyróżniony.
             app.settings.cluster.band_filter = crate::cluster::BandFilter::Selected(["20M".to_owned()].into());
             let now = unix_now();
-            let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "VP8TAA".into(), freq_hz: 21_025_000, band: Some("15M"),
-                mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new() };
-            assert!(app.spots.add(spot, now));
+            let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "VP8TAA".into(), freq_hz: 7_225_000, band: Some("40M"),
+                mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new(), mode_from_freq: false, outside: false };
+            assert!(app.spots.add(spot, now) && app.spots.spots()[0].outside);
             assert_eq!(marks(&app, now), [(true, true)]);
             drop(app.view(window));
 

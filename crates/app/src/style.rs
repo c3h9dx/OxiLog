@@ -63,6 +63,13 @@ pub fn title_radius() -> border::Radius {
     border::Radius::default().top_left(WINDOW_RADIUS).top_right(WINDOW_RADIUS)
 }
 
+/// Ramka nowego mnożnika na Band Mapie (add-band-segments D9). W ciemnym wyglądzie jaśniejsza
+/// niż zieleń motywu, która ginie na tle okna.
+pub fn multiplier_frame(t: &iced::Theme) -> iced::Color {
+    let p = t.extended_palette();
+    if p.is_dark { iced::color!(0x2fbf8f) } else { p.success.base.color }
+}
+
 /// Tło i kolor tekstu oznaczenia nowości (add-dxcc D7): czerwony (`danger`) albo
 /// pomarańczowy (`warning`) z palety motywu, czytelne w jasnym i ciemnym motywie.
 pub fn mark_colors(t: &iced::Theme, m: crate::dxcc_state::Mark) -> (iced::Color, iced::Color) {
@@ -176,6 +183,7 @@ mod tests {
             assert_ne!(red, orange, "{theme}");
             assert!(contrast(red, window) >= 2.0, "{theme}: czerwony podpis na tle okna");
             assert!(contrast(orange, window) >= 1.5, "{theme}: pomarańczowy podpis na tle okna");
+            assert!(contrast(multiplier_frame(&theme), window) >= 3.0, "{theme}: ramka mnożnika na tle okna");
         }
     }
 }

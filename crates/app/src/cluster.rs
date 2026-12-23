@@ -707,6 +707,8 @@ mod tests {
     fn widocznosc_zrodel() {
         let mut c = ClusterSettings::default();
         let spot = |sources: Vec<SpotSource>| Spot {
+            mode_from_freq: false,
+            outside: false,
             id: 0, time: 0, dx_call: "JA1ABC".into(), freq_hz: 14_075_250, band: Some("20M"), mode: Some("FT8"),
             spotter: "SP9XYZ".into(), comment: String::new(), sota_ref: None, sources,
         };

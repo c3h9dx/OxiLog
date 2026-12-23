@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use oxilog_core::segments::{BandPlan, Segments, default_segments};
 use serde::{Deserialize, Serialize};
 
 use crate::dock::Dock;
@@ -190,6 +191,9 @@ pub struct Settings {
     /// Emisje zaznaczone na karcie Emisje: jedna lista do wyboru dla całego programu
     /// (add-bandmap-mode-filter D2). Do odczytu służy [`Settings::mode_list`].
     pub modes: BTreeSet<String>,
+    /// Granice pasm zmienione na karcie QRG; pozostałe pasma mają domyślne
+    /// (add-band-segments D1). Do odczytu służy [`Settings::band_plan`].
+    pub band_limits: BTreeMap<String, Segments>,
     /// Łączenie z internetem: pobieranie zbiorów danych i serwisy (add-online-services D4);
     /// brak pola daje `true`. Dawne pole `online_data` jest pomijane bez przenoszenia wartości.
     pub internet: bool,
@@ -311,6 +315,7 @@ impl Default for Settings {
             cluster: crate::cluster::ClusterSettings::default(),
             band_map: crate::bandmap::BandMapSettings::default(),
             modes: oxilog_core::band::DEFAULT_MODES.map(str::to_owned).into(),
+            band_limits: BTreeMap::new(),
             internet: true,
             dxcc: DxccSettings::default(),
             theme: ThemePref::System,
@@ -360,6 +365,20 @@ impl Settings {
         if listed { filter } else { "" }
     }
 
+    /// Obowiązujące granice pasm.
+    pub fn band_plan(&self) -> BandPlan {
+        BandPlan::with(self.band_limits.iter().map(|(band, s)| (band.as_str(), *s)))
+    }
+
+    /// Zmiana granic pasma na karcie QRG. Wartości równe domyślnym nie są zapisywane.
+    pub fn set_band_limits(&mut self, band: &str, limits: Segments) {
+        if default_segments(band) == Some(limits) {
+            self.band_limits.remove(band);
+        } else {
+            self.band_limits.insert(band.to_owned(), limits);
+        }
+    }
+
     /// Ustawienia po wczytaniu: brakujące pola dostały wartości domyślne, a język
     /// przy pierwszym uruchomieniu pochodzi z systemu.
     pub fn upgraded(mut self, system_lang: Lang) -> Self {
@@ -369,6 +388,13 @@ impl Settings {
         if validate_station_name(&self.station_name).is_err() {
             self.station_name.clear();
         }
+        self.band_limits.retain(|band, limits| {
+            let ok = default_segments(band).is_some() && limits.check(band).is_ok();
+            if !ok {
+                crate::applog::warn("settings", format!("Invalid band limits for {band} in the settings file; using defaults"));
+            }
+            ok
+        });
         self
     }
 
@@ -502,6 +528,26 @@ mod tests {
         let s = read("(station_name: \"RUN1\", modes: [\"XYZ\", \"FT8\"], band_map: (mode_filter: \"XYZ\"))");
         assert!(s.mode_list().eq(["FT8"]));
         assert_eq!((s.band_map_filter(&[]), s.station_name.as_str()), ("", "RUN1"));
+    }
+
+    /// add-band-segments 3.1: granice pasm w pliku ustawień.
+    #[test]
+    fn granice_pasm() {
+        let read = |text: &str| ron::from_str::<Settings>(text).unwrap().upgraded(Lang::Pl);
+        assert_eq!(read("(multi_op: true)").band_plan(), BandPlan::default(), "brak pola: domyślne");
+
+        let mut s = Settings::default().upgraded(Lang::Pl);
+        s.set_band_limits("40M", [7_000_000, 7_040_000, 7_060_000, 7_300_000].into());
+        let back = read(&ron::to_string(&s).unwrap());
+        assert_eq!(back, s);
+        assert_eq!(back.band_plan().get("40M").unwrap().end, 7_300_000);
+        s.set_band_limits("40M", default_segments("40M").unwrap());
+        assert!(s.band_limits.is_empty(), "wartości domyślne nie są zapisywane");
+
+        let s = read("(station_name: \"RUN1\", band_limits: {\"40M\": (start: 7100000, cw_end: 7040000, digital_end: 7060000, end: 7050000), \"80M\": (start: 3500000, cw_end: 3560000, digital_end: 3600000, end: 3800000)})");
+        assert_eq!((s.station_name.as_str(), s.band_plan().get("40M")), ("RUN1", default_segments("40M")));
+        assert_eq!(s.band_plan().get("80M").unwrap().cw_end, 3_560_000, "poprawne pasmo zostaje");
+        assert!(crate::applog::with(|l| l.shown(crate::applog::Level::Warn).any(|e| e.source == "settings" && e.text.contains("40M"))));
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use oxilog_core::{QsoProfile, Request};
-use oxilog_core::contest::{Catalog, ContestQso, ContestState, Definition, Field, SpotMark, Summary};
+use oxilog_core::contest::{Catalog, ContestQso, ContestState, Definition, Field, SpotMark, StationSide, Summary};
 use uuid::Uuid;
 
 use super::App;
@@ -464,6 +464,21 @@ impl App {
             })
     }
 
+    /// Dane własnej stacji z aktywnego profilu do oceny punktów spotu (add-band-segments D8).
+    fn contest_station_side(&self) -> StationSide {
+        let Some(profile) = self.core.log.as_ref().and_then(|log| log.active_profile()) else { return StationSide::default() };
+        let zone = |column| match profile.station.get(column) {
+            Some(oxilog_core::Value::Integer(value)) => u8::try_from(*value).ok(),
+            _ => profile.station.text(column).and_then(|value| value.parse().ok()),
+        };
+        StationSide {
+            call: profile.station.text("station_call").map(str::to_owned),
+            dxcc: self.contest_station_country(),
+            cqz: zone("my_cq_zone"),
+            ituz: zone("my_itu_zone"),
+        }
+    }
+
     fn candidate(&self) -> Option<ContestQso> {
         let entry = &self.core.log.as_ref()?.entry;
         let info = self.cty.as_deref().and_then(|cty| cty.lookup(&entry.call));
@@ -822,6 +837,7 @@ impl App {
                 .map_or_else(SpotMark::default, |state| {
                     state.spot_mark(
                         &active.definition,
+                        &self.contest_station_side(),
                         self.contest_station_country(),
                         self.cty.as_deref(),
                         spot,

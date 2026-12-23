@@ -5,6 +5,7 @@ use super::score::{self, Context, Points, Side};
 use super::{Definition, Dupe, Field, MultKind, Scope};
 use crate::band::{ModeGroup, mode_group};
 use crate::dxcc::CtyList;
+use crate::segments::DIGI;
 
 #[derive(Debug, Clone, Default)]
 pub struct ContestQso {
@@ -34,7 +35,10 @@ pub struct StationSide {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SpotMark {
-    pub call_new: bool,
+    /// Stacja da punkty: nie jest duplikatem, zawody ją dopuszczają, a punktacja nie daje 0.
+    /// Bez danych do ustalenia punktów także `true` (add-band-segments D8).
+    pub points: bool,
+    /// Nowy mnożnik, niezależnie od punktów.
     pub multiplier: bool,
 }
 
@@ -145,6 +149,12 @@ fn own(side: &StationSide, fallback: Option<u16>, cty: Option<&CtyList>) -> Own 
     }
 }
 
+impl Own {
+    fn side(&self) -> Side<'_> {
+        Side { dxcc: self.dxcc, cont: self.cont.as_deref(), cqz: self.cqz, ituz: self.ituz, cq_ww: self.cq_ww.as_deref() }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ContestState {
     worked: HashSet<DupeKey>,
@@ -206,13 +216,7 @@ impl ContestState {
             let value = if def.has_scoring() && !received.missing {
                 let cq_ww = cty.and_then(|cty| cty.lookup_cq_ww(&qso.call)).map(|info| info.prefix);
                 let cx = Context {
-                    station: Side {
-                        dxcc: me.dxcc,
-                        cont: me.cont.as_deref(),
-                        cqz: me.cqz,
-                        ituz: me.ituz,
-                        cq_ww: me.cq_ww.as_deref(),
-                    },
+                    station: me.side(),
                     other: Side {
                         dxcc: qso.dxcc,
                         cont: qso.cont.as_deref(),
@@ -290,14 +294,21 @@ impl ContestState {
             .collect()
     }
 
+    /// Oznaczenia spotu. `station` to dane własnej stacji z aktywnego profilu.
     pub fn spot_mark(
         &self,
         def: &Definition,
+        station: &StationSide,
         station_country: Option<u16>,
         cty: Option<&CtyList>,
         spot: &crate::spot::Spot,
     ) -> SpotMark {
-        let mode = spot.mode.unwrap_or_default();
+        let mode = match spot.mode.unwrap_or_default() {
+            // Nieznana emisja cyfrowa jest dozwolona, gdy zawody dopuszczają jakąkolwiek
+            // cyfrową (add-band-segments D5).
+            DIGI => def.modes.iter().find(|m| mode_group(m) == Some(ModeGroup::Digital)).map_or(DIGI, String::as_str),
+            mode => mode,
+        };
         if (mode.is_empty() && def.dupe == Dupe::PerBandMode)
             || (spot.band.is_none() && def.dupe != Dupe::Once)
             || self.is_dupe(def, &spot.dx_call, spot.band, mode)
@@ -326,7 +337,12 @@ impl ContestState {
         let empty = BTreeMap::new();
         let known = self.known.get(&normalize(&spot.dx_call)).unwrap_or(&empty);
         SpotMark {
-            call_new: true,
+            points: !def.has_scoring() || {
+                let me = own(station, station_country, cty);
+                let cq_ww = cty.and_then(|cty| cty.lookup_cq_ww(&spot.dx_call)).map(|info| info.prefix);
+                let other = Side { dxcc: qso.dxcc, cont: qso.cont.as_deref(), cqz: qso.cqz, ituz: qso.ituz, cq_ww: cq_ww.as_deref() };
+                score::evaluate(&def.scoring, &Context { station: me.side(), other, exchange: None }) != Points::Value(0)
+            },
             multiplier: !self
                 .new_multipliers(def, station_country, cty, &qso, known)
                 .is_empty(),
@@ -573,6 +589,8 @@ mod spots {
             dx_call: call.into(),
             band: Some("20M"),
             mode: Some("CW"),
+            mode_from_freq: false,
+            outside: false,
             freq_hz: 14_025_000,
             spotter: String::new(),
             comment: String::new(),
@@ -589,20 +607,20 @@ mod spots {
         let worked = station("DL1ABC", 230, "20M", "CW", 14, "14");
         let state = build(cq, Some(269), Some(&cty), &[worked]);
         assert_eq!(
-            state.spot_mark(cq, Some(269), Some(&cty), &spot("DL2XYZ")),
+            state.spot_mark(cq, &StationSide::default(), Some(269), Some(&cty), &spot("DL2XYZ")),
             SpotMark {
-                call_new: true,
+                points: true,
                 multiplier: false
             }
         );
         assert_eq!(
-            state.spot_mark(cq, Some(269), Some(&cty), &spot("DL1ABC")),
+            state.spot_mark(cq, &StationSide::default(), Some(269), Some(&cty), &spot("DL1ABC")),
             SpotMark::default()
         );
         assert_eq!(
-            state.spot_mark(cq, Some(269), Some(&cty), &spot("JA1ABC")),
+            state.spot_mark(cq, &StationSide::default(), Some(269), Some(&cty), &spot("JA1ABC")),
             SpotMark {
-                call_new: true,
+                points: true,
                 multiplier: true
             }
         );
@@ -612,13 +630,54 @@ mod spots {
         let state = build(arrl, Some(269), Some(&cty), &[worked]);
         assert!(
             state
-                .spot_mark(arrl, Some(269), Some(&cty), &spot("W1AW"))
+                .spot_mark(arrl, &StationSide::default(), Some(269), Some(&cty), &spot("W1AW"))
                 .multiplier
         );
         assert_eq!(
-            state.spot_mark(arrl, Some(269), Some(&cty), &spot("K1XYZ")),
-            SpotMark { call_new: true, multiplier: false }
+            state.spot_mark(arrl, &StationSide::default(), Some(269), Some(&cty), &spot("K1XYZ")),
+            SpotMark { points: true, multiplier: false }
         );
+    }
+
+    /// add-band-segments 5.1: stacja za 0 punktów, brak punktacji i nieznana wymiana.
+    #[test]
+    fn punkty_spotu() {
+        let cty = CtyList::parse(include_str!("../../testdata/cty.csv")).unwrap();
+        let catalog = Catalog::read(&repo());
+        let mark = |def: &Definition, worked: &[ContestQso], call: &str| {
+            let me = StationSide { call: Some("SP9ABC".into()), ..StationSide::default() };
+            let state = build(def, Some(269), Some(&cty), worked);
+            let mark = state.spot_mark(def, &me, Some(269), Some(&cty), &spot(call));
+            (mark.points, mark.multiplier)
+        };
+        let cq = &catalog.definitions["cq-ww-cw"];
+        assert_eq!(mark(cq, &[], "SP5XYZ"), (false, true), "własny kraj: mnożnik bez punktów");
+        assert_eq!(mark(cq, &[station("SP1AAA", 269, "20M", "CW", 15, "15")], "SP5XYZ"), (false, false));
+        assert_eq!(mark(cq, &[], "DL1ABC"), (true, true));
+        let uba = &catalog.definitions["uba-dx-cw"];
+        assert!(!mark(uba, &[], "UA3ABC").0, "reguła 0 punktów");
+        assert!(mark(uba, &[], "ON4UN").0);
+        let unscored = Definition { scoring: Vec::new(), ..cq.clone() };
+        assert!(mark(&unscored, &[], "SP5XYZ").0, "definicja bez punktacji");
+        assert!(mark(&catalog.definitions["iaru-hf"], &[], "DL1ABC").0, "punkty zależne od nieznanej wymiany");
+    }
+
+    /// add-band-segments 2.2: nieznana emisja cyfrowa w dozwolonych emisjach i duplikatach.
+    #[test]
+    fn nieznana_emisja_cyfrowa() {
+        let catalog = Catalog::read(&repo());
+        let mut def = catalog.definitions["cq-ww-cw"].clone();
+        def.dupe = Dupe::PerBandMode;
+        let digi = |call: &str| crate::spot::Spot { mode: Some(DIGI), ..spot(call) };
+        let mark = |def: &Definition, worked: &[ContestQso], call: &str| {
+            build(def, Some(269), None, worked).spot_mark(def, &StationSide::default(), Some(269), None, &digi(call)).points
+        };
+        def.modes = vec!["CW".into(), "SSB".into()];
+        assert!(!mark(&def, &[], "DL1ABC"));
+        def.modes = vec!["RTTY".into()];
+        assert!(mark(&def, &[], "DL1ABC"));
+        assert!(!mark(&def, &[station("DL1ABC", 230, "20M", "RTTY", 14, "14")], "DL1ABC"), "duplikat w RTTY");
+        assert!(!def.allows_mode(DIGI), "DIGI nie jest emisją QSO");
     }
 
     #[test]

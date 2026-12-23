@@ -160,6 +160,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         labels.push((Item::Predefined(item.clone()), key));
         item
     };
+    let quit = plain("menu-quit", Command::Quit, accel(Code::KeyQ));
     let about = plain("menu-about", Command::ToggleWindow(WindowKind::About), None);
     let hide = predefined(PredefinedMenuItem::hide(Some(tr!("menu-hide").as_str())), "menu-hide", &mut labels);
     let hide_others = predefined(
@@ -169,7 +170,6 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     );
     let show_all =
         predefined(PredefinedMenuItem::show_all(Some(tr!("menu-show-all").as_str())), "menu-show-all", &mut labels);
-    let quit = predefined(PredefinedMenuItem::quit(Some(tr!("menu-quit").as_str())), "menu-quit", &mut labels);
 
     let mut windows = Vec::new();
     for kind in WindowKind::MENU {

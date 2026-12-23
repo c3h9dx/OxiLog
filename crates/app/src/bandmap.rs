@@ -3,19 +3,26 @@
 //!
 //! Geometria skali (D1) i rozkład podpisów (D2) to czyste funkcje z testami; płótno (D3)
 //! rysuje skalę z podziałkami w pamięci podręcznej, a spoty i znacznik przy każdym rysowaniu.
+//!
+//! Kolor podpisu to oznaczenie nowości (add-dxcc D7). W trybie Contest czerwony oznacza stację,
+//! która da punkty, a zielona ramka nowy mnożnik, tak jak czerwony znak i zielony wiersz
+//! w oknie Cluster (add-band-segments D9).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 
+use iced::advanced::text::{self as atext, Paragraph as _};
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke};
 use iced::widget::{Space, button, column, container, mouse_area, opaque, pick_list, pin, stack, text};
 use iced::{Color, Element, Fill, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse};
 use serde::{Deserialize, Serialize};
 
 use oxilog_core::band::{ModeGroup, mode_group, mode_matches};
+use oxilog_core::segments::DIGI;
 use oxilog_core::spot::Spot;
 
 use crate::app::{App, Message, unix_now};
+use crate::dxcc_state::Mark;
 use crate::ui::{Pick, pick};
 
 /// Rozpiętość skali bez zapisanej wartości dla pasma.
@@ -143,9 +150,11 @@ pub fn my_freq(app: &App) -> Option<i64> {
     crate::fields::parse_khz(&log.entry.freq_khz).ok().flatten()
 }
 
-/// Rozpiętość i zakres pasma dla częstotliwości.
+/// Pasmo częstotliwości z zakresem i rozpiętością skali. Zakres pochodzi z karty QRG, a dla
+/// pasm spoza niej z ADIF (add-band-segments D7).
 pub fn band_of(app: &App, freq: i64) -> Option<(&'static str, (i64, i64), i64)> {
     let (band, lo, hi) = oxilog_core::band::band_range_for_freq(freq)?;
+    let (lo, hi) = app.spots.plan().get(band).map_or((lo, hi), |s| (s.start, s.end));
     Some((band, (lo, hi), app.settings.band_map.span(band, hi - lo)))
 }
 
@@ -165,19 +174,22 @@ pub fn shown_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>) -> impl Iterato
 }
 
 /// Czy spot o emisji `mode` pasuje do filtra; spot bez emisji pasuje zawsze. Spot w SSB nie
-/// mówi, która to wstęga, więc pasuje do USB i LSB (add-bandmap-mode-filter D3).
+/// mówi, która to wstęga, więc pasuje do USB i LSB (add-bandmap-mode-filter D3). Tak samo
+/// nieznana emisja cyfrowa pasuje do każdej cyfrowej (add-band-segments D5).
 pub fn mode_fits(filter: &str, mode: Option<&str>) -> bool {
     let Some(mode) = mode else { return true };
     match filter {
         "" => true,
         PHONE => mode_group(mode) == Some(ModeGroup::Phone),
         DIGITAL => mode_group(mode) == Some(ModeGroup::Digital),
+        _ if mode == DIGI => mode_group(filter) == Some(ModeGroup::Digital),
         _ => mode_matches(filter, mode) || mode_matches(mode, filter),
     }
 }
 
 /// Spoty do narysowania: z pasma `band`, pasujące do filtra emisji i z widocznego zakresu. Zakres jest sprawdzany na końcu,
-/// żeby najnowszy spot poza zakresem ukrywał starsze. Pozostałe nie są rysowane ani liczone
+/// żeby najnowszy spot poza zakresem ukrywał starsze; to samo dotyczy spotu poza granicami
+/// pasma, bo skala poza nie nie wychodzi (add-band-segments D6). Pozostałe nie są rysowane ani liczone
 /// jako pominięte (add-band-map D2).
 pub fn visible_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>, filter: &str, band: &str, range: Range) -> Vec<&'a Spot> {
     shown_spots(spots, hidden).filter(|s| s.band == Some(band) && mode_fits(filter, s.mode) && (range.lo..=range.hi).contains(&s.freq_hz)).collect()
@@ -188,7 +200,7 @@ pub fn visible_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>, filter: &str,
 const JUMP_NEAR: i64 = 100;
 
 /// Następna stacja pasma `band` w górę albo w dół od częstotliwości `freq`: pasująca do filtra emisji, także
-/// spoza widocznego zakresu, bez duplikatów (add-contest-bandmap-jump D1, D2). `selected` to
+/// spoza widocznego zakresu, bez duplikatów i spotów poza granicami pasma (add-contest-bandmap-jump D1, D2). `selected` to
 /// ostatnio wybrany spot; rozróżnia stacje na jednej częstotliwości.
 pub fn next_station<'a>(
     spots: &'a [Spot],
@@ -203,7 +215,7 @@ pub fn next_station<'a>(
         (s.freq_hz, s.dx_call.as_str())
     }
     let from = selected.filter(|s| (s.freq_hz - freq).abs() <= JUMP_NEAR).map(key);
-    let stations = shown_spots(spots, hidden).filter(|s| s.band == Some(band) && mode_fits(filter, s.mode) && !is_dupe(s));
+    let stations = shown_spots(spots, hidden).filter(|s| s.band == Some(band) && mode_fits(filter, s.mode) && !s.outside && !is_dupe(s));
     if up {
         stations.filter(|s| from.map_or(s.freq_hz > freq, |from| key(s) > from)).min_by_key(|s| key(s))
     } else {
@@ -227,6 +239,28 @@ pub fn can_clear_old(spots: &[Spot], hidden: &HashSet<u64>, band: &str, now: i64
     shown_spots(spots, hidden).any(|s| s.band == Some(band) && is_old(s, now))
 }
 
+/// Kolor podpisu i ramka nowego mnożnika: te same oznaczenia co w oknie Cluster
+/// (add-band-segments D9).
+pub fn map_mark(app: &App, spot: &Spot) -> (Option<Mark>, bool) {
+    let (marks, multiplier) = app.cluster_spot_marks(spot);
+    (marks.strongest(), multiplier)
+}
+
+/// Kolor podpisu i kolor ramki. Ramka mnożnika jest także przy spocie zaznaczonym i starym,
+/// i nie blednie.
+fn label_colors(theme: &Theme, (mark, multiplier): (Option<Mark>, bool), selected: bool, old: bool) -> (Color, Option<Color>) {
+    let p = theme.extended_palette();
+    let base = mark.map_or(p.background.base.text, |m| crate::style::mark_colors(theme, m).0);
+    let color = if selected { p.primary.base.color } else if old { Color { a: 0.4, ..base } } else { base };
+    (color, multiplier.then(|| crate::style::multiplier_frame(theme)))
+}
+
+/// Ramka podpisu o szerokości tekstu `width`: niższa od podpisu, żeby ramki sąsiednich
+/// podpisów się nie stykały.
+fn label_frame(label_x: f32, top: f32, width: f32) -> Rectangle {
+    Rectangle::new(Point::new(label_x - 3.5, top + 1.0), Size::new(width + 7.0, LABEL_H - 2.0))
+}
+
 /// Okno Band Map: płótno albo informacja, gdy częstotliwość jest nieznana lub poza pasmami.
 pub fn band_map_window(app: &App) -> Element<'_, Message> {
     let Some(freq) = my_freq(app) else { return info(tr!("bandmap-no-freq")) };
@@ -235,14 +269,7 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
     let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
     let band_name = oxilog_core::band::band_for_freq(freq).unwrap_or_default();
     let current = visible_spots(app.spots.spots(), &app.bandmap_hidden, app.band_map_filter(), band_name, range);
-    let marks = current.iter().map(|s| {
-        if let Some(mark) = app.contest_spot(s) {
-            if mark.multiplier { Some(crate::dxcc_state::Mark::New) }
-            else { mark.call_new.then_some(crate::dxcc_state::Mark::Unconfirmed) }
-        } else {
-            app.spot_marks.get(&s.id).and_then(|m| m.strongest())
-        }
-    }).collect();
+    let marks = current.iter().map(|s| map_mark(app, s)).collect();
     let scale = canvas::Canvas::new(BandMapCanvas {
         cache: &app.bandmap_cache,
         key: &app.bandmap_key,
@@ -344,7 +371,7 @@ struct BandMapCanvas<'a> {
     range: Range,
     spots: Vec<&'a Spot>,
     /// Najmocniejsze oznaczenie nowości każdego spotu (add-dxcc D7): kolor podpisu.
-    marks: Vec<Option<crate::dxcc_state::Mark>>,
+    marks: Vec<(Option<Mark>, bool)>,
     now: i64,
     lang_pl: bool,
     selected: Option<u64>,
@@ -372,17 +399,39 @@ impl BandMapCanvas<'_> {
         PAD_Y + y_of(freq, self.range, Self::inner_h(bounds))
     }
 
+    /// Położenie znacznika: moja częstotliwość, a poza granicami pasma kraniec skali
+    /// (add-band-segments D7).
+    fn my_y(&self, bounds: Size) -> f32 {
+        self.y(self.freq.clamp(self.range.lo, self.range.hi), bounds)
+    }
+
     fn scene(&self, bounds: Size) -> Scene {
         // Lewa część zostaje wolna na stanowiska teamu (add-station-presence); opisy podziałek
         // przy osi, podpisy spotów po prawej.
         let axis_x = (bounds.width * 0.4).max(84.0);
         let label_x = axis_x + 34.0;
         let ys: Vec<f32> = self.spots.iter().map(|s| self.y(s.freq_hz, bounds)).collect();
-        let center = self.y(self.freq, bounds);
+        let center = self.my_y(bounds);
         let l = layout_labels(&ys, LABEL_H, PAD_Y, bounds.height - PAD_Y, center);
         let labels = l.top.iter().enumerate().filter_map(|(i, t)| t.map(|t| (i, ys[i], t))).collect();
         Scene { axis_x, label_x, labels, above: l.above, below: l.below }
     }
+}
+
+/// Szerokość tekstu rysowanego przez [`put_text`].
+fn text_width(s: &str, bold: bool) -> f32 {
+    <Renderer as atext::Renderer>::Paragraph::with_text(atext::Text {
+        content: s,
+        bounds: Size::INFINITE,
+        size: Pixels(TEXT_SIZE),
+        line_height: atext::LineHeight::default(),
+        font: if bold { crate::table::bold() } else { crate::table::UI_FONT },
+        align_x: atext::Alignment::Default,
+        align_y: alignment::Vertical::Top,
+        shaping: atext::Shaping::default(),
+        wrapping: atext::Wrapping::None,
+    })
+    .min_width()
 }
 
 fn put_text(f: &mut Frame, s: String, at: Point, color: Color, h: alignment::Horizontal, bold: bool) {
@@ -462,7 +511,7 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
 
         // Skala z podziałkami: w pamięci podręcznej, przerysowanie przy zmianie zakresu albo rozmiaru.
         let key = Some((self.range, self.freq, size.width as u32, size.height as u32, self.lang_pl));
-        let my_y = self.y(self.freq, size);
+        let my_y = self.my_y(size);
         if self.key.get() != key {
             self.cache.clear();
             self.key.set(key);
@@ -493,8 +542,7 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
             let old = is_old(s, self.now);
             let selected = self.selected == Some(s.id);
             // Kolor podpisu według nowości, bez tła, żeby skala pozostała czytelna (D7).
-            let base = self.marks[i].map_or(text_c, |m| crate::style::mark_colors(theme, m).0);
-            let color = if selected { p.primary.base.color } else if old { Color { a: 0.4, ..base } } else { base };
+            let (color, frame) = label_colors(theme, self.marks[i], selected, old);
             let mid = top + LABEL_H / 2.0;
             f.stroke(
                 &Path::new(|b| {
@@ -504,6 +552,10 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
                 }),
                 Stroke::default().with_color(Color { a: color.a * 0.6, ..color }).with_width(1.0),
             );
+            if let Some(frame) = frame {
+                let r = label_frame(scene.label_x, top, text_width(&s.dx_call, !old));
+                f.stroke(&Path::rounded_rectangle(r.position(), r.size(), 3.0.into()), Stroke::default().with_color(frame).with_width(1.5));
+            }
             put_text(&mut f, s.dx_call.clone(), Point::new(scene.label_x, mid), color, alignment::Horizontal::Left, !old);
         }
         if scene.above > 0 {
@@ -513,7 +565,7 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
             put_text(&mut f, format!("▼ +{}", scene.below), Point::new(scene.label_x, size.height - PAD_Y / 2.0), weak, alignment::Horizontal::Left, false);
         }
         // Moja częstotliwość: kreska przez oś i opis w kolorze akcentu w miejscu opisu podziałki.
-        let y = self.y(self.freq, size);
+        let y = self.my_y(size);
         // Akcent motywu, nie czerwony: czerwień na skali oznacza nowość spotu (add-dxcc D7).
         let accent = p.primary.strong.color;
         f.stroke(&Path::line(Point::new(scene.axis_x - 10.0, y), Point::new(scene.axis_x + 12.0, y)), Stroke::default().with_color(accent).with_width(2.0));
@@ -542,6 +594,8 @@ mod tests {
             freq_hz,
             band: oxilog_core::band::band_for_freq(freq_hz),
             mode,
+            mode_from_freq: false,
+            outside: false,
             spotter: "SP9AAA".into(),
             comment: String::new(),
             sota_ref: None,
@@ -588,6 +642,8 @@ mod tests {
         assert!(fits("FT8", &["FT8"]) && none("FT8", &["FT4", "CW"]));
         assert!(fits("USB", &["SSB", "USB"]) && none("USB", &["LSB", "AM"]));
         assert!(fits("LSB", &["SSB"]) && fits("SSB", &["USB", "LSB"]));
+        assert!([DIGITAL, "RTTY", "FT8", "PSK"].iter().all(|f| fits(f, &[DIGI])), "nieznana emisja cyfrowa");
+        assert!([PHONE, "CW", "SSB"].iter().all(|f| none(f, &[DIGI])));
         for filter in ["", PHONE, DIGITAL].into_iter().chain(oxilog_core::band::MODES) {
             assert!(mode_fits(filter, None), "{filter}: spot bez emisji");
         }
@@ -679,6 +735,52 @@ mod tests {
 
         list.add(from(1, spot("DL1ABC", 14_025.0, Some("CW"), now)), now);
         assert_eq!(shown(&list, &hidden), [14_025_000], "nowszy spot przywraca stację");
+    }
+
+    /// add-band-segments 4.3: najnowszy spot poza granicami pasma ukrywa starszy.
+    #[test]
+    fn stacja_za_granica_pasma() {
+        use oxilog_core::segments::BandPlan;
+        use oxilog_core::spot::SpotList;
+        let now = 1_000_000;
+        let mut list = SpotList::default();
+        list.add(spot("K1ABC", 7_150.0, Some("SSB"), now - 60), now);
+        list.add(spot("K1ABC", 7_225.0, Some("SSB"), now), now);
+        list.add(spot("DL1ABC", 7_195.0, Some("SSB"), now), now);
+        let scale = |list: &SpotList| -> Vec<String> {
+            let s = list.plan().get("40M").unwrap();
+            visible_spots(list.spots(), &HashSet::new(), "", "40M", Range { lo: s.start, hi: s.end }).iter().map(|s| s.dx_call.clone()).collect()
+        };
+        let next = |list: &SpotList, freq, up| next_station(list.spots(), &HashSet::new(), "", "40M", (freq, None), up, |_| false).map(|s| s.dx_call.clone());
+        assert_eq!(scale(&list), ["DL1ABC"]);
+        assert_eq!((next(&list, 7_196_000, true), next(&list, 7_225_000, false).as_deref()), (None, Some("DL1ABC")));
+        list.set_plan(BandPlan::with([("40M", [7_000_000, 7_040_000, 7_060_000, 7_300_000].into())]));
+        assert_eq!(scale(&list).len(), 2);
+        assert_eq!(next(&list, 7_196_000, true).as_deref(), Some("K1ABC"));
+    }
+
+    /// add-band-segments 5.3: kolor i ramka podpisu.
+    #[test]
+    fn wyglad_podpisu() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let look = |mark, multiplier, selected, old| label_colors(&theme, (mark, multiplier), selected, old);
+            let red = crate::style::mark_colors(&theme, Mark::New).0;
+            let plain = theme.extended_palette().background.base.text;
+            let frame = look(None, true, false, false).1;
+            assert!(frame.is_some());
+            assert_eq!(look(Some(Mark::New), true, false, false), (red, frame));
+            assert_eq!(look(Some(Mark::New), false, false, false), (red, None));
+            assert_eq!(look(None, true, false, false), (plain, frame));
+            assert_eq!(look(None, false, false, false), (plain, None));
+            // Zaznaczony i stary: kolor podpisu inny, ramka ta sama.
+            assert_eq!(look(Some(Mark::New), true, true, true), (theme.extended_palette().primary.base.color, frame));
+            assert_eq!(look(Some(Mark::New), true, false, true), (Color { a: 0.4, ..red }, frame));
+        }
+        // Dwa sąsiednie podpisy: między ramkami zostaje miejsce także po doliczeniu grubości linii.
+        let (upper, lower) = (label_frame(100.0, 0.0, 50.0), label_frame(100.0, LABEL_H, 50.0));
+        assert!(lower.y - (upper.y + upper.height) >= 1.5);
+        assert!(upper.x < 100.0 && upper.x + upper.width > 150.0);
+        assert!(text_width("DL1ABC", true) > text_width("DL1", true));
     }
 
     #[test]

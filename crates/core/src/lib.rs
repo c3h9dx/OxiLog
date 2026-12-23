@@ -18,6 +18,7 @@ pub mod migrate;
 pub mod model;
 pub mod qsl;
 pub mod refs;
+pub mod segments;
 pub mod service;
 pub mod session;
 pub mod sota;
