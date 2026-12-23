@@ -12,12 +12,12 @@
 
 **Goals:**
 - Format pakietu stabilny i wersjonowany, tak żeby późniejsza wymiana przez PostgreSQL (LISTEN/NOTIFY) i inne programy mogły go użyć bez zmian.
-- Kilka kopii programu na jednym komputerze (testy, dwa radia) może wysyłać i odbierać na tym samym porcie.
+- Kilka kopii programu na jednym komputerze (testy, dwa radia) widzi się nawzajem.
 - Brak pracy procesora poza heartbeatem co 5 s i odbiorem pakietów, gdy obecność jest włączona; zero, gdy wyłączona.
 
 **Non-Goals:**
 - Szyfrowanie, podpisy, uwierzytelnianie (sieć zespołu uznajemy za zaufaną).
-- Multicast (do rozważenia, gdy broadcast okaże się niewystarczający).
+- Przesyłanie częstotliwości przez mDNS (D2).
 
 ## Decisions
 
@@ -32,16 +32,22 @@
   "ts": "2026-12-18T12:44:39Z", "seq": 1842 }
 ```
 
-- `instance`: UUID losowany przy pierwszym uruchomieniu i zapisany w `settings.ron`.
-- `seq`: licznik od 0 w każdym uruchomieniu; odbiorca pamięta ostatni `seq` dla `instance`, a po 15 s ciszy zapomina go (restart programu zaczyna od 0 i jest przyjęty).
+- `instance`: UUID losowany przy każdym uruchomieniu i trzymany tylko w pamięci. Kopie na jednym koncie mają wspólny `settings.ron`, więc zapisany identyfikator byłby taki sam i kopie pomijałyby się nawzajem. Ostatnie 8 znaków jest w nazwie instancji mDNS (D2).
+- `seq`: licznik od 0 w każdym uruchomieniu; odbiorca pamięta ostatni `seq` dla `instance`, a po 15 s ciszy zapomina go. Po restarcie kopia ma nowy `instance`, więc jest przyjęta od razu, a poprzedni wpis wygasa.
 - Brak wartości: `""` dla tekstu, `0` dla częstotliwości (odbiorca nie rysuje stanowiska bez częstotliwości).
 - Pakiety z `v` > 1 są przyjmowane, o ile mają pola wersji 1 (nowe pola są pomijane); bez wymaganych pól są pomijane.
 
-### D2. Gniazdo UDP
+### D2. Wykrywanie przez mDNS, stan po UDP
 
-- `socket2`: `SO_BROADCAST`, `SO_REUSEADDR` i (na macOS i Linuksie) `SO_REUSEPORT`, żeby kilka kopii na jednym komputerze słuchało na tym samym porcie; potem gniazdo tokio.
-- Wysyłanie na `255.255.255.255:<port>` oraz pod adresy z listy. Ograniczony broadcast działa w typowej sieci zespołu (jedna podsieć); adresy rozgłoszeniowe podsieci można dodać do listy ręcznie.
-- Port domyślny 12073 (wolny wśród portów typowych programów krótkofalarskich: N1MM używa 12060–12061, WSJT-X 2237).
+Usługa `_oxilog-presence._udp.local.` w module mDNS z `add-log-sync-network`, osobna od `_oxilog-sync._tcp`: włączenie obecności nie udostępnia logu ani odwrotnie. Nazwa instancji to `<nazwa stanowiska>-<8 znaków szesnastkowych>` według tych samych zasad przycinania. TXT: `station`, `team` i `instance`. Stanowiska innego zespołu są pomijane już przy wykryciu, więc nie dostają pakietów.
+
+Częstotliwość nie trafia do TXT. mDNS ogranicza częstość ogłoszeń i trzyma je w pamięci podręcznej, a obecność zmienia się przy każdym przestrojeniu.
+
+Gniazdo: jedno na kopię, `0.0.0.0:<port>` (domyślnie 12073), bez współdzielenia. Gdy port jest zajęty, np. przez drugą kopię, system wybiera wolny, a mDNS podaje właściwy. Pod adres z listy bez portu trafia więc pierwsza kopia na danym komputerze; do kolejnej trzeba wpisać port, który pokazuje karta Stanowisko.
+
+Odbiorcy pakietu: stanowiska z mDNS, adresy z listy i nadawcy poprawnych pakietów zespołu z ostatnich 15 s. Dzięki trzeciej grupie adres VPN wpisuje jedna strona, a zniknięcie ogłoszenia mDNS nie przerywa działającej wymiany. Do stanowiska z kilkoma adresami pakiet idzie pod wszystkie, dopóki nie przyjdzie od niego pakiet; potem tylko pod adres, z którego przyszedł. Powtórzenia odrzuca `seq`.
+
+Rozważone: broadcast UDP jako wykrywanie i transport. Nie wymaga listy odbiorców, ale oznacza drugi mechanizm obok mDNS z `add-log-sync-network`, wspólny port dla kilku kopii i zgodę Apple na iPhonie. Koszt wybranego rozwiązania to osobny pakiet do każdego stanowiska, nieistotny przy kilkunastu stanowiskach.
 
 ### D3. Zespół
 
@@ -57,10 +63,11 @@
 
 ## Risks / Trade-offs
 
-- [macOS może zablokować broadcast, gdy użytkownik odmówi zgody, bez błędu w programie] → Program wykrywa brak pakietów własnych (gniazdo odbiera też własne pakiety) i pokazuje na karcie Stanowisko podpowiedź o ustawieniu „Sieć lokalna” w Ustawieniach systemowych.
+- [macOS może zablokować mDNS i pakiety, gdy użytkownik odmówi zgody, bez błędu w programie] → Gdy obecność jest włączona, a program nie widzi żadnego stanowiska, karta Stanowisko pokazuje podpowiedź o tej samej sieci, liście adresów i zgodzie „Sieć lokalna”.
+- [mDNS nie działa w danej sieci] → Lista adresów; wpisanie po jednej stronie wystarcza.
 - [Zapory na Windows i Linuksie blokują odbiór UDP] → Opis w README; sprawdzenie w add-platforms.
 - [Nazwa zespołu wpisana różnie (wielkość liter, spacje)] → Porównanie bez wielkości liter, przycięte spacje.
-- [Każdy w sieci lokalnej widzi operatora i częstotliwość] → Funkcja domyślnie wyłączona; pakiety nie zawierają innych danych.
+- [Każdy w sieci lokalnej widzi nazwę stanowiska i zespół, a przy pustej nazwie zespołu identyfikator logu] → Funkcja domyślnie wyłączona; operator i częstotliwość idą tylko do stanowisk zespołu, bez szyfrowania.
 
 ## Open Questions
 
