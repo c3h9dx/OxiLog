@@ -321,7 +321,7 @@ pub enum Message {
     ClusterTarget(u32),
     ClusterInput(String),
     ClusterSend,
-    /// Wygaszanie starych spotów raz na minutę (D5).
+    /// Wygaszanie starych spotów (D5) i odświeżenie ich wieku co 30 s (show-spot-age D2).
     ClusterTick,
     ClusterFilter(ClusterFilterChoice),
     ClusterBand(&'static str),
@@ -641,8 +641,10 @@ impl App {
         // `--debug` w dowolnym miejscu, pierwszy argument bez `--` to log (add-app-log D5).
         let args = crate::applog::parse_args(std::env::args_os().skip(1));
         crate::applog::set_debug(args.debug);
-        let settings = crate::store::load().upgraded(Lang::system());
-        let booted = Self::boot_with(settings, args.path);
+        let (settings, source) = crate::store::load();
+        let booted = Self::boot_with(settings.upgraded(Lang::system()), args.path);
+        // Po wpisie o starcie, który ma być pierwszy (log-settings-file D3).
+        source.log();
         for arg in args.unknown {
             crate::applog::warn("app", format!("Unknown command-line argument {arg} was ignored."));
         }
@@ -936,7 +938,7 @@ impl App {
             });
         }
         if !self.spots.is_empty() {
-            subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::ClusterTick));
+            subs.push(iced::time::every(Duration::from_secs(30)).map(|_| Message::ClusterTick));
         }
         if self.core.log.as_ref().is_some_and(|l| {
             l.adif_import.as_ref().is_some_and(|i| matches!(i.stage, crate::adif_app::ImportStage::Running { .. }))
@@ -2863,7 +2865,7 @@ impl App {
         let station = crate::bandmap::next_station(
             self.spots.spots(),
             &self.bandmap_hidden,
-            self.band_map_filter(),
+            self.settings.band_map_filter(),
             band,
             (self.entry_freq().unwrap_or(my_freq), self.spot_selected.and_then(|id| self.spots.get(id))),
             up,
@@ -5611,6 +5613,7 @@ mod integration {
     #[tokio::test]
     async fn sesja_zawodow_zapis_qso_i_powrot() {
         use crate::dxcc_state::{Mark, SpotMarks};
+        use crate::ui::SpotLook;
 
         let path = std::env::temp_dir().join(format!("oxilog-contest-{}.sqlite", Uuid::now_v7()));
         let mut book = oxilog_core::Logbook::new(oxilog_core::Log::create_sqlite(&path).await.unwrap(), false);
@@ -5651,10 +5654,11 @@ mod integration {
         let _task = app.update(Message::SpotClick(spot.id));
         let selected = app.spot_selected;
         assert_eq!(selected, Some(spot.id));
-        let standard_marks = app.cluster_spot_marks(&spot);
-        assert_eq!(standard_marks, (SpotMarks {
+        let standard_marks = app.spot_look(&spot);
+        assert_eq!(standard_marks, SpotLook { marks: SpotMarks {
             row: Some(Mark::Unconfirmed), band: Some(Mark::Unconfirmed), mode: Some(Mark::Unconfirmed), sota: None,
-        }, false));
+        }, ..SpotLook::default() });
+        let dupe = SpotLook { dupe: true, ..SpotLook::default() };
 
         app.toggle_contest();
         app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
@@ -5692,8 +5696,8 @@ mod integration {
         app.rig_cmd = None;
         app.settings.rig.enabled = false;
         app.cw_until = None;
-        let multiplier = (SpotMarks { row: Some(Mark::New), ..Default::default() }, true);
-        assert_eq!(app.cluster_spot_marks(&spot), multiplier);
+        let multiplier = SpotLook { marks: SpotMarks { row: Some(Mark::New), ..Default::default() }, multiplier: true, dupe: false };
+        assert_eq!(app.spot_look(&spot), multiplier);
         let _task = app.handle(Message::ContestGroup { sent: false, value: "41".into() });
         let _task = app.contest_enter();
         assert!(app.core.status.as_ref().is_some_and(|(message, error)| *error && message.contains(&tr!("contest-zone"))));
@@ -5709,7 +5713,7 @@ mod integration {
         assert_eq!(row.stx_string.as_deref(), Some("15"));
         assert_eq!(row.srx_string.as_deref(), Some("25"));
         until(&mut app, |app| app.active_contest.as_ref().is_some_and(|active| active.state.is_some())).await;
-        assert_eq!(app.cluster_spot_marks(&spot), (SpotMarks::default(), false));
+        assert_eq!(app.spot_look(&spot), dupe);
         let summary = || app_summary(&app);
         // SP9ABC (EU) – JA1ABC (AS): 3 punkty, mnożniki JA i strefa 25 na 20 m.
         let s = summary();
@@ -5732,19 +5736,19 @@ mod integration {
         let _task = app.handle(Message::Edit(EditField::Band, "40M".into()));
         let _task = app.handle(Message::Edit(EditField::Freq, "7025".into()));
         let _task = app.handle(Message::EditSave);
-        until(&mut app, |app| app.cluster_spot_marks(&spot) == multiplier).await;
+        until(&mut app, |app| app.spot_look(&spot) == multiplier).await;
         until(&mut app, |app| app_summary(app).bands.iter().any(|b| b.band == "40M")).await;
         assert_eq!(app_summary(&app).bands.iter().map(|b| (b.band.as_str(), b.qsos)).collect::<Vec<_>>(), [("40M", 1)]);
 
-        assert_eq!(app.cluster_spot_marks(&spot_40m), (SpotMarks::default(), false));
+        assert_eq!(app.spot_look(&spot_40m), dupe);
         let _task = app.open_edit(id);
         until(&mut app, |app| app.core.log.as_ref().unwrap().edit.as_ref().is_some_and(|edit| edit.qso.is_some())).await;
         let _task = app.handle(Message::EditDelete);
         let _task = app.handle(Message::EditDeleteConfirm(false));
-        assert_eq!(app.cluster_spot_marks(&spot_40m), (SpotMarks::default(), false));
+        assert_eq!(app.spot_look(&spot_40m), dupe);
         let _task = app.handle(Message::EditDelete);
         let _task = app.handle(Message::EditDeleteConfirm(true));
-        until(&mut app, |app| app.cluster_spot_marks(&spot_40m) == multiplier).await;
+        until(&mut app, |app| app.spot_look(&spot_40m) == multiplier).await;
         until(&mut app, |app| app_summary(app).qsos == 0).await;
         assert_eq!(app_summary(&app).multipliers, []);
         assert_eq!(app.core.log.as_ref().unwrap().rows.iter().map(|row| row.id).collect::<Vec<_>>(), [home_qso.id, other_qso.id]);
@@ -5752,7 +5756,7 @@ mod integration {
         app.toggle_contest();
         until(&mut app, |app| app.core.log.as_ref().unwrap().session.active_profile() == Some(home.id)).await;
         assert_eq!(app.core.log.as_ref().unwrap().filter.profile, Some(Some(home.id)));
-        assert_eq!(app.cluster_spot_marks(&spot), standard_marks);
+        assert_eq!(app.spot_look(&spot), standard_marks);
 
         app.toggle_contest();
         app.contest_catalog = oxilog_core::contest::Catalog::read(&catalog_path);
@@ -5771,8 +5775,8 @@ mod integration {
         let mut fx = Effects { contest_rows: Some((profile, vec![late.clone(), late])), ..Effects::default() };
         app.update_contest(&mut fx);
         assert_eq!(app_summary(&app).qsos, 1);
-        assert_eq!(app.cluster_spot_marks(&spot), (SpotMarks::default(), false));
-        assert_eq!(app.cluster_spot_marks(&spot_40m), multiplier);
+        assert_eq!(app.spot_look(&spot), dupe);
+        assert_eq!(app.spot_look(&spot_40m), multiplier);
         assert_eq!(app.spots.get(spot.id), Some(&spot));
         assert_eq!(app.spot_selected, selected);
         drop(app);
@@ -6802,10 +6806,13 @@ mod integration {
         }
         let look = |app: &App, call: &str| {
             let spot = app.spots.spots().iter().find(|s| s.dx_call == call).unwrap();
-            let (cluster, map) = (app.cluster_spot_marks(spot), crate::bandmap::map_mark(app, spot));
-            assert_eq!((cluster.0.strongest(), cluster.1), map, "te same oznaczenia");
-            assert_eq!(cluster.0, SpotMarks { row: map.0, ..SpotMarks::default() });
-            map
+            let look = app.spot_look(spot);
+            assert_eq!(look.marks, SpotMarks { row: look.marks.row, ..SpotMarks::default() });
+            // Szare są te stacje, które pomija skok.
+            let active = app.active_contest.as_ref().unwrap();
+            let skipped = active.state.as_ref().unwrap().is_dupe(&active.definition, call, spot.band, spot.mode.unwrap_or_default());
+            assert_eq!(look.dupe, skipped, "{call}");
+            (look.marks.row, look.multiplier)
         };
         assert_eq!(look(&app, "DL1ABC"), (Some(Mark::New), true));
         assert_eq!(look(&app, "DL3ABC"), (None, false), "emisja cyfrowa niedozwolona");
@@ -6818,6 +6825,8 @@ mod integration {
         assert!(app.submit_qso(), "{:?}", app.core.status);
         until(&mut app, |app| app.active_contest.as_ref().and_then(|a| a.state.as_ref()).is_some_and(|s| s.summary.qsos == 1)).await;
         assert_eq!(look(&app, "DL1ABC"), (None, false), "duplikat");
+        assert_eq!(app.spots.spots().iter().filter(|s| app.spot_look(s).dupe).map(|s| s.dx_call.as_str()).collect::<Vec<_>>(), ["DL1ABC"]);
+        drop(app.view(app.main_id));
         assert_eq!(look(&app, "DL2ABC"), (Some(Mark::New), false), "punkty bez mnożnika");
         let _task = app.update(Message::Entry(EntryField::Freq, "7140".into()));
         jump(&mut app, Named::ArrowUp);
@@ -6876,7 +6885,7 @@ mod integration {
         app.rig_state = Some(crate::rig::RigState { freq_hz: 14_025_000, mode: "CW".into() });
         let visible = |app: &App| -> Vec<String> {
             let range = crate::bandmap::Range { lo: 14_000_000, hi: 14_350_000 };
-            let mut calls: Vec<String> = crate::bandmap::visible_spots(app.spots.spots(), &app.bandmap_hidden, app.band_map_filter(), "20M", range)
+            let mut calls: Vec<String> = crate::bandmap::visible_spots(app.spots.spots(), &app.bandmap_hidden, app.settings.band_map_filter(), "20M", range)
                 .iter().map(|s| s.dx_call.clone()).collect();
             calls.sort();
             calls
@@ -6898,12 +6907,14 @@ mod integration {
         let _task = app.update(Message::BandMapMenu(Some(crate::bandmap::MenuPlace { x: 10.0, y: 10.0, width: 200.0 })));
         assert!(app.bandmap_menu.is_some());
         let _task = app.update(Message::BandMapMenu(None));
-        assert_eq!((app.bandmap_menu, app.band_map_filter()), (None, "CW"));
+        assert_eq!((app.bandmap_menu, app.settings.band_map_filter()), (None, "CW"));
 
-        // Odznaczenie wybranej emisji w Ustawieniach.
+        // Karta Emisje w Ustawieniach nie zmienia filtra (simplify-bandmap-mode-filter 2.2).
         let _task = app.update(Message::ShowMode("CW", false));
-        let _task = app.update(Message::ShowMode("CW", true));
-        assert_eq!(app.band_map_filter(), "");
+        assert_eq!((app.settings.band_map_filter(), visible(&app)), ("CW", vec!["G4ABC".to_owned()]));
+        let _task = app.update(Message::BandMapMode(crate::bandmap::PHONE.into()));
+        assert_eq!(visible(&app), ["OK1XYZ"]);
+        let _task = app.update(Message::BandMapMode(String::new()));
         assert_eq!(visible(&app), ["G4ABC", "OK1XYZ"]);
 
         // Czyszczenie obejmuje spoty ukryte przez filtr.
@@ -8475,35 +8486,44 @@ mod integration {
             let _task = app.update(Message::Entry(field, value.into()));
         }
         let _task = app.update(Message::ContestGroup { sent: false, value: "001".into() });
-        assert_eq!(app.contest_modes(), ["CW", "SSB"]);
-        assert_eq!((signal(&app), app.band_map_filter()), (("CW", "40M", "599", "579"), ""));
+        assert_eq!(app.contest_modes(), ["CW", "SSB", "USB", "LSB"]);
+        assert_eq!((signal(&app), app.settings.band_map_filter()), (("CW", "40M", "599", "579"), ""));
 
         // Wybór: filtr, radio bez częstotliwości, domyślny raport; reszta wpisu zostaje.
         let _task = app.update(Message::ContestMode("SSB".into()));
-        assert_eq!((signal(&app), app.band_map_filter()), (("SSB", "40M", "59", "579"), "SSB"));
+        assert_eq!((signal(&app), app.settings.band_map_filter()), (("SSB", "40M", "59", "579"), "PHONE"));
         assert_eq!(commands.try_recv().unwrap(), RigCommand::Mode("LSB".into()));
         assert!(commands.try_recv().is_err());
         assert_eq!((app.core.log.as_ref().unwrap().entry.call.as_str(), app.contest_group_text(false).as_str()), ("DL1ABC", "001"));
         // Radio nie przyjęło emisji: odczyt bez zmiany nie cofa wyboru.
         rig_reads(&mut app, 7_012_500, "CW");
         assert_eq!(signal(&app).0, "SSB");
-        // Radio przeszło na LSB: wstęga w polu, lista i filtr bez zmian.
+        // Radio przeszło na LSB: wstęga w polu i na liście, filtr bez zmian.
         rig_reads(&mut app, 7_012_500, "LSB");
-        assert_eq!((signal(&app), app.band_map_filter()), (("LSB", "40M", "59", "579"), "SSB"));
-        assert_eq!(app.contest_modes(), ["CW", "SSB"]);
+        assert_eq!((signal(&app), app.settings.band_map_filter()), (("LSB", "40M", "59", "579"), "PHONE"));
+        assert!(app.contest_modes().iter().any(|m| m == signal(&app).0));
         drop(app.view(app.main_id));
         // Ponowny wybór SSB zostawia wstęgę radia, ale ustawia filtr.
         let _task = app.update(Message::BandMapMode(String::new()));
         let _task = app.update(Message::ContestMode("SSB".into()));
         assert!(commands.try_recv().is_err());
-        assert_eq!(app.band_map_filter(), "SSB");
+        assert_eq!(app.settings.band_map_filter(), "PHONE");
+        // Wstęga z listy przestawia radio na nią (expand-contest-mode-list 1.2).
+        let _task = app.update(Message::ContestMode("USB".into()));
+        assert_eq!(commands.try_recv().unwrap(), RigCommand::Mode("USB".into()));
+        assert_eq!((signal(&app).0, app.settings.band_map_filter()), ("USB", "PHONE"));
+        assert_eq!(app.core.log.as_ref().unwrap().entry.freq_khz, "7012,5");
+        rig_reads(&mut app, 7_012_500, "USB");
+        let _task = app.update(Message::ContestMode("LSB".into()));
+        assert_eq!(commands.try_recv().unwrap(), RigCommand::Mode("LSB".into()));
+        rig_reads(&mut app, 7_012_500, "LSB");
 
         // Zmiana w radiu: raport tak, filtr nie; pusty raport zostaje pusty.
         let _task = app.update(Message::Entry(EntryField::RstRcvd, String::new()));
         rig_reads(&mut app, 7_012_500, "USB");
         assert_eq!(signal(&app).2, "59", "zmiana wstęgi");
         rig_reads(&mut app, 7_012_500, "CW");
-        assert_eq!((signal(&app), app.band_map_filter()), (("CW", "40M", "599", ""), "SSB"));
+        assert_eq!((signal(&app), app.settings.band_map_filter()), (("CW", "40M", "599", ""), "PHONE"));
 
         // Spot w innej emisji nie zmienia filtra.
         let _task = app.update(Message::BandMapMode(String::new()));
@@ -8511,7 +8531,7 @@ mod integration {
         let id = app.spots.spots()[0].id;
         let _task = app.open_spot(id);
         let _task = app.after_update();
-        assert_eq!((signal(&app), app.band_map_filter()), (("SSB", "40M", "59", "59"), ""));
+        assert_eq!((signal(&app), app.settings.band_map_filter()), (("SSB", "40M", "59", "59"), ""));
 
         // Bez radia wybór zmienia tylko New QSO.
         while commands.try_recv().is_ok() {}
@@ -8549,45 +8569,60 @@ mod integration {
         finish(app, path, catalog);
     }
 
-    /// improve-contest-entry-mode 2.2: emisje zawodów w filtrze Band Mapy.
+    /// expand-contest-mode-list 1.2: lista zawiera tylko to, co zawody przyjmują.
+    #[tokio::test]
+    async fn emisje_zawodow_na_liscie() {
+        for (id, expected) in [("cq-ww-cw", &["CW"][..]), ("spdxcontest", &["CW", "SSB", "USB", "LSB"]), ("pga-digi", &["RTTY", "PSK", "PSK31", "PSK63", "PSK125"])] {
+            let (mut app, path, catalog) = app_in_test_contest(id).await;
+            assert_eq!(app.contest_modes(), expected, "{id}");
+            for definition in app.contest_catalog.definitions.values().cloned().collect::<Vec<_>>() {
+                app.active_contest.as_mut().unwrap().definition = definition.clone();
+                let modes = app.contest_modes();
+                assert!(!modes.is_empty() && modes.iter().all(|m| definition.allows_mode(m)), "{modes:?}");
+                assert_eq!(modes.iter().collect::<std::collections::HashSet<_>>().len(), modes.len(), "bez powtórzeń");
+            }
+            finish(app, path, catalog);
+        }
+    }
+
+    /// simplify-bandmap-mode-filter 1.2, 2.1: grupa emisji wybranej w zawodach.
     #[tokio::test]
     async fn filtr_band_mapy_z_emisja_zawodow() {
         let (mut app, path, catalog) = app_in_test_contest("pga-digi").await;
-        for (call, khz, mode) in [("SP1PSK", 3_581, "PSK31"), ("SP1RTT", 3_582, "RTTY"), ("SP1CWW", 3_583, "CW")] {
-            app.spots.add(oxilog_core::spot::Spot { mode: Some(mode), ..band_spot(call, khz * 1000, 1) }, unix_now());
+        for (call, khz, mode) in [("SP1PSK", 3_581, Some("PSK31")), ("SP1RTT", 3_582, Some("RTTY")), ("SP1CWW", 3_583, Some("CW")), ("SP1DIG", 3_585, None), ("SP1SSB", 3_700, None)] {
+            app.spots.add(oxilog_core::spot::Spot { mode, ..band_spot(call, khz * 1000, 1) }, unix_now());
         }
-        let _task = app.update(Message::BandMapMode("PSK".into()));
-        assert_eq!(app.band_map_filter(), "PSK");
-        let range = crate::bandmap::Range { lo: 3_500_000, hi: 3_800_000 };
-        let calls: Vec<_> = crate::bandmap::visible_spots(app.spots.spots(), &app.bandmap_hidden, app.band_map_filter(), "80M", range).iter().map(|s| s.dx_call.clone()).collect();
-        assert_eq!(calls, ["SP1PSK"]);
+        let visible = |app: &App| -> Vec<String> {
+            let range = crate::bandmap::Range { lo: 3_500_000, hi: 3_800_000 };
+            let mut calls: Vec<_> = crate::bandmap::visible_spots(app.spots.spots(), &app.bandmap_hidden, app.settings.band_map_filter(), "80M", range).iter().map(|s| s.dx_call.clone()).collect();
+            calls.sort();
+            calls
+        };
+        for mode in ["RTTY", "PSK31"] {
+            let _task = app.update(Message::BandMapMode(String::new()));
+            let _task = app.update(Message::ContestMode(mode.into()));
+            assert_eq!((signal(&app).0, app.settings.band_map_filter()), (mode, "DIGITAL"));
+            assert_eq!(visible(&app), ["SP1DIG", "SP1PSK", "SP1RTT"]);
+        }
+        let _task = app.update(Message::BandMapMode("PHONE".into()));
+        assert_eq!(visible(&app), ["SP1SSB"], "spot bez nazwy emisji");
+        let _task = app.update(Message::BandMapMode("DIGITAL".into()));
         if !app.ws.is_open(WindowKind::BandMap) {
             let _task = app.run(Command::ToggleWindow(WindowKind::BandMap));
         }
         let _task = app.update(Message::Entry(EntryField::Freq, "3580".into()));
         drop(app.view(app.main_id));
 
-        // Ponowne uruchomienie: przed wczytaniem zawodów filtr jest nieznany, potem wraca.
+        // Ponowne uruchomienie i wyjście z zawodów zostawiają filtr.
         let settings = app.settings.clone();
         let contests = std::mem::take(&mut app.contest_catalog);
         drop(app);
         let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
         app.contest_catalog = contests;
-        assert_eq!(app.band_map_filter(), "");
         until(&mut app, |app| app.active_contest.is_some()).await;
-        assert_eq!(app.band_map_filter(), "PSK");
-
-        // Wyjście z zawodów kasuje emisję spoza listy na stałe, a znaną zostawia.
+        assert_eq!(app.settings.band_map_filter(), "DIGITAL");
         app.toggle_contest();
-        assert_eq!((app.band_map_filter(), app.settings.band_map.mode_filter.as_str()), ("", ""));
-        let _task = app.update(Message::BandMapMode("RTTY".into()));
-        app.toggle_contest();
-        app.choose_contest("pga-digi".into());
-        app.accept_contest();
-        until(&mut app, |app| app.active_contest.is_some()).await;
-        assert_eq!(app.band_map_filter(), "RTTY");
-        app.toggle_contest();
-        assert_eq!(app.band_map_filter(), "RTTY");
+        assert_eq!(app.settings.band_map_filter(), "DIGITAL");
         finish(app, path, catalog);
     }
 

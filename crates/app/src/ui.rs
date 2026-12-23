@@ -39,6 +39,7 @@ mod about_view;
 pub(crate) use about_view::browser_command;
 #[path = "cluster_view.rs"]
 mod cluster_view;
+pub use cluster_view::SpotLook;
 #[path = "dxcc_view.rs"]
 mod dxcc_view;
 #[path = "dxpedition_view.rs"]
@@ -815,7 +816,7 @@ impl App {
         column![tabs, rule::horizontal(1), vscroll(body).height(Fill)].spacing(8).into()
     }
 
-    /// Karta Emisje (add-bandmap-mode-filter D5): emisje na listach wyboru, w grupach.
+    /// Karta Emisje (add-bandmap-mode-filter D5): emisje na liście New QSO w zawodach bez podanych emisji, w grupach.
     fn modes_tab(&self) -> El<'_> {
         use oxilog_core::band::{MODES, ModeGroup, mode_group};
         let mut col = column![weak(tr!("settings-local-note")), weak(tr!("settings-modes-note"))].spacing(6);

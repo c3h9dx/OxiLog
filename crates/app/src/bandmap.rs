@@ -6,7 +6,8 @@
 //!
 //! Kolor podpisu to oznaczenie nowości (add-dxcc D7). W trybie Contest czerwony oznacza stację,
 //! która da punkty, a zielona ramka nowy mnożnik, tak jak czerwony znak i zielony wiersz
-//! w oknie Cluster (add-band-segments D9).
+//! w oknie Cluster (add-band-segments D9). Duplikat jest szary i ma „✓” za znakiem
+//! (add-contest-dupe-color D3).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
@@ -17,13 +18,11 @@ use iced::widget::{Space, button, column, container, mouse_area, opaque, pick_li
 use iced::{Color, Element, Fill, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse};
 use serde::{Deserialize, Serialize};
 
-use oxilog_core::band::{ModeGroup, mode_group, mode_matches};
-use oxilog_core::segments::DIGI;
+use oxilog_core::band::{ModeGroup, mode_group};
 use oxilog_core::spot::Spot;
 
 use crate::app::{App, Message, unix_now};
-use crate::dxcc_state::Mark;
-use crate::ui::{Pick, pick};
+use crate::ui::{Pick, SpotLook, pick};
 
 /// Rozpiętość skali bez zapisanej wartości dla pasma.
 pub const DEFAULT_SPAN: i64 = 25_000;
@@ -38,13 +37,15 @@ const FADE_AFTER: i64 = 15 * 60;
 const LABEL_H: f32 = 16.0;
 const TEXT_SIZE: f32 = 12.0;
 
-/// Wartości filtra emisji dla grup; pusta to wszystkie emisje, pozostałe to nazwy emisji
-/// (add-bandmap-mode-filter D2).
-pub const PHONE: &str = "PHONE";
+/// Wartości filtra emisji: wszystkie emisje i trzy grupy, w kolejności na liście
+/// (simplify-bandmap-mode-filter D1, D3).
+pub const FILTERS: [&str; 4] = ["", CW, DIGITAL, PHONE];
+pub const CW: &str = "CW";
 pub const DIGITAL: &str = "DIGITAL";
+pub const PHONE: &str = "PHONE";
 
 /// Ustawienia Band Map: rozpiętość skali zapamiętana dla każdego pasma osobno (D1) i filtr
-/// emisji wspólny dla pasm; do odczytu służy [`crate::app::App::band_map_filter`].
+/// emisji wspólny dla pasm; do odczytu służy [`crate::settings::Settings::band_map_filter`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BandMapSettings {
@@ -173,18 +174,20 @@ pub fn shown_spots<'a>(spots: &'a [Spot], hidden: &HashSet<u64>) -> impl Iterato
     spots.iter().filter(move |s| seen.insert((s.band, s.dx_call.as_str(), s.mode))).filter(|s| !hidden.contains(&s.id))
 }
 
-/// Czy spot o emisji `mode` pasuje do filtra; spot bez emisji pasuje zawsze. Spot w SSB nie
-/// mówi, która to wstęga, więc pasuje do USB i LSB (add-bandmap-mode-filter D3). Tak samo
-/// nieznana emisja cyfrowa pasuje do każdej cyfrowej (add-band-segments D5).
-pub fn mode_fits(filter: &str, mode: Option<&str>) -> bool {
-    let Some(mode) = mode else { return true };
-    match filter {
-        "" => true,
-        PHONE => mode_group(mode) == Some(ModeGroup::Phone),
-        DIGITAL => mode_group(mode) == Some(ModeGroup::Digital),
-        _ if mode == DIGI => mode_group(filter) == Some(ModeGroup::Digital),
-        _ => mode_matches(filter, mode) || mode_matches(mode, filter),
+/// Wartość filtra dla grupy, do której należy emisja.
+pub fn filter_for(mode: &str) -> &'static str {
+    match mode_group(mode) {
+        Some(ModeGroup::Cw) => CW,
+        Some(ModeGroup::Digital) => DIGITAL,
+        Some(ModeGroup::Phone) => PHONE,
+        None => "",
     }
+}
+
+/// Czy spot o emisji `mode` pasuje do filtra; spot bez emisji pasuje zawsze
+/// (simplify-bandmap-mode-filter D2).
+pub fn mode_fits(filter: &str, mode: Option<&str>) -> bool {
+    filter.is_empty() || mode.is_none_or(|mode| filter_for(mode) == filter)
 }
 
 /// Spoty do narysowania: z pasma `band`, pasujące do filtra emisji i z widocznego zakresu. Zakres jest sprawdzany na końcu,
@@ -239,20 +242,23 @@ pub fn can_clear_old(spots: &[Spot], hidden: &HashSet<u64>, band: &str, now: i64
     shown_spots(spots, hidden).any(|s| s.band == Some(band) && is_old(s, now))
 }
 
-/// Kolor podpisu i ramka nowego mnożnika: te same oznaczenia co w oknie Cluster
-/// (add-band-segments D9).
-pub fn map_mark(app: &App, spot: &Spot) -> (Option<Mark>, bool) {
-    let (marks, multiplier) = app.cluster_spot_marks(spot);
-    (marks.strongest(), multiplier)
+/// Podpis stacji. „✓” odróżnia duplikat od bladego starego spotu także wtedy, gdy kolor
+/// podpisu jest inny niż szary (add-contest-dupe-color D3).
+fn label_text(spot: &Spot, look: &SpotLook) -> String {
+    if look.dupe { format!("{} ✓", spot.dx_call) } else { spot.dx_call.clone() }
 }
 
 /// Kolor podpisu i kolor ramki. Ramka mnożnika jest także przy spocie zaznaczonym i starym,
 /// i nie blednie.
-fn label_colors(theme: &Theme, (mark, multiplier): (Option<Mark>, bool), selected: bool, old: bool) -> (Color, Option<Color>) {
+fn label_colors(theme: &Theme, look: &SpotLook, selected: bool, old: bool) -> (Color, Option<Color>) {
     let p = theme.extended_palette();
-    let base = mark.map_or(p.background.base.text, |m| crate::style::mark_colors(theme, m).0);
+    let base = match look.marks.strongest() {
+        _ if look.dupe => crate::style::dupe_text(theme),
+        Some(mark) => crate::style::mark_colors(theme, mark).0,
+        None => p.background.base.text,
+    };
     let color = if selected { p.primary.base.color } else if old { Color { a: 0.4, ..base } } else { base };
-    (color, multiplier.then(|| crate::style::multiplier_frame(theme)))
+    (color, look.multiplier.then(|| crate::style::multiplier_frame(theme)))
 }
 
 /// Ramka podpisu o szerokości tekstu `width`: niższa od podpisu, żeby ramki sąsiednich
@@ -268,8 +274,8 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
     let range = scale_range(freq, span, band);
     let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
     let band_name = oxilog_core::band::band_for_freq(freq).unwrap_or_default();
-    let current = visible_spots(app.spots.spots(), &app.bandmap_hidden, app.band_map_filter(), band_name, range);
-    let marks = current.iter().map(|s| map_mark(app, s)).collect();
+    let current = visible_spots(app.spots.spots(), &app.bandmap_hidden, app.settings.band_map_filter(), band_name, range);
+    let marks = current.iter().map(|s| app.spot_look(s)).collect();
     let scale = canvas::Canvas::new(BandMapCanvas {
         cache: &app.bandmap_cache,
         key: &app.bandmap_key,
@@ -289,20 +295,10 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
 /// Lista emisji nad skalą. Jej otwarcie zamyka menu podręczne, bo warstwa łapiąca kliknięcia
 /// leży tylko nad skalą (add-bandmap-mode-filter D4).
 fn mode_picker(app: &App) -> Element<'_, Message> {
-    let mut modes: Vec<Pick<String>> = vec![
-        pick(tr!("bandmap-mode-all"), String::new()),
-        pick(tr!("dxcc-group-phone"), PHONE.to_owned()),
-        pick(tr!("dxcc-group-digital"), DIGITAL.to_owned()),
-    ];
-    modes.extend(app.settings.mode_list().map(|m| pick(m, m.to_owned())));
-    // Emisje zawodów niezaznaczone w Ustawieniach (improve-contest-entry-mode D2).
-    for mode in app.definition_modes() {
-        if !modes.iter().any(|p| p.value == mode) {
-            modes.push(pick(mode.clone(), mode));
-        }
-    }
-    let selected = modes.iter().find(|p| p.value == app.band_map_filter()).cloned();
-    let list = pick_list(modes, selected, |p: Pick<String>| Message::BandMapMode(p.value))
+    let names = [tr!("bandmap-mode-all"), tr!("bandmap-mode-cw"), tr!("bandmap-mode-digi"), tr!("bandmap-mode-phone")];
+    let modes: Vec<_> = names.into_iter().zip(FILTERS).map(|(name, filter)| pick(name, filter)).collect();
+    let selected = modes.iter().find(|p| p.value == app.settings.band_map_filter()).cloned();
+    let list = pick_list(modes, selected, |p: Pick<&str>| Message::BandMapMode(p.value.to_owned()))
         .on_open(Message::BandMapMenu(None))
         .style(crate::style::pick)
         .text_size(13)
@@ -371,7 +367,7 @@ struct BandMapCanvas<'a> {
     range: Range,
     spots: Vec<&'a Spot>,
     /// Najmocniejsze oznaczenie nowości każdego spotu (add-dxcc D7): kolor podpisu.
-    marks: Vec<(Option<Mark>, bool)>,
+    marks: Vec<SpotLook>,
     now: i64,
     lang_pl: bool,
     selected: Option<u64>,
@@ -542,7 +538,8 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
             let old = is_old(s, self.now);
             let selected = self.selected == Some(s.id);
             // Kolor podpisu według nowości, bez tła, żeby skala pozostała czytelna (D7).
-            let (color, frame) = label_colors(theme, self.marks[i], selected, old);
+            let (color, frame) = label_colors(theme, &self.marks[i], selected, old);
+            let label = label_text(s, &self.marks[i]);
             let mid = top + LABEL_H / 2.0;
             f.stroke(
                 &Path::new(|b| {
@@ -553,10 +550,10 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
                 Stroke::default().with_color(Color { a: color.a * 0.6, ..color }).with_width(1.0),
             );
             if let Some(frame) = frame {
-                let r = label_frame(scene.label_x, top, text_width(&s.dx_call, !old));
+                let r = label_frame(scene.label_x, top, text_width(&label, !old));
                 f.stroke(&Path::rounded_rectangle(r.position(), r.size(), 3.0.into()), Stroke::default().with_color(frame).with_width(1.5));
             }
-            put_text(&mut f, s.dx_call.clone(), Point::new(scene.label_x, mid), color, alignment::Horizontal::Left, !old);
+            put_text(&mut f, label, Point::new(scene.label_x, mid), color, alignment::Horizontal::Left, !old);
         }
         if scene.above > 0 {
             put_text(&mut f, format!("▲ +{}", scene.above), Point::new(scene.label_x, PAD_Y / 2.0), weak, alignment::Horizontal::Left, false);
@@ -582,6 +579,7 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dxcc_state::{Mark, SpotMarks};
 
     const BAND_20M: (i64, i64) = (14_000_000, 14_350_000);
 
@@ -630,23 +628,23 @@ mod tests {
         assert_eq!(shown(&other, all), vec![("DL1ABC".into(), 14_025_000)]);
     }
 
-    /// add-bandmap-mode-filter 2.1: grupy, pojedyncze emisje, wstęgi i spot bez emisji.
+    /// simplify-bandmap-mode-filter 1.1: każda emisja pasuje do swojej grupy i do żadnej innej.
     #[test]
     fn dopasowanie_do_filtra_emisji() {
-        let fits = |filter, modes: &[&str]| modes.iter().all(|m| mode_fits(filter, Some(m)));
-        let none = |filter, modes: &[&str]| !modes.iter().any(|m| mode_fits(filter, Some(m)));
-        assert!(fits("", &["CW", "SSB", "FT8"]));
-        assert!(fits(PHONE, &["SSB", "AM", "FM"]) && none(PHONE, &["CW", "FT8"]));
-        assert!(fits(DIGITAL, &["FT8", "RTTY", "JT9", "FST4W"]) && none(DIGITAL, &["CW", "SSB"]));
-        assert!(fits("CW", &["CW"]) && none("CW", &["SSB", "RTTY"]));
-        assert!(fits("FT8", &["FT8"]) && none("FT8", &["FT4", "CW"]));
-        assert!(fits("USB", &["SSB", "USB"]) && none("USB", &["LSB", "AM"]));
-        assert!(fits("LSB", &["SSB"]) && fits("SSB", &["USB", "LSB"]));
-        assert!([DIGITAL, "RTTY", "FT8", "PSK"].iter().all(|f| fits(f, &[DIGI])), "nieznana emisja cyfrowa");
-        assert!([PHONE, "CW", "SSB"].iter().all(|f| none(f, &[DIGI])));
-        for filter in ["", PHONE, DIGITAL].into_iter().chain(oxilog_core::band::MODES) {
-            assert!(mode_fits(filter, None), "{filter}: spot bez emisji");
+        let fitting = |mode| FILTERS.into_iter().filter(|f| mode_fits(f, mode)).collect::<Vec<_>>();
+        for (group, modes) in [
+            (CW, &["CW"][..]),
+            (DIGITAL, &["DIGI", "FT8", "RTTY", "PSK31", "JT9", "FST4W"]),
+            (PHONE, &["SSB", "USB", "LSB", "AM", "FM", "DMR"]),
+        ] {
+            for mode in modes {
+                assert_eq!(fitting(Some(mode)), ["", group], "{mode}");
+            }
         }
+        for mode in oxilog_core::band::MODES {
+            assert_eq!(fitting(Some(mode)).len(), 2, "{mode}");
+        }
+        assert_eq!(fitting(None), FILTERS, "spot bez emisji");
     }
 
     /// add-bandmap-mode-filter 2.2: filtr na skali.
@@ -663,12 +661,11 @@ mod tests {
         let calls = |filter: &str, range: Range| -> Vec<(&str, i64)> {
             visible_spots(&spots, &HashSet::new(), filter, "20M", range).iter().map(|s| (s.dx_call.as_str(), s.freq_hz / 1000)).collect()
         };
-        assert_eq!(calls("FT8", all), [("DL1ABC", 14_200), ("JA1ABC", 14_074)]);
         assert_eq!(calls(DIGITAL, all), [("DL1ABC", 14_200), ("OK1XYZ", 14_080), ("JA1ABC", 14_074)]);
         assert_eq!(calls("CW", all), [("G4ABC", 14_025), ("JA1ABC", 14_074)]);
         assert_eq!(calls("", all).len(), 4);
         let near = Range { lo: 14_060_000, hi: 14_090_000 };
-        assert_eq!(calls("FT8", near), [("JA1ABC", 14_074)], "starszy spot DL1ABC nie wraca");
+        assert_eq!(calls(DIGITAL, near), [("OK1XYZ", 14_080), ("JA1ABC", 14_074)], "starszy spot DL1ABC nie wraca");
     }
 
     /// add-contest-bandmap-jump 1.1: kolejność, zakres, filtr i punkt wyjścia skoku.
@@ -763,7 +760,9 @@ mod tests {
     #[test]
     fn wyglad_podpisu() {
         for theme in [Theme::Light, Theme::Dark] {
-            let look = |mark, multiplier, selected, old| label_colors(&theme, (mark, multiplier), selected, old);
+            let look = |row, multiplier, selected, old| {
+                label_colors(&theme, &SpotLook { marks: SpotMarks { row, ..SpotMarks::default() }, multiplier, dupe: false }, selected, old)
+            };
             let red = crate::style::mark_colors(&theme, Mark::New).0;
             let plain = theme.extended_palette().background.base.text;
             let frame = look(None, true, false, false).1;
@@ -775,6 +774,14 @@ mod tests {
             // Zaznaczony i stary: kolor podpisu inny, ramka ta sama.
             assert_eq!(look(Some(Mark::New), true, true, true), (theme.extended_palette().primary.base.color, frame));
             assert_eq!(look(Some(Mark::New), true, false, true), (Color { a: 0.4, ..red }, frame));
+            // Duplikat: szary bez ramki, a „✓” także przy starym i zaznaczonym.
+            let dupe = SpotLook { dupe: true, ..SpotLook::default() };
+            let grey = crate::style::dupe_text(&theme);
+            assert_eq!(label_colors(&theme, &dupe, false, false), (grey, None));
+            assert_eq!(label_colors(&theme, &dupe, false, true), (Color { a: 0.4, ..grey }, None));
+            assert_eq!(label_colors(&theme, &dupe, true, true), (theme.extended_palette().primary.base.color, None));
+            let station = spot("DL2XYZ", 14_030.0, Some("CW"), 0);
+            assert_eq!([dupe, SpotLook::default()].map(|l| label_text(&station, &l)), ["DL2XYZ ✓", "DL2XYZ"]);
         }
         // Dwa sąsiednie podpisy: między ramkami zostaje miejsce także po doliczeniu grubości linii.
         let (upper, lower) = (label_frame(100.0, 0.0, 50.0), label_frame(100.0, LABEL_H, 50.0));

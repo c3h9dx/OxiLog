@@ -21,13 +21,13 @@ W menu **Contest** wybierz **Przełącz tryb Standard / Contest** albo użyj Ctr
 
 Pasmo wynika w trybie Contest zawsze z częstotliwości, więc bez niej QSO się nie zapisze. Bez połączonego radia wystarczy przybliżona, np. 14000; zostaje ona na kolejne QSO.
 
-Emisję wybiera się z listy emisji zawodów, a gdy definicja zawodów ich nie podaje, z emisji zaznaczonych w Ustawieniach na karcie **Emisje**. Wybór z listy robi trzy rzeczy naraz:
+Emisję wybiera się z listy emisji zawodów. Ogólna emisja z definicji ma na liście także swoje odmiany: zawody CW i SSB dają CW, SSB, USB i LSB, a PSK daje też PSK31, PSK63 i PSK125. Gdy definicja nie podaje emisji, lista zawiera emisje zaznaczone w Ustawieniach na karcie **Emisje**. Wybór z listy robi trzy rzeczy naraz:
 
-- ustawia tę emisję w filtrze Band Mapy (zmiana emisji w radiu i kliknięcie spotu filtra nie zmieniają),
-- przestawia połączone radio na tę emisję bez zmiany częstotliwości; dla SSB wstęga wynika z częstotliwości, a dla emisji cyfrowych poza RTTY radio dostaje `PKTUSB`,
+- ustawia grupę tej emisji w filtrze Band Mapy: CW, DIGI albo PHONE (zmiana emisji w radiu i kliknięcie spotu filtra nie zmieniają),
+- przestawia połączone radio na tę emisję bez zmiany częstotliwości; USB i LSB ustawiają tę wstęgę, dla SSB wstęga wynika z częstotliwości, a dla emisji cyfrowych poza RTTY radio dostaje `PKTUSB`,
 - przy przejściu między fonią a CW lub emisją cyfrową zmienia domyślny RST z 599 na 59 albo odwrotnie. Raport wpisany ręcznie, np. 579, zostaje.
 
-RST zmienia się tak samo po zmianie emisji w radiu. Pole emisji pokazuje też wstęgę z radia, np. USB, której nie ma na liście; zawody SSB ją przyjmują.
+RST zmienia się tak samo po zmianie emisji w radiu. Pole emisji pokazuje też emisję z radia, której nie ma na liście.
 
 Czerwona ramka oznacza pole z błędem: znak, RST, grupę, częstotliwość albo emisję. Pojawia się w trzech sytuacjach:
 
@@ -150,7 +150,7 @@ Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapami�
 
 `settings.ron` jest plikiem tekstowym w formacie RON. Możesz go edytować po zamknięciu programu, np. zmienić nazwę stanowiska na `station_name: "RUN1"`. Warto wcześniej zachować kopię pliku. Brakujące pola przyjmują wartości domyślne. Jeśli plik ma błąd składni, program uruchomi się z ustawieniami domyślnymi.
 
-Karta **Emisje** w Ustawieniach zawiera emisje, które program pokazuje na listach wyboru, w grupach CW, Fonia i Cyfrowe. Lista jest wspólna dla całego programu; korzysta z niej filtr emisji [Band Mapy](#dx-cluster) i New QSO w zawodach, których definicja nie podaje emisji. Na początku zaznaczone są CW, SSB, AM, FM, FT8, FT4, RTTY, PSK31, JT65, Q65 i MSK144. Odznaczenie emisji nie zmienia zapisanych QSO, importu ani eksportu, a QSO w tej emisji nadal można zapisać.
+Karta **Emisje** w Ustawieniach zawiera emisje w grupach CW, Fonia i Cyfrowe. Zaznaczone są na liście emisji w New QSO w zawodach, których definicja nie podaje emisji. Filtra Band Mapy karta nie zmienia. Na początku zaznaczone są CW, SSB, AM, FM, FT8, FT4, RTTY, PSK31, JT65, Q65 i MSK144. Odznaczenie emisji nie zmienia zapisanych QSO, importu ani eksportu, a QSO w tej emisji nadal można zapisać.
 
 Karta **QRG** w Ustawieniach to tabela granic pasm od 160 m do 2 m. Każde pasmo ma cztery częstotliwości w kHz: początek pasma, koniec CW (początek emisji cyfrowych), koniec cyfrowych (początek fonii) i koniec pasma. Dwie równe sąsiednie wartości oznaczają, że pasmo nie ma danego segmentu, np. fonii na 30 m. Wartości domyślne są dla 1. Regionu IARU, a przycisk **Przywróć domyślne** wraca do nich na wszystkich pasmach.
 
@@ -172,7 +172,7 @@ Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrze�
   - WSJT-X (`wsjtx`): nasłuch na porcie i wyłączenie (INFO), nieudane otwarcie portu (ERROR z przyczyną).
 - LoTW (źródło `services`): stan TQSL przy pierwszym sprawdzeniu w sesji i przy każdej zmianie (INFO z wersją, sposobem użycia i liczbą lokalizacji albo ERROR z przyczyną, gdy TQSL nie da się użyć), liczba podpisanych QSO dla każdej lokalizacji (INFO), brakujący zestaw danych stacji z liczbą QSO i każde inne QSO odrzucone przed podpisem (WARN); na Windows kod wyjścia `tqsl` z jego znaczeniem.
 - VUCC: lokator QSO, którego nie ma w potwierdzeniu LoTW (WARN, źródło `services`), i nieudany odczyt danych do dyplomu (ERROR, źródło `app`).
-- Praca programu: start z wersją, katalogiem danych i trybem pracy, zamknięcie (`app`); przejście do trybu Contest z nazwą zawodów i profilu, powrót do Standard i nieudane przywrócenie sesji zawodów jako WARN (`mode`); zmiana aktywnego Profilu QSO i operatora sesji (`session`).
+- Praca programu: start z wersją, katalogiem danych i trybem pracy, zamknięcie (`app`); przy starcie także pełna ścieżka odczytanego pliku ustawień albo informacja o ustawieniach domyślnych, gdy pliku nie ma (INFO) lub nie da się go odczytać (WARN z przyczyną, przy błędzie składni z wierszem i kolumną) (`app`); przejście do trybu Contest z nazwą zawodów i profilu, powrót do Standard i nieudane przywrócenie sesji zawodów jako WARN (`mode`); zmiana aktywnego Profilu QSO i operatora sesji (`session`).
 - Nieoczekiwany błąd programu (panika wątku) daje wpis ERROR ze źródłem `panic` z opisem, nazwą wątku i miejscem błędu.
 - Wpisy nie zawierają haseł ani loginów do clustera.
 
@@ -410,15 +410,15 @@ Okno Cluster (menu Okno → Cluster) pokazuje spoty z serwerów DX Cluster. Prog
 2. **Znak logowania:** serwer wymaga znaku przy logowaniu. OxiLog wysyła znak logowania podany przy serwerze, a gdy pole jest puste, znak stacji aktywnego Profilu QSO. Bez żadnego z nich program się nie łączy. Znak to jedyna informacja, którą program wysyła serwerowi sam; serwer wybiera użytkownik.
 3. W oknie Cluster zaznacz serwer, żeby się połączyć, albo odznacz, żeby się rozłączyć. Po zerwaniu połączenia program sam łączy się ponownie (co 5 s, potem rzadziej, najwyżej co 60 s).
 
-Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
+Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Kolumna Wiek pokazuje, ile minut temu stacja była zgłoszona, np. „5 min”, a przy spocie młodszym niż minuta „Teraz”. Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
 
 **Emisja spotu:** program bierze ją z komentarza (np. `CW`, `FT8`) albo z WSJT-X. Gdy jej tam nie ma, sprawdza typowe częstotliwości FT8 i FT4 (np. 7074 i 7047,5 kHz, do 3 kHz powyżej), a na końcu segment pasma z karty **QRG** w Ustawieniach: CW, DIGI albo SSB. DIGI to nieznana emisja cyfrowa: wybranie takiego spotu nie zmienia emisji w New QSO ani w radiu. Stacja SSB na 7074–7077 kHz bez emisji w komentarzu zostanie uznana za FT8.
 
 **Granice pasm:** spoty spoza granic z karty QRG są ukryte w oknie Cluster i na Band Mapie, a skok po stacjach je pomija. Po poszerzeniu granic wracają od razu.
 
-**Kolory w zawodach** są takie same w oknie Cluster i na Band Mapie. Czerwony znak oznacza stację, która da punkty. Nowy mnożnik ma zielone tło wiersza w Clusterze i zieloną ramkę na Band Mapie. Oznaczenia są niezależne: stacja warta 0 punktów, która da mnożnik (np. własny kraj w CQ WW), ma samą zieleń. Duplikat nie ma żadnego oznaczenia. Gdy punktów nie da się ustalić, stacja jest czerwona.
+**Kolory w zawodach** są takie same w oknie Cluster i na Band Mapie. Czerwony znak oznacza stację, która da punkty. Nowy mnożnik ma zielone tło wiersza w Clusterze i zieloną ramkę na Band Mapie. Oznaczenia są niezależne: stacja warta 0 punktów, która da mnożnik (np. własny kraj w CQ WW), ma samą zieleń. Duplikat według reguł zawodów jest szary, a na Band Mapie ma też „✓” za znakiem; to te same stacje, które pomija skok po stacjach. Gdy punktów nie da się ustalić, stacja jest czerwona.
 
-**Filtr emisji Band Mapy:** lista nad skalą wybiera, które spoty pokazuje Band Mapa: „Wszystkie emisje”, grupę „Fonia” albo „Cyfrowe” lub jedną z emisji zaznaczonych w Ustawieniach na karcie Emisje. W trybie Contest są na niej także emisje zawodów, a wybór emisji w New QSO ustawia filtr. Po wyjściu z zawodów emisja spoza listy wraca do „Wszystkie emisje”. Grupy obejmują też emisje odznaczone w Ustawieniach. Spot, którego emisji program nie zna, jest widoczny przy każdym wyborze, spot w SSB pasuje także do USB i LSB, a spot DIGI do każdej emisji cyfrowej. Wybór jest wspólny dla wszystkich pasm i zostaje po ponownym uruchomieniu. Okna Cluster nie zmienia.
+**Filtr emisji Band Mapy:** lista nad skalą wybiera, które spoty pokazuje Band Mapa: „Wszystkie emisje”, „CW”, „DIGI” (wszystkie cyfrowe) albo „PHONE” (SSB, USB, LSB, AM, FM i fonia cyfrowa). W trybie Contest wybór emisji w New QSO ustawia w filtrze jej grupę. Spot, którego emisji program nie zna, jest widoczny przy każdym wyborze. Wybór jest wspólny dla wszystkich pasm i zostaje po wyjściu z zawodów i po ponownym uruchomieniu. Okna Cluster nie zmienia.
 
 **Czyszczenie Band Mapy:** prawy przycisk myszy na skali Band Mapy otwiera menu z dwoma poleceniami. „Wyczyść starsze niż 15 min” usuwa ze skali bieżącego pasma spoty rysowane bledziej, także spoza widocznego zakresu, a „Wyczyść wszystkie pasma” usuwa wszystkie. Oba polecenia obejmują też spoty ukryte przez filtr emisji i granice pasma. W oknie Cluster spoty zostają. Wyczyszczona stacja wraca na skalę, gdy przyjdzie jej nowszy spot. Menu zamyka Esc albo kliknięcie obok niego.
 
@@ -443,7 +443,7 @@ OxiLog może odbierać komunikaty UDP z WSJT-X uruchomionego na tym samym komput
 2. WSJT-X: File → Settings → Reporting, sekcja „UDP Server”: adres `127.0.0.1` i ten sam port co w OxiLog. Zaznacz „Accept UDP requests” (bez tego WSJT-X nie wyróżni znaków). Po zalogowaniu QSO WSJT-X sam wysyła na ten adres komunikat `LoggedADIF`; opcja „Secondary UDP Server” nie jest potrzebna.
 3. Gdy na porcie 2237 słucha już inny program (np. JTAlert albo GridTracker), ustaw w OxiLog i w WSJT-X inny wspólny port albo skorzystaj z przekazywania UDP w tamtym programie.
 
-**Spoty.** Każdy nowy dekod z rozpoznawalnym znakiem nadawcy (`CQ JA1ABC PM95`, `CQ DX JA1ABC PM95`, `SP9ABC JA1ABC -12`) staje się spotem: czas UTC, znak, częstotliwość sygnału (częstotliwość radia plus przesunięcie), emisja i treść dekodu z SNR, a w kolumnie Serwer „WSJT-X”. Dekod o niskiej pewności ma na końcu znak „?”. OxiLog pomija wolny tekst, nierozwiązane skróty znaków (`<...>`), dekody odtworzone z historii i dekody z odtwarzanego pliku audio. Spot wymaga wcześniejszego komunikatu `Status` z tej samej instancji WSJT-X, bo dopiero on podaje częstotliwość radia. Pole „WSJT-X” obok serwerów w oknie Cluster ukrywa albo pokazuje spoty pochodzące tylko z WSJT-X; nie wpływa na zapis QSO ani na wyróżnianie.
+**Spoty.** Każdy nowy dekod z rozpoznawalnym znakiem nadawcy (`CQ JA1ABC PM95`, `CQ DX JA1ABC PM95`, `SP9ABC JA1ABC -12`) staje się spotem: wiek, znak, częstotliwość sygnału (częstotliwość radia plus przesunięcie), emisja i treść dekodu z SNR, a w kolumnie Serwer „WSJT-X”. Dekod o niskiej pewności ma na końcu znak „?”. OxiLog pomija wolny tekst, nierozwiązane skróty znaków (`<...>`), dekody odtworzone z historii i dekody z odtwarzanego pliku audio. Spot wymaga wcześniejszego komunikatu `Status` z tej samej instancji WSJT-X, bo dopiero on podaje częstotliwość radia. Pole „WSJT-X” obok serwerów w oknie Cluster ukrywa albo pokazuje spoty pochodzące tylko z WSJT-X; nie wpływa na zapis QSO ani na wyróżnianie.
 
 **Wyróżnianie.** Gdy wiarygodny dekod na żywo pochodzi od stacji z kraju DXCC bez żadnego QSO w otwartym logu, OxiLog odsyła do tej instancji `HighlightCallsign` (czerwone tło, raz na okres). Wymaga to listy krajów i wczytanego zestawienia DXCC logu. Po zapisaniu QSO z tym krajem kolejne dekody nie są już wyróżniane.
 

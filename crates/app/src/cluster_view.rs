@@ -6,7 +6,7 @@ use iced::widget::{Space, button, checkbox, column, container, mouse_area, pick_
 use iced::{Alignment, Fill, Length, Theme};
 
 use super::{El, SIZE, btn, error, input, labelled, pick, weak};
-use crate::app::{App, ClusterFilterChoice, Message, ServerField, TableId};
+use crate::app::{App, ClusterFilterChoice, Message, ServerField, TableId, unix_now};
 use crate::cluster::{BandFilter, ClusterSettings, ClusterStatus, FILTER_BANDS};
 use crate::dxcc_state::{Mark, SpotMarks};
 use crate::fields::format_khz;
@@ -34,14 +34,42 @@ fn spot_row_style(theme: &Theme, multiplier: bool, selected: bool, odd: bool) ->
     container::Style { background: background.map(Into::into), text_color, border, ..Default::default() }
 }
 
+/// Oznaczenia spotu wspólne dla okna Cluster i Band Mapy (add-contest-dupe-color D2).
+/// `multiplier` i `dupe` są ustawiane tylko w trybie Contest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpotLook {
+    pub marks: SpotMarks,
+    pub multiplier: bool,
+    pub dupe: bool,
+}
+
+/// Wiek spotu w pełnych minutach; poniżej minuty, także przy czasie z przyszłości, „Teraz”
+/// (show-spot-age D1).
+fn age(now: i64, time: i64) -> String {
+    match (now - time) / 60 {
+        ..1 => tr!("cluster-age-now"),
+        minutes => tr!("cluster-age-min", count = minutes),
+    }
+}
+
+/// Kolumna ze znakiem stacji.
+const CALL_COLUMN: usize = 1;
+
+/// Kolor tekstu komórki z oznaczeniem `mark`; duplikat ma szary tylko znak
+/// (add-contest-dupe-color D4). `None`: zwykły kolor.
+fn cell_color(theme: &Theme, look: SpotLook, column: usize, mark: Option<Mark>) -> Option<iced::Color> {
+    if look.dupe && column == CALL_COLUMN { Some(style::dupe_text(theme)) } else { mark.map(|m| style::spot_mark_text(theme, m)) }
+}
+
 impl App {
-    pub(crate) fn cluster_spot_marks(&self, spot: &oxilog_core::spot::Spot) -> (SpotMarks, bool) {
+    pub(crate) fn spot_look(&self, spot: &oxilog_core::spot::Spot) -> SpotLook {
         match self.contest_spot(spot) {
-            Some(status) => (
-                SpotMarks { row: status.points.then_some(Mark::New), ..Default::default() },
-                status.multiplier,
-            ),
-            None => (self.spot_marks.get(&spot.id).copied().unwrap_or_default(), false),
+            Some(status) => SpotLook {
+                marks: SpotMarks { row: status.points.then_some(Mark::New), ..Default::default() },
+                multiplier: status.multiplier,
+                dupe: status.dupe,
+            },
+            None => SpotLook { marks: self.spot_marks.get(&spot.id).copied().unwrap_or_default(), ..Default::default() },
         }
     }
 
@@ -156,7 +184,7 @@ impl App {
         let widths = crate::table::fit_widths(&WIDTHS, available - crate::table::SCROLLBAR_W);
         let total: f32 = widths.iter().sum();
         let names: [_; WIDTHS.len()] = [
-            tr!("cluster-col-time"),
+            tr!("cluster-col-age"),
             tr!("cluster-col-dx"),
             tr!("col-khz"),
             crate::i18n::field_label(oxilog_core::field::MODE),
@@ -171,11 +199,12 @@ impl App {
         let first = ((scroll.offset / ROW_H).floor().max(0.0) as usize).min(spots.len());
         let count = ((scroll.height / ROW_H).ceil() as usize + 2).min(spots.len() - first);
         let mut body = column![Space::new().height(first as f32 * ROW_H)];
+        let now = unix_now();
         for (n, s) in spots[first..first + count].iter().enumerate() {
-            let t = s.time.rem_euclid(86_400);
             let t13 = |v: String| -> El<'static> { text(v).size(13).into() };
             // Oznaczenie kraju trafia na znak DX, a oznaczenie pasma na częstotliwość.
-            let (marks, multiplier) = self.cluster_spot_marks(s);
+            let look = self.spot_look(s);
+            let marks = look.marks;
             let marked_text = |value: String, marked: bool| -> El<'static> {
                 let label = text(value).size(13);
                 if marked { label.font(bold()).into() } else { label.into() }
@@ -183,7 +212,7 @@ impl App {
             // Bieżące nazwy widocznych źródeł; usunięte serwery pomijane (D2).
             let servers = cluster.source_names(s);
             let cells: [El<'static>; WIDTHS.len()] = [
-                t13(format!("{:02}:{:02}", t / 3600, t % 3600 / 60)),
+                t13(age(now, s.time)),
                 text(s.dx_call.clone()).size(13).font(bold()).into(),
                 marked_text(format_khz(Some(s.freq_hz)), marks.band.is_some()),
                 marked_text(s.mode.unwrap_or_default().to_owned(), marks.mode.is_some()),
@@ -195,16 +224,12 @@ impl App {
             let selected = self.spot_selected == Some(s.id);
             let odd = (first + n) % 2 == 1;
             let cell_marks: [_; WIDTHS.len()] = [None, marks.row, marks.band, marks.mode, None, None, marks.sota, None];
-            let line_cells = cells.into_iter().zip(widths.iter().copied()).zip(cell_marks).map(|((c, w), m)| match m {
-                None => cell(c, w),
-                Some(m) => container(cell(c, w))
-                    .style(move |t: &Theme| container::Style {
-                        text_color: Some(style::spot_mark_text(t, m)),
-                        ..Default::default()
-                    })
-                    .into(),
+            let line_cells = cells.into_iter().zip(widths.iter().copied()).zip(cell_marks).enumerate().map(|(column, ((c, w), m))| {
+                container(cell(c, w))
+                    .style(move |t: &Theme| container::Style { text_color: cell_color(t, look, column, m), ..Default::default() })
+                    .into()
             });
-            let line = container(row(line_cells)).style(move |theme| spot_row_style(theme, multiplier, selected, odd));
+            let line = container(row(line_cells)).style(move |theme| spot_row_style(theme, look.multiplier, selected, odd));
             body = body.push(mouse_area(line).on_press(Message::SpotClick(s.id)).on_double_click(Message::SpotOpen(s.id)));
         }
         body = body.push(Space::new().height((spots.len() - first - count) as f32 * ROW_H));
@@ -281,6 +306,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// show-spot-age 1.1.
+    #[test]
+    fn wiek_spotu() {
+        use crate::i18n::{Lang, set_lang};
+        for (lang, now) in [(Lang::Pl, "Teraz"), (Lang::En, "Now")] {
+            set_lang(lang);
+            for (seconds, expected) in [(-120, now), (0, now), (59, now), (60, "1 min"), (330, "5 min"), (3600, "60 min")] {
+                assert_eq!(age(1_000_000 + seconds, 1_000_000), expected, "{seconds} s");
+            }
+        }
+    }
 
     #[test]
     fn mnoznik_i_zaznaczenie_w_obu_motywach() {

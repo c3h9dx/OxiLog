@@ -51,12 +51,12 @@ Po utracie połączenia z serwerem, które nie zostało przerwane przez użytkow
 - **THEN** w ciągu minuty okno pokazuje przy tym serwerze brak połączenia, a po powrocie sieci program sam łączy się z nim ponownie
 
 ### Requirement: Lista spotów
-Cluster SHALL pokazywać do 1000 spotów z ostatnich 60 minut od najnowszych. Kolumny obejmują czas UTC, znak DX, częstotliwość, emisję, zgłaszającego, komentarz, SOTA i serwer. Jeden spot MUST mieć jeden wiersz z bieżącymi nazwami źródeł w kolejności nadejścia. Tabela MUST wypełniać szerokość okna, rozdzielać nadmiar miejsca proporcjonalnie do podstawowych szerokości kolumn i umożliwiać przewijanie poziome przy ich niedoborze. Inne linie MUST trafiać wyłącznie do konsoli ich serwera.
+Cluster SHALL pokazywać do 1000 spotów z ostatnich 60 minut od najnowszych. Kolumny obejmują wiek, znak DX, częstotliwość, emisję, zgłaszającego, komentarz, SOTA i serwer. Jeden spot MUST mieć jeden wiersz z bieżącymi nazwami źródeł w kolejności nadejścia. Tabela MUST wypełniać szerokość okna, rozdzielać nadmiar miejsca proporcjonalnie do podstawowych szerokości kolumn i umożliwiać przewijanie poziome przy ich niedoborze. Inne linie MUST trafiać wyłącznie do konsoli ich serwera.
 
 #### Scenario: Nowy spot
 - **GIVEN** otwarte okno Cluster i połączenie z serwerem
 - **WHEN** serwer przysyła linię `DX de SP9XYZ:    14025.0  DL1ABC       CW up 1          1234Z`
-- **THEN** na górze tabeli pojawia się spot DL1ABC na 14025,0 kHz, zgłoszony przez SP9XYZ o 12:34 UTC, a tabela ma kolumnę częstotliwości bez osobnej kolumny pasma
+- **THEN** na górze tabeli pojawia się spot DL1ABC na 14025,0 kHz, zgłoszony przez SP9XYZ, a tabela ma kolumnę częstotliwości bez osobnej kolumny pasma
 
 #### Scenario: Stare spoty
 - **GIVEN** spot zgłoszony 61 minut temu
@@ -209,7 +209,7 @@ W trybie Standard okno Cluster SHALL wyróżniać tekst referencji SOTA według 
 - **THEN** znak DX ma zwykły kolor tekstu, a napis OK/KR-001 jest czerwony i pogrubiony
 
 ### Requirement: Oznaczenia spotów w trybie Contest
-W trybie Contest okno Cluster SHALL zamiast oznaczeń nowości DXCC wyróżniać komórkę znaku, gdy stacja da punkty w aktywnym profilu zawodów, a cały wiersz, gdy łączność da nowy mnożnik. Oba oznaczenia MUST być niezależne: mnożnik wart 0 punktów wyróżnia tylko wiersz. Band Map SHALL używać tych samych oznaczeń: koloru podpisu dla punktów i ramki dla mnożnika.
+W trybie Contest okno Cluster SHALL zamiast oznaczeń nowości DXCC wyróżniać komórkę znaku, gdy stacja da punkty w aktywnym profilu zawodów, a cały wiersz, gdy łączność da nowy mnożnik. Oba oznaczenia MUST być niezależne: mnożnik wart 0 punktów wyróżnia tylko wiersz. Znak duplikatu według reguły aktywnych zawodów SHALL być szary, a jego wiersz MUST NOT być wyróżniony. Band Map SHALL używać tych samych oznaczeń: koloru podpisu dla punktów i duplikatu oraz ramki dla mnożnika.
 
 #### Scenario: Nowa stacja bez mnożnika
 - **GIVEN** zawody CQ WW, w profilu QSO z Niemcami i strefą 14 na 20M, bez QSO z DL2XYZ
@@ -224,7 +224,7 @@ W trybie Contest okno Cluster SHALL zamiast oznaczeń nowości DXCC wyróżniać
 #### Scenario: Duplikat
 - **GIVEN** zawody CQ WW, w profilu QSO z DL2XYZ na 20M
 - **WHEN** cluster przysyła spot DL2XYZ na 14 030 kHz
-- **THEN** ani znak, ani wiersz nie są wyróżnione
+- **THEN** znak DL2XYZ jest szary, pozostałe komórki mają zwykły kolor, a wiersz zwykłe tło
 
 #### Scenario: Mnożnik bez punktów
 - **GIVEN** zawody CQ WW, stacja z Polski, bez QSO z Polską na 20M w profilu
@@ -278,7 +278,7 @@ W trybie Standard oznaczenia nowości SHALL wyróżniać tekst bez zmiany tła. 
 - **THEN** wiersz traci tło mnożnika po ponownej ocenie spotu
 
 ### Requirement: Spoty z WSJT-X
-OxiLog SHALL wyświetlać w Clusterze nowe dekody odebrane na żywo z rozpoznawalnym znakiem nadającej stacji i znaną częstotliwością. Spot MUST pokazywać czas UTC, znak, częstotliwość sygnału, znaną emisję i treść dekodu. Kolumna Serwer MUST zawierać „WSJT-X”. Spoty SHALL podlegać obowiązującym filtrom pasma i limitom listy.
+OxiLog SHALL wyświetlać w Clusterze nowe dekody odebrane na żywo z rozpoznawalnym znakiem nadającej stacji i znaną częstotliwością. Spot MUST pokazywać wiek, znak, częstotliwość sygnału, znaną emisję i treść dekodu. Kolumna Serwer MUST zawierać „WSJT-X”. Spoty SHALL podlegać obowiązującym filtrom pasma i limitom listy.
 
 #### Scenario: Dekod CQ
 - **GIVEN** WSJT-X odbiera FT8 przy częstotliwości radia 14 074 kHz
@@ -375,3 +375,33 @@ W trybie Contest stacja SHALL być oznaczona jako dająca punkty, gdy nie jest d
 - **GIVEN** zawody IARU HF i spot stacji, której odebrana wymiana nie jest znana
 - **WHEN** punktów nie da się ustalić bez tej wymiany
 - **THEN** stacja jest oznaczona jako dająca punkty
+
+### Requirement: Czytelność znaku duplikatu
+Szary kolor znaku duplikatu w oknie Cluster MUST być czytelny na zwykłym, naprzemiennym i zaznaczonym wierszu oraz MUST różnić się od zwykłego koloru tekstu, w jasnym i ciemnym wyglądzie.
+
+#### Scenario: Zaznaczony duplikat
+- **GIVEN** duplikat w tabeli w ciemnym wyglądzie
+- **WHEN** operator zaznacza jego wiersz
+- **THEN** szary znak stacji nadal jest czytelny, a zaznaczenie widoczne
+
+### Requirement: Wiek spotu
+Tabela spotów SHALL pokazywać wiek spotu w pełnych minutach od czasu UTC spotu, np. „5 min”. Spot młodszy niż minuta, także z czasem późniejszym niż zegar komputera, MUST mieć zamiast liczby „Teraz” (po angielsku „Now”). Wiek w otwartym oknie MUST być aktualny z dokładnością do 30 sekund, także gdy nie przychodzą nowe spoty.
+
+#### Scenario: Wiek w minutach
+- **GIVEN** spot z czasem 12:34 UTC
+- **WHEN** jest 12:39:30 UTC
+- **THEN** w kolumnie „Wiek” przy spocie widać „5 min”, a tabela nie ma kolumny z czasem UTC
+
+#### Scenario: Świeży spot
+- **GIVEN** interfejs po polsku i spot z czasem 12:34 UTC
+- **WHEN** jest 12:34:59 UTC
+- **THEN** w kolumnie „Wiek” widać „Teraz”
+
+#### Scenario: Zegar komputera spóźnia się
+- **WHEN** serwer przysyła spot z czasem o 2 minuty późniejszym niż zegar komputera
+- **THEN** w kolumnie „Wiek” widać „Teraz”
+
+#### Scenario: Cisza na clusterze
+- **GIVEN** otwarte okno Cluster ze spotem, przy którym widać „Teraz”
+- **WHEN** przez dwie minuty nie przychodzi nic nowego, a użytkownik nic nie robi
+- **THEN** przy spocie widać kolejno „1 min” i „2 min”

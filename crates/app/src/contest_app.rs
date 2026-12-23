@@ -268,7 +268,6 @@ impl App {
         crate::applog::info("mode", "Standard mode");
         self.settings.work_mode = WorkMode::Standard;
         self.active_contest = None;
-        self.drop_unlisted_filter();
         self.clear_contest_marks();
         self.run_place = None;
         self.marks_stale = true;
@@ -402,7 +401,6 @@ impl App {
             crate::applog::info("mode", format!("Contest mode: {definition_name}, profile \"{profile_name}\""));
             self.settings.contest_sessions.insert(id, session);
             self.settings.work_mode = WorkMode::Contest;
-            self.drop_unlisted_filter();
             self.clear_contest_marks();
             self.contest_picker = None;
             self.entry_active = true;
@@ -506,33 +504,25 @@ impl App {
         active.definition.fields(country, sent)
     }
 
-    /// Emisje z definicji aktywnych zawodów; puste poza zawodami i gdy definicja ich nie podaje.
-    pub(crate) fn definition_modes(&self) -> Vec<String> {
-        self.active_contest.iter().flat_map(|active| &active.definition.modes).map(|m| m.trim().to_ascii_uppercase()).collect()
-    }
-
-    /// Lista emisji w New QSO w układzie Contest: z definicji zawodów, a bez nich z karty
-    /// Emisje (improve-contest-entry-mode D1).
+    /// Lista emisji w New QSO w układzie Contest: emisje z definicji zawodów, każda z emisjami,
+    /// które się do niej zaliczają (expand-contest-mode-list D1), a bez nich z karty Emisje
+    /// (improve-contest-entry-mode D1).
     pub(crate) fn contest_modes(&self) -> Vec<String> {
-        let modes = self.definition_modes();
+        let mut modes: Vec<String> = Vec::new();
+        for allowed in self.active_contest.iter().flat_map(|active| &active.definition.modes) {
+            let allowed = allowed.trim().to_ascii_uppercase();
+            let matching: Vec<String> = oxilog_core::band::modes_matching(&allowed).map(str::to_owned).collect();
+            for mode in std::iter::once(allowed).chain(matching) {
+                if !modes.contains(&mode) {
+                    modes.push(mode);
+                }
+            }
+        }
         if modes.is_empty() { self.settings.mode_list().map(str::to_owned).collect() } else { modes }
     }
 
-    /// Filtr emisji Band Mapy z uwzględnieniem emisji aktywnych zawodów.
-    pub(crate) fn band_map_filter(&self) -> &str {
-        self.settings.band_map_filter(&self.definition_modes())
-    }
-
-    /// Po zmianie zawodów i wyjściu z nich: filtr, którego nie ma już na liście, znika na
-    /// stałe, żeby nie wrócił po cichu przy następnym wejściu (improve-contest-entry-mode D2).
-    fn drop_unlisted_filter(&mut self) {
-        if self.band_map_filter().is_empty() {
-            self.settings.band_map.mode_filter.clear();
-        }
-    }
-
-    /// Wybór emisji z listy w New QSO: formularz, filtr Band Mapy i połączone radio
-    /// (improve-contest-entry-mode D2, D7).
+    /// Wybór emisji z listy w New QSO: formularz, grupa w filtrze Band Mapy i połączone radio
+    /// (improve-contest-entry-mode D7, simplify-bandmap-mode-filter D4).
     pub(crate) fn choose_contest_mode(&mut self, mode: String) {
         let Some(log) = self.core.log.as_mut().filter(|_| self.active_contest.is_some()) else { return };
         self.entry_active = true;
@@ -546,7 +536,7 @@ impl App {
         if let (Some(cmd), Some(tx)) = (cmd, &self.rig_cmd) {
             let _ = tx.send(cmd);
         }
-        self.settings.band_map.mode_filter = mode;
+        self.settings.band_map.mode_filter = crate::bandmap::filter_for(&mode).to_owned();
     }
 
     /// Czy pole ma teraz błąd, według tych samych reguł co zapis QSO

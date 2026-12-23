@@ -40,6 +40,9 @@ pub struct SpotMark {
     pub points: bool,
     /// Nowy mnożnik, niezależnie od punktów.
     pub multiplier: bool,
+    /// Stacja jest już w logu według reguły zawodów, bez względu na punkty. Duplikat nie ma
+    /// innych oznaczeń (add-contest-dupe-color D1).
+    pub dupe: bool,
 }
 
 type DupeKey = (String, Option<String>, Option<ModeGroup>);
@@ -309,10 +312,10 @@ impl ContestState {
             DIGI => def.modes.iter().find(|m| mode_group(m) == Some(ModeGroup::Digital)).map_or(DIGI, String::as_str),
             mode => mode,
         };
-        if (mode.is_empty() && def.dupe == Dupe::PerBandMode)
-            || (spot.band.is_none() && def.dupe != Dupe::Once)
-            || self.is_dupe(def, &spot.dx_call, spot.band, mode)
-        {
+        if self.is_dupe(def, &spot.dx_call, spot.band, mode) {
+            return SpotMark { dupe: true, ..SpotMark::default() };
+        }
+        if (mode.is_empty() && def.dupe == Dupe::PerBandMode) || (spot.band.is_none() && def.dupe != Dupe::Once) {
             return SpotMark::default();
         }
         let info = cty.and_then(|table| table.lookup(&spot.dx_call));
@@ -346,6 +349,7 @@ impl ContestState {
             multiplier: !self
                 .new_multipliers(def, station_country, cty, &qso, known)
                 .is_empty(),
+            dupe: false,
         }
     }
 }
@@ -610,18 +614,19 @@ mod spots {
             state.spot_mark(cq, &StationSide::default(), Some(269), Some(&cty), &spot("DL2XYZ")),
             SpotMark {
                 points: true,
-                multiplier: false
+                ..SpotMark::default()
             }
         );
         assert_eq!(
             state.spot_mark(cq, &StationSide::default(), Some(269), Some(&cty), &spot("DL1ABC")),
-            SpotMark::default()
+            SpotMark { dupe: true, ..SpotMark::default() }
         );
         assert_eq!(
             state.spot_mark(cq, &StationSide::default(), Some(269), Some(&cty), &spot("JA1ABC")),
             SpotMark {
                 points: true,
-                multiplier: true
+                multiplier: true,
+                dupe: false
             }
         );
 
@@ -635,7 +640,7 @@ mod spots {
         );
         assert_eq!(
             state.spot_mark(arrl, &StationSide::default(), Some(269), Some(&cty), &spot("K1XYZ")),
-            SpotMark { points: true, multiplier: false }
+            SpotMark { points: true, ..SpotMark::default() }
         );
     }
 
@@ -678,6 +683,37 @@ mod spots {
         assert!(mark(&def, &[], "DL1ABC"));
         assert!(!mark(&def, &[station("DL1ABC", 230, "20M", "RTTY", 14, "14")], "DL1ABC"), "duplikat w RTTY");
         assert!(!def.allows_mode(DIGI), "DIGI nie jest emisją QSO");
+    }
+
+    /// add-contest-dupe-color 1.1: duplikat według reguły zawodów i pierwszeństwo przed resztą.
+    #[test]
+    fn duplikat_w_ocenie_spotu() {
+        let cty = CtyList::parse(include_str!("../../testdata/cty.csv")).unwrap();
+        let mut def = Catalog::read(&repo()).definitions["cq-ww-cw"].clone();
+        def.modes = vec!["CW".into(), "SSB".into(), "RTTY".into()];
+        let worked = [station("DL1ABC", 230, "20M", "CW", 14, "14")];
+        let mark = |def: &Definition, worked: &[ContestQso], call: &str, band: &'static str, mode: &'static str| {
+            let spot = crate::spot::Spot { band: Some(band), mode: Some(mode), ..spot(call) };
+            build(def, Some(269), Some(&cty), worked).spot_mark(def, &StationSide::default(), Some(269), Some(&cty), &spot)
+        };
+        // Reguła, ta sama emisja, inna emisja, inne pasmo.
+        for (rule, same, other_mode, other_band) in
+            [(Dupe::Once, true, true, true), (Dupe::PerBand, true, true, false), (Dupe::PerBandMode, true, false, false)]
+        {
+            def.dupe = rule;
+            assert_eq!(mark(&def, &worked, "DL1ABC", "20M", "CW").dupe, same);
+            assert_eq!(mark(&def, &worked, "DL1ABC", "20M", "SSB").dupe, other_mode);
+            assert_eq!(mark(&def, &worked, "DL1ABC", "40M", "CW").dupe, other_band);
+            assert!(!mark(&def, &worked, "DL2XYZ", "20M", "CW").dupe);
+        }
+        let duplicate = SpotMark { dupe: true, ..SpotMark::default() };
+        let rtty = [station("DL1ABC", 230, "20M", "RTTY", 14, "14")];
+        assert_eq!(mark(&def, &rtty, "DL1ABC", "20M", DIGI), duplicate, "nieznana emisja cyfrowa");
+        let poland = [station("SP5XYZ", 269, "20M", "CW", 15, "15")];
+        assert_eq!(mark(&def, &poland, "SP5XYZ", "20M", "CW"), duplicate, "stacja za 0 punktów w logu");
+        assert!(!mark(&def, &[], "SP5XYZ", "20M", "CW").dupe, "stacja za 0 punktów");
+        def.modes = vec!["CW".into()];
+        assert_eq!(mark(&def, &worked, "DL1ABC", "20M", "SSB"), SpotMark::default(), "niedozwolona emisja");
     }
 
     #[test]

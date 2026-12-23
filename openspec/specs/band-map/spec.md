@@ -188,58 +188,78 @@ Czyszczenie SHALL dotyczyć tylko Band Mapy: okno Cluster i pozostałe okna MUST
 - **THEN** skala nie pokazuje DL1ABC, a okno Cluster ma oba spoty
 
 ### Requirement: Lista emisji Band Mapy
-Okno Band Map SHALL mieć nad skalą listę wyboru emisji z pozycjami: wszystkie emisje, grupy Fonia i Cyfrowe, emisje zaznaczone na karcie Emisje w Ustawieniach oraz w trybie Contest emisje zawodów. Pozycja wszystkich emisji i obie grupy MUST być na liście zawsze. Domyślnie MUST być wybrane wszystkie emisje. Gdy operator odznaczy w Ustawieniach emisję wybraną na Band Mapie, wybór MUST wrócić do wszystkich emisji.
+Okno Band Map SHALL mieć nad skalą listę wyboru z dokładnie czterema pozycjami w tej kolejności: „Wszystkie emisje”, „CW”, „DIGI” i „PHONE”. Lista MUST być taka sama w trybie Standard i Contest oraz MUST NOT zależeć od karty Emisje w Ustawieniach ani od zawodów. Domyślnie MUST być wybrane „Wszystkie emisje”. Zapisany wybór spoza listy MUST oznaczać wszystkie emisje, bez utraty pozostałych ustawień.
 
 #### Scenario: Pierwsze otwarcie
 - **GIVEN** ustawienia bez zapisanego wyboru emisji i znana częstotliwość na 20M
 - **WHEN** operator otwiera okno Band Map
 - **THEN** nad skalą jest lista z wybraną pozycją „Wszystkie emisje”, a skala pokazuje spoty we wszystkich emisjach
 
+#### Scenario: Lista w zawodach
+- **GIVEN** aktywne zawody PGA-DIGI z emisjami RTTY i PSK
+- **WHEN** operator rozwija listę nad skalą
+- **THEN** lista ma pozycje „Wszystkie emisje”, „CW”, „DIGI” i „PHONE”
+
 #### Scenario: Odznaczenie wybranej emisji
-- **GIVEN** tryb Standard i wybrana na Band Mapie emisja FT4
-- **WHEN** operator odznacza FT4 na karcie Emisje, a potem zaznacza ją ponownie
-- **THEN** po odznaczeniu FT4 znika z listy, a Band Mapa pokazuje wszystkie emisje, także po ponownym zaznaczeniu
+- **GIVEN** wybrana na Band Mapie pozycja CW
+- **WHEN** operator odznacza CW na karcie Emisje
+- **THEN** lista Band Mapy się nie zmienia i nadal jest na niej wybrane CW
+
+#### Scenario: Zapisana pojedyncza emisja
+- **GIVEN** plik ustawień z filtrem RTTY i nazwą stanowiska RUN1
+- **WHEN** operator uruchamia program i otwiera Band Map
+- **THEN** wybrane są „Wszystkie emisje”, a nazwa stanowiska to nadal RUN1
 
 ### Requirement: Filtr emisji Band Mapy
-Skala MUST pokazywać tylko spoty, których emisja należy do wybranej grupy albo jest wybraną emisją. Grupy MUST obejmować także emisje odznaczone w Ustawieniach. Spot w ogólnym SSB MUST pasować także do USB i LSB, a spot w USB albo LSB do SSB. Spot z emisją DIGI MUST pasować do grupy Cyfrowe i do każdej emisji cyfrowej. Spot bez emisji MUST pasować do każdego wyboru. Spoty niepasujące MUST NOT być liczone jako pominięte podpisy.
+Skala MUST pokazywać tylko spoty, których emisja należy do wybranej grupy: CW, DIGI (wszystkie emisje cyfrowe, także nieznana emisja DIGI) albo PHONE (SSB, USB, LSB, AM, FM i fonia cyfrowa). Spot bez emisji MUST pasować do każdego wyboru. Spoty niepasujące MUST NOT być liczone jako pominięte podpisy.
 
 #### Scenario: Pojedyncza emisja
-- **GIVEN** okno Band Map na 20M ze spotami DL1ABC w FT8, OK1XYZ w FT4 i G4ABC w CW w widocznym zakresie skali
-- **WHEN** operator wybiera z listy FT8
-- **THEN** na skali zostaje tylko DL1ABC, bez licznika pominiętych podpisów
+- **GIVEN** okno Band Map na 20M ze spotami DL1ABC w FT8 i G4ABC w CW w widocznym zakresie skali
+- **WHEN** operator wybiera z listy CW
+- **THEN** na skali zostaje tylko G4ABC, bez licznika pominiętych podpisów
 
 #### Scenario: Grupa emisji
-- **GIVEN** okno Band Map na 20M ze spotami w FT8, RTTY, JT9 i CW w widocznym zakresie skali, emisja JT9 odznaczona w Ustawieniach
-- **WHEN** operator wybiera z listy Cyfrowe
-- **THEN** skala pokazuje spoty w FT8, RTTY i JT9, a spotu w CW nie pokazuje
+- **GIVEN** okno Band Map na 20M ze spotami w FT8, RTTY, JT9, DIGI, CW i SSB w widocznym zakresie skali
+- **WHEN** operator wybiera z listy DIGI
+- **THEN** skala pokazuje spoty w FT8, RTTY, JT9 i DIGI, a w CW i SSB nie, bez licznika pominiętych podpisów
+
+#### Scenario: Grupa PHONE
+- **GIVEN** spoty w SSB, USB, FM, CW i DIGI w widocznym zakresie skali
+- **WHEN** operator wybiera z listy PHONE
+- **THEN** skala pokazuje spoty w SSB, USB i FM, a w CW i DIGI nie
 
 #### Scenario: Wstęga boczna
-- **GIVEN** emisja USB zaznaczona na karcie Emisje i spot OK1XYZ w SSB w widocznym zakresie skali
-- **WHEN** operator wybiera z listy USB
-- **THEN** skala pokazuje OK1XYZ
+- **GIVEN** spoty DL1ABC w USB i OK1XYZ w SSB w widocznym zakresie skali
+- **WHEN** operator wybiera z listy PHONE
+- **THEN** skala pokazuje oba spoty
 
 #### Scenario: Nieznana emisja cyfrowa
 - **GIVEN** spot DL1ABC na 14 085,0 kHz z emisją DIGI w widocznym zakresie skali
-- **WHEN** operator wybiera kolejno Cyfrowe, RTTY, CW i Fonia
-- **THEN** skala pokazuje DL1ABC przy Cyfrowe i RTTY, a przy CW i Fonia nie
+- **WHEN** operator wybiera kolejno DIGI, CW i PHONE
+- **THEN** skala pokazuje DL1ABC tylko przy DIGI
+
+#### Scenario: Spot bez nazwy emisji w komentarzu
+- **GIVEN** domyślne granice pasm i spot DL1ABC na 7 150,0 kHz bez nazwy emisji w komentarzu
+- **WHEN** operator wybiera kolejno PHONE, CW i DIGI
+- **THEN** skala pokazuje DL1ABC tylko przy PHONE
 
 #### Scenario: Spot bez emisji
 - **GIVEN** okno Band Map na 70CM i spot JA1ABC na 432 200,0 kHz, dla którego program nie ustalił emisji
-- **WHEN** operator wybiera kolejno CW, Fonia i FT8
+- **WHEN** operator wybiera kolejno CW, DIGI i PHONE
 - **THEN** skala za każdym razem pokazuje JA1ABC
 
 #### Scenario: Nowy spot przy włączonym filtrze
-- **GIVEN** okno Band Map na 20M z wybraną emisją CW
+- **GIVEN** okno Band Map na 20M z wybraną pozycją CW
 - **WHEN** cluster przysyła spot DL1ABC w CW i spot OK1XYZ w SSB, oba w widocznym zakresie skali
 - **THEN** na skali pojawia się tylko DL1ABC
 
 #### Scenario: Powrót do wszystkich emisji
-- **GIVEN** wybrana emisja CW i spot OK1XYZ w SSB, którego skala nie pokazuje
-- **WHEN** operator wybiera wszystkie emisje
+- **GIVEN** wybrana pozycja CW i spot OK1XYZ w SSB, którego skala nie pokazuje
+- **WHEN** operator wybiera „Wszystkie emisje”
 - **THEN** OK1XYZ pojawia się na skali
 
 ### Requirement: Zasięg i trwałość filtra emisji
-Filtr emisji SHALL dotyczyć tylko tego, co pokazuje skala Band Mapy: okno Cluster i pozostałe okna MUST działać bez zmian, a zmiana filtra MUST NOT przestrajać radia ani zmieniać New QSO. Polecenia czyszczenia Band Mapy MUST obejmować także spoty ukryte przez filtr. Wybór MUST obowiązywać na wszystkich pasmach i być zapamiętany lokalnie.
+Filtr emisji SHALL dotyczyć tego, co pokazuje skala Band Mapy, i stacji objętych skokiem: okno Cluster i pozostałe okna MUST działać bez zmian, a zmiana filtra MUST NOT przestrajać radia ani zmieniać New QSO. Polecenia czyszczenia Band Mapy MUST obejmować także spoty ukryte przez filtr. Wybór MUST obowiązywać na wszystkich pasmach, zostawać po wejściu w zawody i wyjściu z nich oraz być zapamiętany lokalnie.
 
 #### Scenario: Okno Cluster przy włączonym filtrze
 - **GIVEN** spot OK1XYZ w SSB widoczny w oknie Cluster i na Band Mapie, radio na 14 025 kHz
@@ -247,13 +267,18 @@ Filtr emisji SHALL dotyczyć tylko tego, co pokazuje skala Band Mapy: okno Clust
 - **THEN** OK1XYZ znika ze skali, a w oknie Cluster zostaje, radio i New QSO się nie zmieniają
 
 #### Scenario: Ponowne uruchomienie
-- **GIVEN** wybrana grupa Cyfrowe
+- **GIVEN** wybrana pozycja DIGI
 - **WHEN** operator zmienia pasmo, a potem uruchamia program ponownie
-- **THEN** na liście nadal jest wybrana grupa Cyfrowe
+- **THEN** na liście nadal jest wybrana pozycja DIGI
+
+#### Scenario: Wyjście z zawodów
+- **GIVEN** aktywne zawody i filtr DIGI
+- **WHEN** operator przełącza program na tryb Standard
+- **THEN** filtr nadal pokazuje DIGI
 
 #### Scenario: Czyszczenie przy włączonym filtrze
-- **GIVEN** spoty w CW i SSB na 20M oraz wybrana emisja CW
-- **WHEN** operator wybiera „Wyczyść wszystkie pasma”, a potem wszystkie emisje
+- **GIVEN** spoty w CW i SSB na 20M oraz wybrana pozycja CW
+- **WHEN** operator wybiera „Wyczyść wszystkie pasma”, a potem „Wszystkie emisje”
 - **THEN** skala nie pokazuje żadnego z tych spotów
 
 ### Requirement: Skok po stacjach Band Mapy
@@ -348,24 +373,6 @@ Skrót skoku SHALL działać z każdego okna i każdej ramki programu, poza okna
 - **WHEN** operator naciska Ctrl+↓
 - **THEN** przesuwa się wyróżnienie na liście operatorów, a New QSO się nie zmienia
 
-### Requirement: Emisje zawodów na liście Band Mapy
-W trybie Contest lista emisji Band Mapy SHALL zawierać także emisje z definicji aktywnych zawodów niezaznaczone na karcie Emisje. Wybrana emisja ogólna MUST obejmować spoty w jej podtrybach. Po zmianie zawodów albo wyjściu z trybu Contest wybór, którego nie ma już na liście, MUST wrócić do wszystkich emisji.
-
-#### Scenario: PSK w PGA-DIGI
-- **GIVEN** aktywne zawody PGA-DIGI i spoty na 80M w PSK31, RTTY i CW
-- **WHEN** operator wybiera na Band Mapie PSK
-- **THEN** skala pokazuje spot w PSK31, a nie pokazuje spotów w RTTY i CW
-
-#### Scenario: Wyjście z zawodów
-- **GIVEN** aktywne zawody PGA-DIGI i filtr ustawiony na PSK
-- **WHEN** operator przełącza program na tryb Standard
-- **THEN** lista Band Mapy nie ma pozycji PSK i pokazuje wybrane „Wszystkie emisje”, także po powrocie do zawodów
-
-#### Scenario: Ponowne uruchomienie w zawodach
-- **GIVEN** aktywne zawody PGA-DIGI i filtr ustawiony na PSK
-- **WHEN** operator zamyka i uruchamia program, a program wraca do tych zawodów
-- **THEN** filtr nadal pokazuje PSK
-
 ### Requirement: Spoty Band Mapy poza granicami
 Band Mapa SHALL pomijać spoty spoza granic pasma z karty QRG i MUST NOT liczyć ich jako pominiętych podpisów. Gdy najnowszy spot stacji w danej emisji jest poza granicami, jej starsze spoty MUST NOT wracać na skalę. Po poszerzeniu granic spoty MUST pojawić się od razu. Polecenia czyszczenia MUST obejmować także spoty ukryte przez granice.
 
@@ -394,7 +401,7 @@ Gdy moja częstotliwość leży w paśmie, ale poza granicami z karty QRG, skala
 - **AND** Ctrl+↓ wybiera DL1ABC
 
 ### Requirement: Kolory Band Mapy w trybie Contest
-W trybie Contest podpis stacji, która da punkty, SHALL być czerwony, a podpis stacji dającej nowy mnożnik SHALL mieć zieloną ramkę. Oznaczenia MUST być te same co w oknie Cluster, a pomarańczowy MUST NOT być używany. Ramka MUST być widoczna także przy zaznaczonym spocie i przy spocie starszym niż 15 minut, w jasnym i ciemnym wyglądzie. Podpis bez oznaczeń MUST mieć zwykły kolor.
+W trybie Contest podpis stacji, która da punkty, SHALL być czerwony, a podpis stacji dającej nowy mnożnik SHALL mieć zieloną ramkę. Duplikat SHALL mieć oznaczenie z wymagania „Duplikat na Band Mapie” i MUST NOT mieć ramki. Oznaczenia MUST być te same co w oknie Cluster, a pomarańczowy MUST NOT być używany. Ramka MUST być widoczna także przy zaznaczonym spocie i przy spocie starszym niż 15 minut, w jasnym i ciemnym wyglądzie. Podpis bez oznaczeń MUST mieć zwykły kolor.
 
 #### Scenario: Nowy mnożnik z punktami
 - **GIVEN** zawody CQ WW, stacja z Polski, bez QSO z Japonią na 20M w profilu
@@ -414,9 +421,37 @@ W trybie Contest podpis stacji, która da punkty, SHALL być czerwony, a podpis 
 #### Scenario: Duplikat
 - **GIVEN** zawody CQ WW i QSO z DL2XYZ na 20M w profilu
 - **WHEN** cluster przysyła spot DL2XYZ na 14 030 kHz
-- **THEN** podpis DL2XYZ ma zwykły kolor i nie ma ramki
+- **THEN** podpis ma postać „DL2XYZ ✓”, jest szary i nie ma ramki
 
 #### Scenario: Stary i zaznaczony mnożnik
 - **GIVEN** spot JA1ABC sprzed 20 minut, który da nowy mnożnik
 - **WHEN** operator patrzy na skalę, a potem wybiera ten spot
 - **THEN** podpis jest najpierw blady, a potem w kolorze zaznaczenia, i cały czas ma zieloną ramkę
+
+### Requirement: Duplikat na Band Mapie
+W trybie Contest podpis duplikatu według reguły aktywnych zawodów SHALL być szary i mieć „✓” za znakiem stacji. Oznaczenie MUST dotyczyć tych samych stacji, które pomija skok po stacjach, i MUST zmieniać się po zapisie, edycji i usunięciu QSO bez nowego spotu. „✓” MUST być widoczne także przy spocie zaznaczonym i starszym niż 15 minut. W trybie Standard Band Mapa MUST NOT używać tego oznaczenia.
+
+#### Scenario: Ta sama stacja na innym paśmie
+- **GIVEN** zawody CQ WW i QSO z DL2XYZ tylko na 20M w profilu
+- **WHEN** cluster przysyła spot DL2XYZ na 7 025 kHz
+- **THEN** podpis DL2XYZ na 40M nie jest szary i nie ma „✓”
+
+#### Scenario: Stacja bez punktów spoza logu
+- **GIVEN** zawody SP DX Contest, stacja z Polski, bez QSO z SP5XYZ w profilu
+- **WHEN** cluster przysyła spot SP5XYZ na 7 165 kHz
+- **THEN** podpis SP5XYZ ma zwykły kolor i nie ma „✓”
+
+#### Scenario: Oznaczenie po zapisie i usunięciu QSO
+- **GIVEN** czerwony podpis DL2XYZ na Band Mapie
+- **WHEN** operator zapisuje QSO z DL2XYZ, a potem je usuwa
+- **THEN** po zapisie podpis jest szary z „✓”, a po usunięciu znowu czerwony, bez nowego spotu
+
+#### Scenario: Stary i zaznaczony duplikat
+- **GIVEN** spot DL2XYZ sprzed 20 minut, który jest duplikatem
+- **WHEN** operator patrzy na skalę, a potem wybiera ten spot
+- **THEN** podpis jest najpierw blady, a potem w kolorze zaznaczenia, i cały czas ma „✓”
+
+#### Scenario: Tryb Standard
+- **GIVEN** tryb Standard i QSO z DL2XYZ na 20M w logu
+- **WHEN** cluster przysyła spot DL2XYZ na 14 030 kHz
+- **THEN** podpis ma kolor według nowości DXCC i nie ma „✓”

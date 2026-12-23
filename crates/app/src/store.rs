@@ -29,10 +29,50 @@ impl SecretFields for Settings {
     }
 }
 
+/// Skąd pochodzą ustawienia tej sesji (log-settings-file D1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// Odczytane z pliku.
+    Read(PathBuf),
+    /// Pliku nie ma: ustawienia domyślne.
+    Missing(PathBuf),
+    /// Pliku nie da się odczytać: ustawienia domyślne. Przyczyna nie zawiera treści pliku.
+    Failed(PathBuf, String),
+    /// System nie podaje katalogu danych: ustawienia domyślne.
+    NoDir,
+}
+
+impl Source {
+    /// Wpis w Dzienniku o pliku ustawień.
+    pub fn log(&self) {
+        use crate::applog::{info, warn};
+        match self {
+            Source::Read(path) => info("app", format!("Settings read from {}", path.display())),
+            Source::Missing(path) => info("app", format!("Settings file {} not found: using default settings", path.display())),
+            Source::Failed(path, cause) => warn("app", format!("Cannot read settings file {} ({cause}): using default settings", path.display())),
+            Source::NoDir => warn("app", "The system provides no data directory for the settings file: using default settings"),
+        }
+    }
+}
+
+/// Treść pliku ustawień. Komunikat biblioteki RON może cytować wartości z pliku, także hasła,
+/// więc z jej błędu zostaje tylko miejsce (log-settings-file D2).
+fn parse<T: DeserializeOwned>(path: &Path) -> Result<T, Source> {
+    let text = fs::read_to_string(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => Source::Missing(path.to_owned()),
+        _ => Source::Failed(path.to_owned(), e.to_string()),
+    })?;
+    ron::from_str(&text).map_err(|e| Source::Failed(path.to_owned(), format!("error at line {}, column {}", e.span.end.line, e.span.end.col)))
+}
+
 /// Odczyt pliku ustawień z kluczem kopii programu; brak albo uszkodzony plik daje wartości
 /// domyślne. Wartość, której nie da się odszyfrować, daje wpis WARN z nazwą serwisu.
-fn read<T: DeserializeOwned + Default + SecretFields>(dir: &Path) -> T {
-    let s: T = with_key_dir(dir, || fs::read_to_string(dir.join(FILE)).ok().and_then(|text| ron::from_str(&text).ok())).unwrap_or_default();
+fn read<T: DeserializeOwned + Default + SecretFields>(dir: &Path) -> (T, Source) {
+    let path = dir.join(FILE);
+    let (s, source) = match with_key_dir(dir, || parse::<T>(&path)) {
+        Ok(s) => (s, Source::Read(path)),
+        Err(source) => (T::default(), source),
+    };
     for (service, secret) in s.secrets() {
         if secret.is_unavailable() {
             crate::applog::warn(
@@ -41,7 +81,7 @@ fn read<T: DeserializeOwned + Default + SecretFields>(dir: &Path) -> T {
             );
         }
     }
-    s
+    (s, source)
 }
 
 /// Zapis atomowy z kluczem kopii programu: plik tymczasowy i zmiana nazwy.
@@ -64,10 +104,10 @@ pub fn dir() -> Option<PathBuf> {
 
 /// Ustawienia z katalogu: zapisane albo domyślne. Uszkodzony plik daje ustawienia domyślne,
 /// a nie błąd (program ma wystartować).
-pub fn load_from(dir: &Path) -> Settings {
-    let mut s: Settings = read(dir);
+fn load_with_source(dir: &Path) -> (Settings, Source) {
+    let (mut s, source): (Settings, Source) = read(dir);
     s.cluster.assign_ids();
-    s
+    (s, source)
 }
 
 /// Zapis atomowy: plik tymczasowy i zmiana nazwy, więc przerwany zapis nie psuje ustawień.
@@ -75,8 +115,8 @@ pub fn save_to(dir: &Path, s: &Settings) -> io::Result<()> {
     write(dir, s)
 }
 
-pub fn load() -> Settings {
-    dir().map(|d| load_from(&d)).unwrap_or_default()
+pub fn load() -> (Settings, Source) {
+    dir().map_or_else(|| (Settings::default(), Source::NoDir), |d| load_with_source(&d))
 }
 
 /// Czy plik ustawień już istnieje. Bez niego program zapisuje ustawienia domyślne zaraz po
@@ -102,6 +142,69 @@ mod tests {
         let d = std::env::temp_dir().join(format!("oxilog-store-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    fn load_from(dir: &Path) -> Settings {
+        load_with_source(dir).0
+    }
+
+    /// log-settings-file 1.1: wynik odczytu mówi, co się stało z plikiem, bez jego treści.
+    #[test]
+    fn wynik_odczytu_ustawien() {
+        let d = tmp("wynik");
+        let path = d.join(FILE);
+        assert_eq!(load_with_source(&d), (Settings::default(), Source::Missing(path.clone())), "brak katalogu");
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(load_with_source(&d).1, Source::Missing(path.clone()), "brak pliku");
+        fs::write(&path, r#"(station_name:"RUN1")"#).unwrap();
+        let (s, source) = load_with_source(&d);
+        assert_eq!((s.station_name.as_str(), source), ("RUN1", Source::Read(path.clone())));
+
+        // Błąd w wierszu 12 i zła wartość przy haśle: tylko miejsce, bez hasła.
+        let failed = |text: String| {
+            fs::write(&path, text).unwrap();
+            let (s, source) = read::<WithAccount>(&d);
+            assert_eq!(s, WithAccount::default());
+            let Source::Failed(p, cause) = source else { panic!("{source:?}") };
+            assert_eq!(p, path);
+            assert!(!cause.contains("tajne"), "{cause}");
+            cause
+        };
+        let cause = failed(format!("({}password:\"tajne123\",\nstation_name:=)", "\n".repeat(10)));
+        assert!(cause.starts_with("error at line 12, column "), "{cause}");
+        let cause = failed("(\nlogin:\"sp9abc\",\npassword:tajne123,\n)".into());
+        assert!(cause.starts_with("error at line 3, column "), "{cause}");
+        let cause = failed("(\npassword:(\"tajne123\"),\n)".into());
+        assert!(cause.starts_with("error at line 2, column "), "{cause}");
+
+        // Katalog w miejscu pliku: błąd odczytu z opisem systemu.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let system = fs::read_to_string(&path).unwrap_err().to_string();
+        assert_eq!(load_with_source(&d), (Settings::default(), Source::Failed(path, system)));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// log-settings-file 1.2: jeden wpis dla każdego wyniku.
+    #[test]
+    fn wpis_o_pliku_ustawien() {
+        use crate::applog::Level;
+        let path = tmp("wpis").join(FILE);
+        let p = path.display();
+        for (source, level, text) in [
+            (Source::Read(path.clone()), Level::Info, format!("Settings read from {p}")),
+            (Source::Missing(path.clone()), Level::Info, format!("Settings file {p} not found: using default settings")),
+            (
+                Source::Failed(path.clone(), "error at line 12, column 5".into()),
+                Level::Warn,
+                format!("Cannot read settings file {p} (error at line 12, column 5): using default settings"),
+            ),
+            (Source::NoDir, Level::Warn, "The system provides no data directory for the settings file: using default settings".into()),
+        ] {
+            source.log();
+            let count = crate::applog::with(|l| l.shown(Level::Debug).filter(|e| e.level == level && e.source == "app" && e.text == text).count());
+            assert_eq!(count, 1, "{text}");
+        }
     }
 
     /// Ustawienia testowe z kontem serwisu (add-online-services 5.2, 5.3).
@@ -228,7 +331,7 @@ mod tests {
         assert!(text.contains("login: \"sp9abc\""), "{text}");
         assert!(text.contains("password: \"enc:v1:"), "{text}");
         assert!(d.join(crate::secret::KEY_FILE).is_file());
-        assert_eq!(read::<WithAccount>(&d), with_account("tajne123"));
+        assert_eq!(read::<WithAccount>(&d).0, with_account("tajne123"));
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -246,7 +349,7 @@ mod tests {
         fs::copy(d.join(FILE), other.join(FILE)).unwrap();
         let warn = || crate::applog::with(|l| l.shown(Level::Debug).filter(|e| e.level == Level::Warn && e.text.contains("Serwis testowy")).count());
         let before = warn();
-        let s: WithAccount = read(&other);
+        let s: WithAccount = read(&other).0;
         assert!(s.password.is_unavailable() && s.password.expose().is_none());
         assert_eq!((s.station_name.as_str(), s.login.as_str()), ("RUN1", "sp9abc"));
         assert!(warn() > before);
@@ -256,7 +359,7 @@ mod tests {
         // Klucz z innej instalacji: tak samo.
         write(&other, &with_account("inne")).unwrap();
         fs::copy(d.join(FILE), other.join(FILE)).unwrap();
-        assert!(read::<WithAccount>(&other).password.is_unavailable());
+        assert!(read::<WithAccount>(&other).0.password.is_unavailable());
         assert!(crate::applog::with(|l| l.shown(Level::Debug).all(|e| !e.text.contains("tajne123"))), "żaden wpis bez hasła");
         for dir in [d, other] {
             fs::remove_dir_all(dir).unwrap();

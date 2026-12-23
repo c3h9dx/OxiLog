@@ -437,12 +437,27 @@ W trybie Contest każde przejście z S&P na Run (Alt+Q, Alt+U albo przycisk Run)
 - **THEN** znak DL1ABC zostaje w polu
 
 ### Requirement: Lista emisji w układzie Contest
-W układzie Contest emisję SHALL wybierać się z listy zawierającej emisje z definicji zawodów w kolejności z definicji. Gdy definicja nie podaje emisji, lista MUST zawierać emisje zaznaczone na karcie Emisje w Ustawieniach. Pole MUST pokazywać bieżącą emisję także wtedy, gdy nie ma jej na liście, np. wstęgę ustawioną przez radio.
+W układzie Contest emisję SHALL wybierać się z listy zawierającej emisje z definicji zawodów w kolejności z definicji, a po każdej z nich znane programowi emisje, które się do niej zaliczają. Żadna emisja MUST NOT powtarzać się na liście. Gdy definicja nie podaje emisji, lista MUST zawierać emisje zaznaczone na karcie Emisje w Ustawieniach. Pole MUST pokazywać bieżącą emisję także wtedy, gdy nie ma jej na liście, np. ustawioną przez radio.
 
 #### Scenario: Emisje zawodów
-- **GIVEN** aktywne zawody SP DX z emisjami CW i SSB, na karcie Emisje zaznaczone także FT8 i RTTY
+- **GIVEN** aktywne zawody SP DX z emisjami CW i SSB, na karcie Emisje zaznaczone także FT8 i RTTY, a USB i LSB niezaznaczone
 - **WHEN** operator rozwija listę emisji w New QSO
-- **THEN** lista ma tylko pozycje CW i SSB
+- **THEN** lista ma kolejno pozycje CW, SSB, USB i LSB
+
+#### Scenario: Podtryby PSK
+- **GIVEN** aktywne zawody PGA-DIGI z emisjami RTTY i PSK
+- **WHEN** operator rozwija listę emisji w New QSO
+- **THEN** lista ma kolejno pozycje RTTY, PSK, PSK31, PSK63 i PSK125
+
+#### Scenario: Zawody tylko na CW
+- **GIVEN** aktywne zawody CQ WW DX CW
+- **WHEN** operator rozwija listę emisji w New QSO
+- **THEN** lista ma tylko pozycję CW
+
+#### Scenario: Wybór wstęgi
+- **GIVEN** aktywne zawody SP DX, połączone radio na 7 150 kHz w LSB
+- **WHEN** operator wybiera w New QSO emisję USB
+- **THEN** radio przechodzi na USB i zostaje na 7 150 kHz, a zapisane QSO ma emisję USB i liczy się do wyniku
 
 #### Scenario: Zawody bez podanych emisji
 - **GIVEN** aktywne zawody, których definicja nie podaje emisji, a na karcie Emisje zaznaczone tylko CW, SSB i FT8
@@ -452,15 +467,25 @@ W układzie Contest emisję SHALL wybierać się z listy zawierającej emisje z 
 #### Scenario: Wstęga z radia
 - **GIVEN** aktywne zawody SP DX i emisja CW w New QSO
 - **WHEN** operator przełącza połączone radio na USB
-- **THEN** pole emisji pokazuje USB, a lista nadal ma tylko CW i SSB
+- **THEN** pole emisji pokazuje USB, a USB jest wybraną pozycją listy
 
 ### Requirement: Emisja z New QSO w filtrze Band Mapy
-Wybór emisji z listy w układzie Contest SHALL ustawiać tę emisję w filtrze emisji Band Mapy, także przy zamkniętym oknie Band Map i przy ponownym wyborze tej samej emisji. Zmiana emisji przez radio, spot albo wejście w zawody MUST NOT zmieniać filtra.
+Wybór emisji z listy w układzie Contest SHALL ustawiać w filtrze emisji Band Mapy jej grupę (CW, DIGI albo PHONE), także przy zamkniętym oknie Band Map i przy ponownym wyborze tej samej emisji. Zmiana emisji przez radio, spot albo wejście w zawody MUST NOT zmieniać filtra.
 
 #### Scenario: Wybór emisji
 - **GIVEN** aktywne zawody SP DX, filtr Band Mapy „Wszystkie emisje”, na skali spoty w CW i SSB
 - **WHEN** operator wybiera w New QSO emisję CW
 - **THEN** filtr Band Mapy pokazuje CW, a spoty w SSB znikają ze skali
+
+#### Scenario: Wybór wstęgi
+- **GIVEN** aktywne zawody SP DX i filtr „Wszystkie emisje”
+- **WHEN** operator wybiera w New QSO emisję SSB, USB albo LSB
+- **THEN** filtr Band Mapy pokazuje PHONE, a na skali są spoty w SSB
+
+#### Scenario: Emisja cyfrowa
+- **GIVEN** aktywne zawody PGA-DIGI i spot SP1ABC na 3 585,0 kHz z emisją DIGI
+- **WHEN** operator wybiera w New QSO emisję RTTY
+- **THEN** filtr Band Mapy pokazuje DIGI, a SP1ABC jest na skali
 
 #### Scenario: Zmiana emisji w radiu
 - **GIVEN** aktywne zawody SP DX i filtr Band Mapy ustawiony na CW

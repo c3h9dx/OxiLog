@@ -70,6 +70,12 @@ pub fn multiplier_frame(t: &iced::Theme) -> iced::Color {
     if p.is_dark { iced::color!(0x2fbf8f) } else { p.success.base.color }
 }
 
+/// Szary znak duplikatu w Clusterze i na Band Mapie (add-contest-dupe-color D5), czytelny
+/// także na tle zaznaczonego wiersza.
+pub fn dupe_text(t: &iced::Theme) -> iced::Color {
+    if t.extended_palette().is_dark { iced::color!(0xb4b4b4) } else { iced::color!(0x606060) }
+}
+
 /// Tło i kolor tekstu oznaczenia nowości (add-dxcc D7): czerwony (`danger`) albo
 /// pomarańczowy (`warning`) z palety motywu, czytelne w jasnym i ciemnym motywie.
 pub fn mark_colors(t: &iced::Theme, m: crate::dxcc_state::Mark) -> (iced::Color, iced::Color) {
@@ -150,6 +156,19 @@ mod tests {
                 assert!(contrast(red, background) >= 4.5, "{theme}: czerwony tekst na {background:?}");
                 assert!(contrast(orange, background) >= 4.5, "{theme}: pomarańczowy tekst na {background:?}");
             }
+        }
+    }
+
+    /// add-contest-dupe-color 2.1: szary czytelny na tle okna i wierszy, inny niż zwykły tekst.
+    #[test]
+    fn szary_duplikat() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let palette = theme.extended_palette();
+            let grey = dupe_text(&theme);
+            for background in [palette.background.base.color, palette.background.weak.color, palette.primary.weak.color] {
+                assert!(contrast(grey, background) >= 3.0, "{theme}: {}", contrast(grey, background));
+            }
+            assert!(contrast(grey, palette.background.base.text) >= 1.6, "{theme}: {}", contrast(grey, palette.background.base.text));
         }
     }
 

@@ -344,25 +344,20 @@ impl Settings {
         oxilog_core::band::MODES.into_iter().filter(|m| self.modes.contains(*m))
     }
 
-    /// Zaznaczenie emisji na karcie Emisje. Odznaczenie emisji wybranej na Band Mapie wyłącza
-    /// filtr, żeby ponowne zaznaczenie nie włączyło go po cichu.
+    /// Zaznaczenie emisji na karcie Emisje.
     pub fn show_mode(&mut self, mode: &'static str, on: bool) {
         if on {
             self.modes.insert(mode.to_owned());
         } else {
             self.modes.remove(mode);
-            if self.band_map.mode_filter == mode {
-                self.band_map.mode_filter.clear();
-            }
         }
     }
 
-    /// Filtr emisji Band Mapy; wartość, której nie ma na liście, oznacza wszystkie emisje.
-    /// `contest`: emisje aktywnych zawodów, które też są na liście.
-    pub fn band_map_filter(&self, contest: &[String]) -> &str {
+    /// Filtr emisji Band Mapy; wartość, której nie ma na liście, oznacza wszystkie emisje
+    /// (simplify-bandmap-mode-filter D3).
+    pub fn band_map_filter(&self) -> &str {
         let filter = self.band_map.mode_filter.as_str();
-        let listed = [crate::bandmap::PHONE, crate::bandmap::DIGITAL].contains(&filter) || self.mode_list().any(|m| m == filter) || contest.iter().any(|m| m == filter);
-        if listed { filter } else { "" }
+        if crate::bandmap::FILTERS.contains(&filter) { filter } else { "" }
     }
 
     /// Obowiązujące granice pasm.
@@ -508,26 +503,27 @@ mod tests {
         let read = |s: &str| ron::from_str::<Settings>(s).unwrap();
         let s = read("(station_name: \"RUN1\", band_map: ())");
         assert!(s.mode_list().eq(oxilog_core::band::DEFAULT_MODES), "brak pola: domyślne");
-        assert_eq!(s.band_map_filter(&[]), "");
+        assert_eq!(s.band_map_filter(), "");
 
         let mut s = Settings::default();
         s.show_mode("JT9", true);
         s.show_mode("CW", false);
-        s.band_map.mode_filter = "JT9".into();
+        s.band_map.mode_filter = "CW".into();
         let back = read(&ron::to_string(&s).unwrap());
         assert_eq!(back, s);
         assert_eq!(back.mode_list().next(), Some("SSB"));
         assert!(back.mode_list().any(|m| m == "JT9"));
-        assert_eq!(back.band_map_filter(&[]), "JT9");
-        s.show_mode("JT9", false);
-        s.show_mode("JT9", true);
-        assert_eq!(s.band_map_filter(&[]), "", "ponowne zaznaczenie nie przywraca filtra");
+        assert_eq!(back.band_map_filter(), "CW", "karta Emisje nie zmienia filtra");
+        for filter in crate::bandmap::FILTERS {
+            s.band_map.mode_filter = filter.into();
+            assert_eq!(read(&ron::to_string(&s).unwrap()).band_map_filter(), filter);
+        }
 
         s.modes.clear();
         assert_eq!(read(&ron::to_string(&s).unwrap()).mode_list().count(), 0, "pusty wybór zostaje");
-        let s = read("(station_name: \"RUN1\", modes: [\"XYZ\", \"FT8\"], band_map: (mode_filter: \"XYZ\"))");
+        let s = read("(station_name: \"RUN1\", modes: [\"XYZ\", \"FT8\"], band_map: (mode_filter: \"RTTY\"))");
         assert!(s.mode_list().eq(["FT8"]));
-        assert_eq!((s.band_map_filter(&[]), s.station_name.as_str()), ("", "RUN1"));
+        assert_eq!((s.band_map_filter(), s.station_name.as_str()), ("", "RUN1"));
     }
 
     /// add-band-segments 3.1: granice pasm w pliku ustawień.

@@ -196,6 +196,12 @@ pub fn mode_matches(allowed: &str, mode: &str) -> bool {
     allowed.eq_ignore_ascii_case(mode.trim()) || allowed.eq_ignore_ascii_case(&adif_mode(mode).0)
 }
 
+/// Emisje z [`MODES`], które spełniają emisję `allowed` według [`mode_matches`]: dla SSB są to
+/// SSB, USB i LSB (expand-contest-mode-list D1).
+pub fn modes_matching(allowed: &str) -> impl Iterator<Item = &'static str> {
+    MODES.into_iter().filter(move |mode| mode_matches(allowed, mode))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,6 +301,18 @@ mod tests {
         assert!(mode_matches("SSB", "USB") && mode_matches("ssb", "lsb") && mode_matches("SSB", "SSB"));
         assert!(mode_matches("MFSK", "FT4") && mode_matches("FT4", "FT4"));
         assert!(!mode_matches("SSB", "FT8") && !mode_matches("USB", "LSB") && !mode_matches("CW", "SSB"));
+    }
+
+    /// expand-contest-mode-list 1.1.
+    #[test]
+    fn emisje_do_wyboru_dla_emisji_zawodow() {
+        for ssb in ["SSB", " ssb "] {
+            assert!(modes_matching(ssb).eq(["SSB", "USB", "LSB"]));
+        }
+        assert!(modes_matching("PSK").eq(["PSK31", "PSK63", "PSK125"]));
+        for mode in ["CW", "RTTY", "FT8", "USB"] {
+            assert!(modes_matching(mode).eq([mode]), "{mode}");
+        }
     }
 
     #[test]
