@@ -1,0 +1,18 @@
+# Spike: osobne okno dopasowane do treści okna dialogowego (add-dialog-window 1.1).
+# Osobny workspace, więc nie wpływa na budowanie OxiLoga.
+[workspace]
+
+[package]
+name = "dialog-window"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+iced = { version = "0.14.0", features = ["canvas", "tokio", "advanced"] }
+rfd = "0.18"
+tokio = { version = "1", features = ["time"] }
+
+[profile.dev]
+debug = false
+incremental = false

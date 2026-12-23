@@ -2,18 +2,23 @@
 //! Podmoduł `ui`: korzysta z jego pomocniczych widżetów.
 
 use iced::widget::scrollable::{Direction, Scrollbar};
-use iced::widget::{Space, button, checkbox, column, container, mouse_area, pick_list, radio, row, rule, scrollable, text};
-use iced::{Alignment, Fill, Length, Theme};
+use iced::widget::{Space, button, checkbox, column, container, mouse_area, pick_list, row, rule, scrollable, text, text_input};
+use iced::{Alignment, Fill, Size, Theme};
 
-use super::{El, SIZE, btn, error, input, labelled, pick, weak};
+use super::{El, PROFILE_LIST_W, SIZE, btn, error, input, label, labelled, pick, strong, vscroll, weak};
 use crate::app::{App, ClusterFilterChoice, Message, ServerField, TableId, unix_now};
-use crate::cluster::{BandFilter, ClusterSettings, ClusterStatus, FILTER_BANDS};
+use crate::cluster::{BandFilter, ClusterServer, ClusterSettings, ClusterStatus, FILTER_BANDS};
 use crate::dxcc_state::{Mark, SpotMarks};
+use crate::ellipsis::Ellipsis;
 use crate::fields::format_khz;
 use crate::style;
-use crate::table::{ROW_H, bold};
+use crate::table::{Bars, HEADER_RULE_H, ROW_H, bars, bold, fit_widths, horizontal_bar, vertical_bar};
 
-const WIDTHS: [f32; 8] = [52.0, 110.0, 76.0, 56.0, 96.0, 260.0, 96.0, 110.0];
+/// Lista serwerów i pola wybranego serwera na karcie Cluster.
+pub(crate) const SERVER_LIST_ID: &str = "server-list";
+pub(crate) const SERVER_FIELDS_ID: &str = "server-fields";
+
+pub(crate) const WIDTHS: [f32; 8] = [52.0, 110.0, 76.0, 56.0, 96.0, 260.0, 96.0, 110.0];
 
 fn spot_row_style(theme: &Theme, multiplier: bool, selected: bool, odd: bool) -> container::Style {
     let palette = theme.extended_palette();
@@ -163,26 +168,28 @@ impl App {
         col.into()
     }
 
-    fn spot_table(&self) -> El<'_> {
+    pub(crate) fn spot_table(&self) -> El<'_> {
         // Szerokości kolumn z dostępnej szerokości okna (D1).
-        iced::widget::responsive(move |size| self.spot_table_in(size.width)).into()
+        iced::widget::responsive(move |size| self.spot_table_in(size)).into()
     }
 
-    /// Spoty w tabeli: w granicach pasma z karty QRG, pasujące do filtra pasm i z widocznego źródła.
+    /// Spoty w tabeli: w granicach pasma z karty Pasma i emisje, pasujące do filtra pasm i z widocznego źródła.
     pub(crate) fn cluster_spots(&self) -> Vec<&oxilog_core::spot::Spot> {
         let band = self.core.log.as_ref().map(|l| l.entry.band.as_str()).unwrap_or("");
         let cluster = &self.settings.cluster;
         self.spots.spots().iter().filter(|s| !s.outside && cluster.band_filter.shows(s.band, band) && cluster.shows(s)).collect()
     }
 
-    fn spot_table_in(&self, available: f32) -> El<'_> {
+    fn spot_table_in(&self, size: Size) -> El<'_> {
         let cluster = &self.settings.cluster;
         let spots = self.cluster_spots();
         if spots.is_empty() {
             return container(weak(tr!("cluster-empty"))).padding(6).height(Fill).into();
         }
-        let widths = crate::table::fit_widths(&WIDTHS, available - crate::table::SCROLLBAR_W);
-        let total: f32 = widths.iter().sum();
+        let needed: f32 = WIDTHS.iter().sum();
+        let Bars { gutter, available, viewport_height } = bars(size, needed, spots.len());
+        let widths = fit_widths(&WIDTHS, available);
+        let total = needed.max(available);
         let names: [_; WIDTHS.len()] = [
             tr!("cluster-col-age"),
             tr!("cluster-col-dx"),
@@ -194,26 +201,27 @@ impl App {
             tr!("cluster-col-server"),
         ];
         let cell = |content: El<'static>, w: f32| -> El<'static> { container(content).width(w).height(ROW_H).padding([3, 4]).clip(true).into() };
-        let header = row(names.into_iter().zip(widths.iter().copied()).map(|(n, w)| cell(text(n).font(bold()).size(13).into(), w)));
-        let scroll = self.scroll[TableId::Spots as usize];
-        let first = ((scroll.offset / ROW_H).floor().max(0.0) as usize).min(spots.len());
-        let count = ((scroll.height / ROW_H).ceil() as usize + 2).min(spots.len() - first);
+        let header = row(names.into_iter().zip(widths.iter().copied()).map(|(n, w)| cell(Ellipsis::new(n, 13.0).font(bold()).into(), w)));
+        let rows_height = spots.len() as f32 * ROW_H;
+        let offset = self.scroll[TableId::Spots as usize].min((rows_height - viewport_height).max(0.0));
+        let first = ((offset / ROW_H).floor().max(0.0) as usize).min(spots.len());
+        let count = ((viewport_height / ROW_H).ceil() as usize + 2).min(spots.len() - first);
         let mut body = column![Space::new().height(first as f32 * ROW_H)];
         let now = unix_now();
         for (n, s) in spots[first..first + count].iter().enumerate() {
-            let t13 = |v: String| -> El<'static> { text(v).size(13).into() };
+            let t13 = |v: String| -> El<'static> { Ellipsis::new(v, 13.0).into() };
             // Oznaczenie kraju trafia na znak DX, a oznaczenie pasma na częstotliwość.
             let look = self.spot_look(s);
             let marks = look.marks;
             let marked_text = |value: String, marked: bool| -> El<'static> {
-                let label = text(value).size(13);
+                let label = Ellipsis::new(value, 13.0);
                 if marked { label.font(bold()).into() } else { label.into() }
             };
             // Bieżące nazwy widocznych źródeł; usunięte serwery pomijane (D2).
             let servers = cluster.source_names(s);
             let cells: [El<'static>; WIDTHS.len()] = [
                 t13(age(now, s.time)),
-                text(s.dx_call.clone()).size(13).font(bold()).into(),
+                Ellipsis::new(s.dx_call.clone(), 13.0).font(bold()).into(),
                 marked_text(format_khz(Some(s.freq_hz)), marks.band.is_some()),
                 marked_text(s.mode.unwrap_or_default().to_owned(), marks.mode.is_some()),
                 t13(s.spotter.clone()),
@@ -234,56 +242,80 @@ impl App {
         }
         body = body.push(Space::new().height((spots.len() - first - count) as f32 * ROW_H));
         let rows = scrollable(body.width(total))
-            .width(total)
+            .direction(vertical_bar())
+            .width(total + gutter)
             .height(Fill)
-            .on_scroll(|vp| Message::Scrolled(TableId::Spots, vp.absolute_offset().y, vp.bounds().height));
-        scrollable(column![header, rule::horizontal(1), rows].width(Length::Fixed(total)).height(Fill))
-            .direction(Direction::Horizontal(Scrollbar::default()))
+            .on_scroll(|vp| Message::Scrolled(TableId::Spots, vp.absolute_offset().y));
+        scrollable(column![header, rule::horizontal(HEADER_RULE_H), rows].width(total + gutter).height(Fill))
+            .direction(horizontal_bar())
             .width(Fill)
             .height(Fill)
             .into()
     }
 
+    /// Karta Cluster: lista serwerów po lewej, pola wybranego po prawej, w układzie karty
+    /// Profile QSO (improve-cluster-and-radio-settings D1).
     pub(super) fn cluster_tab(&self) -> El<'_> {
         let c: &ClusterSettings = &self.settings.cluster;
-        let mut col = column![weak(tr!("settings-local-note")), weak(tr!("settings-cluster-note")), rule::horizontal(1)].spacing(6);
+        let mut list = column![].spacing(4);
         for s in &c.servers {
-            let name = if s.name.trim().is_empty() { format!("{}:{}", s.host, s.port) } else { s.name.clone() };
-            col = col.push(
-                row![radio(name, s.id, self.cluster_edit, Message::ClusterEdit).size(14).text_size(SIZE), weak(format!("{}:{}", s.host, s.port))]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-            );
+            let address = format!("{}:{}", s.host, s.port);
+            let item = if s.name.trim().is_empty() {
+                column![Ellipsis::new(address, SIZE)]
+            } else {
+                column![Ellipsis::new(s.name.clone(), SIZE), Ellipsis::new(address, SIZE)]
+            };
+            let style = if self.cluster_edit == Some(s.id) { style::selected_item } else { button::text };
+            list = list.push(button(item).padding([2, 6]).width(Fill).style(style).on_press(Message::ClusterEdit(s.id)));
         }
-        let edited = self.cluster_edit.and_then(|id| c.server(id));
-        col = col.push(
-            row![btn(tr!("settings-cluster-add"), Some(Message::ClusterAdd)), btn(tr!("settings-cluster-remove"), edited.map(|_| Message::ClusterRemove))]
-                .spacing(8),
-        );
-        if let Some(s) = edited {
-            col = col.push(rule::horizontal(1));
-            col = col.push(labelled(tr!("settings-cluster-name"), input("", &s.name, 220.0, |v| Message::ClusterField(ServerField::Name, v))));
-            col = col.push(labelled(tr!("settings-cluster-host"), input("dxc.example.org", &s.host, 220.0, |v| Message::ClusterField(ServerField::Host, v))));
-            col = col.push(labelled(tr!("settings-rig-port"), input("7300", &self.cluster_port_edit, 80.0, |v| Message::ClusterField(ServerField::Port, v))));
-            if self.cluster_port_edit.trim().parse::<u16>().ok().filter(|p| *p > 0).is_none() {
-                col = col.push(error(tr!("settings-rig-port-invalid")));
-            }
-            col = col.push(labelled(
-                tr!("settings-cluster-login"),
-                input(&tr!("settings-cluster-login-hint"), &s.login, 120.0, |v| Message::ClusterField(ServerField::Login, v)),
-            ));
-            col = col.push(
-                checkbox(s.connect_on_start).label(tr!("settings-cluster-on-start")).on_toggle(Message::ClusterOnStart).style(style::check).size(14).text_size(SIZE),
-            );
-        }
-        col.push(rule::horizontal(1)).push(self.wsjtx_settings()).into()
+        let list = column![
+            btn(tr!("settings-cluster-add"), Some(Message::ClusterAdd)).width(Fill),
+            vscroll(list).id(SERVER_LIST_ID).height(Fill),
+        ]
+        .spacing(8)
+        .width(PROFILE_LIST_W);
+        let fields: El<'_> = match self.cluster_edit.and_then(|id| c.server(id)) {
+            Some(s) => self.server_fields(s),
+            None => label(tr!("settings-cluster-empty")),
+        };
+        let panes = row![list, rule::vertical(1), container(fields).width(Fill).height(Fill)].spacing(8);
+        column![weak(tr!("settings-local-note")), panes].spacing(8).into()
     }
 
-    /// WSJT-X (add-wsjt-x-udp D1): włączenie, port i stan nasłuchu.
-    fn wsjtx_settings(&self) -> El<'_> {
+    /// Pola serwera, które działają od razu, i usuwanie pod nimi, widoczne bez przewijania.
+    fn server_fields<'a>(&'a self, s: &'a ClusterServer) -> El<'a> {
+        const LABEL_W: f32 = 110.0;
+        let line = |name: String, field: text_input::TextInput<'a, Message>| {
+            row![container(label(name)).width(LABEL_W), field].spacing(6).align_y(Alignment::Center)
+        };
+        let edit = |field: ServerField| move |v| Message::ClusterField(field, v);
+        let mut fields = column![
+            line(tr!("settings-cluster-name"), input("", &s.name, 0.0, edit(ServerField::Name)).width(Fill)),
+            line(tr!("settings-cluster-host"), input("dxc.example.org", &s.host, 0.0, edit(ServerField::Host)).width(Fill)),
+            line(tr!("settings-rig-port"), input("7300", &self.cluster_port_edit, 80.0, edit(ServerField::Port))),
+        ]
+        .spacing(6);
+        if self.cluster_port_edit.trim().parse::<u16>().ok().filter(|p| *p > 0).is_none() {
+            fields = fields.push(error(tr!("settings-rig-port-invalid")));
+        }
+        fields = fields
+            .push(line(tr!("settings-cluster-login"), input(&tr!("settings-cluster-login-hint"), &s.login, 120.0, edit(ServerField::Login))))
+            .push(weak(tr!("settings-cluster-note")))
+            .push(checkbox(s.connect_on_start).label(tr!("settings-cluster-on-start")).on_toggle(Message::ClusterOnStart).style(style::check).size(14).text_size(SIZE));
+        column![
+            vscroll(fields).id(SERVER_FIELDS_ID).height(Fill),
+            rule::horizontal(1),
+            btn(tr!("settings-cluster-remove"), Some(Message::ClusterRemove)),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// WSJT-X na karcie Ogólne (add-wsjt-x-udp D1): włączenie, port i stan nasłuchu.
+    pub(super) fn wsjtx_settings(&self) -> El<'_> {
         let w = &self.settings.wsjtx;
         let mut col = column![
-            text("WSJT-X").font(bold()).size(SIZE),
+            strong("WSJT-X"),
             weak(tr!("settings-wsjtx-note")),
             checkbox(w.enabled).label(tr!("settings-wsjtx-enabled")).on_toggle(Message::WsjtxEnabled).style(style::check).size(14).text_size(SIZE),
             labelled(tr!("settings-wsjtx-port"), input("2237", &self.wsjtx_port_edit, 80.0, Message::WsjtxPort)),

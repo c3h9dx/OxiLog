@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use iced::{Subscription, Task};
+use oxilog_core::adif::Problem;
 use oxilog_core::station_fields::STATION_FIELDS;
 use oxilog_core::sync::{self, FieldDiff, JournalEntry, JournalLevel, LogSnapshot, ProfileDiff, ProfileQuestion, ProfilesOutcome, SyncOutcome, SyncReport};
 use oxilog_core::{Error, QsoProfile, Request};
@@ -20,8 +21,6 @@ use crate::sync_server::{self as server, Answer, Reply, ShareEvent, ShareRequest
 
 /// Źródło wpisów Dziennika.
 pub(crate) const SOURCE: &str = "sync";
-/// Najwięcej pozycji jednego rodzaju w raporcie; wszystkie są w Dzienniku.
-const SHOWN: usize = 200;
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -206,30 +205,31 @@ fn different_profiles(profiles: &[ProfileDiff]) -> Vec<String> {
 
 /// Wiersze raportu z pobrania logu.
 fn report_lines(r: &SyncReport) -> Vec<String> {
-    let time = |t: &str| t.get(..16).unwrap_or(t).replace('T', " ");
     let mut lines = vec![tr!("sync-report-new", count = r.new), tr!("sync-report-already", count = r.already_imported)];
     if r.profiles_created > 0 {
         lines.push(tr!("sync-report-profiles", count = r.profiles_created));
     }
-    let mut section = |title: String, items: Vec<String>| {
-        lines.push(title);
-        let more = items.len().saturating_sub(SHOWN);
-        lines.extend(items.into_iter().take(SHOWN).map(|i| format!("  {i}")));
-        if more > 0 {
-            lines.push(tr!("report-qsl-more", count = more));
-        }
-    };
+    lines.push(tr!("sync-report-double", count = r.double_logged.len()));
+    lines.push(tr!("sync-report-mismatched", count = r.mismatched.len()));
+    lines
+}
+
+/// Problematyczne wpisy z danymi ze slave: niezgodne, a po nich podwójnie zalogowane
+/// (add-import-problems-window D4).
+fn problems(r: &SyncReport) -> Vec<Problem> {
+    let time = |t: &str| t.get(..16).unwrap_or(t).replace('T', " ");
+    let mismatched = r.mismatched.iter().map(|m| {
+        let differences = m.differences.iter().map(difference).collect::<Vec<_>>().join("; ");
+        let comment = tr!("sync-report-mismatched-item", call = m.call.as_str(), time = time(&m.qso_time), differences = differences);
+        Problem { comment, record: m.record.clone() }
+    });
     let double = r.double_logged.iter().map(|d| {
         let (mode, band) = (d.mode.as_str(), d.band.as_deref().unwrap_or_default());
-        tr!("sync-report-double-item", call = d.call.as_str(), band = band, mode = mode, time = time(&d.qso_time), master = time(&d.master_time))
+        let comment =
+            tr!("sync-report-double-item", call = d.call.as_str(), band = band, mode = mode, time = time(&d.qso_time), master = time(&d.master_time));
+        Problem { comment, record: d.record.clone() }
     });
-    section(tr!("sync-report-double", count = r.double_logged.len()), double.collect());
-    let mismatched = r.mismatched.iter().map(|m| {
-        let differences: Vec<String> = m.differences.iter().map(difference).collect();
-        format!("{} {}: {}", m.call, time(&m.qso_time), differences.join("; "))
-    });
-    section(tr!("sync-report-mismatched", count = r.mismatched.len()), mismatched.collect());
-    lines
+    mismatched.chain(double).collect()
 }
 
 impl App {
@@ -260,7 +260,7 @@ impl App {
         let id = self.sync.next();
         self.sync.share = Some(Share { id, target, running: None, discovery_error: None });
         self.sync.share_window = true;
-        self.raise_main = true;
+        self.raise_dialog = true;
     }
 
     pub(super) fn stop_sharing(&mut self) {
@@ -278,7 +278,7 @@ impl App {
 
     /// Synchronizacja → Logi w sieci…
     pub(super) fn open_network_logs(&mut self) {
-        self.raise_main = true;
+        self.raise_dialog = true;
         if self.sync.logs.is_some() || self.core.log.is_none() {
             return;
         }
@@ -540,7 +540,7 @@ impl App {
                     SyncOutcome::Done(r) => {
                         self.sync.logs = None;
                         if let Some(log) = &mut self.core.log {
-                            log.show_report(tr!("sync-report-title"), report_lines(&r));
+                            log.show_report(tr!("sync-report-title"), report_lines(&r), problems(&r));
                         }
                     }
                 }

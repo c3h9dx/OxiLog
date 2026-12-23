@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use uuid::Uuid;
 
-use crate::adif::format_mhz;
+use crate::adif::{Field, export_record, format_mhz};
 use crate::error::{Error, Result};
 use crate::logbook::{validate_profile, validate_qso};
-use crate::model::{ContactedRefs, NewQso, Propagation, QsoProfile, QsoRecord, SolarIndices, UploadService, new_id};
+use crate::model::{ContactedRefs, NewQso, Propagation, Qso, QsoProfile, QsoRecord, SolarIndices, UploadService, new_id};
 use crate::station_fields::STATION_FIELDS;
 use crate::time::{is_adif_date, is_utc, parse_utc};
 use crate::values::{StationValues, Value};
@@ -82,6 +82,8 @@ pub struct DoubleLogged {
     pub master_time: String,
     pub band: Option<String>,
     pub mode: String,
+    /// QSO ze slave jako rekord eksportu ADIF.
+    pub record: Vec<Field>,
 }
 
 /// QSO obecne na masterze z innymi danymi niż na slave.
@@ -93,6 +95,8 @@ pub struct Mismatch {
     pub call: String,
     pub qso_time: String,
     pub differences: Vec<FieldDiff>,
+    /// QSO ze slave jako rekord eksportu ADIF.
+    pub record: Vec<Field>,
 }
 
 /// Raport importu ze slave.
@@ -287,6 +291,69 @@ fn effective_station(r: &QsoRecord, profile: Option<&QsoProfile>) -> StationValu
     out
 }
 
+/// Rekord ADIF QSO, taki sam jak w eksporcie jego logu (add-import-problems-window D3). Rozkład
+/// bez `..`: nowe pole QSO musi trafić do rekordu.
+fn adif_record(r: &QsoRecord, profile: Option<&QsoProfile>) -> Vec<Field> {
+    let station = effective_station(r, profile);
+    let QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, adif_extra } = r.clone();
+    let NewQso {
+        call,
+        freq_hz,
+        band,
+        mode,
+        rst_sent,
+        rst_rcvd,
+        stx_string,
+        srx_string,
+        stx,
+        srx,
+        state,
+        cnty,
+        grid,
+        name,
+        qth,
+        comment,
+        tx_pwr,
+        solar,
+        prop,
+        refs,
+        dxcc,
+        overrides: _,
+    } = qso;
+    let q = Qso {
+        id,
+        profile_id,
+        call,
+        qso_time,
+        freq_hz,
+        band,
+        mode,
+        rst_sent,
+        rst_rcvd,
+        stx_string,
+        srx_string,
+        stx,
+        srx,
+        state,
+        cnty,
+        grid,
+        name,
+        qth,
+        comment,
+        tx_pwr,
+        solar,
+        prop,
+        refs,
+        dxcc,
+        qsl,
+        upload,
+        operator,
+        station,
+        overridden: BTreeSet::new(),
+    };
+    export_record(&q, profile.map(|p| p.name.as_str()), adif_extra.as_deref())
+}
+
 /// Różnice danych QSO bez samego powiązania z profilem: pola łączności, pola dodatkowe
 /// i wartości efektywne pól stacji.
 fn qso_differences(master: &QsoRecord, master_profile: Option<&QsoProfile>, slave: &QsoRecord, slave_profile: Option<&QsoProfile>) -> Vec<FieldDiff> {
@@ -442,7 +509,8 @@ pub fn plan(master: &LogSnapshot, slave: &LogSnapshot) -> Result<SyncPlan> {
             if differences.is_empty() {
                 report.already_imported += 1;
             } else {
-                report.mismatched.push(Mismatch { id: r.id, call: m.qso.call.clone(), qso_time: m.qso_time.clone(), differences });
+                let record = adif_record(r, slave_profile);
+                report.mismatched.push(Mismatch { id: r.id, call: m.qso.call.clone(), qso_time: m.qso_time.clone(), differences, record });
             }
             continue;
         }
@@ -457,6 +525,7 @@ pub fn plan(master: &LogSnapshot, slave: &LogSnapshot) -> Result<SyncPlan> {
                 master_time: m.qso_time.clone(),
                 band: contact_key(&r.qso).1,
                 mode: r.qso.mode.clone(),
+                record: adif_record(r, slave_profile),
             });
             continue;
         }

@@ -197,7 +197,7 @@ pub struct Settings {
     /// Emisje zaznaczone na karcie Emisje: jedna lista do wyboru dla całego programu
     /// (add-bandmap-mode-filter D2). Do odczytu służy [`Settings::mode_list`].
     pub modes: BTreeSet<String>,
-    /// Granice pasm zmienione na karcie QRG; pozostałe pasma mają domyślne
+    /// Granice pasm zmienione na karcie Pasma i emisje; pozostałe pasma mają domyślne
     /// (add-band-segments D1). Do odczytu służy [`Settings::band_plan`].
     pub band_limits: BTreeMap<String, Segments>,
     /// Łączenie z internetem: pobieranie zbiorów danych i serwisy (add-online-services D4);
@@ -455,7 +455,7 @@ impl Settings {
         BandPlan::with(self.band_limits.iter().map(|(band, s)| (band.as_str(), *s)))
     }
 
-    /// Zmiana granic pasma na karcie QRG. Wartości równe domyślnym nie są zapisywane.
+    /// Zmiana granic pasma na karcie Pasma i emisje. Wartości równe domyślnym nie są zapisywane.
     pub fn set_band_limits(&mut self, band: &str, limits: Segments) {
         if default_segments(band) == Some(limits) {
             self.band_limits.remove(band);

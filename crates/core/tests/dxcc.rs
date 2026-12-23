@@ -216,7 +216,9 @@ async fn import_bez_pasujacego_qso_i_plik_innego_rodzaju() {
     let q = qso_o(&lb, "DL1ABC", "2026-12-01T12:34:00Z", "20M", "CW").await;
     let f = b"<CALL:6>OK1XYZ<BAND:3>40M<MODE:3>SSB<QSO_DATE:8>20261201<TIME_ON:4>0815<EOR>";
     let r = lb.import_confirmations(QslSource::Eqsl, f, None).await.unwrap();
-    assert_eq!(r.unmatched, vec!["OK1XYZ 40M SSB 2026-12-01 08:15".to_owned()]);
+    let [u] = r.unmatched.as_slice() else { panic!("{:?}", r.unmatched) };
+    assert_eq!((u.record, u.description.as_str()), (1, "OK1XYZ 40M SSB 2026-12-01 08:15"));
+    assert_eq!(u.fields, oxilog_core::adif::parse(f).unwrap().records[0]);
     assert_eq!(lb.qso(q.id).await.unwrap().qsl, Confirmations::default());
     let err = lb.import_confirmations(QslSource::Lotw, b"zwykly tekst, nie ADIF", None).await.unwrap_err();
     assert!(matches!(err, Error::NotAdif), "{err:?}");

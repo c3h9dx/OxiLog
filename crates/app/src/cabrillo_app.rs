@@ -189,24 +189,24 @@ impl App {
                     .replace('/', "-");
                 let name = format!("{call}-{contest}.log");
                 d.busy = true;
-                return Task::perform(
-                    async move {
-                        let path = rfd::AsyncFileDialog::new()
-                            .add_filter("Cabrillo", &["log"])
-                            .set_file_name(name)
-                            .save_file()
-                            .await?;
-                        Some(
-                            tokio::task::spawn_blocking(move || {
-                                oxilog_core::cabrillo::save(path.path(), &content)
-                            })
-                            .await
-                            .map_err(|e| e.to_string())
-                            .and_then(|r| r.map_err(|e| e.to_string())),
-                        )
-                    },
-                    move |r| Message::Cabrillo(Action::Finished(token, r, contest.clone(), count)),
-                );
+                let dialog = rfd::AsyncFileDialog::new().add_filter("Cabrillo", &["log"]).set_file_name(name);
+                return crate::app::main_dialogs::file_over(self.dialog_host(), dialog, true).then(move |path| {
+                    let (content, contest) = (content.clone(), contest.clone());
+                    Task::perform(
+                        async move {
+                            let path = path?;
+                            Some(
+                                tokio::task::spawn_blocking(move || {
+                                    oxilog_core::cabrillo::save(&path, &content)
+                                })
+                                .await
+                                .map_err(|e| e.to_string())
+                                .and_then(|r| r.map_err(|e| e.to_string())),
+                            )
+                        },
+                        move |r| Message::Cabrillo(Action::Finished(token, r, contest.clone(), count)),
+                    )
+                });
             }
             Action::Finished(..) => unreachable!(),
         }

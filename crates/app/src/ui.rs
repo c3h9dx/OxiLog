@@ -3,8 +3,8 @@
 use std::fmt;
 
 use iced::widget::{
-    Space, button, center, checkbox, column, container, mouse_area, opaque, pane_grid, pick_list, pin, progress_bar, radio,
-    row, rule, scrollable, sensor, stack, text, text_input, tooltip,
+    Space, button, center, checkbox, column, combo_box, container, keyed_column, mouse_area, opaque, pane_grid, pick_list, pin, progress_bar, radio,
+    row, rule, scrollable, sensor, stack, text, text_editor, text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Fill, Length, Theme, window};
 
@@ -12,7 +12,9 @@ use oxilog_core::{Backend, QsoProfile};
 use oxilog_core::station_fields::{STATION_FIELDS, StationField};
 use uuid::Uuid;
 
+use crate::app::main_dialogs::{DIALOG_ID, MainDialog};
 use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, FRAME_SPACING, FRAMES_PAD, Message, OPERATOR_ID, RECEIVED_RST_ID};
+use crate::ellipsis::Ellipsis;
 use crate::fields::format_value;
 use crate::i18n::{Lang, backend_label, field_label};
 use crate::settings::{WindowKind, WindowMode};
@@ -22,6 +24,9 @@ use crate::table::{OVERRIDDEN, bold, table};
 use crate::style::{self, WINDOW_RADIUS, rounded};
 
 type El<'a> = Element<'a, Message>;
+
+/// Margines treści okna dialogowego.
+pub(crate) const DIALOG_PAD: f32 = 16.0;
 
 /// Odstęp zawartości od prawej krawędzi przewijanego obszaru: miejsce na pływający pasek.
 const SCROLLBAR_GAP: f32 = 12.0;
@@ -41,7 +46,7 @@ pub(crate) use about_view::{browser_command, is_web_url};
 #[path = "document_view.rs"]
 mod document_view;
 #[path = "cluster_view.rs"]
-mod cluster_view;
+pub(crate) mod cluster_view;
 pub use cluster_view::SpotLook;
 #[path = "dxcc_view.rs"]
 mod dxcc_view;
@@ -115,6 +120,21 @@ pub(crate) fn reveal_operator(index: usize) -> iced::Task<Message> {
 
 /// Przewijana część Ustawień.
 const SETTINGS_SCROLL_ID: &str = "settings-scroll";
+/// Rząd zakładek.
+pub(crate) const SETTINGS_TABS_ID: &str = "settings-tabs";
+/// Lista Profili QSO i pola pokazanego profilu na karcie Profile QSO.
+pub(crate) const PROFILE_LIST_ID: &str = "profile-list";
+pub(crate) const PROFILE_FIELDS_ID: &str = "profile-fields";
+/// Szerokość listy na kartach Profile QSO i Cluster.
+const PROFILE_LIST_W: f32 = 170.0;
+pub(crate) const RIG_MODEL_W: f32 = 340.0;
+/// Kreska pod wybraną zakładką Ustawień.
+const TAB_LINE_H: f32 = 2.0;
+
+/// Wspólne przewijanie kart Ustawień.
+fn settings_scroll(body: El<'_>) -> El<'_> {
+    vscroll(body).id(SETTINGS_SCROLL_ID).height(Fill).into()
+}
 
 /// Pole treści komunikatu na karcie Komunikaty (disable-idle-cw-buttons D3).
 fn macro_text_id(mode: oxilog_core::entry_messages::OperatingMode, index: usize) -> iced::widget::Id {
@@ -304,6 +324,12 @@ fn btn(s: impl Into<String>, msg: Option<Message>) -> button::Button<'static, Me
     button(text(s.into()).size(SIZE)).padding([4, 10]).on_press_maybe(msg).style(rounded(button::primary))
 }
 
+/// Przycisk „Pokaż problematyczne (N)” podsumowania importu; bez takich wpisów go nie ma.
+fn problems_button(problems: &crate::problems::Problems) -> Option<button::Button<'static, Message>> {
+    let open = || Message::Problems(crate::problems::Action::Open(problems.clone()));
+    (!problems.is_empty()).then(|| btn(tr!("problems-show", count = problems.len()), Some(open())))
+}
+
 fn tip<'a>(content: impl Into<El<'a>>, hint: String) -> El<'a> {
     tooltip(content, container(text(hint).size(12)).padding(4).style(container::rounded_box), tooltip::Position::Bottom).into()
 }
@@ -326,17 +352,30 @@ pub(crate) fn contest_field_label(name: &str) -> String {
 }
 
 fn modal<'a>(base: El<'a>, dialog: Option<El<'a>>, width: f32) -> El<'a> {
-    let Some(dialog) = dialog else { return stack![base, Space::new()].into() };
-    let card = container(dialog).padding(16).width(width).style(|t: &Theme| container::Style {
+    modal_card(base, dialog.map(|dialog| container(dialog).padding(DIALOG_PAD).into()), width)
+}
+
+/// `modal`, w którym karta wyższa niż okno przewija się w całości (add-dialog-window D9). Dla okien
+/// bez własnego przewijania, które dopasowuje się do niskiego okna.
+fn scroll_modal<'a>(base: El<'a>, dialog: Option<El<'a>>, width: f32) -> El<'a> {
+    modal_card(base, dialog.map(|dialog| scrollable(container(dialog).padding(DIALOG_PAD).width(Fill)).into()), width)
+}
+
+fn modal_card<'a>(base: El<'a>, card: Option<El<'a>>, width: f32) -> El<'a> {
+    let Some(card) = card else { return stack![base, Space::new()].into() };
+    let card = container(card).width(width).style(|t: &Theme| container::Style {
         shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.3), offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
-        border: iced::Border { radius: (WINDOW_RADIUS + 2.0).into(), ..container::bordered_box(t).border },
-        ..container::bordered_box(t)
+        ..style::frame(t, WINDOW_RADIUS + 2.0)
     });
-    let backdrop = container(center(card))
+    stack![base, opaque(backdrop(center(card)))].into()
+}
+
+/// Przyciemnienie okna pod oknem dialogowym.
+fn backdrop<'a>(content: impl Into<El<'a>>) -> container::Container<'a, Message> {
+    container(content)
         .width(Fill)
         .height(Fill)
-        .style(|_| container::Style { background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.25).into()), ..Default::default() });
-    stack![base, opaque(backdrop)].into()
+        .style(|_| container::Style { background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.25).into()), ..Default::default() })
 }
 
 /// Pole własnej stacji tylko do odczytu: wartość efektywna, z oznaczeniem wyjątku z importu.
@@ -365,7 +404,7 @@ impl App {
         let view = self.window_view(id);
         // Alt+Q i Alt+U przed polami tekstowymi; na macOS robi to monitor zdarzeń.
         #[cfg(not(target_os = "macos"))]
-        let view = crate::run_keys::RunKeys::new(view, self.contest_keys(id)).into();
+        let view = crate::run_keys::RunKeys::new(view, crate::run_keys::Take::Shortcuts.when(self.contest_keys(id))).into();
         view
     }
 
@@ -373,9 +412,16 @@ impl App {
         if id == self.main_id {
             return self.main_view();
         }
+        if self.dialog_window.as_ref().is_some_and(|w| w.id == id) {
+            let body = self.top_main_dialog().map_or_else(|| Space::new().into(), |kind| self.dialog_window_view(kind));
+            return container(body).width(Fill).height(Fill).style(style::window).into();
+        }
         match self.os_kind(id) {
             Some(k) => {
-                let body = container(self.contents(k)).padding(8).width(Fill).height(Fill);
+                // Ustawienia mają po bokach i na dole margines okna dialogowego.
+                let pad = iced::Padding::new(8.0);
+                let pad = if k == WindowKind::Settings { pad.horizontal(DIALOG_PAD).bottom(DIALOG_PAD) } else { pad };
+                let body = container(self.contents(k)).padding(pad).width(Fill).height(Fill).style(style::window);
                 match k {
                     WindowKind::Settings => self.settings_dialogs(body.into()),
                     WindowKind::Log | WindowKind::LastQso | WindowKind::AwardContacts => self.with_column_menu(id, body.into()),
@@ -391,7 +437,7 @@ impl App {
         let body: El<'_> = if self.core.log.is_none() {
             scrollable(container(self.start_screen()).padding(16)).width(Fill).height(Fill).into()
         } else if mode == WindowMode::Multi {
-            container(self.contents(WindowKind::NewQso)).padding(8).width(Fill).height(Fill).into()
+            container(self.contents(WindowKind::NewQso)).padding(8).width(Fill).height(Fill).style(style::window).into()
         } else {
             self.frames()
         };
@@ -405,6 +451,9 @@ impl App {
             view = self.menu_dropdown(view);
         }
         view = self.with_column_menu(self.main_id, view);
+        // Osobne okno dialogowe: klawisze nie docierają do pól New QSO (add-dialog-window D5).
+        let blocked = self.main_blocked();
+        view = crate::run_keys::RunKeys::new(view, crate::run_keys::Take::All.when(blocked)).into();
         // Okna dialogowe nad ramkami (D3). Warstwy są zawsze, także w trybie wielookienkowym,
         // żeby przełączenie trybu nie przebudowywało drzewa widżetów okna głównego.
         let single = mode == WindowMode::Single;
@@ -417,25 +466,105 @@ impl App {
         } else {
             view = modal(modal(modal(view, None, 0.0), None, 0.0), None, 0.0);
         }
+        for kind in MainDialog::ALL {
+            let card = (single && self.main_dialog_open(kind)).then(|| self.main_dialog_card(kind));
+            view = scroll_modal(view, card, kind.width());
+        }
+        let dim: El<'_> = if blocked {
+            opaque(mouse_area(backdrop(Space::new())).on_press(Message::RaiseDialog))
+        } else {
+            Space::new().into()
+        };
+        stack![view, dim].into()
+    }
+
+    /// Okno dialogowe w trybie jednookienkowym: tytuł z przyciskiem zamknięcia nad treścią.
+    fn main_dialog_card(&self, kind: MainDialog) -> El<'_> {
+        let title = self.dialog_title(kind);
+        let header: El<'_> = match kind {
+            MainDialog::Operator => text(title).size(17).font(bold()).into(),
+            MainDialog::ImportQsl | MainDialog::Cabrillo | MainDialog::ContestPicker => strong(title),
+            _ => {
+                let close = button(text("×")).style(button::text).on_press_maybe(self.dialog_close(kind));
+                row![strong(title), Space::new().width(Fill), close].into()
+            }
+        };
+        let gap = match kind {
+            MainDialog::Operator => 6,
+            MainDialog::LogInfo | MainDialog::Report | MainDialog::Cabrillo | MainDialog::Problems | MainDialog::ContestPicker => 8,
+            _ => 10,
+        };
+        let card = container(column![header, self.main_dialog_body(kind)].spacing(gap));
+        match kind {
+            MainDialog::Cabrillo => card.height(self.cabrillo_height()).into(),
+            // Stała wysokość całości: pole oddaje miejsce wierszowi błędu, a przyciski mieszczą się
+            // też w małym oknie.
+            MainDialog::Problems => card.height((self.dialog_room() - 48.0).clamp(120.0, 560.0)).into(),
+            _ => card.into(),
+        }
+    }
+
+    fn cabrillo_height(&self) -> f32 {
+        self.dialog_room().min(600.0) * 0.82
+    }
+
+    /// Osobne okno dialogowe: sama treść, bo tytuł jest w pasku tytułu (add-dialog-window D7).
+    fn dialog_window_view(&self, kind: MainDialog) -> El<'_> {
+        let body = self.main_dialog_body(kind);
+        if kind == MainDialog::Problems {
+            return container(body).id(DIALOG_ID).padding(DIALOG_PAD).width(Fill).height(Fill).into();
+        }
+        let body = if kind == MainDialog::Cabrillo { container(body).height(self.cabrillo_height()).into() } else { body };
+        let measured = sensor(container(body).padding(DIALOG_PAD).width(Fill))
+            .key(kind)
+            .on_show(move |size| Message::DialogMeasured(kind, size))
+            .on_resize(move |size| Message::DialogMeasured(kind, size));
+        // Klucz: pola następnego okna dialogowego nie przejmują fokusu po poprzednim.
+        let content = keyed_column([(kind, measured.into())]).width(Fill);
+        container(scrollable(content).width(Fill).height(Fill)).id(DIALOG_ID).width(Fill).height(Fill).into()
+    }
+
+    pub(crate) fn dialog_title(&self, kind: MainDialog) -> String {
+        match kind {
+            MainDialog::LogInfo => tr!("log-info-title"),
+            MainDialog::Report => self.core.log.as_ref().and_then(|l| l.report.as_ref()).map(|r| r.title.clone()).unwrap_or_default(),
+            MainDialog::ImportQsl => tr!("import-qsl-title"),
+            MainDialog::AdifImport => tr!("adif-import-title"),
+            MainDialog::AdifExport => tr!("adif-export-title"),
+            MainDialog::SotaExport => tr!("sota-export-title"),
+            MainDialog::Cabrillo => tr!("cab-export"),
+            MainDialog::Problems => tr!("problems-title"),
+            MainDialog::SyncLogs => tr!("sync-logs-title"),
+            MainDialog::SyncShare => tr!("sync-share-title"),
+            MainDialog::ContestPicker => tr!("contest-select-title"),
+            MainDialog::Operator => tr!("operator-title"),
+        }
+    }
+
+    /// Treść okna dialogowego bez tytułu, wspólna dla obu trybów okien.
+    fn main_dialog_body(&self, kind: MainDialog) -> El<'_> {
         let log = self.core.log.as_ref();
-        view = modal(view, log.filter(|l| l.show_info).map(|_| self.log_info()), 460.0);
-        view = modal(view, log.and_then(|l| l.report.as_ref()).map(|r| self.report(r)), 460.0);
-        view = modal(view, log.filter(|l| l.import_dialog).map(|_| self.import_dialog()), 420.0);
-        view = modal(view, log.and_then(|l| l.adif_import.as_ref()).map(|i| self.adif_import_dialog(i)), 480.0);
-        view = modal(view, log.and_then(|l| l.adif_export.as_ref()).map(|e| self.adif_export_dialog(e)), 420.0);
-        view = modal(view, log.and_then(|l| l.sota_export.as_ref()).map(|d| self.sota_export_dialog(d)), 420.0);
-        view = modal(view, log.and_then(|l| l.cabrillo.as_ref()).map(|d| self.cabrillo_view(d)), 610.0);
-        view = modal(view, self.sync.logs.as_ref().map(|w| self.sync_logs_dialog(w)), 560.0);
-        view = modal(view, self.sync.share.as_ref().filter(|_| self.sync.share_window).map(|s| self.sync_share_dialog(s)), 460.0);
-        view = modal(view, self.contest_picker.as_ref().map(|picker| self.contest_picker_view(picker)), 560.0);
-        view = modal(view, log.filter(|l| l.session.operator_pending()).map(|_| self.operator_dialog()), 340.0);
-        view
+        let body = match kind {
+            MainDialog::LogInfo => Some(self.log_info()),
+            MainDialog::Report => log.and_then(|l| l.report.as_ref()).map(|r| self.report(r)),
+            MainDialog::ImportQsl => Some(self.import_dialog()),
+            MainDialog::AdifImport => log.and_then(|l| l.adif_import.as_ref()).map(|i| self.adif_import_dialog(i)),
+            MainDialog::AdifExport => log.and_then(|l| l.adif_export.as_ref()).map(|e| self.adif_export_dialog(e)),
+            MainDialog::SotaExport => log.and_then(|l| l.sota_export.as_ref()).map(|d| self.sota_export_dialog(d)),
+            MainDialog::Cabrillo => log.and_then(|l| l.cabrillo.as_ref()).map(|d| self.cabrillo_view(d)),
+            MainDialog::Problems => log.and_then(|l| l.problems_view.as_ref()).map(|p| self.problems_dialog(p)),
+            MainDialog::SyncLogs => self.sync.logs.as_ref().map(|w| self.sync_logs_dialog(w)),
+            MainDialog::SyncShare => self.sync.share.as_ref().map(|s| self.sync_share_dialog(s)),
+            MainDialog::ContestPicker => self.contest_picker.as_ref().map(|picker| self.contest_picker_view(picker)),
+            MainDialog::Operator => Some(self.operator_dialog()),
+        };
+        body.unwrap_or_else(|| Space::new().into())
     }
 
     fn contest_picker_view(&self, picker: &crate::app::contest_app::ContestPicker) -> El<'_> {
         let options: Vec<_> = self.contest_catalog.definitions.iter().map(|(key, def)| pick(def.name.clone(), key.clone())).collect();
         let selection = options.iter().find(|item| Some(&item.value) == picker.selected.as_ref()).cloned();
-        let mut body = column![strong(tr!("contest-select-title"))].spacing(8);
+        let mut body = column![].spacing(8);
         for diagnostic in &self.contest_catalog.errors {
             body = body.push(warn(diagnostic.clone()));
         }
@@ -504,11 +633,7 @@ impl App {
                 });
             pane_grid::Content::new(container(self.contents(k)).padding(6).width(Fill).height(Fill))
                 .title_bar(title)
-                .style(|t: &Theme| {
-                    let mut s = container::bordered_box(t);
-                    s.border.radius = WINDOW_RADIUS.into();
-                    s
-                })
+                .style(|t: &Theme| style::frame(t, WINDOW_RADIUS))
         })
         .spacing(FRAME_SPACING)
         .min_size(FRAME_MIN)
@@ -689,7 +814,6 @@ impl App {
     fn import_dialog(&self) -> El<'_> {
         use oxilog_core::qsl::QslSource;
         column![
-            strong(tr!("import-qsl-title")),
             label(tr!("import-qsl-hint")),
             row![
                 btn(tr!("import-qsl-lotw"), Some(Message::ImportQsl(Some(QslSource::Lotw)))),
@@ -709,7 +833,6 @@ impl App {
         let busy = import.busy();
         let close = (!busy).then_some(Message::AdifImportClose);
         let mut body = column![
-            row![strong(tr!("adif-import-title")), Space::new().width(Fill), button(text("×")).style(button::text).on_press_maybe(close.clone())],
             label(tr!("adif-import-file", file = import.file.as_str())),
         ]
         .spacing(10);
@@ -734,19 +857,20 @@ impl App {
                     .push(btn(tr!("edit-cancel"), close.clone()))
                     .push(btn(tr!("adif-import-start"), ready.then_some(Message::AdifImportStart)));
             }
-            ImportStage::Running { total, progress } => {
+            ImportStage::Running { adif, progress } => {
+                let total = adif.records.len();
                 let done = progress.load(std::sync::atomic::Ordering::Relaxed);
                 body = body
-                    .push(label(tr!("adif-import-running", done = done, total = *total)))
-                    .push(progress_bar(0.0..=100.0, crate::adif_app::percent(*total, progress)).girth(8));
+                    .push(label(tr!("adif-import-running", done = done, total = total)))
+                    .push(progress_bar(0.0..=100.0, crate::adif_app::percent(total, progress)).girth(8));
             }
-            ImportStage::Done(lines) => {
+            ImportStage::Done { lines, problems } => {
                 let mut list = column![].spacing(4);
                 for l in lines {
                     list = list.push(label(l.clone()));
                 }
-                body = body.push(vscroll(list).height(Length::Fixed(320.0_f32.min(18.0 * lines.len() as f32 + 8.0))));
-                buttons = buttons.push(btn(tr!("report-close"), close.clone()));
+                body = body.push(container(vscroll(list).height(Length::Shrink)).max_height(320.0));
+                buttons = buttons.push(problems_button(problems)).push(btn(tr!("report-close"), close.clone()));
             }
             ImportStage::Failed(e) => {
                 body = body.push(error(e.clone()));
@@ -762,12 +886,7 @@ impl App {
         let Some(log) = &self.core.log else { return Space::new().into() };
         let running = export.running.as_ref();
         let close = running.is_none().then_some(Message::AdifExportClose);
-        let mut body = column![row![
-            strong(tr!("adif-export-title")),
-            Space::new().width(Fill),
-            button(text("×")).style(button::text).on_press_maybe(close.clone())
-        ]]
-        .spacing(10);
+        let mut body = column![].spacing(10);
         match running {
             None => {
                 let choice = Some(export.scope);
@@ -800,7 +919,6 @@ impl App {
         let visible = log.view.len();
         let count = if d.scope == ExportScope::All { log.rows.len() } else { visible };
         column![
-            row![strong(tr!("sota-export-title")), Space::new().width(Fill), button(text("×")).style(button::text).on_press_maybe(close.clone())],
             radio(tr!("adif-export-all", count = log.rows.len()), ExportScope::All, choice, Message::SotaExportScope).size(14).text_size(SIZE),
             radio(tr!("adif-export-visible", count = visible), ExportScope::Visible, choice, Message::SotaExportScope).size(14).text_size(SIZE),
             weak(tr!("sota-export-note")),
@@ -816,25 +934,54 @@ impl App {
     }
 
     /// Raport z polecenia: tytuł, wiersze i zamknięcie (Esc też zamyka).
-    fn report<'a>(&self, (title, lines): &'a (String, Vec<String>)) -> El<'a> {
+    fn report<'a>(&self, report: &'a crate::problems::Report) -> El<'a> {
+        let crate::problems::Report { lines, problems, .. } = report;
         let mut body = column![].spacing(4);
         for l in lines {
             body = body.push(label(l.clone()));
         }
         column![
-            row![strong(title.clone()), Space::new().width(Fill), button(text("×")).style(button::text).on_press(Message::ReportClose)],
-            vscroll(body).height(iced::Length::Shrink),
-            btn(tr!("report-close"), Some(Message::ReportClose)),
+            // Długi raport przewija się sam, a przyciski pod nim zostają widoczne.
+            container(vscroll(body).height(iced::Length::Shrink)).max_height((self.dialog_room() - 120.0).max(60.0)),
+            row![problems_button(problems), btn(tr!("report-close"), Some(Message::ReportClose))].spacing(8),
         ]
         .spacing(8)
         .into()
+    }
+
+    /// Okno „Problematyczne wpisy”: tekst ADIF tylko do odczytu, kopiowanie i zapis.
+    fn problems_dialog<'a>(&self, view: &'a crate::problems::ProblemsView) -> El<'a> {
+        use crate::problems::{Action, EDITOR_ID, SHOWN};
+        let field = text_editor(&view.content)
+            .id(EDITOR_ID)
+            .font(iced::Font::MONOSPACE)
+            .size(12)
+            .height(Fill)
+            .on_action(|a| Message::Problems(Action::Editor(a)));
+        let mut body = column![field].spacing(8);
+        if view.problems.len() > SHOWN {
+            body = body.push(weak(tr!("report-qsl-more", count = view.problems.len() - SHOWN)));
+        }
+        if let Some(message) = &view.error {
+            body = body.push(error(message.clone()));
+        }
+        let ready = |a| (!view.busy).then_some(Message::Problems(a));
+        body = body.push(
+            row![
+                btn(tr!("problems-copy"), ready(Action::Copy)),
+                btn(tr!("problems-save"), ready(Action::Save)),
+                Space::new().width(Fill),
+                btn(tr!("report-close"), Some(Message::Problems(Action::Close))),
+            ]
+            .spacing(8),
+        );
+        body.into()
     }
 
     fn log_info(&self) -> El<'_> {
         let Some(log) = &self.core.log else { return Space::new().into() };
         let line = |k: &str, v: String| row![container(label(tr!(k))).width(140), label(v)].spacing(8);
         column![
-            row![strong(tr!("log-info-title")), Space::new().width(Fill), button(text("×")).style(button::text).on_press(Message::LogInfoClose)],
             line("log-info-backend", backend_label(log.info.backend)),
             line("log-info-file", log.info.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
             line("log-info-created", log.info.created_at.clone()),
@@ -848,41 +995,50 @@ impl App {
 
     fn settings_contents(&self) -> El<'_> {
         let tabs = row([
-            (SettingsTab::Profiles, "settings-tab-profiles"),
-            (SettingsTab::Station, "settings-tab-station"),
             (SettingsTab::General, "settings-tab-general"),
+            (SettingsTab::Profiles, "settings-tab-profiles"),
             (SettingsTab::Radio, "settings-tab-radio"),
             (SettingsTab::Cluster, "settings-tab-cluster"),
-            (SettingsTab::Modes, "settings-tab-modes"),
-            (SettingsTab::Qrg, "settings-tab-qrg"),
+            (SettingsTab::Bands, "settings-tab-bands"),
             (SettingsTab::Messages, "settings-tab-messages"),
             (SettingsTab::Services, "settings-tab-services"),
         ]
         .into_iter()
         .map(|(tab, key)| {
-            let style = if self.settings_tab == tab { button::primary } else { button::secondary };
-            btn(tr!(key), Some(Message::SettingsTab(tab))).style(rounded(style)).into()
-        }))
-        .spacing(4)
-        .wrap();
-        let body = match self.settings_tab {
-            SettingsTab::Profiles => self.profiles_tab(),
-            SettingsTab::Station => self.station_tab(),
-            SettingsTab::General => self.general_tab(),
-            SettingsTab::Radio => self.radio_tab(),
-            SettingsTab::Cluster => self.cluster_tab(),
-            SettingsTab::Modes => self.modes_tab(),
-            SettingsTab::Qrg => self.qrg_tab(),
-            SettingsTab::Messages => self.messages_tab(),
-            SettingsTab::Services => self.services_tab(),
+            let selected = self.settings_tab == tab;
+            let name = text(tr!(key)).size(SIZE).wrapping(text::Wrapping::None).style(if selected { text::primary } else { text::default });
+            let line = container(Space::new().width(Fill).height(TAB_LINE_H)).style(move |t: &Theme| match selected {
+                true => container::background(t.palette().primary),
+                false => container::Style::default(),
+            });
+            // Szerokość kreski wyznacza nazwa, a nie dostępne miejsce.
+            column![button(name).padding([4, 10]).style(button::text).on_press(Message::SettingsTab(tab)), line].width(Length::Shrink).into()
+        }));
+        // Rząd się nie zawija; pasek przewijania ma własne miejsce pod zakładkami (D1).
+        let bar = scrollable::Scrollbar::new().width(4).scroller_width(4).spacing(0);
+        let tabs = scrollable(tabs).id(SETTINGS_TABS_ID).direction(scrollable::Direction::Horizontal(bar)).width(Fill);
+        let body: El<'_> = match self.settings_tab {
+            // Lista i pola przewijają się osobno, a przyciski są zawsze widoczne (D4).
+            SettingsTab::Profiles => container(self.profiles_tab()).height(Fill).into(),
+            SettingsTab::Cluster => container(self.cluster_tab()).height(Fill).into(),
+            SettingsTab::General => settings_scroll(self.general_tab()),
+            SettingsTab::Radio => settings_scroll(self.radio_tab()),
+            SettingsTab::Bands => settings_scroll(self.bands_tab()),
+            SettingsTab::Messages => settings_scroll(self.messages_tab()),
+            SettingsTab::Services => settings_scroll(self.services_tab()),
         };
-        column![tabs, rule::horizontal(1), vscroll(body).id(SETTINGS_SCROLL_ID).height(Fill)].spacing(8).into()
+        column![column![tabs, rule::horizontal(1)], body].spacing(8).into()
     }
 
-    /// Karta Emisje (add-bandmap-mode-filter D5): emisje na liście New QSO w zawodach bez podanych emisji, w grupach.
-    fn modes_tab(&self) -> El<'_> {
+    /// Karta Pasma i emisje: niskie emisje nad tabelą granic (reorganize-settings-tabs D2).
+    fn bands_tab(&self) -> El<'_> {
+        column![weak(tr!("settings-local-note")), self.modes_section(), rule::horizontal(1), self.limits_section()].spacing(8).into()
+    }
+
+    /// Emisje (add-bandmap-mode-filter D5): te na liście New QSO w zawodach bez podanych emisji, w grupach.
+    fn modes_section(&self) -> El<'_> {
         use oxilog_core::band::{MODES, ModeGroup, mode_group};
-        let mut col = column![weak(tr!("settings-local-note")), weak(tr!("settings-modes-note"))].spacing(6);
+        let mut col = column![weak(tr!("settings-modes-note"))].spacing(6);
         for (group, title) in [
             (ModeGroup::Cw, tr!("dxcc-group-cw")),
             (ModeGroup::Phone, tr!("dxcc-group-phone")),
@@ -903,14 +1059,13 @@ impl App {
         col.into()
     }
 
-    /// Karta QRG (add-band-segments D10): granice pasm i segmentów w kHz.
-    fn qrg_tab(&self) -> El<'_> {
+    /// Tabela (add-band-segments D10): granice pasm i segmentów w kHz.
+    fn limits_section(&self) -> El<'_> {
         const BAND_W: f32 = 55.0;
         const FIELD_W: f32 = 95.0;
         let titles = [tr!("qrg-start"), tr!("qrg-cw-end"), tr!("qrg-digital-end"), tr!("qrg-end")];
         let header = titles.into_iter().map(|t| container(strong(t)).width(FIELD_W).into());
         let mut col = column![
-            weak(tr!("settings-local-note")),
             weak(tr!("qrg-note")),
             row![container(strong(tr!("qrg-band"))).width(BAND_W)].extend(header).spacing(6).align_y(Alignment::End),
         ]
@@ -953,13 +1108,23 @@ impl App {
         for l in Lang::ALL {
             col = col.push(radio(l.native_name(), l, lang, Message::Lang).size(14).text_size(SIZE));
         }
-        col.push(strong(tr!("settings-window-mode")))
+        col = col.push(strong(tr!("settings-window-mode")))
             .push(radio(tr!("settings-mode-single"), WindowMode::Single, mode, Message::Mode).size(14).text_size(SIZE))
             .push(radio(tr!("settings-mode-multi"), WindowMode::Multi, mode, Message::Mode).size(14).text_size(SIZE))
+            .push(strong(tr!("settings-station")))
+            .push(labelled(
+                tr!("settings-station-name"),
+                input(&tr!("settings-station-name-hint"), &self.station_name_edit, 200.0, Message::StationName),
+            ));
+        if let Some(e) = self.station_name_error() {
+            col = col.push(error(e));
+        }
+        col.push(weak(tr!("settings-station-name-note")))
             .push(checkbox(self.settings.multi_op).label(tr!("settings-multi-op")).on_toggle(Message::MultiOp).style(style::check).size(14).text_size(SIZE))
             .push(strong(tr!("settings-internet")))
             .push(checkbox(self.settings.internet).label(tr!("settings-internet-connect")).on_toggle(Message::Internet).style(style::check).size(14).text_size(SIZE))
             .push(weak(tr!("settings-internet-note")))
+            .push(self.wsjtx_settings())
             .into()
     }
 
@@ -1129,29 +1294,10 @@ impl App {
     /// Pola połączenia bezpośredniego: model z wyszukiwaniem, urządzenie, prędkość (D5).
     fn rig_direct_fields(&self) -> El<'_> {
         use crate::rig::RigSettings;
-        /// Najwięcej modeli na liście wyników wyszukiwania.
-        const SHOWN: usize = 12;
         let rig = &self.settings.rig;
-        let models = crate::hamlib::models().unwrap_or_default();
-        let current = rig.model.map(|n| models.iter().find(|m| m.number == n).map_or_else(|| format!("{n}"), crate::hamlib::Model::label));
-        let mut col = column![
-            weak(tr!("settings-rig-direct-busy-note")),
-            labelled(tr!("settings-rig-model"), text(current.unwrap_or_else(|| tr!("settings-rig-model-none"))).size(SIZE)),
-            labelled(tr!("settings-rig-model-search"), input(&tr!("settings-rig-model-search-hint"), &self.rig_model_query, 200.0, Message::RigModelQuery)),
-        ]
-        .spacing(6);
-        if !self.rig_model_query.trim().is_empty() {
-            let found = crate::hamlib::filter_models(models, &self.rig_model_query);
-            let mut list = column![].spacing(2);
-            for m in found.iter().take(SHOWN) {
-                list = list.push(radio(m.label(), m.number, rig.model, Message::RigModel).size(14).text_size(SIZE));
-            }
-            if found.is_empty() {
-                list = list.push(weak(tr!("settings-rig-model-nothing")));
-            } else if found.len() > SHOWN {
-                list = list.push(weak(tr!("settings-rig-model-more", count = found.len() - SHOWN)));
-            }
-            col = col.push(list);
+        let mut col = column![weak(tr!("settings-rig-direct-busy-note")), labelled(tr!("settings-rig-model"), self.rig_model_field())].spacing(6);
+        if self.rig_models.as_ref().is_some_and(|m| crate::hamlib::filter_models(m.list, &self.rig_model_query).is_empty()) {
+            col = col.push(weak(tr!("settings-rig-model-nothing")));
         }
         col = col.push(labelled(tr!("settings-rig-device"), input(crate::hamlib::port_example(), &rig.device, 260.0, Message::RigDevice)));
         col = col.push(weak(tr!("settings-rig-device-note")));
@@ -1168,48 +1314,82 @@ impl App {
         col.into()
     }
 
-    fn station_tab(&self) -> El<'_> {
-        let mut col = column![labelled(
-            tr!("settings-station-name"),
-            input(&tr!("settings-station-name-hint"), &self.station_name_edit, 200.0, Message::StationName)
-        )]
-        .spacing(6);
-        if let Some(e) = self.station_name_error() {
-            col = col.push(error(e));
-        }
-        col.push(weak(tr!("settings-station-name-note"))).into()
+    /// Wybrany model radia; numer, którego biblioteka nie zna, zostaje numerem.
+    pub(crate) fn rig_model_shown(&self) -> Option<Pick<u32>> {
+        let number = self.settings.rig.model?;
+        let known = self.rig_models.as_ref().and_then(|m| m.list.iter().find(|m| m.number == number));
+        Some(pick(known.map_or_else(|| number.to_string(), crate::hamlib::Model::label), number))
     }
 
+    /// Pole modelu radia: lista wszystkich modeli Hamlib, którą zawęża wpisywany tekst
+    /// (improve-cluster-and-radio-settings D3). Bez biblioteki tylko do odczytu.
+    fn rig_model_field(&self) -> El<'_> {
+        use iced::advanced::text::Renderer;
+        /// Najwięcej pozycji widocznych bez przewijania.
+        const ROWS: usize = 10;
+        const PAD: f32 = 4.0;
+        let shown = self.rig_model_shown();
+        let Some(models) = &self.rig_models else {
+            let value = shown.map(|p| p.to_string()).unwrap_or_default();
+            return text_input("", &value).width(RIG_MODEL_W).size(SIZE).padding(PAD).style(style::field).into();
+        };
+        let found = crate::hamlib::filter_models(models.list, &self.rig_model_query).len();
+        let line = f32::from(text::LineHeight::default().to_absolute(SIZE.into())) + 2.0 * PAD;
+        let icon = text_input::Icon {
+            font: iced::Renderer::ICON_FONT,
+            code_point: iced::Renderer::ARROW_DOWN_ICON,
+            size: None,
+            spacing: 6.0,
+            side: text_input::Side::Right,
+        };
+        combo_box(&models.state, &tr!("settings-rig-model-search-hint"), shown.as_ref(), |p: Pick<u32>| Message::RigModel(p.value))
+            .on_open(Message::RigModelOpen)
+            .on_input(Message::RigModelQuery)
+            .on_close(Message::RigModelClose)
+            .icon(icon)
+            .width(RIG_MODEL_W)
+            .size(SIZE)
+            .padding(PAD)
+            .menu_height(line * found.min(ROWS) as f32)
+            .input_style(style::field)
+            .into()
+    }
+
+    /// Karta Profile QSO: lista po lewej, pola pokazanego profilu po prawej (reorganize-settings-tabs D4).
     fn profiles_tab(&self) -> El<'_> {
         let Some(log) = &self.core.log else { return label(tr!("settings-profiles-need-log")) };
         let active = log.session.active_profile();
-        let mut col = column![btn(tr!("profiles-new"), Some(Message::NewProfile)), rule::horizontal(1)].spacing(6);
+        let shown = log.editor.as_ref().and_then(|ed| ed.id);
+        let mut list = column![].spacing(4);
+        if log.profiles_loaded && log.profiles.is_empty() {
+            list = list.push(label(tr!("profiles-create-first")));
+        } else if log.profiles_loaded && active.is_none() {
+            list = list.push(warn(tr!("profiles-choose-active")));
+        }
         for p in &log.profiles {
-            let name = if active == Some(p.id) { strong(p.name.clone()) } else { label(p.name.clone()) };
-            let mut line = row![
-                tip(radio("", p.id, active, Message::Activate).size(14), tr!("profiles-active-hint")),
-                button(name).padding([2, 6]).style(button::text).on_press(Message::EditProfile(p.id)),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center);
+            let mut name = row![container(Ellipsis::new(p.name.clone(), SIZE)).width(Fill)].spacing(4);
             if p.locked {
-                line = line.push(tip(label("🔒"), tr!("profiles-locked")));
+                name = name.push(tip(label("🔒"), tr!("profiles-locked")));
             }
-            col = col.push(line).push(weak(p.station.text("station_call").unwrap_or_default().to_owned()));
+            let call = Ellipsis::new(p.station.text("station_call").unwrap_or_default(), SIZE);
+            let style = if shown == Some(p.id) { style::selected_item } else { button::text };
+            let open = button(column![name, call]).padding([2, 6]).width(Fill).style(style).on_press(Message::ShowProfile(p.id));
+            let choose = tip(radio("", p.id, active, Message::Activate).size(14).spacing(0), tr!("profiles-active-hint"));
+            list = list.push(row![choose, open].spacing(4).align_y(Alignment::Center));
         }
-        if log.profiles.is_empty() {
-            col = col.push(label(tr!("profiles-create-first")));
-        } else if active.is_none() {
-            col = col.push(warn(tr!("profiles-choose-active")));
-        }
-        col.into()
+        let list = column![
+            btn(tr!("profiles-new"), Some(Message::NewProfile)).width(Fill),
+            vscroll(list).id(PROFILE_LIST_ID).height(Fill),
+        ]
+        .spacing(8)
+        .width(PROFILE_LIST_W);
+        let fields = log.editor.as_ref().map_or_else(|| Space::new().into(), |ed| self.profile_fields(ed));
+        row![list, rule::vertical(1), container(fields).width(Fill).height(Fill)].spacing(8).into()
     }
 
     /// Okna dialogowe otwierane z karty Profile QSO, nad oknem z Ustawieniami.
     fn settings_dialogs<'a>(&'a self, base: El<'a>) -> El<'a> {
         let log = self.core.log.as_ref();
-        let editor = log.and_then(|l| l.editor.as_ref()).map(|ed| self.profile_editor(ed));
-        let mut view = modal(base, editor, 470.0);
         let delete = log.and_then(|l| l.delete.as_ref()).map(|d| {
             let count: El<'_> = match d.qso_count {
                 None => label("…"),
@@ -1225,7 +1405,7 @@ impl App {
             .spacing(8)
             .into()
         });
-        view = modal(view, delete, 380.0);
+        let mut view = modal(base, delete, 380.0);
         let confirm = log.and_then(|l| l.confirm.as_ref()).map(|c| {
             column![
                 text(tr!("confirm-title")).size(17).font(bold()),
@@ -1236,44 +1416,57 @@ impl App {
             .spacing(8)
             .into()
         });
-        modal(view, confirm, 420.0)
+        view = modal(view, confirm, 420.0);
+        let discard = log.filter(|l| l.discard.is_some()).and_then(|l| l.editor.as_ref()).map(|ed| {
+            let title = match ed.id {
+                Some(_) => tr!("profile-discard", name = ed.saved_name()),
+                None => tr!("profile-discard-new"),
+            };
+            column![
+                text(title).size(17).font(bold()),
+                row![btn(tr!("button-yes"), Some(Message::DiscardYes)), btn(tr!("button-no"), Some(Message::DiscardNo))].spacing(8),
+            ]
+            .spacing(8)
+            .into()
+        });
+        modal(view, discard, 420.0)
     }
 
-    fn profile_editor<'a>(&'a self, ed: &'a crate::state::ProfileEditor) -> El<'a> {
-        let title = if ed.id.is_some() { tr!("profile-editor-title") } else { tr!("profile-editor-new-title") };
-        let mut fields = column![labelled(
-            format!("{} *", field_label(oxilog_core::field::PROFILE_NAME)),
-            input("", &ed.name, 240.0, Message::EdName)
-        )]
-        .spacing(4);
-        for f in STATION_FIELDS {
-            let name = if f.column == "station_call" { format!("{} *", field_label(f.column)) } else { field_label(f.column) };
-            let col = f.column;
-            let mut field = text_input("", &ed.fields[f.column]).width(240).size(SIZE).padding(4).style(style::field);
+    /// Pola pokazanego profilu i przyciski pod nimi, widoczne bez przewijania.
+    fn profile_fields<'a>(&'a self, ed: &'a crate::state::ProfileEditor) -> El<'a> {
+        let line = |name: String, value: &str, on_input: Box<dyn Fn(String) -> Message>| {
+            let mut field = text_input("", value).width(Fill).size(SIZE).padding(4).style(style::field);
             if !ed.locked {
-                field = field.on_input(move |s| Message::EdField(col, s));
+                field = field.on_input(on_input);
             }
-            fields = fields.push(row![container(label(name)).width(Fill), field].spacing(6).align_y(Alignment::Center));
+            row![container(label(name)).width(STATION_LABEL_WIDTH), field].spacing(6).align_y(Alignment::Center)
+        };
+        let name = format!("{} *", field_label(oxilog_core::field::PROFILE_NAME));
+        let mut fields = column![line(name, &ed.name, Box::new(Message::EdName))].spacing(4);
+        for f in STATION_FIELDS {
+            let col = f.column;
+            let name = if col == "station_call" { format!("{} *", field_label(col)) } else { field_label(col) };
+            fields = fields.push(line(name, &ed.fields[col], Box::new(move |s| Message::EdField(col, s))));
         }
-        let mut col = column![row![
-            text(title).size(17).font(bold()),
-            Space::new().width(Fill),
-            button(text("×")).style(button::text).on_press(Message::EdClose)
-        ]]
-        .spacing(8);
+        let mut col = column![].spacing(8);
+        if ed.id.is_none() {
+            col = col.push(strong(tr!("profiles-new")));
+        }
         if ed.locked {
             col = col.push(warn(tr!("profile-editor-locked")));
         }
-        col = col.push(vscroll(fields).height(Length::Fixed(380.0)));
+        col = col.push(vscroll(fields).id(PROFILE_FIELDS_ID).height(Fill));
         if let Some(err) = &ed.error {
             col = col.push(error(err.clone()));
         }
         let mut buttons = row![btn(tr!("button-save"), (!ed.locked).then_some(Message::EdSave))].spacing(6);
         if ed.id.is_some() {
+            // Blokada i przywracanie działają na zapisanym profilu (D6).
+            let saved = !ed.changed();
             let lock_text = if ed.locked { tr!("profile-unlock") } else { tr!("profile-lock") };
             buttons = buttons
-                .push(btn(lock_text, Some(Message::EdLock)))
-                .push(btn(tr!("profile-restore"), (!ed.locked).then_some(Message::EdRestore)))
+                .push(btn(lock_text, saved.then_some(Message::EdLock)))
+                .push(btn(tr!("profile-restore"), (saved && !ed.locked).then_some(Message::EdRestore)))
                 .push(btn(tr!("profile-delete"), (!ed.locked).then_some(Message::EdDelete)));
         }
         col.push(rule::horizontal(1)).push(buttons.wrap()).into()
@@ -1773,7 +1966,7 @@ impl App {
     fn operator_dialog(&self) -> El<'_> {
         let Some(log) = &self.core.log else { return Space::new().into() };
         let current = log.session.operator().map_or_else(|| tr!("value-none"), str::to_owned);
-        let mut col = column![text(tr!("operator-title")).size(17).font(bold()), label(tr!("operator-current", operator = current))].spacing(6);
+        let mut col = column![label(tr!("operator-current", operator = current))].spacing(6);
         let count = log.operator_options().count();
         if count > 0 {
             let mut list = column![].spacing(OPERATOR_ROW_SPACING);
@@ -1789,7 +1982,7 @@ impl App {
                         .style(rounded(style)),
                 );
             }
-            let height = (self.main_size.height - 132.0).clamp(OPERATOR_ROW_HEIGHT, 196.0);
+            let height = (self.dialog_room() - 132.0).clamp(OPERATOR_ROW_HEIGHT, 196.0);
             col = col.push(vscroll(list).id(OPERATOR_LIST_ID).height(height.min(operator_list_height(count))));
         }
         let ok = !log.new_operator.trim().is_empty();

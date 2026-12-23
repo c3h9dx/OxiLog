@@ -43,10 +43,6 @@ pub(crate) fn question_lines(q: &ProfileQuestion) -> Vec<String> {
     }
 }
 
-fn title_row(title: String, close: Option<Message>) -> El<'static> {
-    row![strong(title), Space::new().width(Fill), button(text("×")).style(button::text).on_press_maybe(close)].into()
-}
-
 fn lines_view(lines: Vec<String>) -> El<'static> {
     let mut list = column![].spacing(4);
     for l in lines {
@@ -59,7 +55,7 @@ impl App {
     /// Okno z adresem udostępnionego logu.
     pub(super) fn sync_share_dialog<'a>(&'a self, share: &'a Share) -> El<'a> {
         let close = act(Action::ShareWindow(false));
-        let mut body = column![title_row(tr!("sync-share-title"), Some(close.clone())), label(tr!("sync-share-log", log = share.target.log.as_str()))].spacing(10);
+        let mut body = column![label(tr!("sync-share-log", log = share.target.log.as_str()))].spacing(10);
         if share.running.is_none() {
             body = body.push(label(tr!("sync-share-starting")));
         } else {
@@ -89,7 +85,7 @@ impl App {
     /// Okno „Logi w sieci”.
     pub(super) fn sync_logs_dialog<'a>(&'a self, w: &'a LogsWindow) -> El<'a> {
         let back = (!w.locked()).then(|| act(Action::Back));
-        let body = column![title_row(tr!("sync-logs-title"), back.clone())].spacing(10);
+        let body = column![].spacing(10);
         let buttons = row![Space::new().width(Fill)].spacing(8);
         match &w.stage {
             Stage::List => self.sync_list(w, body, buttons),

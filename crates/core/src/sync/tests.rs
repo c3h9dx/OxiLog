@@ -323,6 +323,7 @@ fn wpisy_dziennika_importu() {
             call: "DL1ABC".into(),
             qso_time: "2026-12-20T12:30:00Z".into(),
             differences: vec![FieldDiff { field: "RST_RCVD".into(), master: Some("59".into()), slave: Some("57".into()) }],
+            record: vec![],
         }],
         profiles_created: 1,
     };

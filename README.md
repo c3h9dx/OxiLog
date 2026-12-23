@@ -21,7 +21,7 @@ W menu **Contest** wybierz **Przełącz tryb Standard / Contest** albo użyj Ctr
 
 Pasmo wynika w trybie Contest zawsze z częstotliwości, więc bez niej QSO się nie zapisze. Bez połączonego radia wystarczy przybliżona, np. 14000; zostaje ona na kolejne QSO.
 
-Emisję wybiera się z listy emisji zawodów. Ogólna emisja z definicji ma na liście także swoje odmiany: zawody CW i SSB dają CW, SSB, USB i LSB, a PSK daje też PSK31, PSK63 i PSK125. Gdy definicja nie podaje emisji, lista zawiera emisje zaznaczone w Ustawieniach na karcie **Emisje**. Wybór z listy robi trzy rzeczy naraz:
+Emisję wybiera się z listy emisji zawodów. Ogólna emisja z definicji ma na liście także swoje odmiany: zawody CW i SSB dają CW, SSB, USB i LSB, a PSK daje też PSK31, PSK63 i PSK125. Gdy definicja nie podaje emisji, lista zawiera emisje zaznaczone w Ustawieniach na karcie **Pasma i emisje**. Wybór z listy robi trzy rzeczy naraz:
 
 - ustawia grupę tej emisji w filtrze Band Mapy: CW, DIGI albo PHONE (zmiana emisji w radiu i kliknięcie spotu filtra nie zmieniają),
 - przestawia połączone radio na tę emisję bez zmiany częstotliwości; USB i LSB ustawiają tę wstęgę, dla SSB wstęga wynika z częstotliwości, a dla emisji cyfrowych poza RTTY radio dostaje `PKTUSB`,
@@ -97,7 +97,11 @@ Wybierz zawody i profil w oknie **Zawody**. Lista profili pokazuje tylko profile
 
 Tryb Standard i tryb Contest mają osobne układy okien, w każdym z trybów okien: które okna są otwarte, ułożenie ramek oraz położenie i rozmiar okien. Przy przejściu w zawody i powrocie program odtwarza układ zapisany dla danego trybu, a zmiany w jednym trybie nie zmieniają drugiego. Przy pierwszym wejściu w tryb Contest jego układ jest kopią bieżącego układu Standard. Ustawienia, Edycja QSO i okno Dziennik zachowują przy przełączeniu swój stan. Układy Contest są w `settings.ron` w polach `contest_single_layout` i `contest_multi_layout`.
 
+W trybie wielookienkowym okna dialogowe, takie jak wybór operatora, import, eksport i raport, pokazują się w osobnym oknie nad New QSO. Do jego zamknięcia New QSO jest przyciemnione i nie przyjmuje danych; kliknięcie w nie przenosi okno dialogowe na wierzch. Pozostałe okna działają dalej, poza skrótami zawodów. W trybie jednookienkowym okna dialogowe są w oknie głównym.
+
 Profil QSO ma 16 danych własnej stacji: znak, identyfikator zawodów, lokator, lokatory graniczne, QTH, DXCC, strefy CQ i ITU, województwo, powiat, referencje SOTA, POTA, WWFF i IOTA oraz „Inny program lub wydarzenie” z referencją (ADIF `MY_SIG` i `MY_SIG_INFO`, np. `WCA` i `SP-00123`). W QSO z profilem wszystkie są tylko do odczytu; zmienia się je w profilu. W QSO bez profilu (np. po usunięciu profilu z zachowaniem QSO) można je zmienić w Edycji QSO. Pozycja własnej stacji na mapie to środek lokatora z aktywnego profilu.
+
+Profile QSO zmienia się w Ustawieniach na karcie **Profile QSO**: po lewej jest przycisk **Nowy profil** i lista profili, po prawej pola wybranego profilu. Kliknięcie nazwy tylko pokazuje profil, a aktywny wybiera się znacznikiem obok nazwy. Przy niezapisanych zmianach program pyta przed pokazaniem innego profilu i przed zamknięciem Ustawień, czy je odrzucić. Do zapisania albo odrzucenia zmian nie można zablokować profilu ani przywrócić jego danych w QSO.
 
 **Moc [W]** należy do pojedynczego QSO. Wpisuje się ją pod danymi stacji w New QSO (układ Standard) i w Edycji QSO, także przy profilu. Program jej nie podpowiada, a po zapisie QSO czyści pole. W trybie Contest moc jest tylko częścią wymiany, np. w ARRL DX, a wartość wpisana wcześniej w układzie Standard nie trafia do QSO z zawodów.
 
@@ -164,9 +168,11 @@ Kolumny tabel w oknach **Log**, **Last QSO** i **Łączności dyplomu** wybieras
 - W trybie Contest obowiązuje ten sam wybór, a numer nadany, numer odebrany, wymiana nadana i wymiana odebrana są zawsze widoczne na końcu obu tabel.
 - Wybór i szerokości są wspólne dla wszystkich logów i zapisane w `settings.ron` w polu `columns`. Nieznaną nazwę kolumny i niedozwoloną szerokość program pomija i zapisuje ostrzeżenie w Dzienniku.
 
-Karta **Emisje** w Ustawieniach zawiera emisje w grupach CW, Fonia i Cyfrowe. Zaznaczone są na liście emisji w New QSO w zawodach, których definicja nie podaje emisji. Filtra Band Mapy karta nie zmienia. Na początku zaznaczone są CW, SSB, AM, FM, FT8, FT4, RTTY, PSK31, JT65, Q65 i MSK144. Odznaczenie emisji nie zmienia zapisanych QSO, importu ani eksportu, a QSO w tej emisji nadal można zapisać.
+Okno Ustawień ma siedem kart: Ogólne (język, tryb okien, nazwa stanowiska, multi-op, internet, WSJT-X), Profile QSO, Radio, Cluster, Pasma i emisje, Komunikaty i Serwisy.
 
-Karta **QRG** w Ustawieniach to tabela granic pasm od 160 m do 2 m. Każde pasmo ma cztery częstotliwości w kHz: początek pasma, koniec CW (początek emisji cyfrowych), koniec cyfrowych (początek fonii) i koniec pasma. Dwie równe sąsiednie wartości oznaczają, że pasmo nie ma danego segmentu, np. fonii na 30 m. Wartości domyślne są dla 1. Regionu IARU, a przycisk **Przywróć domyślne** wraca do nich na wszystkich pasmach.
+Karta **Pasma i emisje** w Ustawieniach zawiera u góry emisje w grupach CW, Fonia i Cyfrowe. Zaznaczone są na liście emisji w New QSO w zawodach, których definicja nie podaje emisji. Filtra Band Mapy karta nie zmienia. Na początku zaznaczone są CW, SSB, AM, FM, FT8, FT4, RTTY, PSK31, JT65, Q65 i MSK144. Odznaczenie emisji nie zmienia zapisanych QSO, importu ani eksportu, a QSO w tej emisji nadal można zapisać.
+
+Pod emisjami na tej samej karcie jest tabela granic pasm od 160 m do 2 m. Każde pasmo ma cztery częstotliwości w kHz: początek pasma, koniec CW (początek emisji cyfrowych), koniec cyfrowych (początek fonii) i koniec pasma. Dwie równe sąsiednie wartości oznaczają, że pasmo nie ma danego segmentu, np. fonii na 30 m. Wartości domyślne są dla 1. Regionu IARU, a przycisk **Przywróć domyślne** wraca do nich na wszystkich pasmach.
 
 - Z tabeli program ustala emisję spotów i to, które spoty pokazuje (zob. [DX Cluster](#dx-cluster)). Band Mapa sięga od początku do końca pasma z tabeli.
 - Domyślnie 40 m kończy się na 7200 kHz, więc spotu na 7225 kHz nie widać. Po wpisaniu 7300 pojawia się od razu.
@@ -348,7 +354,7 @@ Zmiana pól tej sekcji nie oznacza QSO jako zmienionego po wysłaniu do Club Log
 
 W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i data (RRRR-MM-DD; pusta oznacza dzisiejszą).
 
-**Log → Importuj potwierdzenia…** wczytuje plik ADIF (`.adi`, `.adif`) pobrany z LoTW (raport „QSL” z `lotwreport.adi`) albo ze skrzynki eQSL; rodzaj wybiera się przed wyborem pliku. Rekord pasuje do QSO z tym samym znakiem, pasmem (albo pasmem z częstotliwości) i grupą emisji, z czasem różnym najwyżej o 30 minut; przy kilku kandydatach wybierany jest najbliższy w czasie. Z LoTW liczą się tylko rekordy z `QSL_RCVD=Y`. Import zmienia pola potwierdzenia, a z LoTW także dane korespondenta: DXCC i strefy CQ/ITU zastępują wartości QSO (z wpisem WARN w Dzienniku), a lokator (także lokatory graniczne), stan, hrabstwo, IOTA, propagacja i satelita uzupełniają puste pola. Gdy LoTW podaje inny lokator niż QSO z kategorii VUCC, QSO się nie zmienia, a Dziennik dostaje wpis WARN ([docs/lotw.md](docs/lotw.md)). Raport podaje liczbę potwierdzonych, już potwierdzonych, pominiętych, a z LoTW też QSO ze zmienionymi danymi, i listę rekordów bez pasującego QSO.
+**Log → Importuj potwierdzenia…** wczytuje plik ADIF (`.adi`, `.adif`) pobrany z LoTW (raport „QSL” z `lotwreport.adi`) albo ze skrzynki eQSL; rodzaj wybiera się przed wyborem pliku. Rekord pasuje do QSO z tym samym znakiem, pasmem (albo pasmem z częstotliwości) i grupą emisji, z czasem różnym najwyżej o 30 minut; przy kilku kandydatach wybierany jest najbliższy w czasie. Z LoTW liczą się tylko rekordy z `QSL_RCVD=Y`. Import zmienia pola potwierdzenia, a z LoTW także dane korespondenta: DXCC i strefy CQ/ITU zastępują wartości QSO (z wpisem WARN w Dzienniku), a lokator (także lokatory graniczne), stan, hrabstwo, IOTA, propagacja i satelita uzupełniają puste pola. Gdy LoTW podaje inny lokator niż QSO z kategorii VUCC, QSO się nie zmienia, a Dziennik dostaje wpis WARN ([docs/lotw.md](docs/lotw.md)). Raport podaje liczbę potwierdzonych, już potwierdzonych, pominiętych, a z LoTW też QSO ze zmienionymi danymi, oraz rekordów bez pasującego QSO. Te ostatnie z całą zawartością pokazuje przycisk **Pokaż problematyczne (N)** ([Problematyczne wpisy](#problematyczne-wpisy)), tak samo po pobraniu z LoTW i eQSL.
 
 **eQSL.cc** (szczegóły: [docs/eqsl.md](docs/eqsl.md)). W Ustawieniach, na karcie Serwisy, włącz eQSL i wpisz login (znak konta eQSL) i hasło. QTH Nickname podaj, gdy znak ma w eQSL kilka kont. Hasło jest zaszyfrowane w pliku ustawień.
 
@@ -390,7 +396,7 @@ Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje
 
 - Rekord bez znaku, daty i czasu, emisji albo bez pasma i częstotliwości jest pomijany.
 - Duplikat jest pomijany: ten sam znak, pasmo, emisja i czas co do sekundy, w logu albo wcześniej w tym samym pliku. Gdy `TIME_ON` w rekordzie albo we wcześniejszym rekordzie pliku nie ma sekund (`HHMM`), wystarczy ta sama minuta. Ta sama łączność zapisana w dwóch programach z różnym czasem wejdzie więc do logu dwa razy; zbędny wpis można usunąć w Edycji QSO.
-- Raport podaje liczbę zaimportowanych QSO, rekordy odrzucone z numerem i powodem, pominięte duplikaty oraz pola zachowane jako dodatkowe. Przy duplikacie jest numer rekordu, znak, pasmo, emisja i czas z pliku oraz czas QSO z logu albo numer wcześniejszego rekordu, który powtarza. Raport wymienia najwyżej 500 duplikatów i podaje liczbę pozostałych. Dziennik ma tylko ich liczbę.
+- Raport podaje liczby zaimportowanych QSO, duplikatów i rekordów odrzuconych oraz pola zachowane jako dodatkowe. Rekordy odrzucone i duplikaty pokazuje przycisk **Pokaż problematyczne (N)** ([Problematyczne wpisy](#problematyczne-wpisy)). Dziennik ma tylko liczbę duplikatów.
 - Potwierdzenia z LoTW i eQSL wczytuje osobne polecenie **Log → Importuj potwierdzenia…** ([Potwierdzenia QSL](#potwierdzenia-qsl)). Skrzynka eQSL ma czasy zapisane przez korespondentów, więc wczytana przez „Importuj ADIF…” dodałaby łączności drugi raz.
 - Import jest wykonywany w całości albo wcale. Cofnąć go nie można, więc **przed dużym importem zrób kopię pliku logu** (zamknij log i skopiuj plik `.oxilog`).
 - Kraj DXCC uzupełnia się w zaimportowanych QSO bez pola `DXCC` poleceniem **Log → Przelicz DXCC**.
@@ -401,12 +407,24 @@ Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje
 
 **Nazwa Profilu QSO w pliku.** QSO z profilem ma w eksporcie pole `APP_OXILOG_PROFILE_NAME` z nazwą tego profilu, więc **nazwy profili widzi każdy, kto dostanie plik**. Do LoTW, eQSL i Club Log nazwa nie jest wysyłana. QSO bez profilu nie ma tego pola i po imporcie w Auto dostaje profil według danych stacji. Eksport i import nie są pełną kopią logu: nie odtwarzają blokady profili, profili bez QSO, oznaczenia wyjątków w danych stacji (QSO z wyjątkiem trafia w Auto do osobnego profilu), listy operatorów ani dat pobrania potwierdzeń. Pełną kopią jest plik `.oxilog`.
 
+### Problematyczne wpisy
+
+Gdy dane części wpisów nie trafiły do logu, podsumowanie importu ma przycisk **Pokaż problematyczne (N)**. Otwiera on okno z tymi wpisami w postaci ADIF, a przed każdym rekordem jest komentarz z przyczyną:
+
+- **Import ADIF:** najpierw rekordy odrzucone (numer i powód), potem duplikaty. Przy duplikacie jest numer rekordu, znak, pasmo, emisja i czas z pliku oraz czas QSO z logu albo numer wcześniejszego rekordu, który powtarza.
+- **Potwierdzenia z pliku, LoTW i eQSL:** rekordy bez pasującego QSO.
+- **Pobranie logu przez sieć:** QSO z innymi danymi niż w głównym logu, potem zalogowane na obu komputerach. Rekord ma dane z drugiego komputera.
+
+Tekst można zaznaczać i kopiować, ale nie zmieniać. Pole pokazuje pierwsze 500 wpisów i liczbę pozostałych, a **Kopiuj** i **Zapisz .adi…** obejmują wszystkie. Lista znika po zamknięciu podsumowania.
+
+Zapisany plik jest poprawnym plikiem ADIF. Odrzucone rekordy popraw w edytorze tekstu i zaimportuj ponownie przez **Log → Importuj ADIF…**; liczba w znaczniku to długość wartości w bajtach, np. `<MODE:2>CW`. QSO, które po synchronizacji różni się od głównego logu, popraw w Edycji QSO: ponowny import pliku zwykle uzna je za duplikat.
+
 ## Synchronizacja logów w sieci lokalnej
 
 Log z laptopa w terenie (slave) można pobrać do głównego logu na innym komputerze (master), a z głównego logu wysłać na laptop Profile QSO. Oba komputery muszą mieć tę samą wersję OxiLog.
 
 1. **Przed wyjazdem.** Na laptopie otwórz log i wybierz **Synchronizacja → Udostępnij log**. Na głównym komputerze wybierz **Synchronizacja → Logi w sieci…**, zaznacz log laptopa i **Wyślij profile…**. Wysłane profile są na laptopie zablokowane, żeby nikt ich tam nie zmienił przez pomyłkę.
-2. **Po powrocie.** Udostępnij log na laptopie tak samo, a na głównym komputerze zaznacz go i wybierz **Pobierz log**. Raport podaje nowe QSO, pobrane wcześniej, zalogowane na obu komputerach i takie, które różnią się od pobranych wcześniej. Te ostatnie zostają w głównym logu bez zmian.
+2. **Po powrocie.** Udostępnij log na laptopie tak samo, a na głównym komputerze zaznacz go i wybierz **Pobierz log**. Raport podaje liczby QSO: nowych, pobranych wcześniej, zalogowanych na obu komputerach i takich, które różnią się od pobranych wcześniej. Dwa ostatnie rodzaje nie zmieniają głównego logu; pokazuje je przycisk **Pokaż problematyczne (N)** ([Problematyczne wpisy](#problematyczne-wpisy)). Różnice popraw w Edycji QSO.
 
 Jeśli profil na laptopie zmienił się od ostatniego pobrania, program pokazuje różnice i pyta, czy utworzyć kopię profilu. Bez zgody nic nie zapisuje. Wysłanie profilu, który na laptopie ma inne dane, kończy się błędem z listą różnic.
 
@@ -437,7 +455,7 @@ Pozostałe działanie (podążanie New QSO za radiem, przestrajanie z innych oki
 ### Połączenie bezpośrednie
 
 1. Ustawienia → Radio: „Sterowanie radiem”, sposób „Bezpośrednio”.
-2. Model: wpisz fragment nazwy, producenta albo numeru (np. `7300`) i wybierz radio z listy.
+2. Model radia: kliknij pole i wybierz radio z listy wszystkich modeli Hamlib. Wpisany fragment nazwy, producenta albo numeru (np. `7300`) zawęża listę; Esc zamyka ją bez zmiany modelu.
 3. Port albo adres: port szeregowy radia (przyciski pod polem podpowiadają porty: `/dev/cu.*` na macOS, `COM<n>` na Windows, `/dev/ttyUSB*`, `/dev/ttyACM*` i stałe nazwy z `/dev/serial/by-id` na Linuksie) z prędkością portu („Domyślna modelu” albo 4800–115 200), albo adres radia sieciowego w postaci `host:port`, np. `192.168.33.100:9200`.
 
 Każdy odczyt pyta radio (OxiLog wyłącza pamięć podręczną Hamlib i jej wewnętrzny wątek odpytujący radio co sekundę, `poll_interval`), więc zmiana częstotliwości gałką pojawia się w New QSO po jednym odstępie odczytu. Odstęp odczytu (Ustawienia → Radio, od 50 do 2000 ms, domyślnie 500 ms) decyduje o szybkości reakcji: Hamlib nie obsługuje zmian wysyłanych przez radio (np. Auto Info w K4), więc program pyta radio w stałym rytmie. Dla radia sieciowego wystarcza 50–100 ms. Wartość spoza zakresu program po zatwierdzeniu pola (Enter, inna karta albo zamknięcie Ustawień) ustawia na 50 albo 2000 ms. Radio otwarte przez OxiLog nie jest dostępne dla innych programów. Na Linuksie użytkownik musi należeć do grupy `dialout` (w Arch `uucp`), np. `sudo usermod -aG dialout $USER` i ponowne zalogowanie; bez tego otwarcie portu się nie udaje, a karta Radio pokazuje brak połączenia. Nazwa z `/dev/serial/by-id` nie zmienia się po ponownym podłączeniu radia, w przeciwieństwie do `ttyUSB0`. Modele wymagające dodatkowej konfiguracji (np. innego adresu CI-V) obsłuż przez `rigctld` z pełną konfiguracją.
@@ -470,15 +488,15 @@ Pasek stanu pokazuje częstotliwość radia albo brak połączenia.
 
 Okno Cluster (menu Okno → Cluster) pokazuje spoty z serwerów DX Cluster. Program łączy się przez telnet, także z kilkoma serwerami naraz, a spoty ze wszystkich trafiają do jednej tabeli bez powtórzeń.
 
-1. Ustawienia → Cluster: lista serwerów. Na początku są na niej serwer SOTA (`cluster.sota.org.uk:7300`) i węzeł DXSpider GB7DJK (`gb7djk.dxcluster.net:7300`). Serwery można dodawać, zmieniać i usuwać. Opcja „Łącz z tym serwerem przy starcie” jest osobna dla każdego serwera.
+1. Ustawienia → Cluster: po lewej lista serwerów i przycisk **Dodaj serwer**, po prawej pola wybranego serwera, które działają od razu. Na początku na liście są serwer SOTA (`cluster.sota.org.uk:7300`) i węzeł DXSpider GB7DJK (`gb7djk.dxcluster.net:7300`). Serwery można dodawać, zmieniać i usuwać. Opcja „Łącz z tym serwerem przy starcie” jest osobna dla każdego serwera.
 2. **Znak logowania:** serwer wymaga znaku przy logowaniu. OxiLog wysyła znak logowania podany przy serwerze, a gdy pole jest puste, znak stacji aktywnego Profilu QSO. Bez żadnego z nich program się nie łączy. Znak to jedyna informacja, którą program wysyła serwerowi sam; serwer wybiera użytkownik.
 3. W oknie Cluster zaznacz serwer, żeby się połączyć, albo odznacz, żeby się rozłączyć. Po zerwaniu połączenia program sam łączy się ponownie (co 5 s, potem rzadziej, najwyżej co 60 s).
 
-Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Kolumna Wiek pokazuje, ile minut temu stacja była zgłoszona, np. „5 min”, a przy spocie młodszym niż minuta „Teraz”. Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
+Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Kolumna Wiek pokazuje, ile minut temu stacja była zgłoszona, np. „5 min”, a przy spocie młodszym niż minuta „Teraz”. Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Tekst, który nie mieści się w kolumnie, kończy się „…”; po poszerzeniu okna widać go w całości. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
 
-**Emisja spotu:** program bierze ją z komentarza (np. `CW`, `FT8`) albo z WSJT-X. Gdy jej tam nie ma, sprawdza typowe częstotliwości FT8 i FT4 (np. 7074 i 7047,5 kHz, do 3 kHz powyżej), a na końcu segment pasma z karty **QRG** w Ustawieniach: CW, DIGI albo SSB. DIGI to nieznana emisja cyfrowa: wybranie takiego spotu nie zmienia emisji w New QSO ani w radiu. Stacja SSB na 7074–7077 kHz bez emisji w komentarzu zostanie uznana za FT8.
+**Emisja spotu:** program bierze ją z komentarza (np. `CW`, `FT8`) albo z WSJT-X. Gdy jej tam nie ma, sprawdza typowe częstotliwości FT8 i FT4 (np. 7074 i 7047,5 kHz, do 3 kHz powyżej), a na końcu segment pasma z karty **Pasma i emisje** w Ustawieniach: CW, DIGI albo SSB. DIGI to nieznana emisja cyfrowa: wybranie takiego spotu nie zmienia emisji w New QSO ani w radiu. Stacja SSB na 7074–7077 kHz bez emisji w komentarzu zostanie uznana za FT8.
 
-**Granice pasm:** spoty spoza granic z karty QRG są ukryte w oknie Cluster i na Band Mapie, a skok po stacjach je pomija. Po poszerzeniu granic wracają od razu.
+**Granice pasm:** spoty spoza granic z karty Pasma i emisje są ukryte w oknie Cluster i na Band Mapie, a skok po stacjach je pomija. Po poszerzeniu granic wracają od razu.
 
 **Kolory w zawodach** są takie same w oknie Cluster i na Band Mapie. Czerwony znak oznacza stację, która da punkty. Nowy mnożnik ma zielone tło wiersza w Clusterze i zieloną ramkę na Band Mapie. Oznaczenia są niezależne: stacja warta 0 punktów, która da mnożnik (np. własny kraj w CQ WW), ma samą zieleń. Duplikat według reguł zawodów jest szary, a na Band Mapie ma też „✓” za znakiem; to te same stacje, które pomija skok po stacjach. Gdy punktów nie da się ustalić, stacja jest czerwona.
 
@@ -503,7 +521,7 @@ Dane pochodzą z [Announced DX Operations (ADXO)](https://www.ng3k.com/Misc/adxo
 
 OxiLog może odbierać komunikaty UDP z WSJT-X uruchomionego na tym samym komputerze. Dekody trafiają do okna Cluster, zalogowane w WSJT-X QSO trafiają do otwartego logu, a stacje z krajów DXCC bez QSO w logu są wyróżniane w oknie Band Activity WSJT-X.
 
-1. OxiLog: Ustawienia → Cluster → WSJT-X. Zaznacz „Odbieraj komunikaty WSJT-X”. Domyślny port to 2237; OxiLog nasłuchuje tylko na `127.0.0.1`. Gdy port zajmuje inny program, ustawienia pokazują błąd: zmień port albo zamknij tamten program.
+1. OxiLog: Ustawienia → Ogólne → WSJT-X (na końcu karty). Zaznacz „Odbieraj komunikaty WSJT-X”. Domyślny port to 2237; OxiLog nasłuchuje tylko na `127.0.0.1`. Gdy port zajmuje inny program, ustawienia pokazują błąd: zmień port albo zamknij tamten program.
 2. WSJT-X: File → Settings → Reporting, sekcja „UDP Server”: adres `127.0.0.1` i ten sam port co w OxiLog. Zaznacz „Accept UDP requests” (bez tego WSJT-X nie wyróżni znaków). Po zalogowaniu QSO WSJT-X sam wysyła na ten adres komunikat `LoggedADIF`; opcja „Secondary UDP Server” nie jest potrzebna.
 3. Gdy na porcie 2237 słucha już inny program (np. JTAlert albo GridTracker), ustaw w OxiLog i w WSJT-X inny wspólny port albo skorzystaj z przekazywania UDP w tamtym programie.
 

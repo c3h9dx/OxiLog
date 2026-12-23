@@ -15,7 +15,7 @@ Program SHALL udostępniać okno Band Map, które MUST dać się otworzyć i zam
 - **THEN** program pokazuje okno Band Map, a po ponownym uruchomieniu okno jest otwarte w tym samym miejscu
 
 ### Requirement: Skala częstotliwości
-Okno Band Map SHALL pokazywać pionową skalę częstotliwości z opisanymi podziałkami, z wyższymi częstotliwościami u góry. Skala MUST obejmować wyłącznie bieżące pasmo: nie może wychodzić poza jego początek i koniec z karty QRG, a na paśmie spoza tabeli poza granice pasma.
+Okno Band Map SHALL pokazywać pionową skalę częstotliwości z opisanymi podziałkami, z wyższymi częstotliwościami u góry. Skala MUST obejmować wyłącznie bieżące pasmo: nie może wychodzić poza jego początek i koniec z karty Pasma i emisje, a na paśmie spoza tabeli poza granice pasma.
 
 #### Scenario: Skala pasma 20M
 - **GIVEN** moja częstotliwość 14 025 kHz
@@ -188,7 +188,7 @@ Czyszczenie SHALL dotyczyć tylko Band Mapy: okno Cluster i pozostałe okna MUST
 - **THEN** skala nie pokazuje DL1ABC, a okno Cluster ma oba spoty
 
 ### Requirement: Lista emisji Band Mapy
-Okno Band Map SHALL mieć nad skalą listę wyboru z dokładnie czterema pozycjami w tej kolejności: „Wszystkie emisje”, „CW”, „DIGI” i „PHONE”. Lista MUST być taka sama w trybie Standard i Contest oraz MUST NOT zależeć od karty Emisje w Ustawieniach ani od zawodów. Domyślnie MUST być wybrane „Wszystkie emisje”. Zapisany wybór spoza listy MUST oznaczać wszystkie emisje, bez utraty pozostałych ustawień.
+Okno Band Map SHALL mieć nad skalą listę wyboru z dokładnie czterema pozycjami w tej kolejności: „Wszystkie emisje”, „CW”, „DIGI” i „PHONE”. Lista MUST być taka sama w trybie Standard i Contest oraz MUST NOT zależeć od karty Pasma i emisje w Ustawieniach ani od zawodów. Domyślnie MUST być wybrane „Wszystkie emisje”. Zapisany wybór spoza listy MUST oznaczać wszystkie emisje, bez utraty pozostałych ustawień.
 
 #### Scenario: Pierwsze otwarcie
 - **GIVEN** ustawienia bez zapisanego wyboru emisji i znana częstotliwość na 20M
@@ -202,7 +202,7 @@ Okno Band Map SHALL mieć nad skalą listę wyboru z dokładnie czterema pozycja
 
 #### Scenario: Odznaczenie wybranej emisji
 - **GIVEN** wybrana na Band Mapie pozycja CW
-- **WHEN** operator odznacza CW na karcie Emisje
+- **WHEN** operator odznacza CW na karcie Pasma i emisje
 - **THEN** lista Band Mapy się nie zmienia i nadal jest na niej wybrane CW
 
 #### Scenario: Zapisana pojedyncza emisja
@@ -315,7 +315,7 @@ W trybie Contest z otwartym oknem Band Map pokazującym skalę Ctrl+↑ i Ctrl+�
 - **THEN** New QSO ma dane następnej stacji, a program nie zgłasza błędu
 
 ### Requirement: Stacje objęte skokiem
-Skok SHALL obejmować stacje z całego bieżącego pasma w granicach z karty QRG, także spoza widocznego zakresu skali. MUST pomijać spoty spoza granic, niepasujące do filtra emisji Band Mapy, wyczyszczone z Band Mapy oraz duplikaty według reguły aktywnych zawodów dla pasma i emisji spotu. Pominięte duplikaty MUST pozostać na skali.
+Skok SHALL obejmować stacje z całego bieżącego pasma w granicach z karty Pasma i emisje, także spoza widocznego zakresu skali. MUST pomijać spoty spoza granic, niepasujące do filtra emisji Band Mapy, wyczyszczone z Band Mapy oraz duplikaty według reguły aktywnych zawodów dla pasma i emisji spotu. Pominięte duplikaty MUST pozostać na skali.
 
 #### Scenario: Duplikat po drodze
 - **GIVEN** zawody z regułą jednego QSO na paśmie, QSO z DL1ABC na 20M oraz stacje DL1ABC na 14 027,0 kHz i OK1XYZ na 14 031,0 kHz
@@ -374,7 +374,7 @@ Skrót skoku SHALL działać z każdego okna i każdej ramki programu, poza okna
 - **THEN** przesuwa się wyróżnienie na liście operatorów, a New QSO się nie zmienia
 
 ### Requirement: Spoty Band Mapy poza granicami
-Band Mapa SHALL pomijać spoty spoza granic pasma z karty QRG i MUST NOT liczyć ich jako pominiętych podpisów. Gdy najnowszy spot stacji w danej emisji jest poza granicami, jej starsze spoty MUST NOT wracać na skalę. Po poszerzeniu granic spoty MUST pojawić się od razu. Polecenia czyszczenia MUST obejmować także spoty ukryte przez granice.
+Band Mapa SHALL pomijać spoty spoza granic pasma z karty Pasma i emisje i MUST NOT liczyć ich jako pominiętych podpisów. Gdy najnowszy spot stacji w danej emisji jest poza granicami, jej starsze spoty MUST NOT wracać na skalę. Po poszerzeniu granic spoty MUST pojawić się od razu. Polecenia czyszczenia MUST obejmować także spoty ukryte przez granice.
 
 #### Scenario: Stacja przeszła poza granicę
 - **GIVEN** koniec 40M równy 7200 i spot K1ABC na 7 150,0 kHz w SSB na skali
@@ -392,7 +392,7 @@ Band Mapa SHALL pomijać spoty spoza granic pasma z karty QRG i MUST NOT liczyć
 - **THEN** skala nie pokazuje K1ABC, a okno Cluster go pokazuje
 
 ### Requirement: Moja częstotliwość poza granicami
-Gdy moja częstotliwość leży w paśmie, ale poza granicami z karty QRG, skala SHALL zatrzymać się na bliższej granicy, a znacznik MUST stać na tym krańcu skali z prawdziwą częstotliwością w opisie. Kliknięcia i skoki MUST działać dalej.
+Gdy moja częstotliwość leży w paśmie, ale poza granicami z karty Pasma i emisje, skala SHALL zatrzymać się na bliższej granicy, a znacznik MUST stać na tym krańcu skali z prawdziwą częstotliwością w opisie. Kliknięcia i skoki MUST działać dalej.
 
 #### Scenario: Radio powyżej końca pasma
 - **GIVEN** koniec 40M równy 7200, stacja DL1ABC na 7 195,0 kHz i aktywne zawody

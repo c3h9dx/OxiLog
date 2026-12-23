@@ -115,7 +115,6 @@ impl App {
         }
         let ready = format.is_some() && d.rows.as_ref().is_some_and(|r| !r.is_empty()) && !d.busy;
         column![
-            strong(tr!("cab-export")),
             vscroll(fields).height(Length::FillPortion(1)),
             feedback,
             row![
@@ -131,7 +130,7 @@ impl App {
             .spacing(8)
         ]
         .spacing(8)
-        .height(self.main_size.height.min(600.0) * 0.82)
+        .height(Fill)
         .into()
     }
 }

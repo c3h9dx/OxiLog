@@ -80,10 +80,8 @@ mod mac {
     }
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
-pub use widget::RunKeys;
+pub use widget::{RunKeys, Take};
 
-#[cfg(any(test, not(target_os = "macos")))]
 mod widget {
     use iced::advanced::widget::{Operation, Tree, tree};
     use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
@@ -92,15 +90,32 @@ mod widget {
     use super::Command;
     use crate::app::Message;
 
-    /// Zawartość okna, przed którą skróty są zabierane, gdy `active`.
+    /// Klawisze zabierane przed zawartością okna.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Take {
+        Nothing,
+        /// Alt+Q i Alt+U; na macOS zabiera je monitor zdarzeń.
+        #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
+        Shortcuts,
+        /// Każde naciśnięcie: okno jest zablokowane przez okno dialogowe (add-dialog-window D5).
+        All,
+    }
+
+    impl Take {
+        pub fn when(self, active: bool) -> Self {
+            if active { self } else { Self::Nothing }
+        }
+    }
+
+    /// Zawartość okna, przed którą są zabierane klawisze `take`.
     pub struct RunKeys<'a, Theme, Renderer> {
         content: Element<'a, Message, Theme, Renderer>,
-        active: bool,
+        take: Take,
     }
 
     impl<'a, Theme, Renderer> RunKeys<'a, Theme, Renderer> {
-        pub fn new(content: impl Into<Element<'a, Message, Theme, Renderer>>, active: bool) -> Self {
-            Self { content: content.into(), active }
+        pub fn new(content: impl Into<Element<'a, Message, Theme, Renderer>>, take: Take) -> Self {
+            Self { content: content.into(), take }
         }
     }
 
@@ -154,7 +169,13 @@ mod widget {
             shell: &mut Shell<'_, Message>,
             viewport: &Rectangle,
         ) {
-            if self.active
+            // Puszczenie klawisza i zmiana modyfikatorów przechodzą, żeby pola znały ich stan.
+            if self.take == Take::All
+                && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }) | Event::InputMethod(_))
+            {
+                return;
+            }
+            if self.take == Take::Shortcuts
                 && let Some((cmd, repeat)) = shortcut(event)
             {
                 if !repeat {
@@ -263,7 +284,7 @@ mod tests {
     /// Komunikaty z naciśnięcia, gdy kursor jest w polu tekstowym.
     fn typed(active: bool, event: &Event) -> Vec<Message> {
         let field = iced::widget::text_input("", "DL1ABC").id("pole").on_input(Message::OpNew);
-        let mut root: Element<'_, Message, Theme, ()> = RunKeys::new(field, active).into();
+        let mut root: Element<'_, Message, Theme, ()> = RunKeys::new(field, Take::Shortcuts.when(active)).into();
         let mut tree = Tree::new(&root);
         let node = root.as_widget_mut().layout(&mut tree, &(), &layout::Limits::new(Size::ZERO, Size::new(200.0, 40.0)));
         let layout = Layout::new(&node);

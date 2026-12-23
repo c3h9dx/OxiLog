@@ -399,15 +399,19 @@ pub fn port_example() -> &'static str {
     }
 }
 
-/// Modele pasujące do wyszukiwania: fragment producenta, nazwy albo numeru, bez wielkości
-/// liter; kilka słów musi pasować wszystkie (np. „icom 7300”).
+/// Modele pasujące do wyszukiwania, według tej samej zasady co `combo_box`: każdy fragment
+/// zapytania w producencie, nazwie albo numerze, bez wielkości liter i znaków innych niż litery
+/// i cyfry („icom 7300”, „ic-7300”, „IC7300”; improve-cluster-and-radio-settings D3).
 pub fn filter_models<'a>(models: &'a [Model], query: &str) -> Vec<&'a Model> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split(|c: char| !c.is_ascii_alphanumeric()).collect();
     models
         .iter()
         .filter(|m| {
-            let text = format!("{} {} {}", m.mfg, m.name, m.number).to_lowercase();
-            words.iter().all(|w| text.contains(w.as_str()))
+            let mut text = m.label();
+            text.retain(|c| c.is_ascii_alphanumeric());
+            text.make_ascii_lowercase();
+            words.iter().all(|w| text.contains(w))
         })
         .collect()
 }
@@ -618,6 +622,9 @@ mod tests {
         assert_eq!(names("icom"), ["IC-7300", "IC-7610"]);
         assert_eq!(names("ICOM 76"), ["IC-7610"]);
         assert_eq!(names("2014"), ["TS-2000"], "po numerze");
+        for q in ["icom 7300", "ic-7300", "IC7300"] {
+            assert_eq!(names(q), ["IC-7300"], "{q}");
+        }
         assert_eq!(names("").len(), 4);
         assert!(names("yaesu").is_empty());
         assert_eq!(models[1].label(), "Icom IC-7300 (3073)");

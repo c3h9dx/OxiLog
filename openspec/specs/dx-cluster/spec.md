@@ -92,7 +92,7 @@ Okno Cluster SHALL pozwalać ograniczyć listę do wybranych pasm albo do pasma 
 - **THEN** lista pokazuje tylko spoty z 20M
 
 ### Requirement: Emisja spotu
-Program SHALL ustalać emisję spotu z komentarza, gdy zawiera nazwę emisji (na przykład CW, SSB, FT8, FT4, RTTY), a w przeciwnym razie z częstotliwości: najpierw według typowych częstotliwości FT8 i FT4, potem według segmentu pasma z karty QRG. Gdy żadna z reguł nie daje emisji, emisja spotu MUST być pusta.
+Program SHALL ustalać emisję spotu z komentarza, gdy zawiera nazwę emisji (na przykład CW, SSB, FT8, FT4, RTTY), a w przeciwnym razie z częstotliwości: najpierw według typowych częstotliwości FT8 i FT4, potem według segmentu pasma z karty Pasma i emisje. Gdy żadna z reguł nie daje emisji, emisja spotu MUST być pusta.
 
 #### Scenario: FT8 z komentarza
 - **WHEN** serwer przysyła spot na 14074,0 kHz z komentarzem „FT8 -12dB”
@@ -318,7 +318,7 @@ Spot bez podanej emisji, leżący od typowej częstotliwości radia dla FT8 albo
 - **THEN** spot ma emisję SSB
 
 ### Requirement: Emisja spotu z segmentu pasma
-Spot, którego emisji nie podaje komentarz, WSJT-X ani typowa częstotliwość FT8 lub FT4, SHALL dostać emisję z segmentu pasma na karcie QRG: CW, DIGI dla segmentu cyfrowego albo SSB dla fonii. Częstotliwość na granicy segmentów MUST należeć do wyższego niepustego segmentu, a koniec pasma do ostatniego niepustego. DIGI oznacza nieznaną emisję cyfrową. Zmiana granic MUST od razu zmieniać emisję spotów z listy.
+Spot, którego emisji nie podaje komentarz, WSJT-X ani typowa częstotliwość FT8 lub FT4, SHALL dostać emisję z segmentu pasma na karcie Pasma i emisje: CW, DIGI dla segmentu cyfrowego albo SSB dla fonii. Częstotliwość na granicy segmentów MUST należeć do wyższego niepustego segmentu, a koniec pasma do ostatniego niepustego. DIGI oznacza nieznaną emisję cyfrową. Zmiana granic MUST od razu zmieniać emisję spotów z listy.
 
 #### Scenario: Trzy segmenty
 - **GIVEN** domyślne granice pasm
@@ -341,7 +341,7 @@ Spot, którego emisji nie podaje komentarz, WSJT-X ani typowa częstotliwość F
 - **THEN** spot ma emisję DIGI i jest oznaczony jak nowa stacja w RTTY
 
 ### Requirement: Spoty poza granicami pasm
-Okno Cluster SHALL ukrywać spoty z częstotliwością poza granicami pasma z karty QRG, niezależnie od źródła. Spot dokładnie na początku albo końcu pasma MUST być widoczny. Ukryty spot MUST pozostać na liście programu do wygaśnięcia i pojawić się od razu po poszerzeniu granic. Spoty z pasm spoza tabeli MUST być widoczne zawsze.
+Okno Cluster SHALL ukrywać spoty z częstotliwością poza granicami pasma z karty Pasma i emisje, niezależnie od źródła. Spot dokładnie na początku albo końcu pasma MUST być widoczny. Ukryty spot MUST pozostać na liście programu do wygaśnięcia i pojawić się od razu po poszerzeniu granic. Spoty z pasm spoza tabeli MUST być widoczne zawsze.
 
 #### Scenario: Spot powyżej końca pasma
 - **GIVEN** domyślne granice 40M z końcem 7200
@@ -405,3 +405,68 @@ Tabela spotów SHALL pokazywać wiek spotu w pełnych minutach od czasu UTC spot
 - **GIVEN** otwarte okno Cluster ze spotem, przy którym widać „Teraz”
 - **WHEN** przez dwie minuty nie przychodzi nic nowego, a użytkownik nic nie robi
 - **THEN** przy spocie widać kolejno „1 min” i „2 min”
+
+### Requirement: Skracanie tekstu w tabeli spotów
+Tekst każdej komórki i nagłówka tabeli spotów SHALL zajmować jedną linię. Tekst szerszy niż kolumna MUST być skrócony na końcu i zakończony znakiem „…” tak, żeby razem z nim mieścił się w kolumnie. Tekst, który się mieści, MUST być pokazany w całości, bez „…”. Skrócenie MUST NOT zmieniać danych spotu.
+
+#### Scenario: Kilka serwerów w wąskiej kolumnie
+- **GIVEN** spot z serwerów, których nazwy razem nie mieszczą się w kolumnie serwera
+- **WHEN** użytkownik patrzy na wiersz spotu
+- **THEN** kolumna pokazuje w jednej linii początek listy nazw zakończony „…”
+
+#### Scenario: Długi komentarz
+- **GIVEN** okno Cluster węższe niż suma podstawowych szerokości kolumn i spot z komentarzem szerszym niż kolumna
+- **WHEN** użytkownik patrzy na wiersz spotu
+- **THEN** komentarz jest w jednej linii i kończy się „…”, a wiersz ma taką samą wysokość jak pozostałe
+
+#### Scenario: Poszerzenie okna
+- **GIVEN** komentarz skrócony w wąskim oknie
+- **WHEN** użytkownik poszerza okno tak, że cały komentarz mieści się w kolumnie
+- **THEN** widać cały komentarz bez „…”
+
+#### Scenario: Skrócony znak
+- **GIVEN** spot ze znakiem szerszym niż kolumna znaku
+- **WHEN** użytkownik klika spot dwukrotnie
+- **THEN** New QSO dostaje pełny znak
+
+### Requirement: Pasek przewijania tabeli spotów
+Pionowy pasek przewijania tabeli spotów SHALL być przy prawej krawędzi okna i MUST NOT zasłaniać kolumn. Gdy wszystkie spoty mieszczą się na wysokość, tabela MUST NOT zostawiać na niego miejsca.
+
+#### Scenario: Kilka spotów
+- **GIVEN** okno Cluster szersze niż suma podstawowych szerokości kolumn i 3 spoty, które mieszczą się na wysokość
+- **WHEN** użytkownik patrzy na tabelę
+- **THEN** kolumna serwera i tło wierszy kończą się przy prawej krawędzi okna, bez pustego pasa
+
+#### Scenario: Długa lista spotów
+- **GIVEN** okno Cluster szersze niż suma podstawowych szerokości kolumn i 200 spotów
+- **WHEN** użytkownik patrzy na tabelę
+- **THEN** pionowy pasek jest przy prawej krawędzi okna, a kolumna serwera i tło wierszy kończą się tuż przed nim
+
+### Requirement: Lista i pola serwera obok siebie
+Karta Cluster SHALL mieć po lewej listę serwerów z nazwą i adresem oraz polecenie dodania serwera, a po prawej pola wybranego serwera i polecenie jego usunięcia. Lista i pola MUST przewijać się niezależnie, a polecenia MUST być widoczne bez przewijania. Wybór serwera na liście MUST NOT łączyć z nim ani go rozłączać.
+
+#### Scenario: Wybór serwera
+- **GIVEN** połączenie z pierwszym z dwóch serwerów na liście
+- **WHEN** użytkownik klika na liście drugi serwer
+- **THEN** po prawej są pola drugiego serwera, lista jest nadal widoczna, a połączenie z pierwszym trwa
+
+#### Scenario: Wiele serwerów
+- **GIVEN** lista z 40 serwerami
+- **WHEN** użytkownik przewija listę
+- **THEN** pola i polecenia pozostają na miejscu
+
+### Requirement: Serwer pokazany na karcie Cluster
+Po pierwszym wejściu na kartę Cluster program SHALL pokazać pola pierwszego serwera z listy. Dodany serwer MUST być od razu wybrany, a po usunięciu MUST być wybrany sąsiedni. Gdy lista jest pusta, karta MUST zachęcać do dodania serwera.
+
+#### Scenario: Wejście na kartę
+- **WHEN** użytkownik po uruchomieniu programu otwiera kartę Cluster
+- **THEN** pierwszy serwer jest wyróżniony na liście, a po prawej są jego pola
+
+#### Scenario: Dodanie serwera na karcie
+- **WHEN** użytkownik wybiera dodanie serwera
+- **THEN** nowy serwer jest wyróżniony na liście, a po prawej są jego pola
+
+#### Scenario: Usunięcie ostatniego serwera
+- **GIVEN** lista z jednym serwerem
+- **WHEN** użytkownik go usuwa
+- **THEN** lista jest pusta, a karta zachęca do dodania serwera

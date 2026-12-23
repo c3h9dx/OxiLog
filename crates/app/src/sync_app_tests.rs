@@ -328,7 +328,7 @@ async fn pobranie_logu() {
     connect(&mut master, &mut slave).await;
     download(&mut master, &mut slave).await;
     assert!(master.sync.logs.is_none());
-    let report = |app: &App| app.core.log.as_ref().unwrap().report.clone().unwrap().1;
+    let report = |app: &App| app.core.log.as_ref().unwrap().report.clone().unwrap().lines;
     assert_eq!(report(&master)[..3], ["Nowe QSO: 47", "Pobrane wcześniej: 0", "Utworzone profile: 1"]);
     until(&mut master, |a| a.core.log.as_ref().is_some_and(|l| l.rows.len() == 47 && l.profiles.len() == 2)).await;
     assert!(log_count(Info_, SOURCE, &["Log sync: log sent to 127.0.0.1: qsos=47, profiles=1"]) >= 1);
@@ -515,9 +515,10 @@ async fn zadania_drugiego_komputera() {
     remove(&[path, other]);
 }
 
+/// add-import-problems-window 2.1, „Import mieszany” i „Podwójnie zalogowane QSO”.
 #[test]
 fn raport_podwojnych_i_niezgodnych() {
-    crate::i18n::set_lang(Lang::Pl);
+    let field = |name: &str, value: &str| vec![oxilog_core::adif::Field { name: name.into(), value: value.into() }];
     let double = sync::DoubleLogged {
         slave_id: Uuid::now_v7(),
         master_id: Uuid::now_v7(),
@@ -526,19 +527,38 @@ fn raport_podwojnych_i_niezgodnych() {
         master_time: "2026-12-20T12:30:00Z".into(),
         band: Some("20M".into()),
         mode: "CW".into(),
+        record: field("TIME_ON", "123300"),
     };
     let mismatch = sync::Mismatch {
         id: Uuid::now_v7(),
         call: "OK1ABC".into(),
         qso_time: "2026-12-20T13:00:00Z".into(),
         differences: vec![FieldDiff { field: "RST_RCVD".into(), master: Some("59".into()), slave: None }],
+        record: field("TIME_ON", "130000"),
     };
-    let r = SyncReport { new: 1, already_imported: 2, double_logged: vec![double; SHOWN + 3], mismatched: vec![mismatch], profiles_created: 0 };
-    let lines = report_lines(&r);
-    assert_eq!(lines[3], "  DL1ABC 20M CW 2026-12-20 12:33, w tym logu 2026-12-20 12:30");
-    assert!(lines.contains(&"… i 3 więcej".to_owned()));
-    let last = lines.last().unwrap();
-    assert!(["OK1ABC 2026-12-20 13:00", "RST_RCVD", "59"].iter().all(|t| last.contains(t)), "{last}");
+    let r = SyncReport { new: 47, already_imported: 12, double_logged: vec![double], mismatched: vec![mismatch], profiles_created: 0 };
+    for (lang, lines, mismatched, double) in [
+        (
+            Lang::Pl,
+            ["Nowe QSO: 47", "Pobrane wcześniej: 12", "Zalogowane na obu komputerach, pominięte: 1", "Pobrane wcześniej, teraz z innymi danymi, bez zmian w tym logu: 1"],
+            "QSO OK1ABC 2026-12-20 13:00 ma w tym logu inne dane: RST_RCVD: w tym logu 59, na drugim komputerze ",
+            "zalogowane na obu komputerach: DL1ABC 20M CW 2026-12-20 12:33, w tym logu 2026-12-20 12:30",
+        ),
+        (
+            Lang::En,
+            ["New QSOs: 47", "Downloaded before: 12", "Logged on both computers, skipped: 1", "Downloaded before, now with different data, not changed in this log: 1"],
+            "QSO OK1ABC 2026-12-20 13:00 has different data in this log: RST_RCVD: 59 in this log, ",
+            "logged on both computers: DL1ABC 20M CW 2026-12-20 12:33, in this log 2026-12-20 12:30",
+        ),
+    ] {
+        crate::i18n::set_lang(lang);
+        assert_eq!(report_lines(&r), lines);
+        let found = problems(&r);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].comment.starts_with(mismatched), "{}", found[0].comment);
+        assert_eq!(found[1].comment, double);
+        assert_eq!((found[0].record[0].value.as_str(), found[1].record[0].value.as_str()), ("130000", "123300"));
+    }
 }
 
 /// Prawdziwe subskrypcje z mDNS w sieci lokalnej: wykrycie, pominięcie własnego logu

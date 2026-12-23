@@ -140,7 +140,7 @@ Częsty błąd to brak `Some`: `adif: Cqz` daje komunikat `Expected option`. Mo�
 
 Emisja ogólna obejmuje swoje podtryby ADIF: `"SSB"` dopuszcza USB i LSB, a `"MFSK"` także FT4. Gdy przy wejściu w zawody emisja w New QSO nie jest dozwolona, program ustawia pierwszą z listy.
 
-Lista emisji w New QSO pokazuje te emisje w tej samej kolejności. Bez `modes` pokazuje emisje zaznaczone w Ustawieniach na karcie **Emisje**, a przy wejściu w zawody emisja w New QSO się nie zmienia.
+Lista emisji w New QSO pokazuje te emisje w tej samej kolejności. Bez `modes` pokazuje emisje zaznaczone w Ustawieniach na karcie **Pasma i emisje**, a przy wejściu w zawody emisja w New QSO się nie zmienia.
 
 ### `bands`
 

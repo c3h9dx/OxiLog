@@ -61,6 +61,15 @@ report-qsl-already = Już wcześniej potwierdzone: { $count }
 report-qsl-not-confirmations = Rekordy bez potwierdzenia (pominięte): { $count }
 report-qsl-details = QSO ze zmienionymi danymi korespondenta: { $count }
 report-qsl-unmatched = Rekordy bez pasującego QSO: { $count }
+qsl-problem-unmatched = rekord { $number }: { $qso } – brak pasującego QSO w logu
+problems-show = Pokaż problematyczne ({ $count })
+problems-title = Problematyczne wpisy
+problems-copy = Kopiuj
+problems-save = Zapisz .adi…
+problems-copy-failed = Nie udało się skopiować problematycznych wpisów: { $detail }
+problems-save-failed = Nie można zapisać problematycznych wpisów do pliku { $path }: { $detail }
+msg-problems-copied = Skopiowano problematyczne wpisy: { $count }.
+msg-problems-saved = Zapisano problematyczne wpisy: { $count } do pliku { $path }.
 report-qsl-more = … i { $count } więcej
 error-not-adif = Plik nie jest plikiem ADIF. Log nie został zmieniony.
 error-sync-invalid-data = Dane z drugiego logu są niepoprawne. Log nie został zmieniony. { $detail }
@@ -146,12 +155,12 @@ backend-postgres = PostgreSQL (log rozproszony)
 settings-title = Ustawienia
 settings-local-note = Ustawienia tej kopii programu (nie są zapisywane w logu).
 settings-multi-op = Multi-op: wymagaj wyboru operatora
+settings-station = Stanowisko
 settings-internet = Internet
 settings-internet-connect = Łącz się z internetem
 settings-internet-note = Pobieranie danych (indeks K i SFI, listy krajów DXCC) i połączenia z serwisami. Pobieranie danych nie wysyła znaku, lokatora ani innych danych z logu.
 
 settings-tab-profiles = Profile QSO
-settings-tab-station = Stanowisko
 settings-tab-general = Ogólne
 settings-tab-radio = Radio
 settings-rig-enabled = Sterowanie radiem (Hamlib)
@@ -170,11 +179,8 @@ settings-rig-direct-busy-note = Radio otwarte przez OxiLog nie jest dostępne dl
 settings-rig-no-cache = Wyłącz pamięć podręczną rigctld
 settings-rig-no-cache-note = Po połączeniu program wysyła do rigctld \set_cache 0, więc każdy odczyt pyta radio. Ustawienie dotyczy wszystkich programów podłączonych do tego rigctld i trwa do jego ponownego uruchomienia.
 settings-rig-model = Model radia
-settings-rig-model-none = nie wybrano
-settings-rig-model-search = Szukaj modelu
 settings-rig-model-search-hint = np. 7300 albo Icom
 settings-rig-model-nothing = Brak pasujących modeli.
-settings-rig-model-more = … i { $count } więcej; zawęź wyszukiwanie.
 settings-rig-device = Port albo adres
 settings-rig-device-note = Port szeregowy radia albo adres radia sieciowego w postaci host:port (np. 192.168.1.10:50001).
 settings-rig-ports-refresh = Odśwież porty
@@ -218,19 +224,19 @@ log-info-id = Identyfikator:
 
 ## Profile QSO
 
-profiles-new = Nowy Profil QSO…
+profiles-new = Nowy profil
 profiles-active-radio = Aktywny Profil QSO: { $name }
 profiles-active-hint = Aktywny Profil QSO
 profiles-locked = Profil zablokowany
 profiles-create-first = Utwórz pierwszy Profil QSO, żeby zapisywać QSO.
 profiles-choose-active = Wybierz aktywny Profil QSO.
-profile-editor-title = Profil QSO
-profile-editor-new-title = Nowy Profil QSO
 profile-editor-locked = 🔒 Profil zablokowany: pola są tylko do odczytu.
 profile-lock = Zablokuj
 profile-unlock = Zdejmij blokadę
 profile-restore = Przywróć dane z profilu w QSO…
 profile-delete = Usuń profil…
+profile-discard = Odrzucić niezapisane zmiany profilu „{ $name }”?
+profile-discard-new = Odrzucić niezapisane zmiany nowego profilu?
 
 ## Usuwanie profilu i potwierdzenia
 
@@ -252,6 +258,8 @@ confirm-delete-with-qsos = Profil QSO „{ $name }” zostanie usunięty razem z
 button-save = Zapisz
 button-cancel = Anuluj
 button-confirm = Potwierdź
+button-yes = Tak
+button-no = Nie
 
 ## Wpis QSO
 
@@ -510,9 +518,8 @@ qso-count = { $count ->
 ## DX Cluster (add-dx-cluster)
 window-cluster = Cluster
 settings-tab-cluster = Cluster
-settings-tab-modes = Emisje
+settings-tab-bands = Pasma i emisje
 settings-modes-note = Zaznaczone emisje są na liście emisji w New QSO w zawodach, których definicja nie podaje emisji. Odznaczenie emisji nie zmienia zapisanych QSO.
-settings-tab-qrg = QRG
 qrg-note = Granice pasm w kHz. Program ustala z nich emisję spotów bez nazwy emisji w komentarzu i ukrywa spoty spoza pasma w Clusterze i na Band Mapie. Dwie równe sąsiednie wartości oznaczają brak segmentu. Zapis QSO, import i eksport się nie zmieniają.
 qrg-band = Pasmo
 qrg-start = Początek
@@ -546,6 +553,7 @@ settings-cluster-on-start = Łącz z tym serwerem przy starcie programu
 settings-cluster-note = Serwer dostaje znak logowania, a gdy pole jest puste, znak stacji aktywnego Profilu QSO.
 settings-cluster-add = Dodaj serwer
 settings-cluster-remove = Usuń serwer
+settings-cluster-empty = Lista serwerów jest pusta. Dodaj serwer, żeby odbierać spoty.
 settings-cluster-name = Nazwa
 settings-cluster-host = Adres
 settings-cluster-login = Znak logowania
@@ -917,5 +925,6 @@ sync-report-new = Nowe QSO: { $count }
 sync-report-already = Pobrane wcześniej: { $count }
 sync-report-profiles = Utworzone profile: { $count }
 sync-report-double = Zalogowane na obu komputerach, pominięte: { $count }
-sync-report-double-item = { $call } { $band } { $mode } { $time }, w tym logu { $master }
+sync-report-double-item = zalogowane na obu komputerach: { $call } { $band } { $mode } { $time }, w tym logu { $master }
+sync-report-mismatched-item = QSO { $call } { $time } ma w tym logu inne dane: { $differences }
 sync-report-mismatched = Pobrane wcześniej, teraz z innymi danymi, bez zmian w tym logu: { $count }

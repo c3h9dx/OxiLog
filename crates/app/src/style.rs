@@ -18,6 +18,12 @@ pub fn rounded(base: fn(&Theme, button::Status) -> button::Style) -> impl Fn(&Th
     }
 }
 
+/// Wybrana pozycja listy: tło bez zmiany koloru tekstu w kolorze głównym.
+pub fn selected_item(t: &Theme, s: button::Status) -> button::Style {
+    let pair = t.extended_palette().primary.weak;
+    button::Style { background: Some(pair.color.into()), text_color: pair.text, border: border::rounded(4), ..button::text(t, s) }
+}
+
 pub fn field(t: &Theme, s: text_input::Status) -> text_input::Style {
     let mut st = text_input::default(t, s);
     st.border.radius = RADIUS.into();
@@ -48,6 +54,17 @@ pub fn check(t: &Theme, s: checkbox::Status) -> checkbox::Style {
     let mut st = checkbox::primary(t, s);
     st.border.radius = 4.0.into();
     st
+}
+
+/// Tło treści okna, jednakowe w ramkach i osobnych oknach (unify-window-background D1).
+pub fn window(t: &Theme) -> container::Style {
+    let pair = t.extended_palette().background.weakest;
+    container::Style { background: Some(pair.color.into()), text_color: Some(pair.text), ..Default::default() }
+}
+
+/// Tło okna z obramowaniem: podokna i okna dialogowe rysowane nad nimi.
+pub fn frame(t: &Theme, radius: f32) -> container::Style {
+    container::Style { border: iced::Border { radius: radius.into(), ..container::bordered_box(t).border }, ..window(t) }
 }
 
 /// Ramka rozwiniętego menu: pasek menu w oknie i menu podręczne Band Mapy.
@@ -152,7 +169,7 @@ mod tests {
             let orange = spot_mark_text(&theme, Mark::Unconfirmed);
             assert_ne!(red, orange);
             assert!(contrast(red, palette.success.weak.color) >= 4.5, "{theme}: znak DX na tle mnożnika");
-            for background in [palette.background.base.color, palette.background.weak.color, palette.primary.weak.color] {
+            for background in [palette.background.base.color, palette.background.weakest.color, palette.background.weak.color, palette.primary.weak.color] {
                 assert!(contrast(red, background) >= 4.5, "{theme}: czerwony tekst na {background:?}");
                 assert!(contrast(orange, background) >= 4.5, "{theme}: pomarańczowy tekst na {background:?}");
             }
@@ -165,7 +182,7 @@ mod tests {
         for theme in [Theme::Light, Theme::Dark] {
             let palette = theme.extended_palette();
             let grey = dupe_text(&theme);
-            for background in [palette.background.base.color, palette.background.weak.color, palette.primary.weak.color] {
+            for background in [palette.background.base.color, palette.background.weakest.color, palette.background.weak.color, palette.primary.weak.color] {
                 assert!(contrast(grey, background) >= 3.0, "{theme}: {}", contrast(grey, background));
             }
             assert!(contrast(grey, palette.background.base.text) >= 1.6, "{theme}: {}", contrast(grey, palette.background.base.text));
@@ -182,7 +199,7 @@ mod tests {
             let active = expedition_row(&theme, true, false).unwrap();
             let spotted = expedition_row(&theme, true, true).unwrap();
             assert_eq!(expedition_row(&theme, false, true), Some(spotted), "{theme}: nadchodząca ze spotem tak samo");
-            assert!(active.color != spotted.color && ![active.color, spotted.color].contains(&palette.background.base.color), "{theme}");
+            assert!(active.color != spotted.color && ![active.color, spotted.color].contains(&palette.background.weakest.color), "{theme}");
             for row in [active, spotted] {
                 assert!(contrast(row.text, row.color) >= 4.5, "{theme}: tekst na {:?}", row.color);
             }
@@ -194,15 +211,17 @@ mod tests {
     #[test]
     fn kolory_oznaczen_w_obu_motywach() {
         for theme in [iced::Theme::Light, iced::Theme::Dark] {
-            let window = theme.extended_palette().background.base.color;
+            let background = theme.extended_palette().background;
             let (red, red_text) = mark_colors(&theme, Mark::New);
             let (orange, orange_text) = mark_colors(&theme, Mark::Unconfirmed);
             assert!(contrast(red, red_text) >= 3.0, "{theme}: tekst na czerwonym");
             assert!(contrast(orange, orange_text) >= 3.0, "{theme}: tekst na pomarańczowym");
             assert_ne!(red, orange, "{theme}");
-            assert!(contrast(red, window) >= 2.0, "{theme}: czerwony podpis na tle okna");
-            assert!(contrast(orange, window) >= 1.5, "{theme}: pomarańczowy podpis na tle okna");
-            assert!(contrast(multiplier_frame(&theme), window) >= 3.0, "{theme}: ramka mnożnika na tle okna");
+            for window in [background.base.color, background.weakest.color] {
+                assert!(contrast(red, window) >= 2.0, "{theme}: czerwony podpis na tle okna");
+                assert!(contrast(orange, window) >= 1.5, "{theme}: pomarańczowy podpis na tle okna");
+                assert!(contrast(multiplier_frame(&theme), window) >= 3.0, "{theme}: ramka mnożnika na tle okna");
+            }
         }
     }
 }

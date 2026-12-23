@@ -82,7 +82,7 @@ impl WindowKind {
             WindowKind::Dxcc => vec2(340.0, 520.0),
             WindowKind::Dxpeditions => vec2(520.0, 420.0),
             WindowKind::Contest => vec2(420.0, 480.0),
-            WindowKind::Settings => vec2(520.0, 560.0),
+            WindowKind::Settings => vec2(620.0, 560.0),
             WindowKind::EditQso => vec2(480.0, 520.0),
             WindowKind::AppLog => vec2(720.0, 420.0),
             WindowKind::Awards => vec2(1240.0, 640.0),

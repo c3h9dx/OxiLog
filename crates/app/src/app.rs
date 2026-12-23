@@ -9,7 +9,7 @@ use std::time::Duration;
 use iced::futures::channel::mpsc as fmpsc;
 use iced::futures::{Stream, StreamExt};
 use iced::keyboard::{self, key::Named};
-use iced::widget::{operation, pane_grid};
+use iced::widget::{combo_box, operation, pane_grid};
 use iced::{Event, Point, Size, Subscription, Task, event, window};
 
 use oxilog_core::entry_messages::OperatingMode;
@@ -24,13 +24,18 @@ use crate::geom::{Rect, Vec2, pos2, vec2};
 use crate::i18n::Lang;
 use crate::listview::{Column, QsoTable};
 use crate::settings::{WorkMode, STATION_NAME_MAX, Settings, WindowKind, WindowMode, validate_station_name};
-use crate::state::{Command, ContestField, Core, DeleteDialog, EditQso, Effects, Kind, ProfileEditor, RefKind, SettingsTab};
+use crate::state::{Command, ContestField, Core, DeleteDialog, Discard, EditQso, Effects, Kind, ProfileEditor, RefKind, SettingsTab};
 use crate::windows::{Workspace, clamp_rect};
 
 #[path = "contest_app.rs"]
 pub(crate) mod contest_app;
 #[path = "sync_app.rs"]
 pub(crate) mod sync_app;
+#[path = "main_dialogs.rs"]
+pub(crate) mod main_dialogs;
+
+use crate::dock::Fit;
+use main_dialogs::{MainDialog, menu_shortcut};
 
 /// Wysokość paska stanu na dole okna głównego.
 pub const STATUS_H: f32 = 30.0;
@@ -199,6 +204,10 @@ pub enum Message {
     MainGeometry(Option<Point>, Size),
     Event(window::Id, Event, bool),
     Monitor(Option<Size>),
+    /// Kliknięcie w New QSO zablokowane przez okno dialogowe (add-dialog-window D5).
+    RaiseDialog,
+    /// Rozmiar treści osobnego okna dialogowego (add-dialog-window D3).
+    DialogMeasured(MainDialog, Size),
     /// Polecenie z paska menu w oknie (Windows, Linux).
     Cmd(Command),
     /// Rozwinięte menu paska w oknie (indeks) albo zamknięte.
@@ -271,16 +280,16 @@ pub enum Message {
     ColumnAutoWidth(QsoTable, Column),
     RowClick(Uuid),
     RowOpen(Uuid),
-    Scrolled(TableId, f32, f32),
+    Scrolled(TableId, f32),
     // Ustawienia
     SettingsTab(SettingsTab),
-    /// Wpis na karcie QRG: pasmo, numer granicy (0–3) i tekst.
+    /// Wpis na karcie Pasma i emisje: pasmo, numer granicy (0–3) i tekst.
     QrgField(&'static str, usize, String),
     QrgReset,
     Lang(Lang),
     Mode(WindowMode),
     MultiOp(bool),
-    /// Emisja na listach wyboru: zaznaczona albo nie (karta Emisje).
+    /// Emisja na listach wyboru: zaznaczona albo nie (karta Pasma i emisje).
     ShowMode(&'static str, bool),
     /// Pobieranie danych z internetu (add-space-weather D5); wyłączenie usuwa subskrypcje zbiorów.
     Internet(bool),
@@ -312,7 +321,10 @@ pub enum Message {
     /// Sposób połączenia z radiem (add-hamlib-direct D5).
     RigConnection(crate::rig::RigConnection),
     /// Wyszukiwanie modelu Hamlib na karcie Radio.
+    /// Tekst wpisany w polu modelu radia, otwarcie jego listy i zamknięcie bez wyboru.
     RigModelQuery(String),
+    RigModelOpen,
+    RigModelClose,
     RigModel(u32),
     /// Port szeregowy albo `host:port` radia (połączenie bezpośrednie).
     RigDevice(String),
@@ -364,7 +376,7 @@ pub enum Message {
     StationName(String),
     // Profile QSO
     NewProfile,
-    EditProfile(Uuid),
+    ShowProfile(Uuid),
     Activate(Uuid),
     EdName(String),
     EdField(&'static str, String),
@@ -372,7 +384,9 @@ pub enum Message {
     EdLock,
     EdRestore,
     EdDelete,
-    EdClose,
+    /// Odpowiedzi na pytanie o niezapisane zmiany profilu.
+    DiscardYes,
+    DiscardNo,
     DelWith,
     DelKeep,
     DelCancel,
@@ -428,6 +442,8 @@ pub enum Message {
     SotaExportChoose,
     SotaExportFile(Option<std::path::PathBuf>),
     SotaExportClose,
+    /// Okno „Problematyczne wpisy” (add-import-problems-window).
+    Problems(crate::problems::Action),
     /// Odświeżenie paska postępu importu albo eksportu.
     AdifTick,
     // Ramki i okna
@@ -444,16 +460,15 @@ pub enum Message {
     StatusBarSize(Size),
 }
 
-/// Przewinięcie tabeli (do rysowania tylko widocznych wierszy).
-#[derive(Clone, Copy)]
-pub struct Scroll {
-    pub offset: f32,
-    pub height: f32,
+/// Modele radia w polu z listą na karcie Radio (improve-cluster-and-radio-settings D3).
+pub struct RigModels {
+    pub list: &'static [crate::hamlib::Model],
+    pub state: combo_box::State<crate::ui::Pick<u32>>,
 }
 
-impl Default for Scroll {
-    fn default() -> Self {
-        Self { offset: 0.0, height: 1200.0 }
+impl RigModels {
+    fn new(list: &'static [crate::hamlib::Model]) -> Self {
+        Self { list, state: combo_box::State::new(list.iter().map(|m| crate::ui::pick(m.label(), m.number)).collect()) }
     }
 }
 
@@ -503,7 +518,8 @@ pub struct App {
     monitor: Option<Size>,
     /// Ramki trybu jednookienkowego (D2); `None` poza tym trybem albo bez ramek.
     pub panes: Option<pane_grid::State<WindowKind>>,
-    pub scroll: [Scroll; 4],
+    /// Pionowe przewinięcie tabel (do rysowania tylko widocznych wierszy).
+    pub scroll: [f32; 4],
     /// Fokus w New QSO według D9: Esc czyści wtedy łączność.
     entry_active: bool,
     pub contest_mode: OperatingMode,
@@ -512,9 +528,12 @@ pub struct App {
     /// Okno z fokusem klawiatury; puste, gdy aktywny jest inny program.
     focused: Option<window::Id>,
     /// Okna dialogowe okna głównego otwarte przy ostatnim sprawdzeniu (raise-main-dialogs D1).
-    dialogs_seen: [bool; 11],
-    /// Prośba o uaktywnienie okna głównego po ponownym poleceniu (raise-main-dialogs D2).
-    raise_main: bool,
+    dialogs_seen: [bool; 12],
+    /// Osobne okno z oknem dialogowym i zmierzone wysokości treści (add-dialog-window D1, D3).
+    pub(crate) dialog_window: Option<main_dialogs::DialogWindow>,
+    dialog_heights: BTreeMap<MainDialog, f32>,
+    /// Prośba o uaktywnienie okna dialogowego po ponownym poleceniu (raise-main-dialogs D2).
+    raise_dialog: bool,
     /// Raport czeka na powrót użytkownika do programu (raise-main-dialogs D3).
     raise_on_return: bool,
     pub cw_error: Option<String>,
@@ -544,6 +563,12 @@ pub struct App {
     status_bar_h: f32,
     /// Minimum okna głównego ostatnio przekazane systemowi.
     main_min: Size,
+    /// Miejsce potrzebne ramkom przy ostatnim ustaleniu minimum i rozmiar okna z tej chwili,
+    /// którego minimum nie przekracza (keep-main-window-size D3).
+    main_need: Size,
+    main_cap: Size,
+    /// Układ ramek zmienił się i Mapa może potrzebować miejsca (D2).
+    fit_pending: bool,
     /// DX Cluster (add-dx-cluster D1, D5): połączenia według numeru serwera (każde to
     /// subskrypcja), wspólna lista spotów i podgląd konsoli.
     pub clusters: BTreeMap<u32, crate::cluster::ClusterConn>,
@@ -554,7 +579,7 @@ pub struct App {
     pub wsjtx: crate::wsjtx::WsjtxState,
     /// Tekst pola portu WSJT-X w Ustawieniach.
     pub wsjtx_port_edit: String,
-    /// Teksty wierszy karty QRG zmienione od jej otwarcia (add-band-segments D10).
+    /// Teksty wierszy karty Pasma i emisje zmienione od jej otwarcia (add-band-segments D10).
     pub qrg_edit: BTreeMap<&'static str, [String; 4]>,
     /// Granice pasm z ostatniego wpisu w Dzienniku (D11).
     qrg_logged: BandPlan,
@@ -586,6 +611,8 @@ pub struct App {
     rig_fail_logged: bool,
     /// Wyszukiwanie modelu Hamlib na karcie Radio.
     pub rig_model_query: String,
+    /// Lista pola modelu radia; `None` bez biblioteki Hamlib i przed wejściem na kartę Radio.
+    pub rig_models: Option<RigModels>,
     /// Porty szeregowe z chwili otwarcia karty Radio (podpowiedź pola urządzenia).
     pub rig_ports: Vec<String>,
     pub console: crate::cluster::Consoles,
@@ -758,13 +785,15 @@ impl App {
             settling: false,
             monitor: None,
             panes: None,
-            scroll: [Scroll::default(); 4],
+            scroll: [0.0; 4],
             entry_active: true,
             contest_mode: OperatingMode::Run,
             run_place: None,
             focused: None,
-            dialogs_seen: [false; 11],
-            raise_main: false,
+            dialogs_seen: [false; 12],
+            dialog_window: None,
+            dialog_heights: BTreeMap::new(),
+            raise_dialog: false,
             raise_on_return: false,
             cw_error: None,
             cw_until: None,
@@ -783,6 +812,9 @@ impl App {
             menu_bar_h: 0.0,
             status_bar_h: 0.0,
             main_min: MAIN_MIN,
+            main_need: MAIN_MIN,
+            main_cap: MAIN_MIN,
+            fit_pending: false,
             clusters: BTreeMap::new(),
             cluster_edit,
             spots,
@@ -803,6 +835,7 @@ impl App {
             dxcc_source_changes: 0,
             rig_fail_logged: false,
             rig_model_query: String::new(),
+            rig_models: None,
             rig_ports: Vec::new(),
             space_weather: crate::space_weather::load_cached(),
             space_weather_expired: Vec::new(),
@@ -867,6 +900,9 @@ impl App {
                 WindowMode::Multi if self.core.log.is_some() => format!("{} – OxiLog", tr!("window-new-qso")),
                 _ => "OxiLog".to_owned(),
             };
+        }
+        if self.dialog_window.as_ref().is_some_and(|w| w.id == id) {
+            return self.top_main_dialog().map_or_else(|| "OxiLog".to_owned(), |kind| self.dialog_title(kind));
         }
         match self.os_kind(id) {
             // Okno O programie ma w pasku tytułu samą nazwę programu.
@@ -1051,10 +1087,13 @@ impl App {
             Message::MainGeometry(p, s) => {
                 self.main_pos = p.or(self.main_pos);
                 self.main_size = s;
+                self.main_cap = s;
                 self.track_main();
             }
             Message::Event(id, e, captured) => return self.on_event(id, e, captured),
             Message::Monitor(m) => self.monitor = m,
+            Message::RaiseDialog => self.raise_dialog = true,
+            Message::DialogMeasured(kind, size) => return self.dialog_measured(kind, size),
             Message::Cabrillo(action) => return self.cabrillo_action(action),
             Message::Sync(action) => return self.sync_action(action),
             Message::Cmd(cmd) => {
@@ -1324,18 +1363,27 @@ impl App {
                 }
             }
             Message::RowOpen(id) => return self.open_edit(id),
-            Message::Scrolled(t, offset, height) => {
-                self.scroll[t as usize] = Scroll { offset, height };
+            Message::Scrolled(t, offset) => {
+                self.scroll[t as usize] = offset;
             }
             Message::SettingsTab(t) => {
                 if self.settings_tab == SettingsTab::Radio && t != SettingsTab::Radio {
                     self.commit_rig_poll();
                 }
-                if t != SettingsTab::Qrg {
+                if t != SettingsTab::Bands {
                     self.leave_qrg();
+                }
+                if t != SettingsTab::Profiles {
+                    self.leave_profiles();
                 }
                 if t == SettingsTab::Radio && self.settings_tab != t {
                     self.rig_ports = crate::hamlib::serial_ports();
+                    if self.rig_models.is_none() {
+                        self.rig_models = crate::hamlib::models().ok().map(RigModels::new);
+                    }
+                }
+                if t == SettingsTab::Cluster {
+                    self.show_cluster_server();
                 }
                 let refresh = t == SettingsTab::Services && self.settings_tab != t;
                 self.settings_tab = t;
@@ -1399,8 +1447,12 @@ impl App {
                     }
                 }
             }
+            // Esc w tym polu tylko zamyka listę, więc New QSO przestaje być aktywne.
+            Message::RigModelOpen => self.entry_active = false,
             Message::RigModelQuery(q) => self.rig_model_query = q,
+            Message::RigModelClose => self.clear_rig_search(),
             Message::RigModel(n) => {
+                self.rig_model_query.clear();
                 self.settings.rig.model = Some(n);
                 self.rig_fail_logged = false;
             }
@@ -1467,15 +1519,37 @@ impl App {
                 self.station_name_edit = s;
             }
             Message::NewProfile => {
-                if let Some(log) = &mut self.core.log {
+                if !self.ask_discard(Discard::New)
+                    && let Some(log) = &mut self.core.log
+                {
                     log.editor = Some(ProfileEditor::new_profile());
                 }
             }
-            Message::EditProfile(id) => {
-                if let Some(log) = &mut self.core.log
-                    && let Some(p) = log.profiles.iter().find(|p| p.id == id)
+            Message::ShowProfile(id) => {
+                let shown = self.core.log.as_ref().and_then(|l| l.editor.as_ref()).and_then(|e| e.id);
+                if shown != Some(id)
+                    && !self.ask_discard(Discard::Show(id))
+                    && let Some(log) = &mut self.core.log
                 {
-                    log.editor = Some(ProfileEditor::edit(p));
+                    log.show_profile(id);
+                }
+            }
+            Message::DiscardYes => {
+                if let Some(log) = &mut self.core.log
+                    && let Some(next) = log.discard.take()
+                {
+                    // Razem ze zmianami przepada pytanie o ich zapis.
+                    (log.editor, log.confirm, log.delete) = (None, None, None);
+                    match next {
+                        Discard::Show(id) => log.show_profile(id),
+                        Discard::New => log.editor = Some(ProfileEditor::new_profile()),
+                        Discard::CloseSettings => return self.handle(Message::Close(WindowKind::Settings)),
+                    }
+                }
+            }
+            Message::DiscardNo => {
+                if let Some(log) = &mut self.core.log {
+                    log.discard = None;
                 }
             }
             Message::Activate(id) => self.core.send(Request::SetActiveProfile { id }, Kind::Session),
@@ -1485,15 +1559,10 @@ impl App {
             }),
             Message::EdSave => self.editor_save(),
             Message::EdLock => {
-                let mut send = None;
-                self.editor(|ed| {
-                    if let Some(id) = ed.id {
-                        ed.locked = !ed.locked;
-                        send = Some(Request::SetProfileLocked { id, locked: ed.locked });
-                    }
-                });
-                if let Some(req) = send {
-                    self.core.send(req, Kind::Load);
+                // Karta pokaże blokadę po odświeżeniu listy profili.
+                let shown = self.core.log.as_ref().and_then(|l| l.editor.as_ref());
+                if let Some((id, locked)) = shown.and_then(|ed| ed.id.map(|id| (id, !ed.locked))) {
+                    self.core.send(Request::SetProfileLocked { id, locked }, Kind::Load);
                 }
             }
             Message::EdRestore => {
@@ -1516,11 +1585,6 @@ impl App {
                         log.delete = Some(d);
                     }
                     self.core.send(Request::ProfileQsoCount { id }, Kind::DeleteCount(id));
-                }
-            }
-            Message::EdClose => {
-                if let Some(log) = &mut self.core.log {
-                    log.editor = None;
                 }
             }
             Message::DelWith | Message::DelKeep => {
@@ -1667,14 +1731,21 @@ impl App {
             }
             Message::ImportQsl(source) => {
                 let Some(log) = &mut self.core.log else { return Task::none() };
-                log.import_dialog = false;
-                let Some(source) = source else { return Task::none() };
+                let Some(source) = source else {
+                    log.import_dialog = false;
+                    return Task::none();
+                };
                 // Okno wyboru pliku asynchronicznie: synchroniczne okno w obsłudze kliknięcia
                 // uruchamia na macOS zagnieżdżoną pętlę zdarzeń, na której winit przerywa program.
-                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]).pick_file();
-                return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, move |path| Message::QslFile(source, path));
+                // Okno dialogowe zamyka dopiero `QslFile`: po wyborze pliku `rfd` pokazuje na macOS
+                // okno, które było aktywne, więc zamknięte wcześniej wróciłoby na ekran (D8).
+                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]);
+                return main_dialogs::file_over(self.dialog_host(), dialog, false).map(move |path| Message::QslFile(source, path));
             }
             Message::QslFile(source, path) => {
+                if let Some(log) = &mut self.core.log {
+                    log.import_dialog = false;
+                }
                 let Some(path) = path else { return Task::none() };
                 match std::fs::read(&path) {
                     Ok(data) => {
@@ -1689,7 +1760,7 @@ impl App {
                 let Some(path) = path else { return Task::none() };
                 let Some(log) = &mut self.core.log else { return Task::none() };
                 log.adif_import = Some(crate::adif_app::AdifImport::new(&path));
-                self.raise_main = true;
+                self.raise_dialog = true;
                 return Task::perform(
                     async move { tokio::task::spawn_blocking(move || crate::adif_app::read(path)).await.unwrap_or_else(|e| Err(e.to_string())) },
                     Message::AdifParsed,
@@ -1717,7 +1788,7 @@ impl App {
                 let (ImportStage::Ready(adif), profile) = (&import.stage, import.profile) else { return Task::none() };
                 let adif = adif.clone();
                 let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-                import.stage = ImportStage::Running { total: adif.records.len(), progress: progress.clone() };
+                import.stage = ImportStage::Running { adif: adif.clone(), progress: progress.clone() };
                 let contests = self.contest_catalog.names();
                 self.core.send(Request::ImportAdif { adif, profile, contests, progress }, Kind::AdifImport);
             }
@@ -1736,8 +1807,8 @@ impl App {
             Message::AdifExportChoose => {
                 let Some(log) = &self.core.log else { return Task::none() };
                 let name = crate::adif_app::default_file_name(log.info.path.as_deref(), &oxilog_core::time::now_utc(), "", "adi");
-                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi"]).set_file_name(name).save_file();
-                return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::AdifExportFile);
+                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi"]).set_file_name(name);
+                return main_dialogs::file_over(self.dialog_host(), dialog, true).map(Message::AdifExportFile);
             }
             Message::AdifExportFile(path) => {
                 use crate::adif_app::ExportScope;
@@ -1765,8 +1836,8 @@ impl App {
             Message::SotaExportChoose => {
                 let Some(log) = &self.core.log else { return Task::none() };
                 let name = crate::sota_app::file_name(log.info.path.as_deref(), &oxilog_core::time::now_utc());
-                let dialog = rfd::AsyncFileDialog::new().add_filter("CSV", &["csv"]).set_file_name(name).save_file();
-                return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::SotaExportFile);
+                let dialog = rfd::AsyncFileDialog::new().add_filter("CSV", &["csv"]).set_file_name(name);
+                return main_dialogs::file_over(self.dialog_host(), dialog, true).map(Message::SotaExportFile);
             }
             Message::SotaExportFile(path) => {
                 use crate::adif_app::ExportScope;
@@ -1793,6 +1864,7 @@ impl App {
                     log.adif_export = None;
                 }
             }
+            Message::Problems(action) => return self.problems_action(action),
             Message::AdifTick => {}
             Message::ContestMultsToggle => self.contest_mults_open = !self.contest_mults_open,
             Message::AppLogLevel(level) => self.app_log_level = level,
@@ -1817,8 +1889,13 @@ impl App {
             }
             Message::Close(k) => {
                 if k == WindowKind::Settings {
+                    if self.ask_discard(Discard::CloseSettings) {
+                        return Task::none();
+                    }
                     self.commit_rig_poll();
                     self.leave_qrg();
+                    self.leave_profiles();
+                    self.clear_rig_search();
                 }
                 self.ws.close(k);
                 if k == WindowKind::EditQso
@@ -1836,6 +1913,7 @@ impl App {
                 if let Some(state) = &mut self.panes {
                     state.drop(pane, target);
                     self.ws.dock_mut().set_from_grid(state);
+                    self.fit_pending = true;
                 }
             }
             Message::PaneDrag(_) => {}
@@ -1913,7 +1991,40 @@ impl App {
             f(filter);
             log.rows_changed();
             let scroll = if table == QsoTable::Award { TableId::Award } else { TableId::Log };
-            self.scroll[scroll as usize].offset = 0.0;
+            self.scroll[scroll as usize] = 0.0;
+        }
+    }
+
+    /// Pytanie o niezapisane zmiany pokazanego profilu; `false`, gdy nie ma o co pytać
+    /// (reorganize-settings-tabs D6).
+    fn ask_discard(&mut self, next: Discard) -> bool {
+        let Some(log) = self.core.log.as_mut().filter(|l| l.editor.as_ref().is_some_and(|ed| ed.changed())) else { return false };
+        log.discard = Some(next);
+        true
+    }
+
+    /// Wyjście z karty Profile QSO: zostaje tylko profil z niezapisanymi zmianami, więc następne
+    /// wejście pokazuje aktywny (reorganize-settings-tabs D5).
+    fn leave_profiles(&mut self) {
+        if let Some(log) = &mut self.core.log
+            && log.editor.as_ref().is_some_and(|ed| !ed.changed())
+        {
+            log.editor = None;
+        }
+    }
+
+    /// Profil na otwartej karcie Profile QSO, gdy żaden nie jest pokazany. Czeka na listę profili
+    /// i przywrócenie aktywnego.
+    fn fill_profiles_tab(&mut self) {
+        if !self.ws.is_open(WindowKind::Settings) || self.settings_tab != SettingsTab::Profiles || self.core.profile_restore_pending() {
+            return;
+        }
+        if let Some(log) = &mut self.core.log
+            && log.editor.is_none()
+            && log.profiles_loaded
+            && !log.restore_profile
+        {
+            log.show_default_profile();
         }
     }
 
@@ -1940,7 +2051,7 @@ impl App {
             Command::ReturnToRun => return self.return_to_run(),
             Command::ToggleRun => return self.handle(Message::ToggleRun),
             Command::LogInfo => {
-                self.raise_main = true;
+                self.raise_dialog = true;
                 if let Some(log) = &mut self.core.log {
                     log.show_info = true;
                 }
@@ -1953,7 +2064,7 @@ impl App {
                 None => self.core.error(tr!("dxcc-unavailable")),
             },
             Command::ImportConfirmations => {
-                self.raise_main = true;
+                self.raise_dialog = true;
                 if let Some(log) = &mut self.core.log {
                     log.import_dialog = true;
                 }
@@ -1962,7 +2073,7 @@ impl App {
             Command::ServiceDownload(id) => self.service_download(id),
             Command::ImportAdif => {
                 if self.core.log.as_ref().is_some_and(|l| l.adif_import.as_ref().is_some_and(|i| i.busy())) {
-                    self.raise_main = true;
+                    self.raise_dialog = true;
                     return Task::none();
                 }
                 // Okno wyboru pliku asynchronicznie, jak przy imporcie potwierdzeń.
@@ -1970,13 +2081,13 @@ impl App {
                 return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::AdifImportFile);
             }
             Command::ExportCabrillo => {
-                self.raise_main = true;
+                self.raise_dialog = true;
                 return self.open_cabrillo();
             }
             Command::ShareLog => self.toggle_share(),
             Command::NetworkLogs => self.open_network_logs(),
             Command::ExportSota => {
-                self.raise_main = true;
+                self.raise_dialog = true;
                 if let Some(log) = &mut self.core.log
                     && log.sota_export.is_none()
                 {
@@ -1984,7 +2095,7 @@ impl App {
                 }
             }
             Command::ExportAdif => {
-                self.raise_main = true;
+                self.raise_dialog = true;
                 if let Some(log) = &mut self.core.log
                     && log.adif_export.is_none()
                 {
@@ -1997,7 +2108,7 @@ impl App {
                     if log.session.operator_pending() {
                         // Okno już otwarte: wraca na wierzch z kursorem w polu.
                         log.focus_operator = true;
-                        self.raise_main = true;
+                        self.raise_dialog = true;
                     } else {
                         self.core.send(Request::RequestOperatorChange, Kind::Session);
                     }
@@ -2153,7 +2264,7 @@ impl App {
         if !self.ws.is_open(WindowKind::Settings) || self.settings_tab != SettingsTab::Messages {
             self.macro_focus = None;
         }
-        let covered = self.core.log.as_ref().is_some_and(|log| log.editor.is_some() || log.delete.is_some() || log.confirm.is_some());
+        let covered = self.core.log.as_ref().is_some_and(|log| log.discard.is_some() || log.delete.is_some() || log.confirm.is_some());
         let shown = self.ws.mode() == WindowMode::Single || self.os_geom.contains_key(&WindowKind::Settings);
         if covered || !shown {
             return Task::none();
@@ -2435,101 +2546,42 @@ impl App {
         if self.operator_dialog_open() {
             return Task::none();
         }
-        match self.top_dialog() {
+        if let Some(kind) = self.top_main_dialog() {
+            return self.close_main_dialog(kind);
+        }
+        self.close_window_dialog()
+    }
+
+    /// Esc poza oknami dialogowymi okna głównego: okno dialogowe w Ustawieniach albo okno, które
+    /// w trybie jednookienkowym jest oknem dialogowym.
+    fn close_window_dialog(&mut self) -> Task<Message> {
+        match self.window_dialog_close() {
             Some(close) => self.handle(close),
             None => Task::none(),
         }
     }
 
-    /// Komunikat zamykający najwyższe otwarte okno dialogowe, poza wyborem zawodów i oknem
-    /// Operator.
-    fn top_dialog(&self) -> Option<Message> {
+    fn window_dialog_close(&self) -> Option<Message> {
         let single = self.ws.mode() == WindowMode::Single;
-        let Some(log) = &self.core.log else {
-            return (single && self.ws.is_open(WindowKind::Settings)).then_some(Message::Close(WindowKind::Settings));
-        };
-        Some(if self.sync.share_window {
-            Message::Sync(sync_app::Action::ShareWindow(false))
-        } else if self.sync.logs.is_some() {
-            Message::Sync(sync_app::Action::Back)
-        } else if log.confirm.is_some() {
-            Message::ConfirmNo
-        } else if log.delete.is_some() {
-            Message::DelCancel
-        } else if log.editor.is_some() {
-            Message::EdClose
-        } else if log.import_dialog {
-            Message::ImportQsl(None)
-        } else if log.adif_import.is_some() {
-            Message::AdifImportClose
-        } else if log.cabrillo.is_some() {
-            Message::Cabrillo(crate::cabrillo_app::Action::Close)
-        } else if log.adif_export.is_some() {
-            Message::AdifExportClose
-        } else if log.sota_export.is_some() {
-            Message::SotaExportClose
-        } else if log.report.is_some() {
-            Message::ReportClose
-        } else if log.show_info {
-            Message::LogInfoClose
-        } else if single && self.ws.is_open(WindowKind::EditQso) {
-            Message::Close(WindowKind::EditQso)
-        } else if single && self.ws.is_open(WindowKind::Settings) {
-            Message::Close(WindowKind::Settings)
-        } else {
-            return None;
-        })
-    }
-
-    /// Otwarte okna dialogowe rysowane zawsze w oknie głównym, w kolejności z `main_view`.
-    /// Raport jest osobno w `report_shown`, bo nowy może zastąpić poprzedni.
-    fn main_dialogs(&self) -> [bool; 11] {
         let log = self.core.log.as_ref();
-        let open = |f: fn(&crate::state::OpenLog) -> bool| log.is_some_and(f);
-        [
-            open(|l| l.show_info),
-            open(|l| l.report.is_some()),
-            open(|l| l.import_dialog),
-            open(|l| l.adif_import.is_some()),
-            open(|l| l.adif_export.is_some()),
-            open(|l| l.sota_export.is_some()),
-            open(|l| l.cabrillo.is_some()),
-            self.contest_picker.is_some(),
-            self.operator_dialog_open(),
-            self.sync.share_window,
-            self.sync.logs.is_some(),
-        ]
+        if log.is_some_and(|l| l.discard.is_some()) {
+            Some(Message::DiscardNo)
+        } else if log.is_some_and(|l| l.confirm.is_some()) {
+            Some(Message::ConfirmNo)
+        } else if log.is_some_and(|l| l.delete.is_some()) {
+            Some(Message::DelCancel)
+        } else if single && log.is_some() && self.ws.is_open(WindowKind::EditQso) {
+            Some(Message::Close(WindowKind::EditQso))
+        } else if single && self.ws.is_open(WindowKind::Settings) {
+            Some(Message::Close(WindowKind::Settings))
+        } else {
+            None
+        }
     }
 
-    /// Fokus po otwarciu okna dialogowego okna głównego (raise-main-dialogs D1–D3):
-    /// w trybie wielookienkowym okno główne na wierzch, a przy oknie Operator kursor w polu.
-    fn main_dialog_focus(&mut self) -> Task<Message> {
-        const REPORT: usize = 1;
-        let open = self.main_dialogs();
-        let seen = std::mem::replace(&mut self.dialogs_seen, open);
-        let opened = (0..open.len()).any(|i| i != REPORT && open[i] && !seen[i]);
-        let mut raise = std::mem::take(&mut self.raise_main) || opened;
-        let mut focus = Task::none();
-        if let Some(log) = &mut self.core.log {
-            // Raport przychodzi po czasie i nie odbiera klawiatury innemu programowi.
-            self.raise_on_return |= std::mem::take(&mut log.report_shown);
-            if log.session.operator_pending() && std::mem::take(&mut log.focus_operator) {
-                focus = operation::focus(OPERATOR_ID);
-            }
-        }
-        if self.focused.is_some() {
-            raise |= std::mem::take(&mut self.raise_on_return);
-        }
-        if !open.contains(&true) || self.ws.mode() == WindowMode::Single {
-            self.raise_on_return = false;
-            return focus;
-        }
-        if !raise {
-            return focus;
-        }
-        self.raise_on_return = false;
-        // `gain_focus` pomija okno zminimalizowane.
-        window::minimize(self.main_id, false).chain(window::gain_focus(self.main_id)).chain(focus)
+    /// Czy otwarte jest jakieś okno dialogowe.
+    fn dialog_open(&self) -> bool {
+        self.top_main_dialog().is_some() || self.window_dialog_close().is_some()
     }
 
     fn operator_dialog_open(&self) -> bool {
@@ -2541,6 +2593,26 @@ impl App {
             Event::Window(window::Event::Focused) | Event::Keyboard(_) => self.focused = Some(id),
             Event::Window(window::Event::Unfocused) if self.focused == Some(id) => self.focused = None,
             _ => {}
+        }
+        if self.dialog_window.as_ref().is_some_and(|w| w.id == id) {
+            return match e {
+                Event::Window(e) => self.dialog_window_event(&e),
+                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => self.dialog_key(&key, modifiers, captured),
+                _ => Task::none(),
+            };
+        }
+        if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = &e
+            && id == self.main_id
+        {
+            // Zablokowane New QSO: zostają tylko polecenia menu, tak jak na macOS.
+            if self.main_blocked() {
+                return menu_shortcut(key, *modifiers).map_or_else(Task::none, |cmd| self.run(cmd));
+            }
+            if self.operator_dialog_open()
+                && let Some(task) = self.operator_key(key, *modifiers, captured)
+            {
+                return task;
+            }
         }
         match e {
             Event::Window(window::Event::Opened { position, size }) => {
@@ -2591,22 +2663,12 @@ impl App {
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key.as_ref() {
-                keyboard::Key::Named(named @ (Named::ArrowUp | Named::ArrowDown))
-                    if id == self.main_id && modifiers.command() && self.operator_dialog_open() =>
+                // Fokus mógł zostać w polu pod oknem: Esc zamyka okno, a nie czyści New QSO.
+                keyboard::Key::Named(Named::Escape)
+                    if id == self.main_id
+                        && self.top_main_dialog() == Some(MainDialog::Problems) =>
                 {
-                    if let Some(index) = self.core.log.as_mut().and_then(|log| log.move_operator_highlight(named == Named::ArrowDown)) {
-                        return crate::ui::reveal_operator(index);
-                    }
-                }
-                keyboard::Key::Named(Named::Enter) if id == self.main_id && self.operator_dialog_open() => {
-                    return if captured { Task::none() } else { self.handle(Message::OpConfirm) };
-                }
-                // Esc w oknie Operator, także z fokusem w polu nowego znaku: bez multi-op jawny
-                // wybór „brak operatora”, przy multi-op okno zostaje otwarte. Nie dociera do
-                // obsługi Esc pod dialogiem (czyszczenie New QSO, CW, inne dialogi).
-                keyboard::Key::Named(Named::Escape) if id == self.main_id && self.operator_dialog_open() => {
-                    let allows = self.core.log.as_ref().is_some_and(|log| log.session.allows_no_operator());
-                    return if allows { self.handle(Message::OpChoose(None)) } else { Task::none() };
+                    return self.close_top_dialog();
                 }
                 _ if id == self.main_id && self.core.log.as_ref().is_some_and(|l| l.cabrillo.is_some()) => {
                     return match key.as_ref() {
@@ -2625,12 +2687,9 @@ impl App {
                 // (add-qso-table-columns D6).
                 keyboard::Key::Named(Named::Escape)
                     if self.column_menu.is_some_and(|m| self.table_window(m.table) == id)
-                        && !(id == self.main_id && (self.contest_picker.is_some() || self.top_dialog().is_some())) =>
+                        && !(id == self.main_id && self.dialog_open()) =>
                 {
                     self.column_menu = None;
-                }
-                keyboard::Key::Character("l") if cfg!(not(target_os = "macos")) && modifiers.command() => {
-                    return self.run(Command::ToggleWorkMode);
                 }
                 // Skok po stacjach Band Mapy, także z kursorem w polu (add-contest-bandmap-jump D4).
                 keyboard::Key::Named(named @ (Named::ArrowUp | Named::ArrowDown))
@@ -2681,6 +2740,8 @@ impl App {
                     // Esc w polu New QSO czyści łączność (qso-entry, D9).
                     self.clear_contact();
                 }
+                // W trybie wielookienkowym okno dialogowe zamyka tylko Esc w jego oknie.
+                keyboard::Key::Named(Named::Escape) if !captured && self.main_blocked() => return self.close_window_dialog(),
                 keyboard::Key::Named(Named::Escape) if !captured => return self.close_top_dialog(),
                 // Enter na wybranym spocie: jak dwuklik (dx-cluster, „Spot do New QSO”).
                 keyboard::Key::Named(Named::Enter) if !captured && self.spot_armed => {
@@ -2688,14 +2749,11 @@ impl App {
                         return self.open_spot(id);
                     }
                 }
-                // Skróty z menu na Windows i Linuksie; na macOS obsługuje je menu systemowe (D8).
-                keyboard::Key::Character("o") if cfg!(not(target_os = "macos")) && modifiers.command() => {
-                    return self.run(Command::ChangeOperator);
+                _ => {
+                    if let Some(cmd) = menu_shortcut(&key, modifiers) {
+                        return self.run(cmd);
+                    }
                 }
-                keyboard::Key::Character(",") if cfg!(not(target_os = "macos")) && modifiers.command() => {
-                    return self.run(Command::Settings);
-                }
-                _ => {}
             },
             _ => {}
         }
@@ -2990,9 +3048,7 @@ impl App {
         self.settings.work_mode == WorkMode::Contest
             && self.active_contest.is_some()
             && !matches!(self.os_kind(id), Some(WindowKind::Settings | WindowKind::EditQso))
-            && self.contest_picker.is_none()
-            && !self.operator_dialog_open()
-            && self.top_dialog().is_none()
+            && !self.dialog_open()
     }
 
     /// Częstotliwość wpisana w New QSO.
@@ -3122,7 +3178,7 @@ impl App {
                         _ => BandFilter::Selected(Default::default()),
                     },
                 };
-                self.scroll[TableId::Spots as usize].offset = 0.0;
+                self.scroll[TableId::Spots as usize] = 0.0;
             }
             Message::ClusterBand(b) => {
                 if let BandFilter::Selected(set) = &mut self.settings.cluster.band_filter
@@ -3187,10 +3243,27 @@ impl App {
         Task::none()
     }
 
+    /// Po zmianie układu ramek przesuwa granice, gdy Mapa ma za mało miejsca
+    /// (keep-main-window-size D2). Czeka na ustalony rozmiar okna i pomiar obszaru ramek.
+    fn fit_frames(&mut self) {
+        if !self.fit_pending || self.settling {
+            return;
+        }
+        let Some(grid) = self.grid_size.filter(|s| s.width > 0.0 && s.height > 0.0) else { return };
+        let Some(state) = &mut self.panes else { return };
+        self.fit_pending = false;
+        self.main_cap = self.main_size;
+        let fit = Fit { kind: WindowKind::Map, min: frame_min(WindowKind::Map), frame_min: FRAME_MIN, spacing: FRAME_SPACING };
+        let dock = self.ws.dock_mut();
+        dock.fit(&fit, vec2(grid.width, grid.height));
+        dock.apply_ratios(state);
+    }
+
     /// Minimum okna głównego: w trybie jednookienkowym z ramką Mapy tyle, żeby ramka Mapy
-    /// miała swoje minimum przy obecnych proporcjach (rework-map-window D4).
+    /// miała swoje minimum przy obecnych proporcjach (rework-map-window D4), ale nie więcej niż
+    /// rozmiar okna: system powiększyłby okno do minimum (keep-main-window-size D3).
     fn sync_main_min(&mut self) -> Option<Task<Message>> {
-        let frames = self.ws.mode() == WindowMode::Single && self.core.log.is_some() && self.panes.is_some();
+        let frames = self.ws.mode() == WindowMode::Single && self.core.log.is_some() && self.panes.is_some() && !self.settling;
         let mut want = MAIN_MIN;
         if frames {
             let need = self.ws.dock().min_area(frame_min, FRAME_SPACING);
@@ -3206,7 +3279,15 @@ impl App {
         if let Some(m) = self.monitor {
             want = Size::new(want.width.min(m.width), want.height.min(m.height));
         }
-        let want = Size::new(want.width.ceil(), want.height.ceil());
+        let need = Size::new(want.width.ceil(), want.height.ceil());
+        if need != self.main_need {
+            self.main_need = need;
+            self.main_cap = self.main_size;
+        }
+        // Rozmiar z chwili zmiany, a nie bieżący, żeby minimum nie zmieniało się w trakcie
+        // przeciągania krawędzi okna.
+        let within = |need: f32, cap: f32, min: f32| need.min(cap.floor()).max(min);
+        let want = Size::new(within(need.width, self.main_cap.width, MAIN_MIN.width.min(need.width)), within(need.height, self.main_cap.height, MAIN_MIN.height.min(need.height)));
         if want == self.main_min {
             return None;
         }
@@ -3241,6 +3322,11 @@ impl App {
             (false, Some(cfg)) => Some(pane_grid::State::with_configuration(cfg)),
             _ => None,
         };
+        self.fit_pending = true;
+        if self.panes.is_none() {
+            // Bez ramek nie ma pomiaru; po ich powrocie okno może mieć inny rozmiar.
+            self.grid_size = None;
+        }
     }
 
     /// Po każdej wiadomości: odpowiedzi rdzenia, widoki listy, okna, menu, fokus, zapis.
@@ -3280,6 +3366,23 @@ impl App {
         }
     }
 
+    /// Pusty tekst wyszukiwania modelu radia i znów cała lista.
+    fn clear_rig_search(&mut self) {
+        self.rig_model_query.clear();
+        if let Some(models) = &mut self.rig_models {
+            *models = RigModels::new(models.list);
+        }
+    }
+
+    /// Serwer na karcie Cluster: bez wybranego pierwszy z listy (improve-cluster-and-radio-settings D1).
+    fn show_cluster_server(&mut self) {
+        let servers = &self.settings.cluster.servers;
+        if !servers.iter().any(|s| Some(s.id) == self.cluster_edit) {
+            self.cluster_edit = servers.first().map(|s| s.id);
+            self.cluster_port_edit = servers.first().map(|s| s.port.to_string()).unwrap_or_default();
+        }
+    }
+
     /// Zatwierdzenie pola odstępu odczytu (Enter, inna karta, zamknięcie Ustawień albo programu):
     /// liczba spoza zakresu ustawiana na najmniejszą albo największą wartość, tekst niebędący
     /// liczbą wraca do zapisanej wartości; pole pokazuje zapisaną wartość.
@@ -3290,9 +3393,9 @@ impl App {
         self.rig_poll_edit = self.settings.rig.poll_ms.to_string();
     }
 
-    // ---- Karta QRG (add-band-segments) ------------------------------------------------------
+    // ---- Granice pasm (add-band-segments) ------------------------------------------------------
 
-    /// Teksty wiersza karty QRG: wpisane przez użytkownika albo obowiązujące granice.
+    /// Teksty wiersza karty Pasma i emisje: wpisane przez użytkownika albo obowiązujące granice.
     pub fn qrg_texts(&self, band: &'static str) -> [String; 4] {
         self.qrg_edit.get(band).cloned().unwrap_or_else(|| {
             let limits = self.spots.plan().get(band).map_or([0; 4], |s| s.values());
@@ -3327,7 +3430,7 @@ impl App {
         iced::exit()
     }
 
-    /// Koniec pracy na karcie QRG: niedokończone wpisy przepadają, a zmienione pasma trafiają
+    /// Koniec pracy na karcie Pasma i emisje: niedokończone wpisy przepadają, a zmienione pasma trafiają
     /// do Dziennika, po jednym wpisie (D11).
     fn leave_qrg(&mut self) {
         self.qrg_edit.clear();
@@ -3503,7 +3606,7 @@ impl App {
         }
         crate::services::log(&report.warnings(id));
         if let Some(log) = &mut self.core.log {
-            log.show_report(tr!("report-upload-title", service = id.name()), report.lines());
+            log.show_report(tr!("report-upload-title", service = id.name()), report.lines(), Vec::new());
         }
         // Przerwana wysyłka (D4): przyjęte QSO są już oznaczone, a błąd kończy działanie tak jak
         // błąd całej wysyłki (`AuthRejected` blokuje serwis).
@@ -3551,7 +3654,7 @@ impl App {
         }
         if fx.opened {
             self.settings.last_log = self.core.last_log.clone();
-            self.scroll = [Scroll::default(); 4];
+            self.scroll = [0.0; 4];
         }
         if fx.close_edit {
             self.ws.close(WindowKind::EditQso);
@@ -3577,6 +3680,7 @@ impl App {
         if fx.show_profiles_tab {
             tasks.push(self.show_profiles_tab());
         }
+        self.fill_profiles_tab();
         // Łączenie z clusterem przy starcie, gdy log jest otwarty (znak z aktywnego profilu).
         if !self.cluster_autostart_done
             && self.core.log.as_ref().is_some_and(|log| !log.restore_profile)
@@ -3614,7 +3718,12 @@ impl App {
                 let r = self.clamp_to_monitor(r);
                 tasks.push(window::move_to(self.main_id, Point::new(r.min.x, r.min.y)));
             }
-            tasks.push(window::resize(self.main_id, to_size(size)));
+            // Minimum poprzedniego układu mogłoby nie pozwolić na mniejsze okno, więc znika pierwsze.
+            let resize = window::resize(self.main_id, to_size(size));
+            tasks.push(match self.sync_main_min() {
+                Some(min) => min.chain(resize),
+                None => resize,
+            });
         }
 
         // Okna systemowe: w trybie wielookienkowym wszystkie poza New QSO, w jednookienkowym
@@ -3622,9 +3731,13 @@ impl App {
         let want: Vec<WindowKind> = match self.ws.mode() {
             WindowMode::Single => {
                 self.sync_panes();
+                self.fit_frames();
                 self.visible_windows().into_iter().filter(|k| k.own_window()).collect()
             }
-            WindowMode::Multi => self.visible_windows().into_iter().filter(|k| *k != WindowKind::NewQso).collect(),
+            WindowMode::Multi => {
+                self.grid_size = None;
+                self.visible_windows().into_iter().filter(|k| *k != WindowKind::NewQso).collect()
+            }
         };
         let gone: Vec<WindowKind> = self.os_windows.keys().filter(|k| !want.contains(k)).copied().collect();
         for k in gone {
@@ -3643,20 +3756,25 @@ impl App {
                 self.clamp_to_monitor(rect)
             });
             let size = to_size(fixed_size.unwrap_or_else(|| saved.map_or_else(|| k.default_size(), |r| r.size())));
+            // Ustawienia zmieniają rozmiar, ale bez minimalizacji i powiększania. Iced łączy powiększanie
+            // ze zmianą rozmiaru, więc ta włącza się po otwarciu (macOS włącza wtedy też powiększanie).
+            let plain = k == WindowKind::Settings;
             let (id, open) = window::open(window::Settings {
                 size,
+                minimizable: !plain,
                 position: saved.map_or(window::Position::Default, |r| window::Position::Specific(Point::new(r.min.x, r.min.y))),
                 min_size: Some(fixed_size.map_or_else(|| os_window_min(k), to_size)),
                 max_size: fixed_size.map(to_size),
-                resizable: fixed_size.is_none(),
+                resizable: fixed_size.is_none() && !plain,
                 exit_on_close_request: false,
                 icon: crate::icon::window_icon(),
                 ..window::Settings::default()
             });
             self.os_windows.insert(k, id);
-            tasks.push(open.discard());
+            tasks.push(if plain { open.then(|id| window::set_resizable(id, true)) } else { open.discard() });
         }
 
+        tasks.push(self.sync_dialog_window());
         tasks.push(self.focus_macro());
 
         if let Some(t) = self.sync_main_min() {
@@ -3914,7 +4032,7 @@ impl App {
     }
 }
 
-/// Granice pasma z tekstów wiersza karty QRG; błąd podaje numer pola i przyczynę.
+/// Granice pasma z tekstów wiersza karty Pasma i emisje; błąd podaje numer pola i przyczynę.
 fn parse_limits(band: &str, row: &[String; 4]) -> Result<Segments, (usize, String)> {
     let mut values = [0; 4];
     for (i, (value, text)) in values.iter_mut().zip(row).enumerate() {
@@ -3974,8 +4092,36 @@ mod award_station_call_tests;
 mod award_contacts_tests;
 
 #[cfg(test)]
+#[path = "problems_tests.rs"]
+mod problems_tests;
+
+#[cfg(test)]
+#[path = "window_background_tests.rs"]
+mod window_background_tests;
+
+#[cfg(test)]
+#[path = "main_dialogs_tests.rs"]
+mod main_dialogs_tests;
+
+#[cfg(test)]
 #[path = "column_menu_tests.rs"]
 mod column_menu_tests;
+
+#[cfg(test)]
+#[path = "main_size_tests.rs"]
+mod main_size_tests;
+
+#[cfg(test)]
+#[path = "settings_tabs_tests.rs"]
+mod settings_tabs_tests;
+
+#[cfg(test)]
+#[path = "cluster_radio_tabs_tests.rs"]
+mod cluster_radio_tabs_tests;
+
+#[cfg(test)]
+#[path = "cluster_table_tests.rs"]
+mod cluster_table_tests;
 
 #[cfg(test)]
 #[path = "column_resize_tests.rs"]
@@ -4086,7 +4232,7 @@ mod integration {
         assert!(log_count(Warn, "services", &["DL3REJ", "2026-12-01 12:34 UTC", "Bad mode"]) > rejected);
         assert!(log_count(Info, "services", &["Serwis testowy", "wysłano 1", "już obecne 1", "odrzucone 1", "pominięte (inny znak stacji) 1"]) > 0);
         assert_eq!(app.services.state(ServiceId::Test, &fake_config()), ServiceState::Ready);
-        let (title, lines) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        let crate::problems::Report { title, lines, .. } = app.core.log.as_ref().unwrap().report.clone().unwrap();
         assert!(title.contains("Serwis testowy"), "{title}");
         assert!(lines.iter().any(|l| l.contains("DL3REJ") && l.contains("Bad mode")), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("inny znak stacji") && l.ends_with('1')), "{lines:?}");
@@ -4119,7 +4265,7 @@ mod integration {
         assert!(matches!(app.services.state(ServiceId::Test, &fake_config()), ServiceState::AuthRejected { .. }));
         let (_, error) = app.core.status.clone().unwrap();
         assert!(error, "pasek stanu pokazuje błąd");
-        let (_, lines) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        let lines = app.core.log.as_ref().unwrap().report.clone().unwrap().lines;
         assert!(lines.iter().any(|l| l.contains("Wysłane") && l.ends_with('1')), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("Niewysłane") && l.ends_with('2')), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("Odrzucone") && l.ends_with('0')), "{lines:?}");
@@ -4201,7 +4347,7 @@ mod integration {
         let data = source.download(Some("20261221".into())).await;
         let _ = app.handle(Message::ServiceDownloaded(ServiceId::Eqsl, data));
         until(&mut app, |app| ready(app) && app.core.pending_count() == 0).await;
-        let (_, lines) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        let lines = app.core.log.as_ref().unwrap().report.clone().unwrap().lines;
         assert!(lines.iter().any(|l| l.contains('0')), "{lines:?}");
         drop(app);
         let book = open_book(&path).await;
@@ -4377,7 +4523,7 @@ mod integration {
         let _ = app.handle(Message::ServiceDownloaded(ServiceId::Test, Ok(adif)));
         until(&mut app, ready).await;
         assert!(log_count(Info, "services", &["Serwis testowy", "pobrano 1", "potwierdzone QSO: 1"]) > done);
-        let (title, _) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        let title = app.core.log.as_ref().unwrap().report.clone().unwrap().title;
         assert!(title.contains("Serwis testowy"), "{title}");
         let book = open_book(&path).await;
         assert_eq!(book.last_download("test").await.unwrap(), Some(oxilog_core::time::today_adif()));
@@ -5131,7 +5277,7 @@ mod integration {
         let _task = app.handle(Message::AdifProfile(ImportProfile::Auto));
         let _task = app.handle(Message::AdifImportStart);
         until(&mut app, |app| {
-            app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done(_)))
+            app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done { .. }))
                 && app.core.log.as_ref().unwrap().rows.len() == 5
         })
         .await;
@@ -5232,7 +5378,7 @@ mod integration {
             drop(app.view(app.main_id));
             let _task = app.handle(Message::AdifImportStart);
         };
-        let done = |app: &App| app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done(_) | ImportStage::Failed(_)));
+        let done = |app: &App| app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done { .. } | ImportStage::Failed(_)));
 
         // Rekord bez znaku stacji: cały plik odrzucony, ERROR z treścią z paska stanu.
         let bad = file("bad", &format!("{first}{without}"));
@@ -5314,13 +5460,14 @@ mod integration {
         let _task = app.handle(Message::AdifImportFile(Some(file.clone())));
         let _task = app.handle(Message::AdifParsed(crate::adif_app::read(file.clone())));
         let _task = app.handle(Message::AdifImportStart);
-        until(&mut app, |app| app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done(_)))).await;
+        until(&mut app, |app| app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done { .. }))).await;
         assert_eq!(log_count(Info, "adif", &[summary]), before + 1);
         for level in [Debug, Info, Warn, Error] {
             assert_eq!(log_count(level, "adif", &["DL9DUP"]), 0);
         }
-        let ImportStage::Done(lines) = &app.core.log.as_ref().unwrap().adif_import.as_ref().unwrap().stage else { panic!() };
-        assert_eq!(lines.iter().filter(|l| l.contains("DL9DUP")).count(), 3, "{lines:?}");
+        let ImportStage::Done { lines, problems } = &app.core.log.as_ref().unwrap().adif_import.as_ref().unwrap().stage else { panic!() };
+        assert!(!lines.iter().any(|l| l.contains("DL9DUP")), "{lines:?}");
+        assert!(problems.len() == 3 && problems.iter().all(|p| p.comment.contains("DL9DUP")), "{problems:?}");
         drop(app);
         let _ = std::fs::remove_file(file);
         let _ = std::fs::remove_file(path);
@@ -5364,7 +5511,7 @@ mod integration {
         let _task = app.handle(Message::AdifImportStart);
         until(&mut app, |app| {
             let log = app.core.log.as_ref().unwrap();
-            log.adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done(_))) && log.rows.len() == 6 && log.profiles.len() == 3
+            log.adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done { .. })) && log.rows.len() == 6 && log.profiles.len() == 3
         })
         .await;
         assert_eq!(log_count(Info, "adif", &[summary]), before + 1);
@@ -5630,20 +5777,20 @@ mod integration {
         // eQSL: bez wiersza raportu o danych korespondenta i bez zmian.
         app.core.send(Request::ImportConfirmations { source: QslSource::Eqsl, data: data("eqsl"), cty: None }, Kind::Load);
         until(&mut app, |app| app.core.log.as_ref().unwrap().report.is_some()).await;
-        let report = app.core.log.as_mut().unwrap().report.take().unwrap().1;
+        let report = app.core.log.as_mut().unwrap().report.take().unwrap().lines;
         assert!(!report.contains(&line(0)) && !report.contains(&line(1)), "{report:?}");
         assert_eq!(log_count(Warn, "services", &[text]), 0);
         // LoTW: WARN o DXCC, bez WARN o strefie wpisanej w puste pole.
         app.core.send(Request::ImportConfirmations { source: QslSource::Lotw, data: data("lotw"), cty: None }, Kind::Load);
         until(&mut app, |app| app.core.log.as_ref().unwrap().rows[0].grid.as_deref() == Some("FK93")).await;
-        let report = app.core.log.as_mut().unwrap().report.take().unwrap().1;
+        let report = app.core.log.as_mut().unwrap().report.take().unwrap().lines;
         assert!(report.contains(&line(1)), "{report:?}");
         assert_eq!(log_count(Warn, "services", &[text]), 1);
         assert_eq!(log_count(Warn, "services", &["LoTW: J61SY", "CQZ"]), 0);
         // Te same wartości ponownie: bez nowych wpisów.
         app.core.send(Request::ImportConfirmations { source: QslSource::Lotw, data: data("lotw"), cty: None }, Kind::Load);
         until(&mut app, |app| app.core.log.as_ref().unwrap().report.is_some()).await;
-        assert!(app.core.log.as_ref().unwrap().report.as_ref().unwrap().1.contains(&line(0)));
+        assert!(app.core.log.as_ref().unwrap().report.as_ref().unwrap().lines.contains(&line(0)));
         assert_eq!(log_count(Warn, "services", &[text]), 1);
         drop(app);
         let _ = std::fs::remove_file(&path);
@@ -7034,11 +7181,11 @@ mod integration {
         }
     }
 
-    /// add-bandmap-mode-filter 1.3: karta Emisje bez otwartego logu, w obu językach.
+    /// add-bandmap-mode-filter 1.3: emisje na karcie Pasma i emisje bez otwartego logu, w obu językach.
     #[tokio::test]
     async fn karta_emisje_bez_logu() {
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
-        let _task = app.handle(Message::SettingsTab(SettingsTab::Modes));
+        let _task = app.handle(Message::SettingsTab(SettingsTab::Bands));
         app.ws.open(WindowKind::Settings);
         let _task = app.after_update();
         for lang in [Lang::En, Lang::Pl] {
@@ -7051,7 +7198,7 @@ mod integration {
         assert!(!listed("PSK31") && listed("JT9") && listed("CW"));
     }
 
-    /// add-band-segments 3.2–3.4: karta QRG bez otwartego logu, kontrola wpisów i Dziennik.
+    /// add-band-segments 3.2–3.4: karta Pasma i emisje bez otwartego logu, kontrola wpisów i Dziennik.
     #[tokio::test]
     async fn karta_qrg_bez_logu() {
         let (mut app, _task) = App::boot_with(Settings { internet: false, ..Settings::default().upgraded(Lang::Pl) }, None);
@@ -7072,7 +7219,7 @@ mod integration {
         assert_eq!(shown(&app), spots(&[("DL1ABC", "DIGI"), ("OK1ABC", "")]));
 
         app.ws.open(WindowKind::Settings);
-        let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+        let _task = app.update(Message::SettingsTab(SettingsTab::Bands));
         assert_eq!(app.qrg_texts("40M"), ["7000", "7040", "7060", "7200"]);
         assert_eq!(app.qrg_texts("30M")[2..], ["10150", "10150"]);
         assert!(!app.qrg_changed());
@@ -7099,15 +7246,15 @@ mod integration {
             assert!(app.qrg_error("40M").is_some(), "{text}");
             assert_eq!(app.settings.band_plan().get("40M").unwrap().values(), [7_000_000, 7_040_000, 7_050_000, 7_300_000]);
         }
-        let _task = app.update(Message::SettingsTab(SettingsTab::Modes));
+        let _task = app.update(Message::SettingsTab(SettingsTab::General));
         assert_eq!(entries("Band limits changed: 40M 7000 / 7040 / 7050 / 7300 kHz"), 1);
-        let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+        let _task = app.update(Message::SettingsTab(SettingsTab::Bands));
         assert_eq!((app.qrg_texts("40M"), app.qrg_error("40M")), (["7000", "7040", "7050", "7300"].map(str::to_owned), None));
         let _task = app.update(Message::Close(WindowKind::Settings));
         assert_eq!(entries("7000 / 7040 / 7050 / 7300"), 1, "bez zmian bez wpisu");
 
         // Przywrócenie wszystkich pasm.
-        let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+        let _task = app.update(Message::SettingsTab(SettingsTab::Bands));
         let _task = app.update(Message::QrgField("80M", 3, "3775".into()));
         let before = entries("Band limits restored to defaults");
         assert!(app.qrg_changed());
@@ -7128,7 +7275,7 @@ mod integration {
         assert_eq!(entries("Band limits changed: 80M 3500 / 3570 / 3600 / 3790 kHz"), 1);
 
         // Zamknięcie programu z otwartą kartą: okno główne i polecenie Zakończ.
-        let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+        let _task = app.update(Message::SettingsTab(SettingsTab::Bands));
         let _task = app.update(Message::QrgField("80M", 3, "3780".into()));
         let _task = app.update(Message::Event(app.main_id, iced::Event::Window(window::Event::CloseRequested), false));
         assert_eq!(entries("Band limits changed: 80M 3500 / 3570 / 3600 / 3780 kHz"), 1);
@@ -7419,8 +7566,8 @@ mod integration {
         finish(app, path, catalog);
     }
 
-    /// Uaktywnienie okna głównego: cofnięcie minimalizacji i fokus.
-    const RAISE: usize = 2;
+    /// Uaktywnienie okna dialogowego.
+    const RAISE: usize = 1;
 
     async fn app_with_windows(window_mode: WindowMode, multi_op: bool) -> (App, PathBuf) {
         let (path, _, _) = log_with_profile("Okna").await;
@@ -7442,12 +7589,16 @@ mod integration {
         panic!("brak odpowiedzi rdzenia");
     }
 
-    /// raise-main-dialogs 1.1, 1.2: każde okno dialogowe okna głównego wychodzi na wierzch raz,
-    /// a ponowne polecenie robi to znowu bez zmiany treści.
+    /// raise-main-dialogs 1.1, 1.2: każde okno dialogowe wychodzi na wierzch raz, a ponowne
+    /// polecenie robi to znowu bez zmiany treści. Okno systemowe jest już otwarte.
     #[tokio::test]
-    async fn okna_dialogowe_okna_glownego_na_wierzchu() {
+    async fn okna_dialogowe_na_wierzchu() {
         let (mut app, path) = app_with_windows(WindowMode::Multi, false).await;
         assert_eq!(app.main_dialog_focus().units(), 0);
+        let _task = app.run(Command::LogInfo);
+        assert_eq!(app.main_dialog_focus().units(), 0, "nowe okno samo jest na wierzchu");
+        let _task = app.sync_dialog_window();
+        assert!(app.dialog_window.is_some());
         for command in [Command::LogInfo, Command::ImportConfirmations, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo, Command::NetworkLogs] {
             let _task = app.run(command);
             assert_eq!(app.main_dialog_focus().units(), RAISE, "{command:?}");
@@ -7509,9 +7660,10 @@ mod integration {
     async fn raport_czeka_na_powrot_do_programu() {
         let (mut app, path) = app_with_windows(WindowMode::Multi, false).await;
         let log_window = window::Id::unique();
-        let report = |app: &mut App| app.core.log.as_mut().unwrap().show_report("Raport".into(), vec![]);
+        let report = |app: &mut App| app.core.log.as_mut().unwrap().show_report("Raport".into(), vec![], vec![]);
         report(&mut app);
-        assert_eq!(app.main_dialog_focus().units(), RAISE, "aktywne okno programu");
+        let _task = app.after_update();
+        assert!(app.dialog_window.is_some(), "aktywne okno programu");
         report(&mut app);
         assert_eq!(app.main_dialog_focus().units(), RAISE, "nowy raport w miejsce poprzedniego");
 
@@ -7529,10 +7681,18 @@ mod integration {
         let _task = app.handle(window_event(window::Event::Unfocused));
         report(&mut app);
         assert_eq!(app.main_dialog_focus().units(), 0);
-        let _task = app.handle(Message::ReportClose);
-        assert_eq!(app.main_dialog_focus().units(), 0);
-        let _task = app.handle(window_event(window::Event::Focused));
-        assert_eq!(app.main_dialog_focus().units(), 0);
+        let _task = app.update(Message::ReportClose);
+        assert!(app.dialog_window.is_none());
+        let _task = app.update(window_event(window::Event::Focused));
+        assert!(app.dialog_window.is_none());
+
+        // Bez otwartego okna dialogowego raport otwiera je dopiero po powrocie.
+        let _task = app.update(window_event(window::Event::Unfocused));
+        report(&mut app);
+        let _task = app.after_update();
+        assert!(app.dialog_window.is_none() && app.main_blocked());
+        let _task = app.update(window_event(window::Event::Focused));
+        assert_eq!(app.dialog_window.as_ref().unwrap().shown, MainDialog::Report);
         drop(app);
         std::fs::remove_file(path).unwrap();
     }
@@ -7542,9 +7702,19 @@ mod integration {
     async fn okno_operator_na_wierzchu_z_kursorem() {
         for (mode, raise) in [(WindowMode::Multi, RAISE), (WindowMode::Single, 0)] {
             let (mut app, path) = app_with_windows(mode, false).await;
+            // Kursor dopiero w otwartym oknie, a nowe okno samo jest na wierzchu.
+            let opened = |app: &mut App| {
+                if mode == WindowMode::Multi {
+                    assert_eq!(app.main_dialog_focus().units(), 0);
+                    let _task = app.sync_dialog_window();
+                    let opened = window::Event::Opened { position: None, size: Size::new(340.0, 180.0) };
+                    let _task = app.handle(Message::Event(app.dialog_host(), Event::Window(opened), false));
+                }
+            };
             let _task = app.run(Command::ChangeOperator);
             poll_until(&mut app, App::operator_dialog_open).await;
-            assert_eq!(app.main_dialog_focus().units(), raise + 1, "{mode:?}");
+            opened(&mut app);
+            assert_eq!(app.main_dialog_focus().units(), 1, "{mode:?}");
             assert_eq!(app.main_dialog_focus().units(), 0, "{mode:?}: następne komunikaty");
 
             // Ponowny skrót: znak i wyróżnienie zostają, a do rdzenia nic nie idzie.
@@ -7560,7 +7730,8 @@ mod integration {
             until(&mut app, |app| !app.operator_dialog_open()).await;
             let _task = app.handle(Message::MultiOp(true));
             poll_until(&mut app, App::operator_dialog_open).await;
-            assert_eq!(app.main_dialog_focus().units(), raise + 1, "{mode:?}: multi-op");
+            opened(&mut app);
+            assert_eq!(app.main_dialog_focus().units(), 1, "{mode:?}: multi-op");
             drop(app);
             std::fs::remove_file(path).unwrap();
 
@@ -7568,7 +7739,8 @@ mod integration {
             let (path, _, _) = log_with_profile("Sesja").await;
             let (mut app, _task) = App::boot_with(Settings { window_mode: mode, multi_op: true, ..Settings::default() }, Some(path.clone()));
             poll_until(&mut app, App::operator_dialog_open).await;
-            assert_eq!(app.main_dialog_focus().units(), raise + 1, "{mode:?}: początek sesji");
+            opened(&mut app);
+            assert_eq!(app.main_dialog_focus().units(), 1, "{mode:?}: początek sesji");
             drop(app);
             std::fs::remove_file(path).unwrap();
         }
@@ -7582,7 +7754,7 @@ mod integration {
         let start = entry_now(&app);
         assert!(app.contest_keys(main));
         // Widżet z Windows i Linuksa wokół prawdziwego widoku okna.
-        let view: iced::Element<'_, Message> = crate::run_keys::RunKeys::new(app.view(main), true).into();
+        let view: iced::Element<'_, Message> = crate::run_keys::RunKeys::new(app.view(main), crate::run_keys::Take::Shortcuts).into();
         drop(view);
 
         // Okna dialogowe, w tym Operator, w którym strzałki nadal wybierają operatora.
@@ -7732,14 +7904,14 @@ mod integration {
             assert_eq!(app.focus_macro().units(), FOCUS, "{mode:?}");
             assert_eq!(app.focus_macro().units(), 0, "{mode:?}: raz");
 
-            // Ustawienia już otwarte na karcie Radio i QRG z niedokończonym wpisem.
+            // Ustawienia już otwarte na karcie Radio i Pasma i emisje z niedokończonym wpisem.
             let _task = app.update(Message::SettingsTab(SettingsTab::Radio));
             let _task = app.update(Message::RigPoll("99999".into()));
             let task = app.handle(open());
-            assert_eq!(task.units(), if mode == WindowMode::Multi { RAISE } else { 0 }, "{mode:?}: na wierzch");
+            assert_eq!(task.units(), if mode == WindowMode::Multi { 2 } else { 0 }, "{mode:?}: na wierzch");
             assert_eq!((app.settings.rig.poll_ms, app.settings_tab), (RigSettings::POLL_MAX, SettingsTab::Messages));
             assert_eq!(app.focus_macro().units(), FOCUS, "{mode:?}: otwarte okno");
-            let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+            let _task = app.update(Message::SettingsTab(SettingsTab::Bands));
             let _task = app.update(Message::QrgField("40M", 3, khz.into()));
             let _task = app.update(Message::QrgField("80M", 3, "abc".into()));
             let _task = app.handle(open());
@@ -7748,11 +7920,13 @@ mod integration {
             assert_eq!(app.focus_macro().units(), FOCUS);
 
             // Okno dialogowe nad Ustawieniami: kursor dopiero po jego zamknięciu.
-            let _task = app.handle(Message::NewProfile);
-            assert!(app.core.log.as_ref().unwrap().editor.is_some());
+            let _task = app.handle(Message::SettingsTab(SettingsTab::Profiles));
+            let _task = app.after_update();
+            let _task = app.handle(Message::EdDelete);
+            assert!(app.core.log.as_ref().unwrap().delete.is_some());
             let _task = app.handle(open());
             assert_eq!(app.focus_macro().units(), 0);
-            let _task = app.handle(Message::EdClose);
+            let _task = app.handle(Message::DelCancel);
             assert_eq!(app.focus_macro().units(), FOCUS);
 
             // Zamknięcie Ustawień przed kursorem usuwa prośbę.
@@ -9796,7 +9970,7 @@ mod integration {
         let outcome = uploader.upload(qsos).await;
         assert_eq!(fake.sent.lock().unwrap().len(), 1);
         let _ = app.handle(Message::ServiceUploaded(ServiceId::Lotw, outcome));
-        let (_, report) = app.core.log.as_ref().unwrap().report.clone().unwrap();
+        let report = app.core.log.as_ref().unwrap().report.clone().unwrap().lines;
         assert!(report.iter().any(|l| l.contains("CALL SP9XYZ") && l.ends_with("1 QSO")), "{report:?}");
         let ready = |app: &App| app.services.state(ServiceId::Lotw, &fake_config()) == ServiceState::Ready;
         until(&mut app, |app| ready(app) && app.core.pending_count() == 0).await;

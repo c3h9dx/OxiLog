@@ -67,7 +67,7 @@ Gdy w oknie New QSO wpisano poprawny lokator korespondenta, okno Mapa SHALL zazn
 - **THEN** mapa zaznacza korespondenta w środku Japonii, a napis z azymutem i odległością na mapie oraz azymut w New QSO zaczynają się od „≈”
 
 ### Requirement: Kierunek i odległość do korespondenta
-Gdy znane są pozycje własnej stacji i korespondenta, okno Mapa SHALL łączyć je linią krótkiej drogi (short path) po kole wielkim i MUST pokazywać na mapie, w rogu, krótki napis z azymutem (w stopniach, od północy, krótką drogą) i odległością po kole wielkim (w kilometrach).
+Gdy znane są pozycje własnej stacji i korespondenta, okno Mapa SHALL łączyć je linią krótkiej drogi (short path) po kole wielkim i MUST pokazywać na mapie, w rogu, krótki napis z azymutem (w stopniach, od północy, krótką drogą) i odległością po kole wielkim (w kilometrach). Wyjątek: „Napisy na małej mapie”.
 
 #### Scenario: Azymut i odległość
 - **GIVEN** własna stacja w lokatorze JO90, korespondent w lokatorze JO62, mapa 600 × 300 px
@@ -104,7 +104,7 @@ Gdy znane są pozycje własnej stacji i korespondenta, okno Mapa SHALL rysować 
 - **THEN** mapa pokazuje linię krótkiej drogi i niebieską linię długiej drogi, która okrąża Ziemię w przeciwną stronę, a napis zawiera tylko azymut i odległość krótkiej drogi
 
 ### Requirement: Minimalny rozmiar Mapy
-Okno Mapa (okno systemowe w trybie wielookienkowym albo ramka w trybie jednookienkowym) MUST NOT dać się zmniejszyć tak, by mapa była mniejsza niż 300 × 150 px. W trybie jednookienkowym przeciąganie podziału ramek MUST NOT zmniejszać ramki Mapy poniżej tego minimum, a okno główne MUST NOT dać się zmniejszyć tak, by ramka Mapy się nie mieściła.
+Okno Mapa (okno systemowe w trybie wielookienkowym albo ramka w trybie jednookienkowym) MUST NOT dać się zmniejszyć tak, by mapa była mniejsza niż 300 × 150 px. W trybie jednookienkowym przeciąganie podziału ramek MUST NOT zmniejszać ramki Mapy poniżej tego minimum, a okno główne MUST NOT dać się zmniejszyć tak, by ramka Mapy się nie mieściła. Mapa MAY być mniejsza tylko wtedy, gdy po zmianie układu ramek brakuje na nią miejsca w oknie głównym.
 
 #### Scenario: Zmniejszanie okna systemowego Mapy
 - **GIVEN** tryb wielookienkowy z otwartym oknem Mapa
@@ -117,12 +117,17 @@ Okno Mapa (okno systemowe w trybie wielookienkowym albo ramka w trybie jednookie
 - **THEN** ramka Mapa nie zmniejsza się poniżej rozmiaru, przy którym mapa ma 300 × 150 px
 
 #### Scenario: Zmniejszanie okna głównego
-- **GIVEN** tryb jednookienkowy z ramką Mapa
+- **GIVEN** tryb jednookienkowy z ramką Mapa, w której mapa ma co najmniej 300 × 150 px
 - **WHEN** użytkownik zmniejsza okno główne, ile się da
 - **THEN** mapa w ramce ma co najmniej 300 × 150 px
 
+#### Scenario: Zmniejszanie okna z małą Mapą
+- **GIVEN** tryb jednookienkowy, w którym po upuszczeniu ramki mapa ma mniej niż 300 × 150 px
+- **WHEN** użytkownik próbuje zmniejszyć okno główne
+- **THEN** okno nie staje się mniejsze niż w chwili upuszczenia ramki
+
 ### Requirement: Indeks K i SFI
-Okno Mapa SHALL pokazywać w prawym dolnym rogu mapy krótki napis z ważnymi wartościami planetarnego indeksu K (Kp), dobowego indeksu A (Ap) i strumienia słonecznego 10,7 cm (SFI), bez czasu pomiaru, z danych pobranych albo z lokalnej kopii. Liczby MUST mieć kropkę dziesiętną bez względu na język i ustawienia regionalne systemu. Wartość nieważna (wymaganie „Ważność pogody kosmicznej”) MUST NOT być pokazywana; gdy nieważne są wszystkie, napisu nie ma.
+Okno Mapa SHALL pokazywać w prawym dolnym rogu mapy krótki napis z ważnymi wartościami planetarnego indeksu K (Kp), dobowego indeksu A (Ap) i strumienia słonecznego 10,7 cm (SFI), bez czasu pomiaru, z danych pobranych albo z lokalnej kopii. Liczby MUST mieć kropkę dziesiętną bez względu na język i ustawienia regionalne systemu. Wartość nieważna (wymaganie „Ważność pogody kosmicznej”) MUST NOT być pokazywana; gdy nieważne są wszystkie, napisu nie ma. Wyjątek: „Napisy na małej mapie”.
 
 #### Scenario: Aktualne wartości
 - **GIVEN** interfejs po polsku, pobrane dane: Kp 2,33 za okres 09–12 UTC, Ap 6 za wczoraj i SFI 145 z pomiaru o 20:00 UTC wczoraj, mapa 600 × 300 px, godzina 13:00 UTC
@@ -194,3 +199,21 @@ Dobowe Ap MUST pochodzić z ostatniej pełnej doby w pliku NOAA; wiersz bieżąc
 - **GIVEN** plik dobowy z pełnym wierszem 20 grudnia (Ap 6) i niepełnym 21 grudnia
 - **WHEN** program odczytuje plik
 - **THEN** Ap to 6 za 20 grudnia, ważne do 03:00 UTC 22 grudnia
+
+### Requirement: Napisy na małej mapie
+Napisy w rogach mapy MUST NOT wychodzić poza mapę ani nachodzić na siebie. Gdy nie mieszczą się oba, SHALL zniknąć napis z pogodą kosmiczną, a gdy nie mieści się sam napis z azymutem i odległością, także on. Po powiększeniu mapy napisy MUST wrócić.
+
+#### Scenario: Miejsce na jeden napis
+- **GIVEN** mapa, na której mieści się każdy z napisów osobno, ale nie oba naraz
+- **WHEN** znane są pozycje obu stacji i pogoda kosmiczna
+- **THEN** mapa pokazuje azymut i odległość, a pogody kosmicznej nie
+
+#### Scenario: Brak miejsca na napisy
+- **GIVEN** mapa węższa niż napis z azymutem i odległością
+- **WHEN** znane są pozycje obu stacji
+- **THEN** mapa pokazuje znaczniki i linie dróg bez napisów
+
+#### Scenario: Powiększenie mapy
+- **GIVEN** mapa bez napisów z braku miejsca
+- **WHEN** użytkownik powiększa ją do 600 × 300 px
+- **THEN** oba napisy są widoczne

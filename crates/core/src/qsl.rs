@@ -98,6 +98,16 @@ pub struct Plan {
     pub report: ImportReport,
 }
 
+/// Rekord bez pasującego QSO (add-import-problems-window D2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unmatched {
+    /// Numer rekordu (od 1).
+    pub record: usize,
+    /// „ZNAK PASMO EMISJA RRRR-MM-DD GG:MM”.
+    pub description: String,
+    pub fields: Vec<crate::adif::Field>,
+}
+
 /// Raport z importu.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportReport {
@@ -109,8 +119,8 @@ pub struct ImportReport {
     pub already: usize,
     /// Rekordy LoTW bez potwierdzenia (`QSL_RCVD` inne niż `Y`), pominięte.
     pub not_confirmations: usize,
-    /// Rekordy bez pasującego QSO: „ZNAK PASMO EMISJA RRRR-MM-DD GG:MM”.
-    pub unmatched: Vec<String>,
+    /// Rekordy bez pasującego QSO, w kolejności z pliku.
+    pub unmatched: Vec<Unmatched>,
     /// QSO ze zmienionymi danymi korespondenta; `None` dla źródła, które ich nie podaje (eQSL).
     pub details_changed: Option<usize>,
     /// Nadpisane wartości DXCC i stref.
@@ -241,7 +251,7 @@ pub fn plan(source: QslSource, adif: &Adif, rows: &[MatchRow], today: &str, cty:
     let mut out = Vec::new();
     let mut details = Vec::new();
     let mut matched: HashSet<Uuid> = HashSet::new();
-    for rec in &adif.records {
+    for (i, rec) in adif.records.iter().enumerate() {
         if source == QslSource::Lotw && !get(rec, "QSL_RCVD").is_some_and(|v| v.trim().eq_ignore_ascii_case("Y")) {
             report.not_confirmations += 1;
             continue;
@@ -264,7 +274,8 @@ pub fn plan(source: QslSource, adif: &Adif, rows: &[MatchRow], today: &str, cty:
                 .map(|(q, _)| *q)
         });
         let Some(q) = best else {
-            report.unmatched.push(describe(&call, band.as_deref(), &mode, time));
+            let description = describe(&call, band.as_deref(), &mode, time);
+            report.unmatched.push(Unmatched { record: i + 1, description, fields: rec.clone() });
             continue;
         };
         matched.insert(q.id);
@@ -339,9 +350,22 @@ mod tests {
     fn rekord_bez_pasujacego_qso() {
         let eqsl = b"<CALL:6>OK1XYZ<BAND:3>40M<MODE:3>SSB<QSO_DATE:8>20261201<TIME_ON:4>0815<EOR>";
         let rows = [row("DL1ABC", "2026-12-01T08:15:00Z", "40M", "SSB", false)];
-        let (out, rep) = plan(QslSource::Eqsl, &parse(eqsl).unwrap(), &rows, "20261218");
+        let adif = parse(eqsl).unwrap();
+        let (out, rep) = plan(QslSource::Eqsl, &adif, &rows, "20261218");
         assert!(out.is_empty());
-        assert_eq!(rep.unmatched, vec!["OK1XYZ 40M SSB 2026-12-01 08:15".to_owned()]);
+        let description = "OK1XYZ 40M SSB 2026-12-01 08:15".to_owned();
+        assert_eq!(rep.unmatched, [Unmatched { record: 1, description, fields: adif.records[0].clone() }]);
+    }
+
+    /// add-import-problems-window, „Rekord LoTW bez potwierdzenia”: pominięty, ale liczony
+    /// w numerach rekordów.
+    #[test]
+    fn rekord_lotw_bez_potwierdzenia_nie_jest_niedopasowany() {
+        let file = b"<CALL:6>OK1AAA<BAND:3>40M<MODE:2>CW<QSO_DATE:8>20261201<TIME_ON:4>0815<QSL_RCVD:1>N<EOR>\
+            <CALL:6>OK1XYZ<BAND:3>40M<MODE:2>CW<QSO_DATE:8>20261201<TIME_ON:4>0815<QSL_RCVD:1>Y<EOR>";
+        let (_, rep) = plan(QslSource::Lotw, &parse(file).unwrap(), &[], "20261218");
+        assert_eq!((rep.not_confirmations, rep.unmatched.len(), rep.unmatched[0].record), (1, 1, 2));
+        assert!(rep.unmatched[0].description.starts_with("OK1XYZ"));
     }
 
     #[test]

@@ -122,7 +122,7 @@ Przy `qso_qsl=yes&qso_qsldetail=yes`:
 | `PROP_MODE`, `SAT_NAME` | SAT, RS-44 | propagacja i satelita | uzupełniają puste pola |
 | `VUCC_GRIDS` | JO90,JO91 | lokatory korespondenta na granicy pól | uzupełnia puste pole |
 
-OxiLog używa więc pól do dopasowania rekordu do QSO (`CALL`, `BAND`, `MODE`, `SUBMODE`, `QSO_DATE`, `TIME_ON`), statusu i daty potwierdzenia (`QSL_RCVD`, `QSLRDATE`) oraz danych korespondenta opisanych niżej. Raport pobrania w oknie podaje liczbę nowych potwierdzeń, rekordów pasujących do QSO już potwierdzonych i listę rekordów bez pasującego QSO („ZNAK PASMO EMISJA RRRR-MM-DD GG:MM”). Wpis INFO w Dzienniku podaje tylko liczbę rekordów (policzonych po `<eor>`) i nowych potwierdzeń.
+OxiLog używa więc pól do dopasowania rekordu do QSO (`CALL`, `BAND`, `MODE`, `SUBMODE`, `QSO_DATE`, `TIME_ON`), statusu i daty potwierdzenia (`QSL_RCVD`, `QSLRDATE`) oraz danych korespondenta opisanych niżej. Raport pobrania w oknie podaje liczbę nowych potwierdzeń, rekordów pasujących do QSO już potwierdzonych i rekordów bez pasującego QSO; te ostatnie pokazuje w całości przycisk „Pokaż problematyczne (N)”. Wpis INFO w Dzienniku podaje tylko liczbę rekordów (policzonych po `<eor>`) i nowych potwierdzeń.
 
 ### Dane korespondenta zapisywane w QSO
 

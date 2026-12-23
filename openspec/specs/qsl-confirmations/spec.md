@@ -35,12 +35,12 @@ Program SHALL importować potwierdzenia ADIF ze wskazanego przez użytkownika ź
 - **THEN** oba QSO mają potwierdzenie LoTW, a raport pokazuje 2 potwierdzone QSO i 0 już wcześniej potwierdzonych
 
 ### Requirement: Raport z importu
-Po imporcie program SHALL pokazać liczbę rekordów w pliku, liczbę potwierdzonych QSO, liczbę rekordów już wcześniej potwierdzonych i listę rekordów bez pasującego QSO, a przy imporcie LoTW także liczbę QSO ze zmienionymi danymi korespondenta. Import MUST NOT tworzyć nowych QSO ani zmieniać pól innych niż potwierdzenie danego rodzaju i dane korespondenta z potwierdzeń LoTW. Zmiana danych korespondenta MUST NOT zmieniać stanów wysłania do serwisów.
+Po imporcie program SHALL pokazać liczbę rekordów w pliku, liczbę potwierdzonych QSO, liczbę rekordów już wcześniej potwierdzonych i liczbę rekordów bez pasującego QSO, a przy imporcie LoTW także liczbę QSO ze zmienionymi danymi korespondenta. Import MUST NOT tworzyć nowych QSO ani zmieniać pól innych niż potwierdzenie danego rodzaju i dane korespondenta z potwierdzeń LoTW. Zmiana danych korespondenta MUST NOT zmieniać stanów wysłania do serwisów.
 
 #### Scenario: Rekord bez pasującego QSO
 - **GIVEN** plik eQSL z potwierdzeniem od OK1XYZ, którego nie ma w logu
 - **WHEN** użytkownik importuje plik
-- **THEN** raport pokazuje OK1XYZ na liście rekordów bez pasującego QSO, a log nie zmienia się
+- **THEN** raport podaje 1 rekord bez pasującego QSO, a log nie zmienia się
 
 #### Scenario: Dane z LoTW w raporcie
 - **GIVEN** dwa niepotwierdzone QSO bez lokatora, oba ze stanem Club Log „wysłane”
@@ -205,3 +205,20 @@ Gdy po imporcie potwierdzenia LoTW QSO z kategorii VUCC ma lokator, którego pie
 - **GIVEN** QSO na 20M z lokatorem JO91
 - **WHEN** program pobiera z LoTW potwierdzenie tego QSO z `GRIDSQUARE` JO90
 - **THEN** Dziennik nie ma wpisu WARN o lokatorze tego QSO
+
+### Requirement: Rekordy bez pasującego QSO jako problematyczne wpisy
+Rekordy bez pasującego QSO SHALL być problematycznymi wpisami (`adif-exchange`), w kolejności z pliku, po imporcie z pliku i po pobraniu z serwisu. Rekordy już wcześniej potwierdzone i rekordy LoTW bez potwierdzenia MUST NOT być problematycznymi wpisami.
+
+#### Scenario: Komentarz i rekord
+- **GIVEN** plik eQSL z potwierdzeniem od OK1XYZ, którego nie ma w logu
+- **WHEN** użytkownik importuje plik i otwiera problematyczne wpisy
+- **THEN** okno ma rekord OK1XYZ ze wszystkimi polami z pliku i komentarz o braku pasującego QSO
+
+#### Scenario: Pobranie z serwisu
+- **GIVEN** skrzynka eQSL z potwierdzeniem od OK1XYZ, którego nie ma w logu
+- **WHEN** użytkownik pobiera potwierdzenia z eQSL
+- **THEN** podsumowanie ma przycisk „Pokaż problematyczne (1)”
+
+#### Scenario: Rekord LoTW bez potwierdzenia
+- **WHEN** plik LoTW ma rekord z `QSL_RCVD` N
+- **THEN** raport liczy go jako pominięty, a problematyczne wpisy go nie zawierają

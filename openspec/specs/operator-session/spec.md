@@ -83,7 +83,7 @@ Okno zmiany operatora MUST NOT dać się zamknąć bez wyboru. Przy wyłączonej
 
 #### Scenario: Próba anulowania
 - **GIVEN** otwarte okno zmiany operatora przy włączonej opcji multi-op
-- **WHEN** użytkownik naciska Esc albo próbuje zamknąć okno
+- **WHEN** użytkownik naciska Esc albo próbuje zamknąć okno, także przyciskiem w pasku tytułu
 - **THEN** okno pozostaje otwarte, a program nie pozwala zapisać QSO, dopóki użytkownik nie dokona wyboru
 
 #### Scenario: Świadomy wybór tego samego operatora
@@ -98,7 +98,7 @@ Okno zmiany operatora MUST NOT dać się zamknąć bez wyboru. Przy wyłączonej
 - **AND** poprzednie QSO zachowują swoich operatorów
 
 #### Scenario: Esc działa tylko w oknie Operator
-- **GIVEN** dialog Operator jest widoczny w oknie głównym, a osobne okno Log ma fokus
+- **GIVEN** tryb wielookienkowy, dialog Operator jest widoczny w swoim oknie, a okno Log ma fokus
 - **WHEN** użytkownik naciska Esc w oknie Log
 - **THEN** dialog Operator pozostaje otwarty i operator sesji pozostaje bez zmian
 
@@ -150,7 +150,7 @@ Enter w aktywnym oknie Operator SHALL zatwierdzać wyróżnioną pozycję. Bez w
 - **THEN** okno Operator pozostaje otwarte i żaden operator nie zostaje zatwierdzony
 
 #### Scenario: Inne okno ma fokus
-- **GIVEN** osobne okno Log jest aktywne, a dialog Operator jest widoczny w oknie głównym
+- **GIVEN** tryb wielookienkowy, okno Log jest aktywne, a dialog Operator jest widoczny w swoim oknie
 - **WHEN** użytkownik naciska skrót ze strzałką lub Enter w oknie Log
 - **THEN** dialog Operator nie zmienia wyróżnienia ani nie zatwierdza wyboru
 
@@ -173,12 +173,12 @@ Po otwarciu okna Operator, niezależnie od przyczyny, kursor SHALL być w polu n
 #### Scenario: Ponowny skrót
 - **GIVEN** otwarte okno Operator z wpisanym SP9G, a użytkownik przeszedł do okna Log
 - **WHEN** użytkownik naciska Ctrl/Cmd+O
-- **THEN** okno główne jest znów aktywne, kursor jest w polu nowego operatora, a pole nadal zawiera SP9G
+- **THEN** okno Operator jest znów aktywne, kursor jest w polu nowego operatora, a pole nadal zawiera SP9G
 
 #### Scenario: Włączenie multi-op w Ustawieniach
 - **GIVEN** tryb wielookienkowy, sesja bez operatora i aktywne okno Ustawienia
 - **WHEN** użytkownik włącza opcję multi-op
-- **THEN** okno główne z oknem Operator wychodzi na wierzch, a kursor jest w polu nowego operatora
+- **THEN** okno Operator pokazuje się na wierzchu, a kursor jest w polu nowego operatora
 
 #### Scenario: Tryb jednookienkowy
 - **GIVEN** tryb jednookienkowy i kursor w filtrze logu

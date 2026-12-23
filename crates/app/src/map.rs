@@ -172,9 +172,9 @@ pub(crate) fn draw_world(frame: &mut Frame, proj: Projection, colors: BaseColors
     frame.stroke(&borders, Stroke::default().with_width(0.7).with_color(colors.border).with_line_join(LineJoin::Round));
 }
 
-/// Napis w dolnym rogu mapy na półprzezroczystym tle (D2): lewym albo prawym (`right`).
-pub(crate) fn draw_label(f: &mut Frame, map: Rectangle, right: bool, label: &str, muted: bool, p: &iced::theme::palette::Extended) {
-    let para = <Renderer as atext::Renderer>::Paragraph::with_text(atext::Text {
+/// Rozmiar napisu razem z tłem.
+fn label_size(label: &str) -> Size {
+    let size = <Renderer as atext::Renderer>::Paragraph::with_text(atext::Text {
         content: label,
         bounds: Size::INFINITE,
         size: Pixels(LABEL_SIZE),
@@ -184,9 +184,24 @@ pub(crate) fn draw_label(f: &mut Frame, map: Rectangle, right: bool, label: &str
         align_y: alignment::Vertical::Top,
         shaping: atext::Shaping::Advanced,
         wrapping: atext::Wrapping::None,
-    });
-    let size = para.min_bounds();
-    let bg = Size::new(size.width + 2.0 * LABEL_PAD, size.height + 2.0 * LABEL_PAD);
+    })
+    .min_bounds();
+    Size::new(size.width + 2.0 * LABEL_PAD, size.height + 2.0 * LABEL_PAD)
+}
+
+/// Które napisy mieszczą się na mapie, z odstępami od krawędzi i między sobą: najpierw azymut
+/// z odległością, potem pogoda kosmiczna (keep-main-window-size D4).
+fn labels_shown(map: Size, path: Option<Size>, weather: Option<Size>) -> (bool, bool) {
+    let fits = |width: f32, height: f32| width + 2.0 * LABEL_GAP <= map.width && height + 2.0 * LABEL_GAP <= map.height;
+    let path_shown = path.is_some_and(|p| fits(p.width, p.height));
+    let taken = path.map_or(0.0, |p| p.width + LABEL_GAP);
+    let weather_shown = (path_shown || path.is_none()) && weather.is_some_and(|w| fits(taken + w.width, w.height));
+    (path_shown, weather_shown)
+}
+
+/// Napis w dolnym rogu mapy na półprzezroczystym tle (D2): lewym albo prawym (`right`).
+pub(crate) fn draw_label(f: &mut Frame, map: Rectangle, right: bool, label: &str, muted: bool, p: &iced::theme::palette::Extended) {
+    let bg = label_size(label);
     let x = if right { map.x + map.width - LABEL_GAP - bg.width } else { map.x + LABEL_GAP };
     let at = Point::new(x, map.y + map.height - LABEL_GAP - bg.height);
     f.fill_rectangle(at, bg, Color { a: 0.75, ..p.background.base.color });
@@ -246,10 +261,11 @@ impl canvas::Program<Message> for MapCanvas<'_> {
                 f.stroke(&c, Stroke::default().with_width(1.5).with_color(Color::WHITE));
             }
         }
-        if let Some(label) = self.path.as_deref() {
+        let (path_shown, weather_shown) = labels_shown(rect.size(), self.path.as_deref().map(label_size), self.weather.as_deref().map(label_size));
+        if let Some(label) = self.path.as_deref().filter(|_| path_shown) {
             draw_label(&mut f, rect, false, label, false, p);
         }
-        if let Some(label) = &self.weather {
+        if let Some(label) = self.weather.as_deref().filter(|_| weather_shown) {
             draw_label(&mut f, rect, true, label, false, p);
         }
         f.stroke_rectangle(rect.position(), rect.size(), Stroke::default().with_width(0.7).with_color(colors.border));
@@ -365,6 +381,36 @@ mod tests {
         // Zaokrąglenie do pełnych stopni, 359,6° to 0°.
         let north = LatLon::new(0.0, 0.0);
         assert_eq!(azimuth(Some(north), Some(LatLon::new(10.0, -0.07))), Some(0));
+    }
+
+    /// „Miejsce na jeden napis”, „Brak miejsca na napisy” i „Powiększenie mapy”.
+    #[test]
+    fn napisy_na_malej_mapie() {
+        let (path, weather) = (Some(Size::new(120.0, 23.0)), Some(Size::new(150.0, 23.0)));
+        let shown = |w: f32| labels_shown(Size::new(w, w / 2.0), path, weather);
+        assert_eq!(shown(600.0), (true, true));
+        assert_eq!(shown(288.0), (true, true), "z odstępami 3 × 6 px");
+        assert_eq!(shown(287.0), (true, false));
+        assert_eq!(shown(131.0), (false, false));
+        assert_eq!(labels_shown(Size::new(170.0, 85.0), None, weather), (false, true), "sama pogoda");
+        assert_eq!(labels_shown(Size::new(170.0, 30.0), path, weather), (false, false), "za niska mapa");
+        assert_eq!(labels_shown(Size::new(600.0, 300.0), None, None), (false, false));
+    }
+
+    #[test]
+    fn azymut_na_najmniejszej_mapie() {
+        for lang in crate::i18n::Lang::ALL {
+            crate::i18n::set_lang(lang);
+            let path = format!("≈ {}", tr!("map-path", azimuth = "359", distance = "20015"));
+            let weather = [
+                tr!("map-space-weather-k", value = "9.0"),
+                tr!("map-space-weather-a", value = "400"),
+                tr!("map-space-weather-sfi", value = "400"),
+            ]
+            .join(" · ");
+            let (path, weather) = (label_size(&path), label_size(&weather));
+            assert!(labels_shown(MAP_MIN, Some(path), Some(weather)).0, "{path:?}");
+        }
     }
 
     #[test]

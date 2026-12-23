@@ -157,7 +157,9 @@ async fn zadania_odrzucone_przez_serwer() {
     let mut data: Json = serde_json::from_slice(&send_body()).unwrap();
     data["profiles"][0]["nowe_pole"] = 1.into();
     assert_problem(&call(&server, "POST", "/v1/profiles", JSON, data.to_string().into_bytes()).await, 400, "format-mismatch");
-    assert_problem(&call(&server, "POST", "/v1/profiles", JSON, vec![b' '; 3 << 20]).await, 422, "invalid-data");
+    // Bajt ponad limit axum (2 MiB): serwer odrzuca treść dopiero po jej ostatnim bajcie. Przy większej zamknąłby
+    // połączenie z nieodebraną resztą, a klient czasem dostałby zerwanie zamiast odpowiedzi.
+    assert_problem(&call(&server, "POST", "/v1/profiles", JSON, vec![b' '; (2 << 20) + 1]).await, 422, "invalid-data");
 }
 
 #[tokio::test]

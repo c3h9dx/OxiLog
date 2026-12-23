@@ -70,6 +70,14 @@ pub enum DuplicateOf {
     Record(usize),
 }
 
+/// Problematyczny wpis importu (add-import-problems-window D1): rekord, którego dane nie trafiły
+/// do logu, z wyjaśnieniem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub comment: String,
+    pub record: Vec<Field>,
+}
+
 /// Błąd odczytu pliku ADIF.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AdifError {
@@ -213,6 +221,25 @@ pub fn write(header: &[Field], records: &[Vec<Field>]) -> String {
     out
 }
 
+/// Plik ADIF z problematycznymi wpisami: nagłówek, a potem komentarz, rekord i pusta linia dla
+/// każdego wpisu. Komentarz to tekst poza znacznikami, więc nie może mieć `<` ani nowej linii.
+pub fn write_problems(header: &[Field], problems: &[Problem]) -> String {
+    let mut out = String::new();
+    write_header(&mut out, header);
+    for p in problems {
+        out.extend(p.comment.chars().map(|c| match c {
+            '<' => '(',
+            '>' => ')',
+            '\n' | '\r' => ' ',
+            c => c,
+        }));
+        out.push('\n');
+        write_record(&mut out, &p.record);
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +324,30 @@ mod tests {
         let back = parse(text.as_bytes()).unwrap();
         assert_eq!(back.header, header);
         assert_eq!(back.records, records);
+    }
+
+    /// add-import-problems-window 1.1, „Ponowny odczyt”.
+    #[test]
+    fn problematyczne_wpisy_wracaja_bez_komentarzy() {
+        let records = vec![
+            vec![f("CALL", "DL1ABC"), f("BAND", "20M")],
+            vec![f("CALL", "SP9AB"), f("QTH", "Świętochłowice"), f("NOTES", "linia 1\nlinia <2>")],
+            vec![f("CALL", "OK1XYZ"), f("RST_SENT", " 599 ")],
+        ];
+        let problems: Vec<_> = records.iter().map(|r| Problem { comment: "rekord 17:\r\nbrak emisji".into(), record: r.clone() }).collect();
+        let header = header_fields("2026-12-19T10:20:30Z");
+        let text = write_problems(&header, &problems);
+        assert!(text.contains("<EOH>\nrekord 17:  brak emisji\n<CALL:6>DL1ABC <BAND:3>20M <EOR>\n\nrekord 17:"), "{text}");
+        assert_eq!(parse(text.as_bytes()).unwrap(), Adif { header, records });
+    }
+
+    /// „Znak specjalny w danych”.
+    #[test]
+    fn znacznik_w_komentarzu_problemu() {
+        let bad = Problem { comment: "rekord 1: <EOR> <CALL:3>".into(), record: vec![f("CALL", "<EOR>"), f("BAND", "20M")] };
+        let good = Problem { comment: "rekord 2".into(), record: vec![f("CALL", "DL1ABC")] };
+        let text = write_problems(&[], &[bad.clone(), good.clone()]);
+        assert!(text.contains("\nrekord 1: (EOR) (CALL:3)\n<CALL:5><EOR> <BAND"), "{text}");
+        assert_eq!(parse(text.as_bytes()).unwrap().records, [bad.record, good.record]);
     }
 }

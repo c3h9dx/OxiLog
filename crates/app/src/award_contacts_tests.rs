@@ -195,13 +195,13 @@ async fn okno_lacznosci_dyplomu() {
 
         send(&mut app, Message::FilterMode(QsoTable::Award, Some("CW".into())));
         send(&mut app, Message::SortBy(QsoTable::Award, Column::Call));
-        app.scroll[TableId::Award as usize].offset = 50.0;
+        app.scroll[TableId::Award as usize] = 50.0;
         // Otwarte okno dostaje fokus.
         assert_eq!(app.handle(Message::AwardContacts(country(MONACO), None)).units(), 1);
         let _task = app.after_update();
         assert_eq!(app.os_windows[&WindowKind::AwardContacts], id, "to samo okno");
         assert_eq!(filter(&app), &Filter { subject: Some(country(MONACO)), ..Default::default() });
-        assert_eq!((listed(&app), app.scroll[TableId::Award as usize].offset), (vec!["3A2D".to_owned()], 0.0));
+        assert_eq!((listed(&app), app.scroll[TableId::Award as usize]), (vec!["3A2D".to_owned()], 0.0));
         assert_eq!(app.core.log.as_ref().unwrap().award.sort.column, Column::Call, "sortowanie zostaje");
         for lang in [Lang::En, Lang::Pl] {
             crate::i18n::set_lang(lang);

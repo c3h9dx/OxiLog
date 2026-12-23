@@ -19,7 +19,7 @@ use crate::listview::{Column, QsoTable};
 pub const ROW_H: f32 = 24.0;
 /// Kolor oznaczający pole nadpisane w QSO (jak w wersji egui).
 pub const OVERRIDDEN: Color = Color::from_rgb8(230, 140, 20);
-const HEADER_RULE_H: f32 = 1.0;
+pub const HEADER_RULE_H: f32 = 1.0;
 const HORIZONTAL_SCROLLBAR_H: f32 = 10.0;
 
 /// Krój interfejsu: systemowy bezszeryfowy macOS. Bez nazwy rodziny pogrubienie trafiało
@@ -45,6 +45,38 @@ pub fn fit_widths(base: &[f32], available: f32) -> Vec<f32> {
         *last = available - preceding.iter().sum::<f32>();
     }
     widths
+}
+
+/// Miejsce na paski przewijania tabeli z nagłówkiem (truncate-cluster-columns D4).
+pub struct Bars {
+    /// Szerokość pionowego paska; zero, gdy wiersze mieszczą się na wysokość.
+    pub gutter: f32,
+    /// Szerokość dla kolumn.
+    pub available: f32,
+    /// Wysokość widocznego obszaru wierszy.
+    pub viewport_height: f32,
+}
+
+/// Paski potrzebne przy rozmiarze tabeli `size`, kolumnach szerokich na `needed` i `rows` wierszach.
+/// Pasek poziomy zabiera wysokość, więc może wymusić pionowy.
+pub fn bars(size: Size, needed: f32, rows: usize) -> Bars {
+    let body_height = (size.height - ROW_H - HEADER_RULE_H).max(0.0);
+    let low_height = (body_height - HORIZONTAL_SCROLLBAR_H).max(0.0);
+    let rows_height = rows as f32 * ROW_H;
+    let needs_vertical = rows_height > body_height || (size.width < needed && rows_height > low_height);
+    let gutter = if needs_vertical { SCROLLBAR_W } else { 0.0 };
+    let available = (size.width - gutter).max(0.0);
+    Bars { gutter, available, viewport_height: if available < needed { low_height } else { body_height } }
+}
+
+/// Pionowy pasek wierszy tabeli, w miejscu odjętym przez [`bars`].
+pub fn vertical_bar() -> Direction {
+    Direction::Vertical(Scrollbar::new().width(SCROLLBAR_W).scroller_width(SCROLLBAR_W).spacing(0))
+}
+
+/// Poziomy pasek całej tabeli.
+pub fn horizontal_bar() -> Direction {
+    Direction::Horizontal(Scrollbar::new().width(HORIZONTAL_SCROLLBAR_H).spacing(0))
 }
 
 /// Szerokości kolumn, z których część jest stała: te się nie zmieniają, a miejsce, które
@@ -245,17 +277,8 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
         columns.iter().map(|&c| drag.and_then(|d| d.fixed(c)).or_else(|| app.settings.column_width(table, c))).collect();
     let needed: f32 = base.iter().zip(&fixed).map(|(b, f)| f.unwrap_or(*b)).sum();
     let needed = needed.max(drag.map_or(0.0, |d| d.content));
-    let body_height = (size.height - ROW_H - HEADER_RULE_H).max(0.0);
     let rows_height = idx.len() as f32 * ROW_H;
-    let needs_vertical = rows_height > body_height
-        || (size.width < needed && rows_height > (body_height - HORIZONTAL_SCROLLBAR_H).max(0.0));
-    let gutter = if needs_vertical { SCROLLBAR_W } else { 0.0 };
-    let available = (size.width - gutter).max(0.0);
-    let viewport_height = if available < needed {
-        (body_height - HORIZONTAL_SCROLLBAR_H).max(0.0)
-    } else {
-        body_height
-    };
+    let Bars { gutter, available, viewport_height } = bars(size, needed, idx.len());
 
     let widths = column_widths(&base, &fixed, available);
     // Same stałe kolumny mogą być węższe niż okno; wiersze i tak sięgają jego krawędzi.
@@ -285,7 +308,7 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
         dragging: drag.is_some(),
     });
 
-    let offset = app.scroll[which as usize].offset.min((rows_height - viewport_height).max(0.0));
+    let offset = app.scroll[which as usize].min((rows_height - viewport_height).max(0.0));
     let first = ((offset / ROW_H).floor().max(0.0) as usize).min(idx.len());
     let count = ((viewport_height / ROW_H).ceil() as usize + 2).min(idx.len() - first);
     let mut body = column![Space::new().height(first as f32 * ROW_H)];
@@ -324,12 +347,12 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
     body = body.push(Space::new().height((idx.len() - first - count) as f32 * ROW_H));
 
     let rows = scrollable(body.width(total))
-        .direction(Direction::Vertical(Scrollbar::new().width(SCROLLBAR_W).scroller_width(SCROLLBAR_W).spacing(0)))
+        .direction(vertical_bar())
         .width(scroll_width)
         .height(Fill)
-        .on_scroll(move |vp| Message::Scrolled(which, vp.absolute_offset().y, vp.bounds().height));
+        .on_scroll(move |vp| Message::Scrolled(which, vp.absolute_offset().y));
     scrollable(column![header, rule::horizontal(HEADER_RULE_H), rows].width(scroll_width).height(Fill))
-        .direction(Direction::Horizontal(Scrollbar::new().width(HORIZONTAL_SCROLLBAR_H).spacing(0)))
+        .direction(horizontal_bar())
         .width(Fill)
         .height(Fill)
         .into()

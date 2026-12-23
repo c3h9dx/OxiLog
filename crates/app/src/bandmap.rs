@@ -151,7 +151,7 @@ pub fn my_freq(app: &App) -> Option<i64> {
     crate::fields::parse_khz(&log.entry.freq_khz).ok().flatten()
 }
 
-/// Pasmo częstotliwości z zakresem i rozpiętością skali. Zakres pochodzi z karty QRG, a dla
+/// Pasmo częstotliwości z zakresem i rozpiętością skali. Zakres pochodzi z karty Pasma i emisje, a dla
 /// pasm spoza niej z ADIF (add-band-segments D7).
 pub fn band_of(app: &App, freq: i64) -> Option<(&'static str, (i64, i64), i64)> {
     let (band, lo, hi) = oxilog_core::band::band_range_for_freq(freq)?;

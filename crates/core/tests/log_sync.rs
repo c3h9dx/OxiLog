@@ -313,3 +313,47 @@ fn polecenia_uslugi() {
     let done = call(import(master.log_id, q));
     assert!(matches!(&done, Ok(Reply::SyncImported(SyncOutcome::Done(r))) if r.new == 1 && r.profiles_created == 1), "{done:?}");
 }
+
+/// add-import-problems-window 1.3, „Rekord jak w eksporcie”, „Różnica z profilu” i „Podwójnie
+/// zalogowane QSO”: rekordy w raporcie są takie same jak w eksporcie ADIF slave.
+#[tokio::test]
+async fn rekordy_raportu_jak_w_eksporcie_slave() {
+    use oxilog_core::adif;
+    let (master, slave) = (logbook().await, logbook().await);
+    let p = profile(&slave, "SOTA", SOTA).await;
+    let mut full = QsoRecord {
+        id: new_id(),
+        profile_id: Some(p.id),
+        qso_time: "2026-12-20T11:00:00Z".into(),
+        operator: Some("SP9ABC".into()),
+        qso: qso("OK1ABC"),
+        qsl: Confirmations { lotw: Confirmation { rcvd: true, date: Some("20261221".into()) }, ..Default::default() },
+        upload: UploadStatus { clublog: SentState { code: Some('M'), date: Some("20261220".into()) }, ..Default::default() },
+        adif_extra: Some("<NOTES:4>abcd".into()),
+    };
+    full.qso.overrides.set("my_cq_zone", 15i64).unwrap();
+    full.qso.tx_pwr = Some(5.0);
+    full.qso.dxcc.dxcc = Some(503);
+    full.qso.solar.k_index = Some(3);
+    full.qso.prop.prop_mode = Some("ES".into());
+    full.qso.refs.sota_ref = Some("OK/MO-001".into());
+    full.qso.comment = Some("tnx".into());
+    slave.import_qsos(vec![full.clone()], None).await.unwrap();
+    import(&master, &slave).await;
+
+    move_to(&slave, &p, "KN09AC").await;
+    add(&master, "DL1ABC", "12:30:00", None).await;
+    let double = add(&slave, "DL1ABC", "12:32:00", Some(&p)).await;
+    let r = import(&master, &slave).await;
+    let ([m], [d]) = (r.mismatched.as_slice(), r.double_logged.as_slice()) else { panic!("{r:?}") };
+    assert!(m.differences.iter().any(|d| d.field == "MY_GRIDSQUARE"), "{:?}", m.differences);
+    for (id, record) in [(full.id, &m.record), (double.id, &d.record)] {
+        let mut out = Vec::new();
+        slave.export_adif(Some(&[id]), &mut out, None).await.unwrap();
+        assert_eq!(adif::parse(&out).unwrap().records, std::slice::from_ref(record));
+    }
+    let get = |name| adif::get(&m.record, name);
+    assert_eq!(get("APP_OXILOG_PROFILE_NAME"), Some("SOTA"));
+    assert_eq!((get("MY_SOTA_REF"), get("NOTES"), get("MY_GRIDSQUARE")), (Some("SP/BZ-001"), Some("abcd"), Some("KN09AC")));
+    assert_eq!((adif::get(&d.record, "TIME_ON"), d.master_time.as_str()), (Some("123200"), "2026-12-20T12:30:00Z"));
+}

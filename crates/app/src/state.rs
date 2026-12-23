@@ -16,16 +16,13 @@ use crate::settings::WindowKind;
 /// Karta okna Ustawień (app-settings).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SettingsTab {
-    Profiles,
-    Station,
     #[default]
     General,
+    Profiles,
     Radio,
     Cluster,
-    /// Emisje na listach wyboru (add-bandmap-mode-filter D5).
-    Modes,
-    /// Granice pasm i segmentów (add-band-segments D10).
-    Qrg,
+    /// Emisje na listach wyboru i granice pasm (add-bandmap-mode-filter D5, add-band-segments D10).
+    Bands,
     Messages,
     /// Konta serwisów internetowych (add-callbook-lookup D5).
     Services,
@@ -560,22 +557,46 @@ pub struct DeleteDialog {
     pub qso_count: Option<u64>,
 }
 
+/// Co zrobić po zgodzie na odrzucenie niezapisanych zmian profilu (reorganize-settings-tabs D6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Discard {
+    Show(Uuid),
+    New,
+    CloseSettings,
+}
+
+/// Profil pokazany na karcie Profile QSO; bez `id` to formularz nowego (reorganize-settings-tabs D5).
 pub struct ProfileEditor {
     pub id: Option<Uuid>,
     pub name: String,
     pub locked: bool,
     pub fields: BTreeMap<&'static str, String>,
     pub error: Option<String>,
+    /// Nazwa i pola bez zmian użytkownika.
+    saved: (String, BTreeMap<&'static str, String>),
 }
 
 impl ProfileEditor {
     pub fn new_profile() -> Self {
-        Self { id: None, name: String::new(), locked: false, fields: empty_fields(), error: None }
+        Self::with(None, String::new(), false, empty_fields())
     }
 
     pub fn edit(p: &QsoProfile) -> Self {
         let fields = STATION_FIELDS.iter().map(|f| (f.column, format_value(p.station.get(f.column)))).collect();
-        Self { id: Some(p.id), name: p.name.clone(), locked: p.locked, fields, error: None }
+        Self::with(Some(p.id), p.name.clone(), p.locked, fields)
+    }
+
+    fn with(id: Option<Uuid>, name: String, locked: bool, fields: BTreeMap<&'static str, String>) -> Self {
+        Self { id, saved: (name.clone(), fields.clone()), name, locked, fields, error: None }
+    }
+
+    /// Czy są niezapisane zmiany; tekst cofnięty do zapisanego nie jest zmianą.
+    pub fn changed(&self) -> bool {
+        self.name != self.saved.0 || self.fields != self.saved.1
+    }
+
+    pub fn saved_name(&self) -> &str {
+        &self.saved.0
     }
 }
 
@@ -880,14 +901,18 @@ pub struct OpenLog {
     pub editor: Option<ProfileEditor>,
     pub confirm: Option<ConfirmDialog>,
     pub delete: Option<DeleteDialog>,
+    /// Pytanie o niezapisane zmiany pokazanego profilu.
+    pub discard: Option<Discard>,
     pub new_operator: String,
     pub highlighted_operator: Option<Option<String>>,
     pub focus_operator: bool,
     /// Raport pokazany od ostatniego sprawdzenia okien dialogowych (raise-main-dialogs D1).
     pub report_shown: bool,
     pub show_info: bool,
-    /// Raport z polecenia (przeliczenie DXCC, import potwierdzeń): tytuł i wiersze.
-    pub report: Option<(String, Vec<String>)>,
+    /// Raport z polecenia (przeliczenie DXCC, import potwierdzeń).
+    pub report: Option<crate::problems::Report>,
+    /// Okno „Problematyczne wpisy” nad podsumowaniem importu.
+    pub problems_view: Option<crate::problems::ProblemsView>,
     /// Okno wyboru rodzaju importu potwierdzeń.
     pub import_dialog: bool,
     /// Okno „Import ADIF” (add-adif-exchange D5).
@@ -925,9 +950,9 @@ fn by_call<R, S: Default>(rows: &[R], call: impl Fn(&R) -> Option<&String>, add:
 }
 
 impl OpenLog {
-    /// Pokazuje raport w oknie głównym.
-    pub fn show_report(&mut self, title: String, lines: Vec<String>) {
-        self.report = Some((title, lines));
+    /// Pokazuje raport w oknie głównym; `problems` to problematyczne wpisy importu.
+    pub fn show_report(&mut self, title: String, lines: Vec<String>, problems: Vec<oxilog_core::adif::Problem>) {
+        self.report = Some(crate::problems::Report { title, lines, problems: problems.into() });
         self.report_shown = true;
     }
 
@@ -960,12 +985,14 @@ impl OpenLog {
             editor: None,
             confirm: None,
             delete: None,
+            discard: None,
             new_operator: String::new(),
             highlighted_operator: None,
             focus_operator,
             report_shown: false,
             show_info: false,
             report: None,
+            problems_view: None,
             import_dialog: false,
             adif_import: None,
             adif_export: None,
@@ -1105,6 +1132,51 @@ impl OpenLog {
         self.profiles.iter().find(|p| p.id == id)
     }
 
+    /// Pokazuje na karcie Profile QSO profil aktywny, a bez niego pierwszy z listy albo pusty
+    /// formularz nowego (reorganize-settings-tabs D5).
+    pub fn show_default_profile(&mut self) {
+        let active = self.session.active_profile();
+        let shown = self.profiles.iter().find(|p| Some(p.id) == active).or(self.profiles.first());
+        self.editor = Some(shown.map_or_else(ProfileEditor::new_profile, ProfileEditor::edit));
+    }
+
+    pub fn show_profile(&mut self, id: Uuid) {
+        if let Some(p) = self.profiles.iter().find(|p| p.id == id) {
+            self.editor = Some(ProfileEditor::edit(p));
+        }
+    }
+
+    /// Wykonane polecenie z karty Profile QSO: zapisany profil zostaje na karcie, a po usunięciu
+    /// karta wybiera profil od nowa.
+    fn profile_changed(&mut self, done: Request) {
+        match done {
+            Request::EditProfile { id, name, station, .. } => {
+                let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+                (p.name, p.station) = (name.trim().to_owned(), station);
+                if self.editor.as_ref().is_some_and(|ed| ed.id == Some(id)) {
+                    self.show_profile(id);
+                }
+            }
+            Request::DeleteProfile { id, .. } => {
+                self.profiles.retain(|p| p.id != id);
+                if self.editor.as_ref().is_some_and(|ed| ed.id == Some(id)) {
+                    self.editor = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Nowe dane z listy profili dla pokazanego profilu, o ile użytkownik niczego w nim nie zmienił.
+    fn refresh_editor(&mut self) {
+        let Some(ed) = self.editor.as_mut().filter(|ed| !ed.changed()) else { return };
+        let Some(id) = ed.id else { return };
+        match self.profiles.iter().find(|p| p.id == id) {
+            Some(p) => *ed = ProfileEditor { error: ed.error.take(), ..ProfileEditor::edit(p) },
+            None => self.editor = None,
+        }
+    }
+
     pub fn profile_name(&self, id: Uuid) -> String {
         self.profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default()
     }
@@ -1153,12 +1225,13 @@ fn qsl_report_lines(r: &oxilog_core::qsl::ImportReport) -> Vec<String> {
         lines.push(tr!("report-qsl-details", count = count));
     }
     lines.push(tr!("report-qsl-unmatched", count = r.unmatched.len()));
-    const SHOWN: usize = 200;
-    lines.extend(r.unmatched.iter().take(SHOWN).map(|u| format!("  {u}")));
-    if r.unmatched.len() > SHOWN {
-        lines.push(tr!("report-qsl-more", count = r.unmatched.len() - SHOWN));
-    }
     lines
+}
+
+/// Rekordy bez pasującego QSO jako problematyczne wpisy (add-import-problems-window D2).
+fn qsl_problems(r: &oxilog_core::qsl::ImportReport) -> Vec<oxilog_core::adif::Problem> {
+    let comment = |u: &oxilog_core::qsl::Unmatched| tr!("qsl-problem-unmatched", number = u.record, qso = u.description.as_str());
+    r.unmatched.iter().map(|u| oxilog_core::adif::Problem { comment: comment(u), record: u.fields.clone() }).collect()
 }
 
 /// Dane logu i komunikacja z rdzeniem.
@@ -1304,6 +1377,7 @@ impl Core {
                 if let Some(log) = &mut self.log {
                     log.profiles = p;
                     log.profiles_loaded = true;
+                    log.refresh_editor();
                 }
             }
             Reply::Qsos(rows) => {
@@ -1366,7 +1440,7 @@ impl Core {
                 self.info(tr!("msg-qsl-import-done", count = r.confirmed));
                 self.confirmations_applied(&r);
                 if let Some(log) = &mut self.log {
-                    log.show_report(tr!("report-qsl-title"), qsl_report_lines(&r));
+                    log.show_report(tr!("report-qsl-title"), qsl_report_lines(&r), qsl_problems(&r));
                 }
             }
             Reply::PendingUploads { key, pending } => {
@@ -1383,7 +1457,7 @@ impl Core {
                 self.confirmations_applied(&report);
                 if let Some(id) = crate::services::ServiceId::from_key(&key) {
                     if let Some(log) = &mut self.log {
-                        log.show_report(tr!("report-download-title", service = id.name()), qsl_report_lines(&report));
+                        log.show_report(tr!("report-download-title", service = id.name()), qsl_report_lines(&report), qsl_problems(&report));
                     }
                     fx.service.push(crate::services::ServiceEvent::Downloaded(id, report));
                 }
@@ -1398,8 +1472,11 @@ impl Core {
                     self.send(Request::ListQsoRows, Kind::Load);
                     self.reload_worked();
                 }
-                if let Some(import) = self.log.as_mut().and_then(|l| l.adif_import.as_mut()) {
-                    import.stage = crate::adif_app::ImportStage::Done(crate::adif_app::report_lines(&r));
+                use crate::adif_app::{ImportStage, problems, report_lines};
+                if let Some(import) = self.log.as_mut().and_then(|l| l.adif_import.as_mut())
+                    && let ImportStage::Running { adif, .. } = &import.stage
+                {
+                    import.stage = ImportStage::Done { lines: report_lines(&r), problems: problems(&r, adif).into() };
                 }
             }
             Reply::SotaExported { path, report } => {
@@ -1430,6 +1507,7 @@ impl Core {
                             tr!("report-dxcc-filled", count = r.filled),
                             tr!("report-dxcc-unassigned", count = r.unassigned),
                         ],
+                        Vec::new(),
                     );
                 }
             }
@@ -1472,9 +1550,10 @@ impl Core {
                 if let Some(log) = &mut self.log
                     && matches!(kind, Some(Kind::ProfileCreated))
                 {
-                    log.editor = None;
+                    log.editor = Some(ProfileEditor::edit(&p));
+                    let id = p.id;
+                    log.profiles.push(p);
                     if log.session.active_profile().is_none() {
-                        let id = p.id;
                         self.send(Request::SetActiveProfile { id }, Kind::Session);
                     }
                 }
@@ -1525,7 +1604,7 @@ impl Core {
                     }
                 }
                 Some(Kind::Confirmable(req)) => {
-                    let msg = match *req {
+                    let msg = match &*req {
                         Request::EditProfile { .. } => tr!("msg-profile-saved", count = n),
                         Request::RestoreProfileData { .. } => tr!("msg-profile-restored", count = n),
                         Request::DeleteProfile { mode: DeleteMode::WithQsos, .. } => {
@@ -1535,8 +1614,8 @@ impl Core {
                         _ => String::new(),
                     };
                     if let Some(log) = &mut self.log {
-                        log.editor = None;
                         log.delete = None;
+                        log.profile_changed(*req);
                     }
                     self.info(msg);
                     self.reload();

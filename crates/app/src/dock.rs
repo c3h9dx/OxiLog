@@ -54,6 +54,16 @@ impl Default for Dock {
     }
 }
 
+/// Minimum jednej ramki, na które trzeba znaleźć miejsce ([`Dock::fit`]).
+#[derive(Clone, Copy)]
+pub struct Fit {
+    pub kind: WindowKind,
+    pub min: Vec2,
+    /// Minimum pozostałych ramek w obu osiach.
+    pub frame_min: f32,
+    pub spacing: f32,
+}
+
 fn split(axis: Axis, ratio: f32, a: Node, b: Node) -> Node {
     Node::Split { axis, ratio, a: Box::new(a), b: Box::new(b) }
 }
@@ -96,6 +106,63 @@ impl Node {
                     Axis::Horizontal => vec2(ma.x.max(mb.x), need(ma.y, mb.y)),
                 }
             }
+        }
+    }
+
+    fn contains(&self, kind: WindowKind) -> bool {
+        match self {
+            Node::Pane(k) => *k == kind,
+            Node::Split { a, b, .. } => a.contains(kind) || b.contains(kind),
+        }
+    }
+
+    /// Najmniejszy obszar poddrzewa przy dowolnych proporcjach.
+    fn min_size(&self, fit: &Fit) -> Vec2 {
+        match self {
+            Node::Pane(k) if *k == fit.kind => vec2(fit.min.x.max(fit.frame_min), fit.min.y.max(fit.frame_min)),
+            Node::Pane(_) => vec2(fit.frame_min, fit.frame_min),
+            Node::Split { axis, a, b, .. } => {
+                let (ma, mb) = (a.min_size(fit), b.min_size(fit));
+                match axis {
+                    Axis::Vertical => vec2(ma.x + fit.spacing + mb.x, ma.y.max(mb.y)),
+                    Axis::Horizontal => vec2(ma.x.max(mb.x), ma.y + fit.spacing + mb.y),
+                }
+            }
+        }
+    }
+
+    /// Powiększa część z ramką `fit.kind` w każdym podziale na drodze do niej.
+    fn fit(&mut self, fit: &Fit, area: Vec2) {
+        let Node::Split { axis, ratio, a, b } = self else { return };
+        let in_a = a.contains(fit.kind);
+        if !in_a && !b.contains(fit.kind) {
+            return;
+        }
+        let along = |v: Vec2| if *axis == Axis::Vertical { v.x } else { v.y };
+        let (length, min_a, min_b) = (along(area), along(a.min_size(fit)), along(b.min_size(fit)));
+        // Obecny podział, z zaokrągleniem i minimum ramek jak w `pane_grid`; w części
+        // z szukaną ramką `pane_grid` pilnuje tylko `frame_min`.
+        let plain = Fit { min: vec2(0.0, 0.0), ..*fit };
+        let (low, high) = (along(a.min_size(&plain)), length - along(b.min_size(&plain)) - fit.spacing);
+        let mut first = (length * *ratio - fit.spacing / 2.0).round().max(low).min(high);
+        let free = length - fit.spacing;
+        // Pełne piksele, żeby zaokrąglenie w `pane_grid` nie odebrało ramce miejsca.
+        let wanted = if in_a { min_a.ceil().min(free - min_b).max(first) } else { (free - min_b).floor().max(min_a).min(first) };
+        if wanted != first {
+            first = wanted;
+            *ratio = (first + fit.spacing / 2.0) / length;
+        }
+        let part = if in_a { first } else { free - first };
+        let area = if *axis == Axis::Vertical { vec2(part, area.y) } else { vec2(area.x, part) };
+        if in_a { a.fit(fit, area) } else { b.fit(fit, area) }
+    }
+
+    /// Przenosi proporcje do drzewa `pane_grid` o tym samym kształcie.
+    fn ratios(&self, grid: &pane_grid::Node, out: &mut Vec<(pane_grid::Split, f32)>) {
+        if let (Node::Split { ratio, a, b, .. }, pane_grid::Node::Split { id, a: ga, b: gb, .. }) = (self, grid) {
+            out.push((*id, *ratio));
+            a.ratios(ga, out);
+            b.ratios(gb, out);
         }
     }
 
@@ -203,6 +270,25 @@ impl Dock {
     /// co najmniej `min_of(ramka)` (rework-map-window D4); zero bez ramek.
     pub fn min_area(&self, min_of: impl Fn(WindowKind) -> Vec2, spacing: f32) -> Vec2 {
         self.root.as_ref().map_or(vec2(0.0, 0.0), |n| n.min_area(&min_of, spacing))
+    }
+
+    /// Przesuwa granice tak, żeby ramka `fit.kind` miała w obszarze `area` swoje minimum, a gdy się
+    /// nie da, tyle miejsca, ile zostawia minimum pozostałych (keep-main-window-size D1).
+    pub fn fit(&mut self, fit: &Fit, area: Vec2) {
+        if let Some(root) = &mut self.root {
+            root.fit(fit, area);
+        }
+    }
+
+    /// Ustawia proporcje drzewa w stanie `pane_grid` z tymi samymi podziałami.
+    pub fn apply_ratios(&self, state: &mut pane_grid::State<WindowKind>) {
+        let mut ratios = Vec::new();
+        if let Some(root) = self.root.as_ref().filter(|_| !state.is_empty()) {
+            root.ratios(state.layout(), &mut ratios);
+        }
+        for (split, ratio) in ratios {
+            state.resize(split, ratio);
+        }
     }
 
     /// Konfiguracja dla `pane_grid::State::with_configuration`.
@@ -360,5 +446,94 @@ mod tests {
         let d = Dock { root: Some(split(Axis::Vertical, 0.5, Node::Pane(Log), Node::Pane(LastQso))), closed: BTreeMap::new() };
         assert!(close(d.min_area(map_only, 6.0), 0.0, 0.0));
         assert!(close(Dock { root: None, closed: BTreeMap::new() }.min_area(map_only, 6.0), 0.0, 0.0));
+    }
+
+    const FIT: Fit = Fit { kind: Map, min: vec2(314.0, 194.0), frame_min: 120.0, spacing: 6.0 };
+
+    /// Rozmiary ramek narysowane przez `pane_grid`.
+    fn sizes(d: &Dock, area: Vec2) -> BTreeMap<WindowKind, Vec2> {
+        let state = pane_grid::State::with_configuration(d.configuration().unwrap());
+        let regions = state.layout().pane_regions(FIT.spacing, FIT.frame_min, iced::Size::new(area.x, area.y));
+        regions.into_iter().map(|(p, r)| (*state.get(p).unwrap(), vec2(r.width, r.height))).collect()
+    }
+
+    /// Dopasowany układ; sprawdza też minimum pozostałych ramek i to, że powtórzenie niczego nie zmienia.
+    fn fitted(root: Node, area: Vec2) -> (Dock, BTreeMap<WindowKind, Vec2>) {
+        let mut d = Dock { root: Some(root), closed: BTreeMap::new() };
+        d.fit(&FIT, area);
+        let once = d.clone();
+        d.fit(&FIT, area);
+        assert_eq!(d, once, "powtórzenie");
+        let sizes = sizes(&d, area);
+        assert!(sizes.values().all(|s| s.x >= 120.0 && s.y >= 120.0), "{sizes:?}");
+        (d, sizes)
+    }
+
+    fn pair(axis: Axis, a: Node, b: Node) -> Node {
+        split(axis, 0.5, a, b)
+    }
+
+    #[test]
+    fn miejsce_dla_mapy_kosztem_sasiada() {
+        // Obie strony podziału, obie osie i ułamkowy rozmiar okna.
+        for (axis, area) in [(Axis::Vertical, vec2(485.3, 600.0)), (Axis::Horizontal, vec2(600.0, 345.7))] {
+            for map_first in [true, false] {
+                let (m, l) = (Node::Pane(Map), Node::Pane(Log));
+                let root = if map_first { pair(axis, m, l) } else { pair(axis, l, m) };
+                let map = fitted(root, area).1[&Map];
+                let (got, min) = if axis == Axis::Vertical { (map.x, 314.0) } else { (map.y, 194.0) };
+                assert!((min..min + 1.5).contains(&got), "{axis:?} {map_first}: tylko brakujące miejsce, {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn wystarczajace_miejsce_i_uklad_bez_mapy() {
+        let area = vec2(988.0, 650.0);
+        let enough = pair(Axis::Vertical, Node::Pane(Log), pair(Axis::Horizontal, Node::Pane(LastQso), Node::Pane(Map)));
+        assert_eq!(fitted(enough.clone(), area).0.root, Some(enough));
+        let without = split(Axis::Vertical, 0.13, Node::Pane(Log), Node::Pane(LastQso));
+        assert_eq!(fitted(without.clone(), area).0.root, Some(without));
+        let mut empty = Dock { root: None, closed: BTreeMap::new() };
+        empty.fit(&FIT, area);
+        assert_eq!(empty.root, None);
+    }
+
+    #[test]
+    fn brak_miejsca_dla_mapy() {
+        let left = pair(Axis::Vertical, Node::Pane(NewQso), Node::Pane(Log));
+        let right = pair(Axis::Vertical, Node::Pane(LastQso), Node::Pane(Map));
+        let (d, sizes) = fitted(pair(Axis::Vertical, left, right), vec2(508.0, 400.0));
+        assert_eq!(d.panes(), [NewQso, Log, LastQso, Map]);
+        assert_eq!(sizes[&Map].x, 508.0 - 3.0 * 126.0);
+        // Obszar mniejszy niż minimum wszystkich ramek: proporcje zostają.
+        let root = pair(Axis::Vertical, Node::Pane(Log), Node::Pane(Map));
+        let mut d = Dock { root: Some(root.clone()), closed: BTreeMap::new() };
+        d.fit(&FIT, vec2(200.0, 100.0));
+        assert_eq!(d.root, Some(root));
+    }
+
+    #[test]
+    fn mapa_w_zagniezdzonych_podzialach() {
+        // Poza drogą do Mapy podział się nie zmienia.
+        let side = split(Axis::Horizontal, 0.37, Node::Pane(Log), Node::Pane(LastQso));
+        let column = pair(Axis::Horizontal, Node::Pane(NewQso), pair(Axis::Vertical, Node::Pane(Map), Node::Pane(Cluster)));
+        let (d, sizes) = fitted(split(Axis::Vertical, 0.6, side.clone(), column), vec2(700.0, 340.0));
+        let Some(Node::Split { a, .. }) = &d.root else { panic!() };
+        assert_eq!(**a, side);
+        assert!(sizes[&Map].x >= 314.0 && sizes[&Map].y >= 194.0, "{sizes:?}");
+    }
+
+    #[test]
+    fn proporcje_w_stanie_pane_grid() {
+        let mut d = Dock { root: Some(pair(Axis::Vertical, Node::Pane(Log), Node::Pane(Map))), closed: BTreeMap::new() };
+        let mut state = pane_grid::State::with_configuration(d.configuration().unwrap());
+        let panes: Vec<_> = state.iter().map(|(p, k)| (*p, *k)).collect();
+        d.fit(&FIT, vec2(485.0, 600.0));
+        d.apply_ratios(&mut state);
+        let mut back = Dock { root: None, ..Dock::default() };
+        back.set_from_grid(&state);
+        assert_eq!(back.root, d.root);
+        assert_eq!(state.iter().map(|(p, k)| (*p, *k)).collect::<Vec<_>>(), panes, "te same ramki");
     }
 }
