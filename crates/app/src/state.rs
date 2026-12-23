@@ -565,6 +565,23 @@ pub fn empty_fields() -> BTreeMap<&'static str, String> {
     STATION_FIELDS.iter().map(|f| (f.column, String::new())).collect()
 }
 
+/// Pole układu Contest, które może dostać czerwoną ramkę (highlight-contest-entry-errors).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ContestField {
+    Call,
+    RstSent,
+    GroupSent,
+    RstRcvd,
+    GroupRcvd,
+    Freq,
+    Mode,
+}
+
+impl ContestField {
+    pub const ALL: [ContestField; 7] =
+        [Self::Call, Self::RstSent, Self::GroupSent, Self::RstRcvd, Self::GroupRcvd, Self::Freq, Self::Mode];
+}
+
 /// Panel wpisu nowego QSO.
 pub struct Entry {
     pub call: String,
@@ -573,6 +590,9 @@ pub struct Entry {
     pub mode: String,
     pub rst_sent: String,
     pub rst_rcvd: String,
+    /// Domyślny raport, według którego wypełniono RST w układzie Contest; pusty przed
+    /// wypełnieniem (improve-contest-entry-mode D8).
+    pub report: &'static str,
     pub duplicate: bool,
     pub grid: String,
     pub name: String,
@@ -597,6 +617,11 @@ pub struct Entry {
     pub generation: u64,
     /// Znak bieżącej generacji został już wysłany do sprawdzenia w callbooku.
     pub looked_up: bool,
+    /// Pola układu Contest sprawdzone przy próbie zapisu albo po wyjściu z pola: tylko one
+    /// mogą mieć czerwoną ramkę (highlight-contest-entry-errors D1).
+    pub checked: std::collections::BTreeSet<ContestField>,
+    /// Pole układu Contest ostatnio zmienione przez operatora, jeszcze nieopuszczone (D3).
+    pub editing: Option<ContestField>,
 }
 
 impl Entry {
@@ -699,9 +724,37 @@ impl Entry {
         self.focus_call = true;
     }
 
-    pub fn default_reports(&mut self) {
+    /// Domyślny raport bieżącej emisji.
+    fn default_report(&self) -> &'static str {
         use oxilog_core::band::{ModeGroup, mode_group};
-        let report = if mode_group(&self.mode) == Some(ModeGroup::Phone) { "59" } else { "599" };
+        if mode_group(&self.mode) == Some(ModeGroup::Phone) { "59" } else { "599" }
+    }
+
+    /// Po zmianie emisji raport równy poprzedniemu domyślnemu dostaje nową wartość domyślną;
+    /// inny wpis operatora i puste pole zostają (improve-contest-entry-mode D8).
+    pub fn follow_mode_report(&mut self) {
+        let new = self.default_report();
+        let old = std::mem::replace(&mut self.report, new);
+        if !old.is_empty() && old != new {
+            for slot in [&mut self.rst_sent, &mut self.rst_rcvd] {
+                if slot.trim() == old {
+                    *slot = new.into();
+                }
+            }
+        }
+    }
+
+    /// Pasmo wyłącznie z częstotliwości: pusta, błędna albo poza pasmami daje brak pasma
+    /// (układ Contest, improve-contest-entry-mode D3).
+    pub fn band_from_freq(&mut self) {
+        let band = crate::fields::parse_khz(&self.freq_khz).ok().flatten().and_then(oxilog_core::band::band_for_freq).unwrap_or_default();
+        if self.band != band {
+            self.band = band.to_owned();
+        }
+    }
+
+    pub fn default_reports(&mut self) {
+        let report = self.default_report();
         if self.rst_sent.is_empty() {
             self.rst_sent = report.into();
         }
@@ -738,6 +791,7 @@ impl Default for Entry {
             mode: "CW".into(),
             rst_sent: String::new(),
             rst_rcvd: String::new(),
+            report: "",
             duplicate: false,
             grid: String::new(),
             name: String::new(),
@@ -755,6 +809,8 @@ impl Default for Entry {
             focus_call: true,
             generation: 0,
             looked_up: false,
+            checked: Default::default(),
+            editing: None,
         }
     }
 }

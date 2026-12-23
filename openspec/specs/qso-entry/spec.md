@@ -75,7 +75,7 @@ W układzie Standard okno New QSO SHALL pokazywać przy lokatorze azymut krótki
 - **THEN** po prawej są wartości około SP 300°, LP 120° i 471 km, a po lewej pozostaje nazwa profilu
 
 ### Requirement: Pasmo z częstotliwości
-Gdy użytkownik wpisze w New QSO częstotliwość leżącą w jednym z pasm krótkofalarskich, program SHALL ustawić pole pasma na to pasmo. Częstotliwość poza pasmami MUST zostawić pole pasma bez zmian.
+Gdy użytkownik wpisze w New QSO w układzie Standard częstotliwość leżącą w jednym z pasm krótkofalarskich, program SHALL ustawić pole pasma na to pasmo. Częstotliwość poza pasmami MUST zostawić pole pasma bez zmian.
 
 #### Scenario: Wpis częstotliwości
 - **GIVEN** puste pole pasma
@@ -101,12 +101,16 @@ Okno New QSO SHALL mieć dwa układy: Standard i Contest, przełączane z menu i
 - **THEN** okno New QSO jest w układzie Contest
 
 ### Requirement: Układ Contest
-New QSO w Contest SHALL pokazywać w drugim wierszu znak, RST nadany, grupę nadawaną, RST odebrany i grupę odebraną, w tej kolejności, z uwzględnieniem pól przewidzianych w zawodach. Trzeci wiersz MUST zawierać częstotliwość, pasmo, emisję i przyciski radiowe Run oraz S&P, a czwarty przyciski F1–F8 aktywnego trybu. Domyślne RST MUST wynosić 599 dla CW i emisji cyfrowych oraz 59 dla fonii i wracać do tych wartości po zapisie.
+New QSO w Contest SHALL pokazywać w drugim wierszu znak, RST nadany, grupę nadawaną, RST odebrany i grupę odebraną, w tej kolejności, z uwzględnieniem pól przewidzianych w zawodach. Trzeci wiersz MUST zawierać częstotliwość i emisję, czwarty przyciski radiowe Run i S&P oraz Zapisz, a piąty przyciski F1–F8 aktywnego trybu. Układ MUST NOT mieć pola pasma. Domyślne RST MUST wynosić 599 dla CW i emisji cyfrowych oraz 59 dla fonii i wracać do tych wartości po zapisie.
 
 #### Scenario: Raporty po zapisie
 - **GIVEN** układ Contest, emisja CW, RST odebrany zmieniony na 579
 - **WHEN** użytkownik zapisuje QSO
 - **THEN** pola RST pokazują 599 i 599, a kursor jest w polu znaku
+
+#### Scenario: Wiersze formularza
+- **WHEN** operator otwiera New QSO w trybie Contest
+- **THEN** pod wierszem z częstotliwością i emisją jest wiersz z Run, S&P i Zapisz, a pod nim przyciski F1–F8, a formularz nie ma pola pasma
 
 ### Requirement: Spacja w układzie Contest
 Spacja w znaku SHALL przenosić fokus bezpośrednio do grupy odebranej, również przy pustym RST. W obu grupach spacja MUST wpisywać odstęp. Tab MUST przechodzić po widocznych polach drugiego wiersza w kolejności od lewej do prawej, a z ostatniego wracać do znaku.
@@ -431,3 +435,185 @@ W trybie Contest każde przejście z S&P na Run (Alt+Q, Alt+U albo przycisk Run)
 - **GIVEN** tryb Run i znak DL1ABC w New QSO
 - **WHEN** operator klika przycisk S&P
 - **THEN** znak DL1ABC zostaje w polu
+
+### Requirement: Lista emisji w układzie Contest
+W układzie Contest emisję SHALL wybierać się z listy zawierającej emisje z definicji zawodów w kolejności z definicji. Gdy definicja nie podaje emisji, lista MUST zawierać emisje zaznaczone na karcie Emisje w Ustawieniach. Pole MUST pokazywać bieżącą emisję także wtedy, gdy nie ma jej na liście, np. wstęgę ustawioną przez radio.
+
+#### Scenario: Emisje zawodów
+- **GIVEN** aktywne zawody SP DX z emisjami CW i SSB, na karcie Emisje zaznaczone także FT8 i RTTY
+- **WHEN** operator rozwija listę emisji w New QSO
+- **THEN** lista ma tylko pozycje CW i SSB
+
+#### Scenario: Zawody bez podanych emisji
+- **GIVEN** aktywne zawody, których definicja nie podaje emisji, a na karcie Emisje zaznaczone tylko CW, SSB i FT8
+- **WHEN** operator rozwija listę emisji w New QSO
+- **THEN** lista ma pozycje CW, SSB i FT8
+
+#### Scenario: Wstęga z radia
+- **GIVEN** aktywne zawody SP DX i emisja CW w New QSO
+- **WHEN** operator przełącza połączone radio na USB
+- **THEN** pole emisji pokazuje USB, a lista nadal ma tylko CW i SSB
+
+### Requirement: Emisja z New QSO w filtrze Band Mapy
+Wybór emisji z listy w układzie Contest SHALL ustawiać tę emisję w filtrze emisji Band Mapy, także przy zamkniętym oknie Band Map i przy ponownym wyborze tej samej emisji. Zmiana emisji przez radio, spot albo wejście w zawody MUST NOT zmieniać filtra.
+
+#### Scenario: Wybór emisji
+- **GIVEN** aktywne zawody SP DX, filtr Band Mapy „Wszystkie emisje”, na skali spoty w CW i SSB
+- **WHEN** operator wybiera w New QSO emisję CW
+- **THEN** filtr Band Mapy pokazuje CW, a spoty w SSB znikają ze skali
+
+#### Scenario: Zmiana emisji w radiu
+- **GIVEN** aktywne zawody SP DX i filtr Band Mapy ustawiony na CW
+- **WHEN** operator przełącza połączone radio na USB
+- **THEN** New QSO ma emisję USB, a filtr Band Mapy nadal pokazuje CW
+
+#### Scenario: Kliknięcie spotu
+- **GIVEN** aktywne zawody SP DX i filtr „Wszystkie emisje”
+- **WHEN** operator klika na Band Mapie spot w SSB
+- **THEN** New QSO ma emisję SSB, a filtr nadal pokazuje „Wszystkie emisje”
+
+### Requirement: RST po zmianie emisji w układzie Contest
+Gdy w układzie Contest emisja zmieni się między fonią a CW lub emisją cyfrową, pole RST z domyślną wartością poprzedniej emisji SHALL dostać domyślną wartość nowej: 59 dla fonii, 599 dla pozostałych. Dotyczy to zmiany z listy i z radia. Inna wartość wpisana przez operatora MUST pozostać bez zmian, a pusty RST MUST pozostać pusty.
+
+#### Scenario: Przejście z CW na SSB
+- **GIVEN** aktywne zawody SP DX, emisja CW, oba RST 599, wpisany znak i grupa odebrana
+- **WHEN** operator wybiera z listy SSB
+- **THEN** oba RST pokazują 59, a znak i grupa odebrana się nie zmieniają
+
+#### Scenario: Raport wpisany ręcznie
+- **GIVEN** aktywne zawody SP DX, emisja CW, RST nadany 599, RST odebrany zmieniony na 579
+- **WHEN** operator wybiera z listy SSB
+- **THEN** RST nadany pokazuje 59, a RST odebrany nadal 579
+
+#### Scenario: Zmiana emisji w radiu
+- **GIVEN** aktywne zawody SP DX, emisja USB, oba RST 59
+- **WHEN** operator przełącza połączone radio na CW
+- **THEN** oba RST pokazują 599
+
+#### Scenario: Zmiana wstęgi
+- **GIVEN** aktywne zawody SP DX, emisja USB i oba RST 59
+- **WHEN** emisja zmienia się na LSB
+- **THEN** oba RST nadal pokazują 59
+
+### Requirement: Pasmo w układzie Contest
+W układzie Contest pasmo QSO, sprawdzenie duplikatu i mnożniki SHALL wynikać wyłącznie z częstotliwości w New QSO. Częstotliwość pusta albo poza pasmami MUST oznaczać brak pasma, a nie poprzednie pasmo. Próba zapisu bez częstotliwości MUST NOT zapisać QSO i MUST wskazać brak częstotliwości na pasku stanu i we wpisie ERROR w Dzienniku.
+
+#### Scenario: Pasmo zapisanego QSO
+- **GIVEN** aktywne zawody SP DX, wcześniejsze QSO na 20M
+- **WHEN** operator wpisuje częstotliwość 7012,5 kHz i zapisuje poprawne QSO
+- **THEN** QSO ma pasmo 40M
+
+#### Scenario: Skasowana częstotliwość
+- **GIVEN** aktywne zawody SP DX, poprzednie QSO na 20M, wpisany znak i poprawna wymiana
+- **WHEN** operator kasuje częstotliwość i próbuje zapisać QSO
+- **THEN** program nie zapisuje QSO, zachowuje wpis i podaje, że częstotliwość jest wymagana
+
+#### Scenario: Pasmo wpisane w układzie Standard
+- **GIVEN** w układzie Standard wpisane pasmo 40M i pusta częstotliwość
+- **WHEN** operator przechodzi do trybu Contest, wpisuje znak z wymianą i próbuje zapisać QSO
+- **THEN** program nie zapisuje QSO na 40M i podaje, że częstotliwość jest wymagana
+
+### Requirement: Czerwona ramka błędnego pola w układzie Contest
+W układzie Contest New QSO SHALL pokazywać czerwoną ramkę wokół pola z błędem, w jasnym i ciemnym wyglądzie, także gdy pole ma fokus. Dotyczy to znaku, RST nadanego i odebranego, grupy nadawanej i odebranej, częstotliwości i listy emisji. Ramka MUST NOT zmieniać rozmiaru ani położenia pól. Układ Standard MUST NOT pokazywać tych ramek.
+
+#### Scenario: Ramka w polu z fokusem
+- **GIVEN** układ Contest, zawody z regionem i numerem, kursor w grupie odebranej z wpisem „MA XYZ”
+- **WHEN** operator naciska Enter
+- **THEN** grupa odebrana ma czerwoną ramkę mimo fokusu, a pola formularza nie zmieniają położenia
+
+#### Scenario: Przejście do układu Standard
+- **GIVEN** częstotliwość oznaczona czerwoną ramką w układzie Contest
+- **WHEN** operator przełącza program na tryb Standard
+- **THEN** żadne pole New QSO nie ma czerwonej ramki, także po powrocie do trybu Contest
+
+### Requirement: Oznaczenie błędów przy próbie zapisu
+Próba zapisu QSO w układzie Contest SHALL oznaczać jednocześnie wszystkie błędne pola, w tym puste pola wymagane. Częstotliwość pusta, błędna albo spoza pasm zawodów MUST oznaczać pole częstotliwości, niedozwolona emisja listę emisji, a niedozwolony kraj korespondenta znak. Komunikat na pasku stanu i wpis w Dzienniku MUST pozostać takie jak dotychczas. Błąd, którego nie da się przypisać do widocznego pola, MUST NOT oznaczać żadnego pola.
+
+#### Scenario: Kilka błędów naraz
+- **GIVEN** zawody CW z regionem i numerem, emisja USB ustawiona przez radio, znak DL1ABC, grupa odebrana „MA XYZ”
+- **WHEN** operator próbuje zapisać QSO
+- **THEN** czerwoną ramkę mają lista emisji i grupa odebrana, pozostałe pola jej nie mają, a QSO nie jest zapisane
+
+#### Scenario: Niewłaściwy kraj
+- **GIVEN** SP DX, stacja spoza Polski, wczytana lista krajów, znak DL1ABC, poprawne pozostałe pola
+- **WHEN** operator próbuje zapisać QSO
+- **THEN** czerwoną ramkę ma tylko pole znaku
+
+#### Scenario: Pusty znak i przycisk Zapisz
+- **GIVEN** układ Contest, pusty znak, poprawne pozostałe pola
+- **WHEN** operator klika Zapisz
+- **THEN** czerwoną ramkę ma tylko pole znaku
+
+#### Scenario: Pusta częstotliwość
+- **GIVEN** układ Contest, skasowana częstotliwość, poprawne pozostałe pola
+- **WHEN** operator próbuje zapisać QSO
+- **THEN** czerwoną ramkę ma tylko pole częstotliwości
+
+#### Scenario: Zawody jeszcze się wczytują
+- **GIVEN** aktywne zawody, których dane program dopiero wczytuje, i poprawne pola
+- **WHEN** operator próbuje zapisać QSO
+- **THEN** pasek stanu mówi o wczytywaniu danych, a żadne pole nie ma czerwonej ramki
+
+### Requirement: Oznaczenie błędu po wyjściu z pola
+Wyjście z pola układu Contest po zmianie jego treści SHALL oznaczać to pole, gdy jest wypełnione i błędne. Wyjściem MUST być przejście Tabem, Shift+Tab, spacją albo Enterem do innego pola oraz kliknięcie poza polem w tym samym oknie. Puste pole MUST NOT dostać ramki przed próbą zapisu. Oznaczenie po wyjściu MUST NOT zmieniać komunikatu na pasku stanu ani dodawać wpisu w Dzienniku.
+
+#### Scenario: Wyjście Tabem
+- **GIVEN** zawody z regionem i numerem, wpis „MA XYZ” w grupie odebranej
+- **WHEN** operator naciska Tab
+- **THEN** grupa odebrana ma czerwoną ramkę, kursor jest w polu znaku, a pasek stanu się nie zmienia
+
+#### Scenario: Kliknięcie w inne miejsce
+- **GIVEN** zawody bez pasma 30M i wpisana częstotliwość 10115
+- **WHEN** operator klika pole znaku
+- **THEN** pole częstotliwości ma czerwoną ramkę
+
+#### Scenario: Wpis w trakcie pisania
+- **GIVEN** zawody PGA-TEST i kursor w grupie odebranej
+- **WHEN** operator wpisuje kolejno znaki „001KS01”
+- **THEN** pole w żadnej chwili nie ma czerwonej ramki
+
+#### Scenario: Puste pole
+- **GIVEN** pusta grupa odebrana, której treść operator skasował
+- **WHEN** operator przechodzi do innego pola
+- **THEN** grupa odebrana nie ma czerwonej ramki
+
+### Requirement: Oznaczenie niepełnej wymiany po Enterze
+Gdy Enter w układzie Contest nie zapisuje QSO, bo odebrana wymiana jest niepełna, a grupa odebrana nie jest pusta, program SHALL oznaczyć błędne pola odebranej wymiany. Wysłane komunikaty i przejście kursora MUST pozostać zgodne z Enter Sends Message. Pusta grupa odebrana MUST NOT dostać wtedy ramki.
+
+#### Scenario: Zaczęta grupa
+- **GIVEN** tryb Run, zawody z regionem i numerem, znak DL1ABC, grupa odebrana „MA”
+- **WHEN** operator naciska Enter
+- **THEN** program wysyła F5 i F2, kursor jest w grupie odebranej, a grupa ma czerwoną ramkę
+
+#### Scenario: Skasowany RST odebrany
+- **GIVEN** tryb S&P, znak DL1ABC, poprawna grupa odebrana i pusty RST odebrany
+- **WHEN** operator naciska Enter
+- **THEN** czerwoną ramkę ma RST odebrany, a grupa odebrana jej nie ma
+
+#### Scenario: Wymiana jeszcze nieodebrana
+- **GIVEN** tryb Run, znak DL1ABC i pusta grupa odebrana
+- **WHEN** operator naciska Enter
+- **THEN** program wysyła F5 i F2, a żadne pole nie ma czerwonej ramki
+
+### Requirement: Zniknięcie czerwonej ramki
+Zmiana treści pola albo wybór z listy przez operatora SHALL od razu usuwać ramkę tego pola do następnego wyjścia z niego albo próby zapisu. Ramka MUST zniknąć również wtedy, gdy wartość stanie się poprawna bez udziału operatora. Zapis QSO, Esc czyszczący formularz, wybór spotu oraz zmiana lub zakończenie zawodów MUST usuwać wszystkie ramki.
+
+#### Scenario: Poprawianie grupy
+- **GIVEN** po próbie zapisu czerwone ramki mają lista emisji i grupa odebrana
+- **WHEN** operator zmienia jeden znak w grupie odebranej
+- **THEN** grupa odebrana nie ma ramki, a lista emisji nadal ją ma
+
+#### Scenario: Wybór dozwolonej emisji
+- **GIVEN** po próbie zapisu w zawodach CW czerwoną ramkę ma lista emisji z wartością USB
+- **WHEN** operator wybiera z listy CW
+- **THEN** lista emisji pokazuje CW i nie ma czerwonej ramki
+
+#### Scenario: Przestrojenie radia
+- **GIVEN** połączone radio i pole częstotliwości oznaczone, bo 10 115 kHz leży poza pasmami zawodów
+- **WHEN** operator przestraja radio na 14 025 kHz
+- **THEN** pole częstotliwości pokazuje 14025 i nie ma czerwonej ramki
+
+#### Scenario: Następna łączność
+- **GIVEN** formularz z czerwoną ramką w grupie odebranej
+- **WHEN** operator poprawia grupę i zapisuje QSO
+- **THEN** pusty formularz następnej łączności nie ma żadnej czerwonej ramki

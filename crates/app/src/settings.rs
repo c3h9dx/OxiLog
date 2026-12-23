@@ -353,9 +353,10 @@ impl Settings {
     }
 
     /// Filtr emisji Band Mapy; wartość, której nie ma na liście, oznacza wszystkie emisje.
-    pub fn band_map_filter(&self) -> &str {
+    /// `contest`: emisje aktywnych zawodów, które też są na liście.
+    pub fn band_map_filter(&self, contest: &[String]) -> &str {
         let filter = self.band_map.mode_filter.as_str();
-        let listed = [crate::bandmap::PHONE, crate::bandmap::DIGITAL].contains(&filter) || self.mode_list().any(|m| m == filter);
+        let listed = [crate::bandmap::PHONE, crate::bandmap::DIGITAL].contains(&filter) || self.mode_list().any(|m| m == filter) || contest.iter().any(|m| m == filter);
         if listed { filter } else { "" }
     }
 
@@ -481,7 +482,7 @@ mod tests {
         let read = |s: &str| ron::from_str::<Settings>(s).unwrap();
         let s = read("(station_name: \"RUN1\", band_map: ())");
         assert!(s.mode_list().eq(oxilog_core::band::DEFAULT_MODES), "brak pola: domyślne");
-        assert_eq!(s.band_map_filter(), "");
+        assert_eq!(s.band_map_filter(&[]), "");
 
         let mut s = Settings::default();
         s.show_mode("JT9", true);
@@ -491,16 +492,16 @@ mod tests {
         assert_eq!(back, s);
         assert_eq!(back.mode_list().next(), Some("SSB"));
         assert!(back.mode_list().any(|m| m == "JT9"));
-        assert_eq!(back.band_map_filter(), "JT9");
+        assert_eq!(back.band_map_filter(&[]), "JT9");
         s.show_mode("JT9", false);
         s.show_mode("JT9", true);
-        assert_eq!(s.band_map_filter(), "", "ponowne zaznaczenie nie przywraca filtra");
+        assert_eq!(s.band_map_filter(&[]), "", "ponowne zaznaczenie nie przywraca filtra");
 
         s.modes.clear();
         assert_eq!(read(&ron::to_string(&s).unwrap()).mode_list().count(), 0, "pusty wybór zostaje");
         let s = read("(station_name: \"RUN1\", modes: [\"XYZ\", \"FT8\"], band_map: (mode_filter: \"XYZ\"))");
         assert!(s.mode_list().eq(["FT8"]));
-        assert_eq!((s.band_map_filter(), s.station_name.as_str()), ("", "RUN1"));
+        assert_eq!((s.band_map_filter(&[]), s.station_name.as_str()), ("", "RUN1"));
     }
 
     #[test]

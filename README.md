@@ -17,7 +17,25 @@ Plan prac i specyfikacje są w `openspec/` (zmiana `openspec/changes/add-log-cor
 
 ## Układ Contest w New QSO
 
-W menu **Contest** wybierz **Przełącz tryb Standard / Contest** albo użyj Ctrl+L (Cmd+L na macOS). Program zapamiętuje tryb i profil zawodów dla aktywnego logu. Formularz Contest ma cztery wiersze. W pierwszym jest Profil QSO, a po prawej azymuty krótkiej (SP) i długiej drogi (LP) oraz odległość w km; znak „≈” oznacza pozycję przybliżoną środkiem kraju DXCC. Drugi wiersz to znak, RST nadany, **Grupa nad.**, RST odebrany i **Grupa odb.**. Każda grupa jest jednym polem z wartościami w kolejności z definicji zawodów, oddzielonymi spacją, np. „MA 015”. Grupę nadaną program proponuje z Profilu QSO i kolejnego numeru; poprawka poza numerem przechodzi na następne QSO. Przy zapisie numer trafia do kolumny `stx` albo `srx`, a pozostałe wartości do `stx_string` albo `srx_string`. Spacja w polu znaku przenosi fokus do grupy odebranej, a w polach grup wpisuje odstęp. Tab i Shift+Tab krążą po polach drugiego wiersza; z grupy odebranej Tab wraca do znaku. Trzeci wiersz to częstotliwość, pasmo, emisja, przyciski Run i S&P, szybkość CW i Zapisz, a czwarty przyciski F1–F8. Oznaczenie duplikatu uwzględnia aktywny profil, pasmo i grupę emisji.
+W menu **Contest** wybierz **Przełącz tryb Standard / Contest** albo użyj Ctrl+L (Cmd+L na macOS). Program zapamiętuje tryb i profil zawodów dla aktywnego logu. Formularz Contest ma pięć wierszy. W pierwszym jest Profil QSO, a po prawej azymuty krótkiej (SP) i długiej drogi (LP) oraz odległość w km; znak „≈” oznacza pozycję przybliżoną środkiem kraju DXCC. Drugi wiersz to znak, RST nadany, **Grupa nad.**, RST odebrany i **Grupa odb.**. Każda grupa jest jednym polem z wartościami w kolejności z definicji zawodów, oddzielonymi spacją, np. „MA 015”. Grupę nadaną program proponuje z Profilu QSO i kolejnego numeru; poprawka poza numerem przechodzi na następne QSO. Przy zapisie numer trafia do kolumny `stx` albo `srx`, a pozostałe wartości do `stx_string` albo `srx_string`. Spacja w polu znaku przenosi fokus do grupy odebranej, a w polach grup wpisuje odstęp. Tab i Shift+Tab krążą po polach drugiego wiersza; z grupy odebranej Tab wraca do znaku. Trzeci wiersz to częstotliwość, emisja i szybkość CW, czwarty Run, S&P i Zapisz, a piąty przyciski F1–F8. Oznaczenie duplikatu uwzględnia aktywny profil, pasmo i grupę emisji.
+
+Pasmo wynika w trybie Contest zawsze z częstotliwości, więc bez niej QSO się nie zapisze. Bez połączonego radia wystarczy przybliżona, np. 14000; zostaje ona na kolejne QSO.
+
+Emisję wybiera się z listy emisji zawodów, a gdy definicja zawodów ich nie podaje, z emisji zaznaczonych w Ustawieniach na karcie **Emisje**. Wybór z listy robi trzy rzeczy naraz:
+
+- ustawia tę emisję w filtrze Band Mapy (zmiana emisji w radiu i kliknięcie spotu filtra nie zmieniają),
+- przestawia połączone radio na tę emisję bez zmiany częstotliwości; dla SSB wstęga wynika z częstotliwości, a dla emisji cyfrowych poza RTTY radio dostaje `PKTUSB`,
+- przy przejściu między fonią a CW lub emisją cyfrową zmienia domyślny RST z 599 na 59 albo odwrotnie. Raport wpisany ręcznie, np. 579, zostaje.
+
+RST zmienia się tak samo po zmianie emisji w radiu. Pole emisji pokazuje też wstęgę z radia, np. USB, której nie ma na liście; zawody SSB ją przyjmują.
+
+Czerwona ramka oznacza pole z błędem: znak, RST, grupę, częstotliwość albo emisję. Pojawia się w trzech sytuacjach:
+
+- przy próbie zapisu QSO, na wszystkich błędnych polach naraz, także pustych; przyczynę podaje pasek stanu,
+- po wyjściu z pola, którego treść została zmieniona, np. Tabem, spacją albo kliknięciem w inne miejsce; puste pole czeka wtedy do próby zapisu,
+- gdy Enter przenosi kursor do zaczętej, ale niepełnej wymiany odebranej.
+
+Ramka znika od razu po zmianie treści pola i po wyczyszczeniu formularza.
 
 Skróty zawodów to Ctrl+↑ i Ctrl+↓, Alt+Q, Alt+U, F1–F8 oraz Esc przerywający nadawanie CW. W trybie Contest działają wszystkie tak samo, z każdego okna i każdej ramki programu. Nie działają przy otwartym oknie dialogowym oraz w oknach Ustawienia i Edycja QSO: Esc zamyka tam okno dialogowe, a radio nadaje dalej.
 
@@ -132,7 +150,7 @@ Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapami�
 
 `settings.ron` jest plikiem tekstowym w formacie RON. Możesz go edytować po zamknięciu programu, np. zmienić nazwę stanowiska na `station_name: "RUN1"`. Warto wcześniej zachować kopię pliku. Brakujące pola przyjmują wartości domyślne. Jeśli plik ma błąd składni, program uruchomi się z ustawieniami domyślnymi.
 
-Karta **Emisje** w Ustawieniach zawiera emisje, które program pokazuje na listach wyboru, w grupach CW, Fonia i Cyfrowe. Lista jest wspólna dla całego programu; na razie korzysta z niej filtr emisji [Band Mapy](#dx-cluster). Na początku zaznaczone są CW, SSB, AM, FM, FT8, FT4, RTTY, PSK31, JT65, Q65 i MSK144. Odznaczenie emisji nie zmienia zapisanych QSO, importu ani eksportu, a QSO w tej emisji nadal można zapisać.
+Karta **Emisje** w Ustawieniach zawiera emisje, które program pokazuje na listach wyboru, w grupach CW, Fonia i Cyfrowe. Lista jest wspólna dla całego programu; korzysta z niej filtr emisji [Band Mapy](#dx-cluster) i New QSO w zawodach, których definicja nie podaje emisji. Na początku zaznaczone są CW, SSB, AM, FM, FT8, FT4, RTTY, PSK31, JT65, Q65 i MSK144. Odznaczenie emisji nie zmienia zapisanych QSO, importu ani eksportu, a QSO w tej emisji nadal można zapisać.
 
 ## Dziennik programu
 
@@ -387,7 +405,7 @@ Okno Cluster (menu Okno → Cluster) pokazuje spoty z serwerów DX Cluster. Prog
 
 Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
 
-**Filtr emisji Band Mapy:** lista nad skalą wybiera, które spoty pokazuje Band Mapa: „Wszystkie emisje”, grupę „Fonia” albo „Cyfrowe” lub jedną z emisji zaznaczonych w Ustawieniach na karcie Emisje. Grupy obejmują też emisje odznaczone w Ustawieniach. Spot, którego emisji program nie zna, jest widoczny przy każdym wyborze, a spot w SSB pasuje także do USB i LSB. Wybór jest wspólny dla wszystkich pasm i zostaje po ponownym uruchomieniu. Okna Cluster nie zmienia.
+**Filtr emisji Band Mapy:** lista nad skalą wybiera, które spoty pokazuje Band Mapa: „Wszystkie emisje”, grupę „Fonia” albo „Cyfrowe” lub jedną z emisji zaznaczonych w Ustawieniach na karcie Emisje. W trybie Contest są na niej także emisje zawodów, a wybór emisji w New QSO ustawia filtr. Po wyjściu z zawodów emisja spoza listy wraca do „Wszystkie emisje”. Grupy obejmują też emisje odznaczone w Ustawieniach. Spot, którego emisji program nie zna, jest widoczny przy każdym wyborze, a spot w SSB pasuje także do USB i LSB. Wybór jest wspólny dla wszystkich pasm i zostaje po ponownym uruchomieniu. Okna Cluster nie zmienia.
 
 **Czyszczenie Band Mapy:** prawy przycisk myszy na skali Band Mapy otwiera menu z dwoma poleceniami. „Wyczyść starsze niż 15 min” usuwa ze skali bieżącego pasma spoty rysowane bledziej, także spoza widocznego zakresu, a „Wyczyść wszystkie pasma” usuwa wszystkie. Oba polecenia obejmują też spoty ukryte przez filtr emisji. W oknie Cluster spoty zostają. Wyczyszczona stacja wraca na skalę, gdy przyjdzie jej nowszy spot. Menu zamyka Esc albo kliknięcie obok niego.
 

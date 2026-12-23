@@ -23,7 +23,7 @@ use crate::geom::{Rect, Vec2, pos2, vec2};
 use crate::i18n::Lang;
 use crate::listview::SortColumn;
 use crate::settings::{WorkMode, STATION_NAME_MAX, Settings, WindowKind, WindowMode, validate_station_name};
-use crate::state::{Command, Core, DeleteDialog, EditQso, Effects, Kind, ProfileEditor, RefKind, SettingsTab};
+use crate::state::{Command, ContestField, Core, DeleteDialog, EditQso, Effects, Kind, ProfileEditor, RefKind, SettingsTab};
 use crate::windows::{Workspace, clamp_rect};
 
 #[path = "contest_app.rs"]
@@ -42,6 +42,7 @@ pub const RECEIVED_RST_ID: &str = "contest-received-rst";
 pub const SENT_RST_ID: &str = "contest-sent-rst";
 pub const SENT_GROUP_ID: &str = "contest-sent-group";
 pub const RECEIVED_GROUP_ID: &str = "contest-received-group";
+pub const FREQ_ID: &str = "contest-freq";
 pub const OPERATOR_ID: &str = "operator-new";
 /// Opóźnienie zapisu ustawień po zmianie (D5): przeciąganie granic nie zapisuje przy każdym ruchu.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -221,6 +222,12 @@ pub enum Message {
     ContestCancel,
     /// Tekst grupy wymiany nadawanej (`sent`) albo odebranej (redesign-contest-qso-entry).
     ContestGroup { sent: bool, value: String },
+    /// Emisja wybrana z listy w układzie Contest.
+    ContestMode(String),
+    /// Naciśnięcie przycisku myszy w oknie `id` przy aktywnych zawodach.
+    ContestPress(window::Id),
+    /// Pole z fokusem po zmianie fokusu; `None`: żadne z identyfikatorem.
+    ContestFocus(Option<iced::widget::Id>),
     /// Run albo S&P wybrane przyciskiem radiowym.
     SetRunMode(oxilog_core::entry_messages::OperatingMode),
     EditCwTemplate(OperatingMode, usize, bool, String),
@@ -869,6 +876,17 @@ impl App {
                 keep.then(|| Message::Event(id, e, status == event::Status::Captured))
             }),
         ];
+        if self.active_contest.is_some() {
+            // Wyjście z pola myszą (highlight-contest-entry-errors D3); liczy się także
+            // kliknięcie przechwycone przez widżet.
+            subs.push(event::listen_raw(|e, _, id| {
+                let pressed = matches!(
+                    e,
+                    Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) | Event::Touch(iced::touch::Event::FingerPressed { .. })
+                );
+                pressed.then_some(Message::ContestPress(id))
+            }));
+        }
         if self.needs_redraw_tick() {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::RedrawTick));
         }
@@ -1005,6 +1023,16 @@ impl App {
             Message::Entry(f, v) => {
                 self.entry_active = true;
                 self.spot_armed = false;
+                let field = match f {
+                    EntryField::Call => Some(ContestField::Call),
+                    EntryField::RstSent => Some(ContestField::RstSent),
+                    EntryField::RstRcvd => Some(ContestField::RstRcvd),
+                    EntryField::Freq => Some(ContestField::Freq),
+                    _ => None,
+                };
+                if let Some(field) = field {
+                    self.contest_field_edited(field);
+                }
                 if let Some(log) = &mut self.core.log {
                     let e = &mut log.entry;
                     match f {
@@ -1046,6 +1074,7 @@ impl App {
                     {
                         // Spacja w znaku: do grupy odebranej (albo RST, gdy zawody nie mają innych
                         // składników); w RST odebranym: do grupy odebranej.
+                        self.leave_contest_field();
                         return if f == EntryField::Call {
                             operation::focus(self.received_focus())
                         } else {
@@ -1096,10 +1125,18 @@ impl App {
             Message::ContestGroup { sent, value } => {
                 // Spacja w grupie to odstęp między składnikami (bez zmiany fokusu).
                 self.entry_active = true;
+                self.contest_field_edited(if sent { ContestField::GroupSent } else { ContestField::GroupRcvd });
                 if let Some(log) = self.core.log.as_mut() {
                     *(if sent { &mut log.contest_sent_text } else { &mut log.contest_rcvd }) = Some(value);
                 }
             }
+            Message::ContestMode(mode) => self.choose_contest_mode(mode),
+            Message::ContestPress(id) => {
+                if self.entry_window(id) && self.core.log.as_ref().is_some_and(|log| log.entry.editing.is_some()) {
+                    return crate::contest_entry::focused_id().map(Message::ContestFocus);
+                }
+            }
+            Message::ContestFocus(focused) => self.contest_focus(focused.as_ref()),
             Message::SetRunMode(mode) => {
                 // Przyciski są w New QSO, więc zaraz po kliknięciu działają też jego skróty.
                 self.entry_active = true;
@@ -1929,6 +1966,7 @@ impl App {
             AfterMessage::KeepFocus | AfterMessage::FocusExchange => {
                 self.send_cw(step.keys);
                 if step.after == AfterMessage::FocusExchange {
+                    self.check_started_exchange();
                     operation::focus(target)
                 } else {
                     Task::none()
@@ -2018,6 +2056,10 @@ impl App {
         if self.active_contest.is_some() && self.core.qso_save_pending() {
             return false;
         }
+        if self.active_contest.is_some() && let Some(log) = &mut self.core.log {
+            log.entry.checked.extend(ContestField::ALL);
+            log.entry.editing = None;
+        }
         let Some(log) = &self.core.log else { return false };
         let e = &log.entry;
         let result = (|| {
@@ -2057,6 +2099,12 @@ impl App {
             if let Some(active) = &self.active_contest {
                 if active.state.is_none() {
                     return Err(tr!("contest-loading"));
+                }
+                // Układ Contest nie ma pola pasma, więc bez częstotliwości nie ma też pasma
+                // (improve-contest-entry-mode D3).
+                if qso.freq_hz.is_none() {
+                    let kind = oxilog_core::error::Invalid::Required;
+                    return Err(crate::i18n::core_error(&oxilog_core::Error::Validation { field: oxilog_core::field::FREQ, kind }));
                 }
                 if !active.definition.allows(self.contest_station_country(), qso.dxcc.dxcc, qso.band.as_deref(), &qso.mode) {
                     return Err(tr!("contest-ineligible"));
@@ -2351,7 +2399,8 @@ impl App {
                             None if back => operation::focus_previous(),
                             None => operation::focus_next(),
                         }
-                    });
+                    })
+                    .chain(crate::contest_entry::focused_id().map(Message::ContestFocus));
                 }
                 keyboard::Key::Named(Named::Tab) if !captured => {
                     // Przed przejściem dalej: czy fokus opuszcza pole znaku (sprawdzenie w callbooku).
@@ -2709,7 +2758,7 @@ impl App {
         let station = crate::bandmap::next_station(
             self.spots.spots(),
             &self.bandmap_hidden,
-            self.settings.band_map_filter(),
+            self.band_map_filter(),
             band,
             (self.entry_freq().unwrap_or(my_freq), self.spot_selected.and_then(|id| self.spots.get(id))),
             up,
@@ -6453,7 +6502,7 @@ mod integration {
         app.rig_state = Some(crate::rig::RigState { freq_hz: 14_025_000, mode: "CW".into() });
         let visible = |app: &App| -> Vec<String> {
             let range = crate::bandmap::Range { lo: 14_000_000, hi: 14_350_000 };
-            let mut calls: Vec<String> = crate::bandmap::visible_spots(app.spots.spots(), &app.bandmap_hidden, app.settings.band_map_filter(), "20M", range)
+            let mut calls: Vec<String> = crate::bandmap::visible_spots(app.spots.spots(), &app.bandmap_hidden, app.band_map_filter(), "20M", range)
                 .iter().map(|s| s.dx_call.clone()).collect();
             calls.sort();
             calls
@@ -6475,12 +6524,12 @@ mod integration {
         let _task = app.update(Message::BandMapMenu(Some(crate::bandmap::MenuPlace { x: 10.0, y: 10.0, width: 200.0 })));
         assert!(app.bandmap_menu.is_some());
         let _task = app.update(Message::BandMapMenu(None));
-        assert_eq!((app.bandmap_menu, app.settings.band_map_filter()), (None, "CW"));
+        assert_eq!((app.bandmap_menu, app.band_map_filter()), (None, "CW"));
 
         // Odznaczenie wybranej emisji w Ustawieniach.
         let _task = app.update(Message::ShowMode("CW", false));
         let _task = app.update(Message::ShowMode("CW", true));
-        assert_eq!(app.settings.band_map_filter(), "");
+        assert_eq!(app.band_map_filter(), "");
         assert_eq!(visible(&app), ["G4ABC", "OK1XYZ"]);
 
         // Czyszczenie obejmuje spoty ukryte przez filtr.
@@ -7324,12 +7373,12 @@ mod integration {
         let package = test_contests();
         app.contest_dirs.package = Some(package.clone());
         app.toggle_contest();
-        assert_eq!(app.contest_catalog.definitions.len(), 6);
+        assert_eq!(app.contest_catalog.definitions.len(), 7);
         app.cancel_contest();
         std::fs::create_dir(&user).unwrap();
         std::fs::copy(package.join("test-ssb.ron"), user.join("sp9-sprint.ron")).unwrap();
         app.toggle_contest();
-        assert_eq!(app.contest_catalog.definitions.len(), 7);
+        assert_eq!(app.contest_catalog.definitions.len(), 8);
         assert!(app.contest_catalog.definitions.contains_key("sp9-sprint"));
         drop(app);
         for dir in [package, user] {
@@ -7361,6 +7410,9 @@ mod integration {
             );
             std::fs::write(dir.join(format!("{id}.ron")), ron).unwrap();
         }
+        let any = r#"(name: "test-any-mode", contest_id: "test-any-mode", dupe: PerBandMode,
+            exchange: [(when: Any, sent: [Rst, Serial], rcvd: [Rst, Serial])], multipliers: [], scoring: [(points: 1)])"#;
+        std::fs::write(dir.join("test-any-mode.ron"), any).unwrap();
         dir
     }
 
@@ -7878,6 +7930,402 @@ mod integration {
     }
 
     /// preserve-ssb-sideband 3.1: w zawodach SSB New QSO zachowuje LSB przy wejściu, QSO na
+    /// Wpis w New QSO: emisja, pasmo i oba raporty.
+    fn signal(app: &App) -> (&str, &str, &str, &str) {
+        let e = &app.core.log.as_ref().unwrap().entry;
+        (&e.mode, &e.band, &e.rst_sent, &e.rst_rcvd)
+    }
+
+    fn rig_reads(app: &mut App, freq_hz: i64, mode: &str) {
+        let _task = app.update(Message::Rig(crate::rig::RigEvent::State(crate::rig::RigState { freq_hz, mode: mode.into() })));
+    }
+
+    /// improve-contest-entry-mode 2.1, 2.4, 2.5: lista emisji, filtr Band Mapy, radio i RST.
+    #[tokio::test]
+    async fn emisja_z_listy_w_contest() {
+        use crate::rig::RigCommand;
+        let (mut app, path, catalog) = app_in_test_contest("spdxcontest").await;
+        let mut commands = fake_rig(&mut app, 7_012_500, "CW");
+        app.rig_last = app.rig_state.clone();
+        let _task = app.update(Message::Entry(EntryField::Freq, "7012,5".into()));
+        for (field, value) in [(EntryField::Call, "DL1ABC"), (EntryField::RstRcvd, "579")] {
+            let _task = app.update(Message::Entry(field, value.into()));
+        }
+        let _task = app.update(Message::ContestGroup { sent: false, value: "001".into() });
+        assert_eq!(app.contest_modes(), ["CW", "SSB"]);
+        assert_eq!((signal(&app), app.band_map_filter()), (("CW", "40M", "599", "579"), ""));
+
+        // Wybór: filtr, radio bez częstotliwości, domyślny raport; reszta wpisu zostaje.
+        let _task = app.update(Message::ContestMode("SSB".into()));
+        assert_eq!((signal(&app), app.band_map_filter()), (("SSB", "40M", "59", "579"), "SSB"));
+        assert_eq!(commands.try_recv().unwrap(), RigCommand::Mode("LSB".into()));
+        assert!(commands.try_recv().is_err());
+        assert_eq!((app.core.log.as_ref().unwrap().entry.call.as_str(), app.contest_group_text(false).as_str()), ("DL1ABC", "001"));
+        // Radio nie przyjęło emisji: odczyt bez zmiany nie cofa wyboru.
+        rig_reads(&mut app, 7_012_500, "CW");
+        assert_eq!(signal(&app).0, "SSB");
+        // Radio przeszło na LSB: wstęga w polu, lista i filtr bez zmian.
+        rig_reads(&mut app, 7_012_500, "LSB");
+        assert_eq!((signal(&app), app.band_map_filter()), (("LSB", "40M", "59", "579"), "SSB"));
+        assert_eq!(app.contest_modes(), ["CW", "SSB"]);
+        drop(app.view(app.main_id));
+        // Ponowny wybór SSB zostawia wstęgę radia, ale ustawia filtr.
+        let _task = app.update(Message::BandMapMode(String::new()));
+        let _task = app.update(Message::ContestMode("SSB".into()));
+        assert!(commands.try_recv().is_err());
+        assert_eq!(app.band_map_filter(), "SSB");
+
+        // Zmiana w radiu: raport tak, filtr nie; pusty raport zostaje pusty.
+        let _task = app.update(Message::Entry(EntryField::RstRcvd, String::new()));
+        rig_reads(&mut app, 7_012_500, "USB");
+        assert_eq!(signal(&app).2, "59", "zmiana wstęgi");
+        rig_reads(&mut app, 7_012_500, "CW");
+        assert_eq!((signal(&app), app.band_map_filter()), (("CW", "40M", "599", ""), "SSB"));
+
+        // Spot w innej emisji nie zmienia filtra.
+        let _task = app.update(Message::BandMapMode(String::new()));
+        app.spots.add(oxilog_core::spot::Spot { mode: Some("SSB"), ..band_spot("OK1XYZ", 7_100_000, 1) }, unix_now());
+        let id = app.spots.spots()[0].id;
+        let _task = app.open_spot(id);
+        let _task = app.after_update();
+        assert_eq!((signal(&app), app.band_map_filter()), (("SSB", "40M", "59", "59"), ""));
+
+        // Bez radia wybór zmienia tylko New QSO.
+        while commands.try_recv().is_ok() {}
+        app.rig_state = None;
+        app.core.status = None;
+        let _task = app.update(Message::ContestMode("CW".into()));
+        assert!(commands.try_recv().is_err() && app.core.status.is_none());
+        assert_eq!(signal(&app).0, "CW");
+        finish(app, path, catalog);
+    }
+
+    /// improve-contest-entry-mode 1.1, 2.1: definicja bez emisji.
+    #[tokio::test]
+    async fn zawody_bez_podanych_emisji() {
+        let (mut app, path, catalog) = app_in_test_contest_with("test-any-mode", &[(EntryField::Mode, "RTTY")]).await;
+        assert_eq!(signal(&app).0, "RTTY", "wejście w zawody zachowuje emisję");
+        app.settings.modes = ["CW", "SSB", "FT8"].map(str::to_owned).into();
+        assert_eq!(app.contest_modes(), ["CW", "SSB", "FT8"]);
+        for (count, call, mode) in [(1, "DL1ABC", "CW"), (2, "DL2ABC", "FT8")] {
+            let _task = app.update(Message::ContestMode(mode.into()));
+            let _task = app.update(Message::Entry(EntryField::Call, call.into()));
+            let _task = app.update(Message::ContestGroup { sent: false, value: "7".into() });
+            assert!(app.submit_qso(), "{:?}", app.core.status);
+            until(&mut app, |app| app.active_contest.as_ref().and_then(|a| a.state.as_ref()).is_some_and(|s| s.summary.qsos == count)).await;
+        }
+        assert_eq!(app.core.log.as_ref().unwrap().rows.len(), 2);
+        // Bez emisji QSO się nie zapisuje.
+        let _task = app.update(Message::Entry(EntryField::Mode, String::new()));
+        let _task = app.update(Message::Entry(EntryField::Call, "DL3ABC".into()));
+        let _task = app.update(Message::ContestGroup { sent: false, value: "8".into() });
+        app.core.status = None;
+        app.submit_qso();
+        until(&mut app, |app| app.core.status.as_ref().is_some_and(|(_, error)| *error)).await;
+        assert_eq!(app.core.log.as_ref().unwrap().rows.len(), 2);
+        finish(app, path, catalog);
+    }
+
+    /// improve-contest-entry-mode 2.2: emisje zawodów w filtrze Band Mapy.
+    #[tokio::test]
+    async fn filtr_band_mapy_z_emisja_zawodow() {
+        let (mut app, path, catalog) = app_in_test_contest("pga-digi").await;
+        for (call, khz, mode) in [("SP1PSK", 3_581, "PSK31"), ("SP1RTT", 3_582, "RTTY"), ("SP1CWW", 3_583, "CW")] {
+            app.spots.add(oxilog_core::spot::Spot { mode: Some(mode), ..band_spot(call, khz * 1000, 1) }, unix_now());
+        }
+        let _task = app.update(Message::BandMapMode("PSK".into()));
+        assert_eq!(app.band_map_filter(), "PSK");
+        let range = crate::bandmap::Range { lo: 3_500_000, hi: 3_800_000 };
+        let calls: Vec<_> = crate::bandmap::visible_spots(app.spots.spots(), &app.bandmap_hidden, app.band_map_filter(), "80M", range).iter().map(|s| s.dx_call.clone()).collect();
+        assert_eq!(calls, ["SP1PSK"]);
+        if !app.ws.is_open(WindowKind::BandMap) {
+            let _task = app.run(Command::ToggleWindow(WindowKind::BandMap));
+        }
+        let _task = app.update(Message::Entry(EntryField::Freq, "3580".into()));
+        drop(app.view(app.main_id));
+
+        // Ponowne uruchomienie: przed wczytaniem zawodów filtr jest nieznany, potem wraca.
+        let settings = app.settings.clone();
+        let contests = std::mem::take(&mut app.contest_catalog);
+        drop(app);
+        let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
+        app.contest_catalog = contests;
+        assert_eq!(app.band_map_filter(), "");
+        until(&mut app, |app| app.active_contest.is_some()).await;
+        assert_eq!(app.band_map_filter(), "PSK");
+
+        // Wyjście z zawodów kasuje emisję spoza listy na stałe, a znaną zostawia.
+        app.toggle_contest();
+        assert_eq!((app.band_map_filter(), app.settings.band_map.mode_filter.as_str()), ("", ""));
+        let _task = app.update(Message::BandMapMode("RTTY".into()));
+        app.toggle_contest();
+        app.choose_contest("pga-digi".into());
+        app.accept_contest();
+        until(&mut app, |app| app.active_contest.is_some()).await;
+        assert_eq!(app.band_map_filter(), "RTTY");
+        app.toggle_contest();
+        assert_eq!(app.band_map_filter(), "RTTY");
+        finish(app, path, catalog);
+    }
+
+    /// improve-contest-entry-mode 2.3: pasmo tylko z częstotliwości.
+    #[tokio::test]
+    async fn pasmo_z_czestotliwosci_w_contest() {
+        let (mut app, path, catalog) = app_in_test_contest_with("spdxcontest", &[(EntryField::Band, "40M")]).await;
+        let fill = |app: &mut App, call: &str, khz: &str| {
+            let _task = app.update(Message::Entry(EntryField::Freq, khz.into()));
+            let _task = app.update(Message::Entry(EntryField::Call, call.into()));
+            let _task = app.update(Message::ContestGroup { sent: true, value: "K".into() });
+            let _task = app.update(Message::ContestGroup { sent: false, value: "001".into() });
+        };
+        let required = tr!("error-required", field = crate::i18n::field_label(oxilog_core::field::FREQ));
+        // Pasmo wpisane w układzie Standard i skasowana częstotliwość.
+        fill(&mut app, "DL1ABC", "");
+        assert_eq!(signal(&app).1, "");
+        assert!(!app.submit_qso());
+        assert_eq!(app.core.status, Some((required.clone(), true)));
+        assert!(crate::applog::with(|l| l.shown(crate::applog::Level::Error).any(|e| e.source == "app" && e.text == required)));
+        assert_eq!(app.contest_group_text(false), "001", "wpis zostaje");
+        // Częstotliwość poza pasmami zawodów.
+        fill(&mut app, "DL1ABC", "10115");
+        assert!(!app.submit_qso());
+        assert_eq!(app.core.status, Some((tr!("contest-ineligible"), true)));
+
+        fill(&mut app, "DL1ABC", "7012,5");
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1 && app.active_contest.as_ref().unwrap().state.is_some()).await;
+        assert_eq!(app.core.log.as_ref().unwrap().rows[0].band.as_deref(), Some("40M"));
+        // Duplikat zależy od samej częstotliwości.
+        fill(&mut app, "DL1ABC", "7020");
+        assert!(app.core.log.as_ref().unwrap().entry.duplicate);
+        fill(&mut app, "DL1ABC", "14020");
+        assert!(!app.core.log.as_ref().unwrap().entry.duplicate);
+
+        // Układ Standard: samo pasmo wystarcza, a RST nie idzie za emisją.
+        app.toggle_contest();
+        until(&mut app, |app| {
+            let log = app.core.log.as_ref().unwrap();
+            log.profiles.iter().any(|p| p.name == "Dom" && Some(p.id) == log.session.active_profile())
+        })
+        .await;
+        for (field, value) in [(EntryField::Call, "DL9ABC"), (EntryField::Freq, ""), (EntryField::Band, "20M"), (EntryField::RstSent, "599"), (EntryField::Mode, "SSB")] {
+            let _task = app.update(Message::Entry(field, value.into()));
+        }
+        assert_eq!((signal(&app).1, signal(&app).2), ("20M", "599"));
+        assert!(app.submit_qso());
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.iter().any(|r| r.call == "DL9ABC" && r.band.as_deref() == Some("20M"))).await;
+        finish(app, path, catalog);
+    }
+
+    /// Pola układu Contest z czerwoną ramką.
+    fn marked(app: &App) -> Vec<ContestField> {
+        ContestField::ALL.into_iter().filter(|f| app.contest_field_marked(*f)).collect()
+    }
+
+    fn type_entry(app: &mut App, field: EntryField, value: &str) {
+        let _task = app.update(Message::Entry(field, value.into()));
+    }
+
+    fn type_group(app: &mut App, sent: bool, value: &str) {
+        let _task = app.update(Message::ContestGroup { sent, value: value.into() });
+    }
+
+    /// Wynik odczytu fokusu po Tab albo kliknięciu.
+    fn focus_now(app: &mut App, id: Option<&'static str>) {
+        let _task = app.update(Message::ContestFocus(id.map(iced::widget::Id::new)));
+    }
+
+    /// highlight-contest-entry-errors 1.2, 2.1: próba zapisu oznacza dokładnie błędne pola,
+    /// a formularz bez błędu pola zapisuje QSO.
+    #[tokio::test]
+    async fn ramki_po_probie_zapisu() {
+        use ContestField::*;
+        // Stacja z Niemiec w SP DX: nadaje numer, odbiera województwo, tylko z Polską.
+        let (mut app, path, catalog) = app_in_test_contest_as("spdxcontest", &[], "DL1XYZ", 230).await;
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        let fill = |app: &mut App| {
+            for (field, value) in [(EntryField::Freq, "14025"), (EntryField::Mode, "CW"), (EntryField::Call, "SP9ABC"), (EntryField::RstSent, "599"), (EntryField::RstRcvd, "599")] {
+                type_entry(app, field, value);
+            }
+            type_group(app, true, "001");
+            type_group(app, false, "K");
+        };
+        type Break = fn(&mut App);
+        let cases: [(&[ContestField], Break); 16] = [
+            (&[Call], |a| {
+                type_entry(a, EntryField::Call, "");
+                type_group(a, false, "K");
+            }),
+            // Skasowanie znaku czyści też grupę odebraną.
+            (&[Call, GroupRcvd], |a| type_entry(a, EntryField::Call, "")),
+            (&[Call], |a| {
+                type_entry(a, EntryField::Call, "DL1ABC");
+                type_group(a, false, "5");
+            }),
+            (&[RstSent], |a| type_entry(a, EntryField::RstSent, "")),
+            (&[RstRcvd], |a| type_entry(a, EntryField::RstRcvd, " ")),
+            (&[GroupSent], |a| type_group(a, true, "X")),
+            (&[GroupSent], |a| type_group(a, true, "")),
+            (&[GroupRcvd], |a| type_group(a, false, "")),
+            (&[GroupRcvd], |a| type_group(a, false, "Q1")),
+            (&[Freq], |a| type_entry(a, EntryField::Freq, "")),
+            (&[Freq], |a| type_entry(a, EntryField::Freq, "abc")),
+            (&[Freq], |a| type_entry(a, EntryField::Freq, "10115")),
+            (&[Freq], |a| type_entry(a, EntryField::Freq, "13000")),
+            (&[Mode], |a| type_entry(a, EntryField::Mode, "")),
+            (&[Mode], |a| type_entry(a, EntryField::Mode, "FT8")),
+            (&[GroupRcvd, Freq, Mode], |a| {
+                type_group(a, false, "Q1");
+                type_entry(a, EntryField::Freq, "10115");
+                type_entry(a, EntryField::Mode, "FT8");
+            }),
+        ];
+        for (index, (expected, spoil)) in cases.into_iter().enumerate() {
+            fill(&mut app);
+            spoil(&mut app);
+            app.core.status = None;
+            app.submit_qso();
+            assert_eq!(marked(&app), expected, "przypadek {index}");
+            until(&mut app, |app| app.core.status.as_ref().is_some_and(|(_, error)| *error)).await;
+            assert!(app.core.log.as_ref().unwrap().rows.is_empty(), "przypadek {index}");
+            assert_eq!(marked(&app), expected, "przypadek {index} po odpowiedzi rdzenia");
+            drop(app.view(app.main_id));
+            app.clear_contact();
+        }
+
+        // Dane zawodów jeszcze się wczytują: komunikat bez ramek.
+        fill(&mut app);
+        let state = app.active_contest.as_mut().unwrap().state.take();
+        assert!(!app.submit_qso());
+        assert_eq!((app.core.status.clone(), marked(&app)), (Some((tr!("contest-loading"), true)), vec![]));
+        app.active_contest.as_mut().unwrap().state = state;
+
+        // Poprawianie pola po polu, a potem zapis i pusty formularz bez ramek.
+        type_group(&mut app, false, "Q1");
+        type_entry(&mut app, EntryField::Mode, "FT8");
+        assert!(!app.submit_qso());
+        assert_eq!(marked(&app), [GroupRcvd, Mode]);
+        type_group(&mut app, false, "Q");
+        assert_eq!(marked(&app), [Mode], "zmiana treści usuwa ramkę tylko tego pola");
+        let _task = app.update(Message::ContestMode("CW".into()));
+        assert_eq!(marked(&app), [GroupRcvd], "wybór emisji to też wyjście z grupy");
+        type_group(&mut app, false, "K");
+        assert!(app.submit_qso(), "{:?}", app.core.status);
+        until(&mut app, |app| app.core.log.as_ref().unwrap().rows.len() == 1).await;
+        assert_eq!((entry_now(&app).0.as_str(), marked(&app)), ("", vec![]));
+        finish(app, path, catalog);
+    }
+
+    /// highlight-contest-entry-errors 1.3, 2.2: wyjście z pola i znikanie ramek.
+    #[tokio::test]
+    async fn ramki_po_wyjsciu_z_pola() {
+        use ContestField::*;
+        let (mut app, path, catalog) = app_in_test_contest("test-region").await;
+        type_entry(&mut app, EntryField::Call, "DL1ABC");
+        app.core.status = None;
+        for typed in ["M", "MA", "MA X"] {
+            type_group(&mut app, false, typed);
+            assert_eq!(marked(&app), [], "{typed}: w trakcie pisania");
+        }
+        // Kliknięcie we własne pole i w innym oknie nie jest wyjściem.
+        focus_now(&mut app, Some(RECEIVED_GROUP_ID));
+        let _task = app.update(Message::ContestPress(window::Id::unique()));
+        assert_eq!(marked(&app), []);
+        // Tab do znaku; bez komunikatu.
+        focus_now(&mut app, Some(CALL_ID));
+        assert_eq!((marked(&app), app.core.status.clone()), (vec![GroupRcvd], None));
+        type_group(&mut app, false, "MA 1");
+        assert_eq!(marked(&app), []);
+        focus_now(&mut app, Some(CALL_ID));
+        assert_eq!(marked(&app), [], "poprawna grupa");
+        // Puste pole czeka do próby zapisu.
+        type_group(&mut app, false, "");
+        focus_now(&mut app, None);
+        assert_eq!(marked(&app), []);
+        // Zmiana innego pola bez odczytu fokusu i spacja w znaku też są wyjściem.
+        type_group(&mut app, false, "ZZ 1");
+        type_entry(&mut app, EntryField::Call, "DL1AB");
+        assert_eq!(marked(&app), [GroupRcvd]);
+        type_entry(&mut app, EntryField::Call, "DL1AB ");
+        assert_eq!(app.core.log.as_ref().unwrap().entry.editing, None);
+        // Esc czyści wszystko; spot także.
+        for spot in [false, true] {
+            type_group(&mut app, false, "ZZ 1");
+            focus_now(&mut app, None);
+            assert_eq!(marked(&app), [GroupRcvd]);
+            if spot {
+                app.spots.add(band_spot("OK1XYZ", 14_030_000, 1), unix_now());
+                let id = app.spots.spots()[0].id;
+                let _task = app.open_spot(id);
+            } else {
+                let _task = app.update(Message::Event(app.main_id, operator_key(Named::Escape, keyboard::Modifiers::empty()), true));
+            }
+            assert!(app.core.log.as_ref().unwrap().entry.checked.is_empty(), "spot: {spot}");
+        }
+        // Wyjście z zawodów z tym samym formularzem.
+        type_entry(&mut app, EntryField::Freq, "abc");
+        focus_now(&mut app, None);
+        assert_eq!(marked(&app), [Freq]);
+        app.toggle_contest();
+        assert!(app.core.log.as_ref().unwrap().entry.checked.is_empty());
+        assert_eq!(marked(&app), []);
+        type_entry(&mut app, EntryField::Freq, "x");
+        assert_eq!(app.core.log.as_ref().unwrap().entry.editing, None, "układ Standard nie śledzi pól");
+        finish(app, path, catalog);
+    }
+
+    /// highlight-contest-entry-errors 2.1, 2.2: częstotliwość poza zawodami i przestrojenie.
+    #[tokio::test]
+    async fn ramka_czestotliwosci() {
+        let (mut app, path, catalog) = app_in_test_contest("spdxcontest").await;
+        app.cty = Some(std::sync::Arc::new(oxilog_core::dxcc::CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()));
+        // Grupa wpisana przed znakiem czeka z oceną na kraj korespondenta.
+        type_group(&mut app, false, "001");
+        focus_now(&mut app, Some(CALL_ID));
+        assert_eq!(marked(&app), []);
+        type_entry(&mut app, EntryField::Call, "DL1ABC");
+        type_group(&mut app, false, "K");
+        focus_now(&mut app, Some(CALL_ID));
+        assert_eq!(marked(&app), [ContestField::GroupRcvd]);
+        app.clear_contact();
+
+        let _commands = fake_rig(&mut app, 10_115_000, "CW");
+        app.rig_last = app.rig_state.clone();
+        type_entry(&mut app, EntryField::Freq, "10115");
+        assert_eq!(marked(&app), []);
+        focus_now(&mut app, Some(CALL_ID));
+        assert_eq!(marked(&app), [ContestField::Freq]);
+        rig_reads(&mut app, 14_025_000, "CW");
+        assert_eq!((app.core.log.as_ref().unwrap().entry.freq_khz.as_str(), marked(&app)), ("14025", vec![]));
+        finish(app, path, catalog);
+    }
+
+    /// highlight-contest-entry-errors 2.3: Enter przy niepełnej wymianie.
+    #[tokio::test]
+    async fn ramka_niepelnej_wymiany() {
+        use crate::rig::{MorseText, RigCommand};
+        let (mut app, path, catalog) = app_in_test_contest("test-region").await;
+        let mut commands = fake_rig(&mut app, 14_025_000, "CW");
+        app.settings.messages.run[4].text = "F5".into();
+        app.settings.messages.run[1].text = "F2".into();
+        app.settings.messages.search[3].text = "F4".into();
+        let sent = |text: &str| Ok(RigCommand::SendMorse(MorseText::parse(text).unwrap()));
+        type_entry(&mut app, EntryField::Call, "DL1ABC");
+        for (group, expected) in [("", vec![]), ("MA", vec![ContestField::GroupRcvd])] {
+            type_group(&mut app, false, group);
+            let _task = app.update(Message::ContestEnter);
+            assert_eq!((commands.try_recv(), marked(&app)), (sent("F5 F2"), expected));
+        }
+        let _task = app.update(Message::SetRunMode(OperatingMode::SearchAndPounce));
+        type_entry(&mut app, EntryField::Call, "DL1ABC");
+        type_group(&mut app, false, "MA 1");
+        type_entry(&mut app, EntryField::RstRcvd, "");
+        let _task = app.update(Message::ContestEnter);
+        assert_eq!((commands.try_recv(), marked(&app)), (sent("F4"), vec![ContestField::RstRcvd]));
+        assert!(app.core.log.as_ref().unwrap().rows.is_empty());
+        finish(app, path, catalog);
+    }
+
     /// USB z radia zapisuje się i liczy do wyniku, a FT8 jest odrzucane.
     #[tokio::test]
     async fn wstegi_w_zawodach_ssb() {

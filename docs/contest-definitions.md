@@ -126,7 +126,7 @@ Częsty błąd to brak `Some`: `adif: Cqz` daje komunikat `Expected option`. Mo�
 |---|---|---|
 | `name` | tak | nazwa na liście zawodów i w oknie **Contest** |
 | `contest_id` | tak | `CONTEST_ID` z ADIF; łączy definicję z profilem i z QSO. Weź nazwę z [listy `Contest_ID` w ADIF](https://www.adif.org/318/ADIF_318.htm), a gdy zawodów na niej nie ma, nazwę organizatora |
-| `modes` | tak | dozwolone emisje, co najmniej jedna |
+| `modes` | nie | dozwolone emisje; brak albo pusta lista oznacza wszystkie |
 | `bands` | nie | dozwolone pasma; brak albo pusta lista oznacza wszystkie |
 | `opponents` | nie | dozwolone pary krajów; brak albo pusta lista oznacza wszystkie |
 | `dupe` | tak | kiedy QSO jest duplikatem |
@@ -139,6 +139,8 @@ Częsty błąd to brak `Some`: `adif: Cqz` daje komunikat `Expected option`. Mo�
 ### `modes`
 
 Emisja ogólna obejmuje swoje podtryby ADIF: `"SSB"` dopuszcza USB i LSB, a `"MFSK"` także FT4. Gdy przy wejściu w zawody emisja w New QSO nie jest dozwolona, program ustawia pierwszą z listy.
+
+Lista emisji w New QSO pokazuje te emisje w tej samej kolejności. Bez `modes` pokazuje emisje zaznaczone w Ustawieniach na karcie **Emisje**, a przy wejściu w zawody emisja w New QSO się nie zmienia.
 
 ### `bands`
 
@@ -504,7 +506,7 @@ Plik z błędem jest pomijany, a pozostałe zawody działają. Nazwę pliku i op
 | `Unexpected missing field named …` | brakuje wymaganego pola |
 | `Unexpected field named …` | nieznane pole albo literówka |
 | `Unexpected variant named …` | nieznana nazwa, np. zła wielkość liter |
-| `name, contest_id, modes i exchange są wymagane` | jedno z tych pól jest puste |
+| `name, contest_id i exchange są wymagane` | jedno z tych pól jest puste |
 | `exchange zawiera puste lub powtórzone pole` | pusta lista `sent` lub `rcvd`, powtórzona nazwa pola albo `Choice` bez wariantów |
 | `scoring[2]: …` | błąd w trzeciej regule punktów (numeracja od 0) |
 | `exchange: wzór pola …` | pusty `Pattern` albo znak inny niż `A` i `9` |

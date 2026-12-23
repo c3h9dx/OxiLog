@@ -16,7 +16,7 @@ use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, FRAME_SPACING, 
 use crate::fields::format_value;
 use crate::i18n::{Lang, backend_label, field_label};
 use crate::settings::{WindowKind, WindowMode};
-use crate::state::{RefKind, SettingsTab};
+use crate::state::{ContestField, RefKind, SettingsTab};
 use crate::table::{OVERRIDDEN, bold, table};
 use crate::style::{self, WINDOW_RADIUS, rounded};
 
@@ -1226,6 +1226,10 @@ impl App {
                 label(route.unwrap_or_default()),
             ]
             .align_y(Alignment::Center);
+            // Czerwona ramka błędnego pola (highlight-contest-entry-errors D5).
+            let framed = |field: ContestField, input: text_input::TextInput<'static, Message>| {
+                if self.contest_field_marked(field) { input.style(style::field_error) } else { input }
+            };
             // Drugi wiersz: znak, RST nadany, grupa nadawana, RST odebrany, grupa odebrana.
             let has_rst = |sent| self.contest_fields(sent).iter().any(|f| matches!(f, oxilog_core::contest::Field::Rst));
             let group_hint = |sent| {
@@ -1233,47 +1237,57 @@ impl App {
             };
             // Podpisy nad polami; ostrzeżenie o duplikacie obok pola znaku.
             let call = input("", &e.call, 110.0, |s| Message::Entry(EntryField::Call, s)).id(CALL_ID).on_submit(Message::ContestEnter);
+            let call = framed(ContestField::Call, call);
             let mut call_input = row![call].spacing(4).align_y(Alignment::Center);
             if e.duplicate {
                 call_input = call_input.push(warn(tr!("entry-duplicate")));
             }
             let mut line = row![stacked(field_label(oxilog_core::field::CALL), call_input)].spacing(10);
             if has_rst(true) {
-                line = line.push(stacked(tr!("entry-rst-sent"), input("", &e.rst_sent, 40.0, |s| Message::Entry(EntryField::RstSent, s))
-                    .id(crate::app::SENT_RST_ID).on_submit(Message::ContestEnter)));
+                line = line.push(stacked(tr!("entry-rst-sent"), framed(ContestField::RstSent, input("", &e.rst_sent, 40.0, |s| Message::Entry(EntryField::RstSent, s))
+                    .id(crate::app::SENT_RST_ID).on_submit(Message::ContestEnter))));
             }
             let sent_hint = group_hint(true);
             if !sent_hint.is_empty() {
                 let text = self.contest_group_text(true);
-                line = line.push(stacked(tr!("contest-group-sent"), input(&sent_hint, &text, 140.0, |value| Message::ContestGroup { sent: true, value })
-                    .id(crate::app::SENT_GROUP_ID).on_submit(Message::ContestEnter)));
+                line = line.push(stacked(tr!("contest-group-sent"), framed(ContestField::GroupSent, input(&sent_hint, &text, 140.0, |value| Message::ContestGroup { sent: true, value })
+                    .id(crate::app::SENT_GROUP_ID).on_submit(Message::ContestEnter))));
             }
             if has_rst(false) {
-                line = line.push(stacked(tr!("entry-rst-rcvd"), input("", &e.rst_rcvd, 40.0, |s| Message::Entry(EntryField::RstRcvd, s))
-                    .id(RECEIVED_RST_ID).on_submit(Message::ContestEnter)));
+                line = line.push(stacked(tr!("entry-rst-rcvd"), framed(ContestField::RstRcvd, input("", &e.rst_rcvd, 40.0, |s| Message::Entry(EntryField::RstRcvd, s))
+                    .id(RECEIVED_RST_ID).on_submit(Message::ContestEnter))));
             }
             let rcvd_hint = group_hint(false);
             if !rcvd_hint.is_empty() {
                 let text = self.contest_group_text(false);
-                line = line.push(stacked(tr!("contest-group-rcvd"), input(&rcvd_hint, &text, 140.0, |value| Message::ContestGroup { sent: false, value })
-                    .id(crate::app::RECEIVED_GROUP_ID).on_submit(Message::ContestEnter)));
+                line = line.push(stacked(tr!("contest-group-rcvd"), framed(ContestField::GroupRcvd, input(&rcvd_hint, &text, 140.0, |value| Message::ContestGroup { sent: false, value })
+                    .id(crate::app::RECEIVED_GROUP_ID).on_submit(Message::ContestEnter))));
             }
-            // Trzeci wiersz: częstotliwość, pasmo, emisja, Run/S&P, szybkość CW i Zapisz.
+            // Trzeci wiersz: częstotliwość, emisja i szybkość CW; czwarty: Run/S&P i Zapisz.
             let mode = Some(self.contest_mode);
-            let above = |name: String, value: &str, width: f32, f: EntryField| {
-                stacked(name, input("", value, width, move |s| Message::Entry(f, s)).on_submit(submit.clone()))
-            };
-            let radio = row![
-                above(tr!("entry-freq"), &e.freq_khz, 80.0, EntryField::Freq),
-                above(field_label("band"), &e.band, 50.0, EntryField::Band),
-                above(field_label(oxilog_core::field::MODE), &e.mode, 50.0, EntryField::Mode),
-                radio(tr!("contest-run"), OperatingMode::Run, mode, Message::SetRunMode).size(14).text_size(SIZE),
-                radio(tr!("contest-sp"), OperatingMode::SearchAndPounce, mode, Message::SetRunMode).size(14).text_size(SIZE),
+            let freq = input("", &e.freq_khz, 80.0, |s| Message::Entry(EntryField::Freq, s)).id(crate::app::FREQ_ID).on_submit(submit);
+            let freq = framed(ContestField::Freq, freq);
+            // Pole pokazuje też emisję spoza listy, np. wstęgę z radia.
+            let current = Some(e.mode.clone()).filter(|m| !m.trim().is_empty());
+            let modes = pick_list(self.contest_modes(), current, Message::ContestMode)
+                .style(if self.contest_field_marked(ContestField::Mode) { style::pick_error } else { style::pick })
+                .text_size(SIZE)
+                .padding([4, 8])
+                .width(90);
+            let signal = row![
+                stacked(tr!("entry-freq"), freq),
+                stacked(field_label(oxilog_core::field::MODE), modes),
                 label(format!("{} WPM", self.settings.cw_wpm)),
-                btn(tr!("entry-save"), Some(Message::EntrySubmit)),
             ]
             .spacing(10)
             .align_y(Alignment::End);
+            let operating = row![
+                radio(tr!("contest-run"), OperatingMode::Run, mode, Message::SetRunMode).size(14).text_size(SIZE),
+                radio(tr!("contest-sp"), OperatingMode::SearchAndPounce, mode, Message::SetRunMode).size(14).text_size(SIZE),
+                btn(tr!("entry-save"), Some(Message::EntrySubmit)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
             let mut messages = row![].spacing(6);
             for (index, message) in self.settings.messages.bank(self.contest_mode).iter().enumerate() {
                 let key = (index + 1) as u8;
@@ -1281,7 +1295,7 @@ impl App {
                 let caption = if label.is_empty() { format!("F{key}") } else { format!("F{key} {label}") };
                 messages = messages.push(btn(caption, Some(Message::SendCwMacro(key))));
             }
-            let mut body = column![profile_row, line, radio, messages.wrap()].spacing(8);
+            let mut body = column![profile_row, line, signal, operating, messages.wrap()].spacing(8);
             if self.active_contest.as_ref().is_some_and(|active| active.definition.needs_country()) && self.cty.is_none() {
                 body = body.push(warn(tr!("contest-missing-cty")));
             }

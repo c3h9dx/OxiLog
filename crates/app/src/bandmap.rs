@@ -37,7 +37,7 @@ pub const PHONE: &str = "PHONE";
 pub const DIGITAL: &str = "DIGITAL";
 
 /// Ustawienia Band Map: rozpiętość skali zapamiętana dla każdego pasma osobno (D1) i filtr
-/// emisji wspólny dla pasm; do odczytu służy [`crate::settings::Settings::band_map_filter`].
+/// emisji wspólny dla pasm; do odczytu służy [`crate::app::App::band_map_filter`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BandMapSettings {
@@ -234,7 +234,7 @@ pub fn band_map_window(app: &App) -> Element<'_, Message> {
     let range = scale_range(freq, span, band);
     let lang_pl = crate::i18n::lang() == crate::i18n::Lang::Pl;
     let band_name = oxilog_core::band::band_for_freq(freq).unwrap_or_default();
-    let current = visible_spots(app.spots.spots(), &app.bandmap_hidden, app.settings.band_map_filter(), band_name, range);
+    let current = visible_spots(app.spots.spots(), &app.bandmap_hidden, app.band_map_filter(), band_name, range);
     let marks = current.iter().map(|s| {
         if let Some(mark) = app.contest_spot(s) {
             if mark.multiplier { Some(crate::dxcc_state::Mark::New) }
@@ -268,7 +268,13 @@ fn mode_picker(app: &App) -> Element<'_, Message> {
         pick(tr!("dxcc-group-digital"), DIGITAL.to_owned()),
     ];
     modes.extend(app.settings.mode_list().map(|m| pick(m, m.to_owned())));
-    let selected = modes.iter().find(|p| p.value == app.settings.band_map_filter()).cloned();
+    // Emisje zawodów niezaznaczone w Ustawieniach (improve-contest-entry-mode D2).
+    for mode in app.definition_modes() {
+        if !modes.iter().any(|p| p.value == mode) {
+            modes.push(pick(mode.clone(), mode));
+        }
+    }
+    let selected = modes.iter().find(|p| p.value == app.band_map_filter()).cloned();
     let list = pick_list(modes, selected, |p: Pick<String>| Message::BandMapMode(p.value))
         .on_open(Message::BandMapMenu(None))
         .style(crate::style::pick)

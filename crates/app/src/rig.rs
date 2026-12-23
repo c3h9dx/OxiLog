@@ -89,6 +89,8 @@ pub struct RigState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RigCommand {
     Tune { freq_hz: i64, mode: Option<String> },
+    /// Sama emisja w nazwie Hamlib, bez częstotliwości (improve-contest-entry-mode D7).
+    Mode(String),
     SendMorse(MorseText),
     StopMorse,
     KeySpeed(u8),
@@ -128,6 +130,17 @@ pub fn tune_command(enabled: bool, connected: bool, freq_hz: i64, mode: Option<&
         freq_hz,
         mode: mode.map(|m| oxilog_core::band::hamlib_mode_for_log(m, freq_hz).to_owned()),
     })
+}
+
+/// Polecenie zmiany samej emisji na `mode` (emisja w logu); `None`, gdy radio nie jest
+/// połączone albo pracuje już w tej emisji. Wybór SSB nie zmienia więc wstęgi ustawionej
+/// w radiu (improve-contest-entry-mode D7).
+pub fn mode_command(enabled: bool, state: Option<&RigState>, mode: &str) -> Option<RigCommand> {
+    use oxilog_core::band::{hamlib_mode_for_log, log_mode_for_hamlib, mode_matches};
+    let state = state.filter(|_| enabled)?;
+    let target = hamlib_mode_for_log(mode, state.freq_hz);
+    let already = state.mode.eq_ignore_ascii_case(target) || log_mode_for_hamlib(&state.mode).is_some_and(|now| mode_matches(mode, now));
+    (!already).then(|| RigCommand::Mode(target.to_owned()))
 }
 
 /// Limit odpowiedzi na jedno polecenie (D1).
@@ -255,6 +268,7 @@ impl RigLink for Conn {
                 }
                 Ok(())
             }
+            RigCommand::Mode(m) => self.set(&format!("M {m} 0")).await.map(drop),
             RigCommand::SendMorse(text) => self.morse_command(&format!("b {}", text.0), events).await,
             RigCommand::StopMorse => self.morse_command("\\stop_morse", events).await,
             RigCommand::KeySpeed(wpm) => self.morse_command(&format!("L KEYSPD {wpm}"), events).await,
@@ -412,6 +426,10 @@ impl HamlibLink {
                                     }
                                     true
                                 }
+                                RigCommand::Mode(m) => {
+                                    let _ = rig.set_mode(&m);
+                                    true
+                                }
                                 RigCommand::SendMorse(text) => rig.send_morse(&text.0).is_ok(),
                                 RigCommand::StopMorse => rig.stop_morse().is_ok(),
                                 RigCommand::KeySpeed(wpm) => rig.key_speed(wpm).is_ok(),
@@ -434,7 +452,7 @@ impl RigLink for HamlibLink {
     }
 
     async fn apply(&mut self, cmd: RigCommand, events: &mpsc::UnboundedSender<RigEvent>) -> Result<(), Lost> {
-        let morse = !matches!(cmd, RigCommand::Tune { .. });
+        let morse = !matches!(cmd, RigCommand::Tune { .. } | RigCommand::Mode(_));
         let (tx, rx) = oneshot::channel();
         self.requests.send(Request::Apply(cmd, tx)).map_err(|_| Lost)?;
         if !rx.await.map_err(|_| Lost)? && morse {
@@ -460,6 +478,22 @@ mod tests {
         assert_eq!(tune_command(true, true, 14_074_000, None), tune(14_074_000, None));
         assert_eq!(tune_command(true, false, 14_062_000, Some("CW")), None, "radio niepołączone");
         assert_eq!(tune_command(false, true, 14_062_000, Some("CW")), None, "sterowanie wyłączone");
+    }
+
+    #[test]
+    fn sama_emisja_tylko_gdy_radio_ma_inna() {
+        use super::{RigCommand, RigState, mode_command};
+        let cmd = |freq_hz: i64, now: &str, mode: &str| mode_command(true, Some(&RigState { freq_hz, mode: now.into() }), mode);
+        let set = |m: &str| Some(RigCommand::Mode(m.into()));
+        assert_eq!(cmd(7_012_500, "CW", "SSB"), set("LSB"));
+        assert_eq!(cmd(14_025_000, "CW", "SSB"), set("USB"));
+        assert_eq!(cmd(14_200_000, "LSB", "SSB"), None, "wstęga operatora zostaje");
+        assert_eq!(cmd(14_200_000, "LSB", "USB"), set("USB"));
+        assert_eq!(cmd(14_025_000, "CWR", "CW"), None);
+        assert_eq!(cmd(3_580_000, "LSB", "PSK"), set("PKTUSB"));
+        assert_eq!(cmd(3_580_000, "PKTUSB", "PSK"), None);
+        assert_eq!(mode_command(true, None, "CW"), None, "radio niepołączone");
+        assert_eq!(mode_command(false, Some(&RigState { freq_hz: 1, mode: "USB".into() }), "CW"), None, "sterowanie wyłączone");
     }
 
     use tokio::net::TcpListener;
@@ -566,6 +600,9 @@ mod tests {
         connection.apply(RigCommand::SendMorse(MorseText::parse("CQ SP9ABC").unwrap()), &events).await.unwrap();
         connection.apply(RigCommand::StopMorse, &events).await.unwrap();
         assert_eq!(fake.lock().unwrap().sets, ["L KEYSPD 28", "b CQ SP9ABC", "\\stop_morse"]);
+        // Sama emisja: bez polecenia częstotliwości.
+        connection.apply(RigCommand::Mode("LSB".into()), &events).await.unwrap();
+        assert_eq!(fake.lock().unwrap().sets[3..], ["M LSB 0"]);
         assert!(matches!(next(&mut replies).await, RigEvent::MorseRejected));
     }
 
@@ -721,6 +758,8 @@ mod tests {
         assert_eq!(link.read_state().await.unwrap(), state(14_025_000, "CW"));
         link.apply(RigCommand::Tune { freq_hz: 7_074_000, mode: Some("PKTUSB".into()) }, &ev_tx).await.unwrap();
         assert_eq!(link.read_state().await.unwrap(), state(7_074_000, "PKTUSB"));
+        link.apply(RigCommand::Mode("LSB".into()), &ev_tx).await.unwrap();
+        assert_eq!(link.read_state().await.unwrap(), state(7_074_000, "LSB"));
         // Hamlib odrzuca nadawanie CW poza emisją CW: MorseRejected jak `RPRT -n` w `rigctld`.
         link.apply(RigCommand::SendMorse(MorseText::parse("CQ TEST").unwrap()), &ev_tx).await.unwrap();
         assert!(matches!(ev_rx.try_recv(), Ok(RigEvent::MorseRejected)));

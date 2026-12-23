@@ -24,6 +24,20 @@ pub fn field(t: &Theme, s: text_input::Status) -> text_input::Style {
     st
 }
 
+/// Czerwona ramka błędnego pola, taka sama w każdym stanie (highlight-contest-entry-errors D5).
+/// Rysowana wewnątrz pola, więc nie zmienia układu.
+fn error_border(t: &Theme) -> iced::Border {
+    iced::Border { color: t.extended_palette().danger.base.color, width: 2.0, radius: RADIUS.into() }
+}
+
+pub fn field_error(t: &Theme, s: text_input::Status) -> text_input::Style {
+    text_input::Style { border: error_border(t), ..field(t, s) }
+}
+
+pub fn pick_error(t: &Theme, s: pick_list::Status) -> pick_list::Style {
+    pick_list::Style { border: error_border(t), ..pick(t, s) }
+}
+
 pub fn pick(t: &Theme, s: pick_list::Status) -> pick_list::Style {
     let mut st = pick_list::default(t, s);
     st.border.radius = RADIUS.into();
@@ -86,6 +100,25 @@ pub fn expedition_row(theme: &Theme, active: bool, spotted: bool) -> Option<iced
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// highlight-contest-entry-errors 3.1: ramka błędu jest taka sama w każdym stanie pola.
+    #[test]
+    fn ramka_bledu() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let red = theme.extended_palette().danger.base.color;
+            for s in [text_input::Status::Active, text_input::Status::Hovered, text_input::Status::Focused { is_hovered: false }] {
+                let border = field_error(&theme, s).border;
+                assert_eq!((border.color, border.width), (red, 2.0));
+                assert_ne!(field(&theme, s).border.color, red);
+            }
+            for s in [pick_list::Status::Active, pick_list::Status::Hovered, pick_list::Status::Opened { is_hovered: false }] {
+                let border = pick_error(&theme, s).border;
+                assert_eq!((border.color, border.width), (red, 2.0));
+                assert_ne!(pick(&theme, s).border.color, red);
+            }
+        }
+    }
+
     use crate::dxcc_state::Mark;
 
     fn luminance(c: iced::Color) -> f32 {

@@ -13,6 +13,8 @@ pub struct Definition {
     pub cabrillo: Option<crate::cabrillo::Format>,
     pub name: String,
     pub contest_id: String,
+    /// Dozwolone emisje; pusta lista oznacza wszystkie (improve-contest-entry-mode D4).
+    #[serde(default)]
     pub modes: Vec<String>,
     #[serde(default)]
     pub bands: Vec<String>,
@@ -320,10 +322,9 @@ impl Definition {
         let def: Self = ron::from_str(text).map_err(|error| error.to_string())?;
         if def.name.trim().is_empty()
             || def.contest_id.trim().is_empty()
-            || def.modes.is_empty()
             || def.exchange.is_empty()
         {
-            return Err("name, contest_id, modes i exchange są wymagane".into());
+            return Err("name, contest_id i exchange są wymagane".into());
         }
         for exchange in &def.exchange {
             for fields in [&exchange.sent, &exchange.rcvd] {
@@ -359,9 +360,24 @@ impl Definition {
     }
 
     /// Czy emisja z logu jest dozwolona w zawodach: wprost albo przez emisję ogólną ADIF
-    /// (USB i LSB w zawodach SSB).
+    /// (USB i LSB w zawodach SSB). Definicja bez emisji dopuszcza każdą.
     pub fn allows_mode(&self, mode: &str) -> bool {
-        self.modes.iter().any(|allowed| crate::band::mode_matches(allowed, mode))
+        self.modes.is_empty() || self.modes.iter().any(|allowed| crate::band::mode_matches(allowed, mode))
+    }
+
+    /// Czy pasmo jest dozwolone; definicja bez pasm dopuszcza każde, także nieznane.
+    pub fn allows_band(&self, band: Option<&str>) -> bool {
+        self.bands.is_empty() || band.is_some_and(|band| self.bands.iter().any(|b| b.eq_ignore_ascii_case(band)))
+    }
+
+    /// Czy stacje z tych krajów mogą zrobić QSO; nieznany kraj nie wyklucza łączności.
+    pub fn allows_opponent(&self, station: Option<u16>, other: Option<u16>) -> bool {
+        match (station, other) {
+            (Some(_), Some(_)) if !self.opponents.is_empty() => {
+                self.opponents.iter().any(|rule| rule.station.matches(station) && rule.other.matches(other))
+            }
+            _ => true,
+        }
     }
 
     pub fn allows(
@@ -371,17 +387,7 @@ impl Definition {
         band: Option<&str>,
         mode: &str,
     ) -> bool {
-        let allows_mode = mode.trim().is_empty() || self.allows_mode(mode);
-        let allows_band = self.bands.is_empty()
-            || band.is_some_and(|band| self.bands.iter().any(|b| b.eq_ignore_ascii_case(band)));
-        let allows_opponent = match (station, other) {
-            (Some(_), Some(_)) if !self.opponents.is_empty() => self
-                .opponents
-                .iter()
-                .any(|rule| rule.station.matches(station) && rule.other.matches(other)),
-            _ => true,
-        };
-        allows_mode && allows_band && allows_opponent
+        (mode.trim().is_empty() || self.allows_mode(mode)) && self.allows_band(band) && self.allows_opponent(station, other)
     }
 
     /// Rodzaje wariantów pól `Choice` w odbieranej wymianie.
@@ -776,6 +782,29 @@ mod tests {
         exchange: [(when: Any, sent: [Rst, Serial], rcvd: [Rst, Serial])],
         multipliers: [(when: Any, kind: Dxcc, per: Band)],
     )"#;
+
+    #[test]
+    fn warunki_pasma_i_kraju() {
+        let with = |text: &str| Definition::parse(&LEGACY.replace("dupe:", &format!("{text} dupe:"))).unwrap();
+        let def = with("bands: [\"20M\"], opponents: [(station: Dxcc([269]), other: NotDxcc([269]))],");
+        assert!(def.allows_band(Some("20m")) && !def.allows_band(Some("30M")) && !def.allows_band(None));
+        assert!(def.allows_opponent(Some(269), Some(230)) && !def.allows_opponent(Some(269), Some(269)));
+        assert!(def.allows_opponent(Some(269), None) && def.allows_opponent(None, Some(269)), "nieznany kraj");
+        assert!(with("").allows_band(None) && with("").allows_opponent(Some(269), Some(269)), "definicja bez list");
+    }
+
+    /// improve-contest-entry-mode D4: brak pola i pusta lista dopuszczają każdą emisję.
+    #[test]
+    fn definicja_bez_emisji() {
+        let row = |call: &str, mode: &str| ContestQso { call: call.into(), band: Some("20M".into()), mode: mode.into(), dxcc: Some(230), ..ContestQso::default() };
+        let rows = [row("DL1ABC", "CW"), row("DL2ABC", "FT8")];
+        for modes in ["", "modes: [],"] {
+            let def = Definition::parse(&LEGACY.replace("modes: [\"CW\"],", modes)).unwrap();
+            assert!(def.allows_mode("FT8") && def.allows(Some(269), Some(230), Some("20M"), "RTTY"));
+            assert_eq!(build(&def, Some(269), None, &rows).summary.qsos, 2);
+        }
+        assert_eq!(build(&Definition::parse(LEGACY).unwrap(), Some(269), None, &rows).summary.qsos, 1);
+    }
 
     #[test]
     fn starsza_definicja_bez_punktacji_i_bledna_regula() {

@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::App;
 use crate::hamlib::{OS, Os};
 use crate::settings::{ContestSession, WorkMode};
-use crate::state::{Effects, Kind};
+use crate::state::{ContestField, Effects, Kind};
 use crate::ui::contest_field_label;
 
 #[derive(Default)]
@@ -265,6 +265,8 @@ impl App {
         crate::applog::info("mode", "Standard mode");
         self.settings.work_mode = WorkMode::Standard;
         self.active_contest = None;
+        self.drop_unlisted_filter();
+        self.clear_contest_marks();
         self.run_place = None;
         self.marks_stale = true;
         if let Some(log) = self.core.log.as_mut() {
@@ -397,6 +399,8 @@ impl App {
             crate::applog::info("mode", format!("Contest mode: {definition_name}, profile \"{profile_name}\""));
             self.settings.contest_sessions.insert(id, session);
             self.settings.work_mode = WorkMode::Contest;
+            self.drop_unlisted_filter();
+            self.clear_contest_marks();
             self.contest_picker = None;
             self.entry_active = true;
             self.set_cw_speed();
@@ -484,12 +488,161 @@ impl App {
         active.definition.fields(country, sent)
     }
 
+    /// Emisje z definicji aktywnych zawodów; puste poza zawodami i gdy definicja ich nie podaje.
+    pub(crate) fn definition_modes(&self) -> Vec<String> {
+        self.active_contest.iter().flat_map(|active| &active.definition.modes).map(|m| m.trim().to_ascii_uppercase()).collect()
+    }
+
+    /// Lista emisji w New QSO w układzie Contest: z definicji zawodów, a bez nich z karty
+    /// Emisje (improve-contest-entry-mode D1).
+    pub(crate) fn contest_modes(&self) -> Vec<String> {
+        let modes = self.definition_modes();
+        if modes.is_empty() { self.settings.mode_list().map(str::to_owned).collect() } else { modes }
+    }
+
+    /// Filtr emisji Band Mapy z uwzględnieniem emisji aktywnych zawodów.
+    pub(crate) fn band_map_filter(&self) -> &str {
+        self.settings.band_map_filter(&self.definition_modes())
+    }
+
+    /// Po zmianie zawodów i wyjściu z nich: filtr, którego nie ma już na liście, znika na
+    /// stałe, żeby nie wrócił po cichu przy następnym wejściu (improve-contest-entry-mode D2).
+    fn drop_unlisted_filter(&mut self) {
+        if self.band_map_filter().is_empty() {
+            self.settings.band_map.mode_filter.clear();
+        }
+    }
+
+    /// Wybór emisji z listy w New QSO: formularz, filtr Band Mapy i połączone radio
+    /// (improve-contest-entry-mode D2, D7).
+    pub(crate) fn choose_contest_mode(&mut self, mode: String) {
+        let Some(log) = self.core.log.as_mut().filter(|_| self.active_contest.is_some()) else { return };
+        self.entry_active = true;
+        self.spot_armed = false;
+        log.entry.mode = mode.clone();
+        self.leave_contest_field();
+        if let Some(log) = self.core.log.as_mut() {
+            log.entry.checked.remove(&ContestField::Mode);
+        }
+        let cmd = crate::rig::mode_command(self.settings.rig.enabled, self.rig_state.as_ref(), &mode);
+        if let (Some(cmd), Some(tx)) = (cmd, &self.rig_cmd) {
+            let _ = tx.send(cmd);
+        }
+        self.settings.band_map.mode_filter = mode;
+    }
+
+    /// Czy pole ma teraz błąd, według tych samych reguł co zapis QSO
+    /// (highlight-contest-entry-errors D2).
+    pub(crate) fn contest_field_error(&self, field: ContestField) -> bool {
+        let (Some(active), Some(log)) = (&self.active_contest, &self.core.log) else { return false };
+        let (def, entry) = (&active.definition, &log.entry);
+        let rst_error = |sent: bool, value: &str| {
+            let rst = self.contest_fields(sent).iter().filter(|f| matches!(f, Field::Rst)).cloned().collect::<Vec<_>>();
+            oxilog_core::contest::to_record(&rst, &BTreeMap::from([("rst".to_owned(), value.to_owned())])).is_err()
+        };
+        let group_error = |sent: bool| crate::contest_entry::split(self.contest_fields(sent), &self.contest_group_text(sent)).is_err();
+        match field {
+            ContestField::Call => {
+                let other = self.dxcc_list().and_then(|list| list.lookup(&entry.call)).map(|info| info.dxcc);
+                entry.call.trim().is_empty() || !def.allows_opponent(self.contest_station_country(), other)
+            }
+            ContestField::RstSent => rst_error(true, &entry.rst_sent),
+            ContestField::GroupSent => group_error(true),
+            ContestField::RstRcvd => rst_error(false, &entry.rst_rcvd),
+            // Bez znaku nie wiadomo, której wymiany się spodziewać, gdy zależy ona od kraju:
+            // wypełniona grupa czeka na znak, a brak znaku i tak zatrzymuje zapis.
+            ContestField::GroupRcvd if entry.call.trim().is_empty() && def.needs_country() => self.contest_group_text(false).trim().is_empty(),
+            ContestField::GroupRcvd => group_error(false),
+            ContestField::Freq => match crate::fields::parse_khz(&entry.freq_khz) {
+                Ok(Some(hz)) => !def.allows_band(oxilog_core::band::band_for_freq(hz)),
+                _ => true,
+            },
+            ContestField::Mode => entry.mode.trim().is_empty() || !def.allows_mode(&entry.mode),
+        }
+    }
+
+    /// Czy pole ma czerwoną ramkę: zostało sprawdzone i ma teraz błąd.
+    pub(crate) fn contest_field_marked(&self, field: ContestField) -> bool {
+        self.core.log.as_ref().is_some_and(|log| log.entry.checked.contains(&field)) && self.contest_field_error(field)
+    }
+
+    /// Operator zmienił treść pola: poprzednie pole jest opuszczone, a ramka tego znika.
+    pub(crate) fn contest_field_edited(&mut self, field: ContestField) {
+        if self.active_contest.is_none() {
+            return;
+        }
+        if self.core.log.as_ref().is_some_and(|log| log.entry.editing != Some(field)) {
+            self.leave_contest_field();
+        }
+        if let Some(log) = self.core.log.as_mut() {
+            log.entry.checked.remove(&field);
+            log.entry.editing = Some(field);
+        }
+    }
+
+    /// Wyjście ze zmienionego pola: wypełnione pole jest odtąd sprawdzane, puste czeka do
+    /// próby zapisu (D3).
+    pub(crate) fn leave_contest_field(&mut self) {
+        let Some(field) = self.core.log.as_mut().and_then(|log| log.entry.editing.take()) else { return };
+        let Some(entry) = self.core.log.as_ref().map(|log| &log.entry) else { return };
+        let filled = match field {
+            ContestField::Call => !entry.call.trim().is_empty(),
+            ContestField::RstSent => !entry.rst_sent.trim().is_empty(),
+            ContestField::RstRcvd => !entry.rst_rcvd.trim().is_empty(),
+            ContestField::GroupSent => !self.contest_group_text(true).trim().is_empty(),
+            ContestField::GroupRcvd => !self.contest_group_text(false).trim().is_empty(),
+            ContestField::Freq => !entry.freq_khz.trim().is_empty(),
+            ContestField::Mode => false,
+        };
+        if filled && let Some(log) = self.core.log.as_mut() {
+            log.entry.checked.insert(field);
+        }
+    }
+
+    /// Fokus jest teraz w polu `focused` (`None`: poza polami formularza).
+    pub(crate) fn contest_focus(&mut self, focused: Option<&iced::widget::Id>) {
+        let Some(editing) = self.core.log.as_ref().and_then(|log| log.entry.editing) else { return };
+        let id = match editing {
+            ContestField::Call => crate::app::CALL_ID,
+            ContestField::RstSent => crate::app::SENT_RST_ID,
+            ContestField::GroupSent => crate::app::SENT_GROUP_ID,
+            ContestField::RstRcvd => crate::app::RECEIVED_RST_ID,
+            ContestField::GroupRcvd => crate::app::RECEIVED_GROUP_ID,
+            ContestField::Freq => crate::app::FREQ_ID,
+            ContestField::Mode => return,
+        };
+        if focused != Some(&iced::widget::Id::new(id)) {
+            self.leave_contest_field();
+        }
+    }
+
+    /// Enter przeniósł kursor do odebranej wymiany, bo jest niepełna: gdy operator zaczął
+    /// grupę, brakujące miejsce dostaje ramkę (D4).
+    pub(crate) fn check_started_exchange(&mut self) {
+        self.contest_focus(Some(&iced::widget::Id::new(self.received_focus())));
+        if !self.contest_group_text(false).trim().is_empty() && let Some(log) = self.core.log.as_mut() {
+            log.entry.checked.extend([ContestField::RstRcvd, ContestField::GroupRcvd]);
+        }
+    }
+
+    /// Zmiana albo koniec zawodów: formularz zostaje, ramki znikają.
+    fn clear_contest_marks(&mut self) {
+        if let Some(log) = self.core.log.as_mut() {
+            log.entry.checked.clear();
+            log.entry.editing = None;
+        }
+    }
+
     /// Aktywne zawody zapisują grupę kontrolną łącznie.
     pub(crate) fn contest_joined(&self) -> bool {
         self.active_contest.as_ref().is_some_and(|active| active.definition.joined)
     }
 
     fn update_exchange_fields(&mut self) {
+        if self.active_contest.is_some() && let Some(log) = self.core.log.as_mut() {
+            log.entry.band_from_freq();
+            log.entry.follow_mode_report();
+        }
         let (Some(active), Some(candidate)) = (&self.active_contest, self.candidate()) else {
             return;
         };
