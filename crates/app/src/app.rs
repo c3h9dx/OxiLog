@@ -214,6 +214,8 @@ pub enum Message {
     EntrySubmit,
     ToggleRun,
     SendCwMacro(u8),
+    /// Przejście do treści komunikatu w Ustawieniach (disable-idle-cw-buttons D3).
+    OpenCwMacro(OperatingMode, usize),
     ContestEnter,
     ContestChoose(String),
     ContestProfile(Option<Uuid>),
@@ -456,6 +458,8 @@ pub struct App {
     save_pending: bool,
     pub ws: Workspace,
     pub settings_tab: SettingsTab,
+    /// Pole treści komunikatu, które ma dostać kursor, gdy będzie widoczne (disable-idle-cw-buttons D3).
+    macro_focus: Option<(OperatingMode, usize)>,
     pub station_name_edit: String,
     /// Pola karty Radio w trakcie wpisywania (port i odstęp przyjmowane, gdy są poprawne).
     pub rig_port_edit: String,
@@ -709,6 +713,7 @@ impl App {
             app_log_level: crate::applog::Level::default_threshold(crate::applog::debug_enabled()),
             ws,
             settings_tab: SettingsTab::default(),
+            macro_focus: None,
             station_name_edit,
             rig_port_edit,
             rig_poll_edit,
@@ -1188,6 +1193,14 @@ impl App {
                     self.entry_active = true;
                     self.send_cw(&[key]);
                 }
+            }
+            Message::OpenCwMacro(mode, index) => {
+                let tab = self.handle(Message::SettingsTab(SettingsTab::Messages));
+                self.ws.open(WindowKind::Settings);
+                self.macro_focus = Some((mode, index));
+                // `gain_focus` pomija okno zminimalizowane.
+                let restore = self.os_windows.get(&WindowKind::Settings).map_or_else(Task::none, |id| window::minimize(*id, false));
+                return Task::batch([tab, restore.chain(self.raise(WindowKind::Settings))]);
             }
             Message::PickProfile(id) => {
                 if self.active_contest.is_none() && self.core.log.as_ref().is_some_and(|l| l.session.active_profile() != Some(id)) {
@@ -2035,6 +2048,27 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Czy przycisk F1–F8 w New QSO jest aktywny (disable-idle-cw-buttons D1). Brak radia go nie
+    /// wyłącza: kliknięcie pokazuje wtedy przyczynę.
+    pub(crate) fn cw_macro_ready(&self, key: u8) -> bool {
+        let cw = self.core.log.as_ref().is_some_and(|log| log.entry.mode.trim().eq_ignore_ascii_case("CW"));
+        cw && !self.settings.messages.bank(self.contest_mode)[usize::from(key - 1)].text.trim().is_empty()
+    }
+
+    /// Kursor w polu treści komunikatu, gdy pole już istnieje i nie zasłania go okno dialogowe;
+    /// nowe okno systemowe ma zawartość dopiero po `Opened` (disable-idle-cw-buttons D3).
+    fn focus_macro(&mut self) -> Task<Message> {
+        if !self.ws.is_open(WindowKind::Settings) || self.settings_tab != SettingsTab::Messages {
+            self.macro_focus = None;
+        }
+        let covered = self.core.log.as_ref().is_some_and(|log| log.editor.is_some() || log.delete.is_some() || log.confirm.is_some());
+        let shown = self.ws.mode() == WindowMode::Single || self.os_geom.contains_key(&WindowKind::Settings);
+        if covered || !shown {
+            return Task::none();
+        }
+        self.macro_focus.take().map_or_else(Task::none, |(mode, index)| crate::ui::focus_macro_text(mode, index))
     }
 
     fn send_cw(&mut self, keys: &[u8]) {
@@ -3491,6 +3525,8 @@ impl App {
             self.os_windows.insert(k, id);
             tasks.push(open.discard());
         }
+
+        tasks.push(self.focus_macro());
 
         if let Some(t) = self.sync_main_min() {
             tasks.push(t);
@@ -7238,6 +7274,141 @@ mod integration {
         let _task = app.update(Message::Cmd(Command::ReturnToRun));
         assert_eq!((entry_now(&app), commands.try_recv().is_err()), (standard, true));
         finish(app, path, catalog);
+    }
+
+    /// disable-idle-cw-buttons 1.1, 1.2: przyciski F1–F8 i prawy przycisk myszy.
+    #[tokio::test]
+    async fn aktywnosc_przyciskow_cw() {
+        let (mut app, path, catalog, mut commands) = app_for_jumps(&[]).await;
+        let messages = &mut app.settings.messages;
+        for (index, message) in messages.run.iter_mut().chain(messages.search.iter_mut()).enumerate() {
+            message.text = format!("TEST {index}");
+        }
+        messages.run[6].label = "AGN".into();
+        messages.run[6].text = "  ".into();
+        messages.search[7].text = String::new();
+        let ready = |app: &App| (1..=8).filter(|&key| app.cw_macro_ready(key)).collect::<Vec<_>>();
+        // Prawy przycisk myszy: każdy klawisz bieżącego zestawu, z treścią i bez, i nic więcej.
+        async fn edits(app: &App, expected: OperatingMode) {
+            let messages = crate::ui::entry_panel_clicks(app, iced::mouse::Button::Right).await;
+            let mut indexes: Vec<_> = messages
+                .iter()
+                .map(|m| match m {
+                    Message::OpenCwMacro(mode, index) if *mode == expected => *index,
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            indexes.sort_unstable();
+            assert_eq!(indexes, (0..8).collect::<Vec<_>>());
+        }
+        let _task = app.update(Message::SetRunMode(OperatingMode::Run));
+        let _task = app.update(Message::ContestMode("CW".into()));
+        assert_eq!(ready(&app), [1, 2, 3, 4, 5, 6, 8]);
+        edits(&app, OperatingMode::Run).await;
+        let _task = app.update(Message::SetRunMode(OperatingMode::SearchAndPounce));
+        assert_eq!(ready(&app), [1, 2, 3, 4, 5, 6, 7]);
+
+        // Kliknięcia w prawdziwym widoku: lewy tylko na aktywnych, prawy na wszystkich.
+        let sent = |messages: Vec<Message>| {
+            let mut keys: Vec<_> = messages.iter().filter_map(|m| if let Message::SendCwMacro(key) = m { Some(*key) } else { None }).collect();
+            keys.sort_unstable();
+            keys
+        };
+        assert_eq!(sent(crate::ui::entry_panel_clicks(&app, iced::mouse::Button::Left).await), [1, 2, 3, 4, 5, 6, 7]);
+        edits(&app, OperatingMode::SearchAndPounce).await;
+
+        // Emisja z radia: przy SSB wszystkie nieaktywne, a prawy przycisk myszy działa dalej.
+        app.rig_last = app.rig_state.clone();
+        rig_reads(&mut app, 14_200_000, "USB");
+        assert!(ready(&app).is_empty());
+        assert!(sent(crate::ui::entry_panel_clicks(&app, iced::mouse::Button::Left).await).is_empty());
+        edits(&app, OperatingMode::SearchAndPounce).await;
+        drop(app.view(app.main_id));
+        while commands.try_recv().is_ok() {}
+        let _task = app.update(Message::Event(app.main_id, operator_key(Named::F1, keyboard::Modifiers::empty()), false));
+        assert_eq!((app.cw_error.clone(), commands.try_recv().is_err()), (Some(tr!("cw-requires-mode")), true), "klawisz pokazuje przyczynę");
+        rig_reads(&mut app, 14_025_000, "CW");
+        assert_eq!(ready(&app), [1, 2, 3, 4, 5, 6, 7]);
+
+        // Brak radia nie wyłącza przycisków.
+        app.rig_state = None;
+        assert_eq!(ready(&app), [1, 2, 3, 4, 5, 6, 7]);
+        finish(app, path, catalog);
+    }
+
+    /// disable-idle-cw-buttons 2.1, 2.2: karta Komunikaty z zatwierdzeniem poprzedniej karty
+    /// i kursor w polu, gdy pole już istnieje.
+    #[tokio::test]
+    async fn przejscie_do_tresci_komunikatu() {
+        use crate::rig::RigSettings;
+        // Fokus i przewinięcie.
+        const FOCUS: usize = 2;
+        let open = || Message::OpenCwMacro(OperatingMode::SearchAndPounce, 7);
+        let entries = |text: &str| log_count(crate::applog::Level::Info, "settings", &[text]);
+        for (mode, khz) in [(WindowMode::Single, "7170"), (WindowMode::Multi, "7171")] {
+            let (mut app, path) = app_with_windows(mode, false).await;
+            let opened = |app: &mut App| {
+                let id = app.os_windows[&WindowKind::Settings];
+                let event = window::Event::Opened { position: None, size: Size::new(520.0, 560.0) };
+                let _task = app.handle(Message::Event(id, Event::Window(event), false));
+            };
+            let _task = app.handle(open());
+            assert!(app.ws.is_open(WindowKind::Settings) && app.settings_tab == SettingsTab::Messages, "{mode:?}");
+            if mode == WindowMode::Multi {
+                // Nowe okno: dopiero po `Opened`.
+                assert_eq!(app.focus_macro().units(), 0);
+                let _task = app.after_update();
+                assert_eq!(app.macro_focus, Some((OperatingMode::SearchAndPounce, 7)));
+                opened(&mut app);
+            }
+            assert_eq!(app.focus_macro().units(), FOCUS, "{mode:?}");
+            assert_eq!(app.focus_macro().units(), 0, "{mode:?}: raz");
+
+            // Ustawienia już otwarte na karcie Radio i QRG z niedokończonym wpisem.
+            let _task = app.update(Message::SettingsTab(SettingsTab::Radio));
+            let _task = app.update(Message::RigPoll("99999".into()));
+            let task = app.handle(open());
+            assert_eq!(task.units(), if mode == WindowMode::Multi { RAISE } else { 0 }, "{mode:?}: na wierzch");
+            assert_eq!((app.settings.rig.poll_ms, app.settings_tab), (RigSettings::POLL_MAX, SettingsTab::Messages));
+            assert_eq!(app.focus_macro().units(), FOCUS, "{mode:?}: otwarte okno");
+            let _task = app.update(Message::SettingsTab(SettingsTab::Qrg));
+            let _task = app.update(Message::QrgField("40M", 3, khz.into()));
+            let _task = app.update(Message::QrgField("80M", 3, "abc".into()));
+            let _task = app.handle(open());
+            assert_eq!(entries(&format!("Band limits changed: 40M 7000 / 7040 / 7060 / {khz} kHz")), 1);
+            assert!(app.qrg_edit.is_empty(), "niedokończony wpis porzucony");
+            assert_eq!(app.focus_macro().units(), FOCUS);
+
+            // Okno dialogowe nad Ustawieniami: kursor dopiero po jego zamknięciu.
+            let _task = app.handle(Message::NewProfile);
+            assert!(app.core.log.as_ref().unwrap().editor.is_some());
+            let _task = app.handle(open());
+            assert_eq!(app.focus_macro().units(), 0);
+            let _task = app.handle(Message::EdClose);
+            assert_eq!(app.focus_macro().units(), FOCUS);
+
+            // Zamknięcie Ustawień przed kursorem usuwa prośbę.
+            let _task = app.handle(open());
+            let _task = app.update(Message::Close(WindowKind::Settings));
+            assert_eq!(app.macro_focus, None);
+            app.ws.open(WindowKind::Settings);
+            let _task = app.after_update();
+            if mode == WindowMode::Multi {
+                opened(&mut app);
+            }
+            assert_eq!(app.focus_macro().units(), 0, "{mode:?}: po ponownym otwarciu");
+
+            // Prawdziwy widok w niskim oknie: pierwszy wiersz bez przewijania, ostatni po nim.
+            let _task = app.update(Message::SettingsTab(SettingsTab::Messages));
+            let id = if mode == WindowMode::Multi { app.os_windows[&WindowKind::Settings] } else { app.main_id };
+            let size = Size::new(620.0, 400.0);
+            let first = crate::ui::macro_text_shown(app.view(id), size, OperatingMode::Run, 0).await;
+            assert_eq!(first, (0.0, true, true), "{mode:?}");
+            let last = crate::ui::macro_text_shown(app.view(id), size, OperatingMode::SearchAndPounce, 7).await;
+            assert!(last.0 > 0.0 && last.1 && last.2, "{mode:?}: {last:?}");
+            drop(app);
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     /// widen-contest-shortcuts 1.2, 1.3, 2.2: F1–F8, Esc i Alt+Q spoza New QSO.

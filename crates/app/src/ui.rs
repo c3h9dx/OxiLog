@@ -65,8 +65,12 @@ fn operator_list_height(count: usize) -> f32 {
 }
 
 fn operator_scroll_target(index: usize, offset: f32, viewport_height: f32) -> Option<f32> {
-    let top = index as f32 * (OPERATOR_ROW_HEIGHT + OPERATOR_ROW_SPACING);
-    let bottom = top + OPERATOR_ROW_HEIGHT;
+    scroll_target(index as f32 * (OPERATOR_ROW_HEIGHT + OPERATOR_ROW_SPACING), OPERATOR_ROW_HEIGHT, offset, viewport_height)
+}
+
+/// Przesunięcie, przy którym element na wysokości `top` jest widoczny; `None`, gdy już jest.
+fn scroll_target(top: f32, height: f32, offset: f32, viewport_height: f32) -> Option<f32> {
+    let bottom = top + height;
     if top < offset {
         Some(top)
     } else if bottom > offset + viewport_height {
@@ -103,6 +107,71 @@ pub(crate) fn reveal_operator(index: usize) -> iced::Task<Message> {
     }
 
     operate(RevealOperator(index))
+}
+
+/// Przewijana część Ustawień.
+const SETTINGS_SCROLL_ID: &str = "settings-scroll";
+
+/// Pole treści komunikatu na karcie Komunikaty (disable-idle-cw-buttons D3).
+fn macro_text_id(mode: oxilog_core::entry_messages::OperatingMode, index: usize) -> iced::widget::Id {
+    format!("cw-message-{mode:?}-{index}").into()
+}
+
+/// Kursor w polu treści komunikatu i przewinięcie do niego karty Komunikaty.
+pub(crate) fn focus_macro_text(mode: oxilog_core::entry_messages::OperatingMode, index: usize) -> iced::Task<Message> {
+    let id = macro_text_id(mode, index);
+    iced::widget::operation::focus(id.clone()).chain(iced::advanced::widget::operate(FindSettingsField { id, bounds: None }))
+}
+
+/// Szuka pola w Ustawieniach, a potem przewija do niego według jego położenia.
+struct FindSettingsField {
+    id: iced::widget::Id,
+    bounds: Option<iced::Rectangle>,
+}
+
+impl<T> iced::advanced::widget::Operation<T> for FindSettingsField {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<T>)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        _state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if id == Some(&self.id) {
+            self.bounds = Some(bounds);
+        }
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<T> {
+        use iced::advanced::widget::operation::Outcome;
+        self.bounds.map_or(Outcome::None, |field| Outcome::Chain(Box::new(RevealSettingsField(field))))
+    }
+}
+
+struct RevealSettingsField(iced::Rectangle);
+
+impl<T> iced::advanced::widget::Operation<T> for RevealSettingsField {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<T>)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        _content_bounds: iced::Rectangle,
+        translation: iced::Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&iced::widget::Id::new(SETTINGS_SCROLL_ID))
+            && let Some(y) = scroll_target(self.0.y - bounds.y, self.0.height, translation.y, bounds.height)
+        {
+            state.scroll_to(iced::widget::operation::AbsoluteOffset { x: None, y: Some(y) });
+        }
+    }
 }
 
 /// Pozycja listy rozwijanej: tekst i wartość.
@@ -813,7 +882,7 @@ impl App {
             SettingsTab::Messages => self.messages_tab(),
             SettingsTab::Services => self.services_tab(),
         };
-        column![tabs, rule::horizontal(1), vscroll(body).height(Fill)].spacing(8).into()
+        column![tabs, rule::horizontal(1), vscroll(body).id(SETTINGS_SCROLL_ID).height(Fill)].spacing(8).into()
     }
 
     /// Karta Emisje (add-bandmap-mode-filter D5): emisje na liście New QSO w zawodach bez podanych emisji, w grupach.
@@ -876,7 +945,7 @@ impl App {
                 body = body.push(row![
                     text(format!("F{}", index + 1)).width(30),
                     input(&tr!("cw-message-label"), &message.label, 95.0, move |v| Message::EditCwTemplate(mode, index, true, v)),
-                    input(&tr!("cw-message-text"), &message.text, 310.0, move |v| Message::EditCwTemplate(mode, index, false, v)),
+                    input(&tr!("cw-message-text"), &message.text, 310.0, move |v| Message::EditCwTemplate(mode, index, false, v)).id(macro_text_id(mode, index)),
                 ].spacing(6).align_y(Alignment::Center));
             }
         }
@@ -1323,7 +1392,8 @@ impl App {
                 let key = (index + 1) as u8;
                 let label = message.label.trim();
                 let caption = if label.is_empty() { format!("F{key}") } else { format!("F{key} {label}") };
-                messages = messages.push(btn(caption, Some(Message::SendCwMacro(key))));
+                let button = btn(caption, self.cw_macro_ready(key).then_some(Message::SendCwMacro(key)));
+                messages = messages.push(mouse_area(button).on_right_press(Message::OpenCwMacro(self.contest_mode, index)));
             }
             let mut body = column![profile_row, line, signal, operating, messages.wrap()].spacing(8);
             if self.active_contest.as_ref().is_some_and(|active| active.definition.needs_country()) && self.cty.is_none() {
@@ -1830,4 +1900,95 @@ fn przewijany_obszar_na_szerokosc_okna() {
     let content = || Space::new().width(300).height(1000);
     assert_eq!(width(vscroll(content()).height(Fill).into()), 800.0);
     assert_eq!(width(scrollable(content()).height(Fill).into()), 300.0, "goły scrollable: szerokość zawartości");
+}
+
+/// Stan karty Komunikaty po przejściu do treści komunikatu, na prawdziwym widoku `view`:
+/// przesunięcie, widoczność całego pola i czy ma kursor (disable-idle-cw-buttons 2.2).
+#[cfg(test)]
+pub(crate) async fn macro_text_shown(
+    mut view: El<'_>,
+    size: iced::Size,
+    mode: oxilog_core::entry_messages::OperatingMode,
+    index: usize,
+) -> (f32, bool, bool) {
+    use iced::advanced::layout::{Layout, Limits};
+    use iced::advanced::widget::operation::{Focusable, Operation, Outcome, Scrollable, focusable};
+    use iced::advanced::widget::{Id, Tree};
+    use iced::{Rectangle, Vector};
+
+    #[derive(Default)]
+    struct Probe {
+        id: Option<Id>,
+        scroll: Option<(Rectangle, f32)>,
+        field: Option<(Rectangle, bool)>,
+    }
+    impl Operation for Probe {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn scrollable(&mut self, id: Option<&Id>, bounds: Rectangle, _: Rectangle, translation: Vector, _: &mut dyn Scrollable) {
+            if id == Some(&Id::new(SETTINGS_SCROLL_ID)) {
+                self.scroll = Some((bounds, translation.y));
+            }
+        }
+        fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+            if id.is_some() && id == self.id.as_ref() {
+                self.field = Some((bounds, state.is_focused()));
+            }
+        }
+    }
+
+    let renderer = <iced::Renderer as iced::advanced::renderer::Headless>::new(iced::Font::default(), 13.into(), Some("tiny-skia")).await.unwrap();
+    let mut tree = Tree::new(&view);
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &Limits::new(iced::Size::ZERO, size));
+    let id = macro_text_id(mode, index);
+    let operations: [Box<dyn Operation>; 2] =
+        [Box::new(focusable::focus(id.clone())), Box::new(FindSettingsField { id: id.clone(), bounds: None })];
+    for operation in operations {
+        let mut next = Some(operation);
+        while let Some(mut operation) = next.take() {
+            view.as_widget_mut().operate(&mut tree, Layout::new(&node), &renderer, operation.as_mut());
+            if let Outcome::Chain(chained) = operation.finish() {
+                next = Some(chained);
+            }
+        }
+    }
+    let mut probe = Probe { id: Some(id), ..Probe::default() };
+    view.as_widget_mut().operate(&mut tree, Layout::new(&node), &renderer, &mut probe);
+    let ((area, offset), (field, focused)) = (probe.scroll.unwrap(), probe.field.unwrap());
+    let top = field.y - offset;
+    (offset, top >= area.y - 0.5 && top + field.height <= area.y + area.height + 0.5, focused)
+}
+
+/// Komunikaty z kliknięć `button` w całym panelu New QSO, punkt po punkcie, bez powtórzeń
+/// (disable-idle-cw-buttons 1.2).
+#[cfg(test)]
+pub(crate) async fn entry_panel_clicks(app: &App, button: iced::mouse::Button) -> Vec<Message> {
+    use iced::advanced::layout::{Layout, Limits};
+    use iced::advanced::{Shell, clipboard, mouse, widget::Tree};
+    use iced::{Event, Point, Rectangle};
+
+    let renderer = <iced::Renderer as iced::advanced::renderer::Headless>::new(iced::Font::default(), 13.into(), Some("tiny-skia")).await.unwrap();
+    let mut view = app.entry_panel();
+    let mut tree = Tree::new(&view);
+    let size = iced::Size::new(900.0, 260.0);
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &Limits::new(iced::Size::ZERO, size));
+    let mut messages: Vec<Message> = Vec::new();
+    for y in (0..size.height as usize).step_by(8) {
+        for x in (0..size.width as usize).step_by(8) {
+            let cursor = mouse::Cursor::Available(Point::new(x as f32, y as f32));
+            for event in [mouse::Event::ButtonPressed(button), mouse::Event::ButtonReleased(button)] {
+                let mut new = Vec::new();
+                let mut shell = Shell::new(&mut new);
+                let area = Rectangle::with_size(size);
+                view.as_widget_mut().update(&mut tree, &Event::Mouse(event), Layout::new(&node), cursor, &renderer, &mut clipboard::Null, &mut shell, &area);
+                for message in new {
+                    if !messages.iter().any(|m| format!("{m:?}") == format!("{message:?}")) {
+                        messages.push(message);
+                    }
+                }
+            }
+        }
+    }
+    messages
 }
