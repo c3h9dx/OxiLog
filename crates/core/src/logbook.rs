@@ -15,7 +15,7 @@ use crate::qsl::{ImportReport, QslSource};
 use crate::error::{Error, Invalid, Result, field};
 use crate::log::{Log, LogInfo};
 use crate::contest::ContestNames;
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, Qso, QsoEdit, ImportItem, QsoProfile, QsoRecord, QsoRow, SentChange, SentState, SentView, UploadEdit, UploadService, UploadStatus, new_id};
+use crate::model::{CardEdit, CardSent, CardState, Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, Qso, QsoEdit, ImportItem, QsoProfile, QsoRecord, QsoRow, SentChange, SentState, SentView, UploadEdit, UploadService, UploadStatus, new_id};
 use crate::session::Session;
 use crate::station_fields::{STATION_FIELDS, by_column};
 use crate::store::{OperatorRepository, ProfileRepository, QsoRepository};
@@ -181,7 +181,7 @@ pub struct QsoEdited {
 }
 
 /// Czy edycja zmienia pola łączności (znak, czas, częstotliwość, pasmo, emisja, raporty,
-/// lokator, referencje, wymiana); potwierdzenia, stany wysłania, DXCC, hrabstwo, propagacja
+/// lokator, referencje, wymiana); potwierdzenia, stany wysłania, własna karta, DXCC, hrabstwo, propagacja
 /// i satelita się nie liczą.
 fn contact_changed(before: &QsoEdit, after: &QsoEdit) -> bool {
     (&before.call, &before.qso_time, before.freq_hz, &before.band, &before.mode, &before.rst_sent, &before.rst_rcvd)
@@ -253,6 +253,23 @@ fn validate_upload(u: &UploadEdit) -> Result<UploadEdit> {
         out.set(service, Some(SentChange { view: change.view, date }));
     }
     Ok(out)
+}
+
+/// Zmiany własnej karty z Edycji QSO: „wysłana” bez daty dostaje dzisiejszą datę UTC, pozostałe
+/// stany nie mają daty (add-qsl-card-sending D3).
+fn validate_card(c: &CardEdit) -> Result<CardEdit> {
+    let state = match &c.state {
+        None => None,
+        Some((CardState::Sent, date)) => {
+            let date = optional(date.as_deref(), false).unwrap_or_else(crate::time::today_adif);
+            if !crate::time::is_adif_date(&date) {
+                return Err(Error::Validation { field: field::QSLSDATE, kind: Invalid::NotADate });
+            }
+            Some((CardState::Sent, Some(date)))
+        }
+        Some((state, _)) => Some((*state, None)),
+    };
+    Ok(CardEdit { state, via: c.via, manager: c.manager.as_ref().map(|m| optional(m.as_deref(), false)) })
 }
 
 pub(crate) fn validate_qso(q: NewQso) -> Result<NewQso> {
@@ -376,6 +393,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
     })?;
     let qsl = validate_qsl(&e.qsl)?;
     let upload = validate_upload(&e.upload)?;
+    let card_sent = validate_card(&e.card_sent)?;
     Ok(QsoEdit {
         profile_id: e.profile_id,
         call: q.call,
@@ -405,6 +423,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         dxcc: q.dxcc,
         qsl,
         upload,
+        card_sent,
     })
 }
 
@@ -570,6 +589,7 @@ impl Logbook {
             qso,
             qsl: Confirmations::default(),
             upload: UploadStatus::default(),
+            card_sent: CardSent::default(),
             adif_extra: None,
         };
         self.log.store().insert_qso(&record).await?;
@@ -641,6 +661,8 @@ impl Logbook {
             qsl: q.qsl,
             // Nowe QSO z WSJT-X ma wszystkie stany „do wysłania” (qsl-confirmations).
             upload: UploadStatus::default(),
+            // Karta też jest „niewysłana”; droga i manager z rekordu zostają.
+            card_sent: CardSent { state: CardState::No, date: None, ..q.card_sent },
             adif_extra: crate::adif::encode_fields(&q.extra),
         };
         if !self.log.store().insert_qso_if_new(&record).await? {
@@ -850,6 +872,7 @@ impl Logbook {
                 qso,
                 qsl: q.qsl,
                 upload: q.upload,
+                card_sent: q.card_sent,
                 adif_extra: crate::adif::encode_fields(&q.extra),
             } });
         }
@@ -963,7 +986,8 @@ impl Logbook {
     /// przekazane w edycji, a pole łączności zmienione w QSO wysłanym do Club Log (`Y`)
     /// daje stan `M`, gdy użytkownik nie ustawił stanu Club Log sam. Ustawiony stan, a także
     /// zmieniona propagacja, satelita, dane odbioru i lokatory graniczne (add-vucc-award D9), usuwa z pól dodatkowych
-    /// niepoprawną wartość tego samego pola ADIF.
+    /// niepoprawną wartość tego samego pola ADIF. Tak samo działa zmiana własnej karty QSL, która
+    /// nie wpływa na stan Club Log (add-qsl-card-sending D3, D4).
     pub async fn edit_qso_checked(&self, id: Uuid, edit: QsoEdit) -> Result<QsoEdited> {
         let mut edit = validate_edit(edit)?;
         let before = self.log.store().get_qso(id).await?.ok_or(Error::QsoNotFound)?;
@@ -982,6 +1006,19 @@ impl Logbook {
             if change.date.is_some() {
                 drop_fields.push(date);
             }
+        }
+        let mut card_sent = before.card_sent.clone();
+        if let Some((state, date)) = edit.card_sent.state.clone() {
+            (card_sent.state, card_sent.date) = (state, date);
+            drop_fields.extend(["QSL_SENT", "QSLSDATE"]);
+        }
+        if let Some(via) = edit.card_sent.via {
+            card_sent.via = via;
+            drop_fields.push("QSL_SENT_VIA");
+        }
+        if let Some(manager) = edit.card_sent.manager.clone() {
+            card_sent.manager = manager;
+            drop_fields.push("QSL_VIA");
         }
         for (changed, name) in [
             (edit.prop_mode != before.prop.prop_mode, "PROP_MODE"),
@@ -1010,7 +1047,7 @@ impl Logbook {
             let new = crate::adif::encode_fields(&kept);
             (new != old).then_some(new)
         };
-        if !self.log.store().update_qso(id, &edit, &upload, extra).await? {
+        if !self.log.store().update_qso(id, &edit, &upload, &card_sent, extra).await? {
             return Err(Error::QsoNotFound);
         }
         Ok(QsoEdited { qso: self.qso(id).await?, clublog_modified })

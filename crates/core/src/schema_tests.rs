@@ -46,6 +46,7 @@ const QSO_BASE: &[&str] = &[
     "sota_ref", "pota_ref", "wwff_ref", "iota", "dxcc", "cont", "cqz", "ituz", "lotw_qsl_rcvd",
     "lotw_qslrdate", "eqsl_qsl_rcvd", "eqsl_qslrdate", "qsl_rcvd", "qslrdate", "stx_string", "srx_string", "stx", "srx", "state", "cnty", "adif_extra",
     "lotw_qsl_sent", "lotw_qslsdate", "eqsl_qsl_sent", "eqsl_qslsdate", "clublog_qso_upload_status", "clublog_qso_upload_date",
+    "qsl_sent", "qslsdate", "qsl_sent_via", "qsl_via",
     "prop_mode", "sat_name", "band_rx", "freq_rx", "vucc_grids",
 ];
 
@@ -159,4 +160,37 @@ async fn tabela_pobran_z_serwisow() {
     let cols = columns(&pool, "service_sync").await;
     assert_eq!(cols.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(), [("last_download", "TEXT"), ("service", "TEXT")]);
     assert!(sqlx::query("INSERT INTO service_sync (service, last_download) VALUES ('', '20261220')").execute(&pool).await.is_err());
+}
+
+/// add-qsl-card-sending 1.1: domyślne `N` w obu kolumnach karty i odrzucone wartości spoza listy.
+#[tokio::test]
+async fn ograniczenia_kolumn_karty_qsl() {
+    let pool = connect_sqlite_memory().await.unwrap();
+    migrate(&pool).await.unwrap();
+    sqlx::raw_sql("INSERT INTO qso (id, call, qso_time, band, mode) VALUES ('q', 'DL1ABC', '2026-12-17T10:00:00Z', '20M', 'CW');")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r = sqlx::query("SELECT qsl_sent, qsl_rcvd, qslsdate, qsl_sent_via, qsl_via FROM qso_effective").fetch_one(&pool).await.unwrap();
+    assert_eq!((r.get::<String, _>(0), r.get::<String, _>(1)), ("N".into(), "N".into()));
+    for i in 2..5 {
+        assert_eq!(r.get::<Option<String>, _>(i), None);
+    }
+    let set = |column: &str, value: &str| {
+        let sql = format!("UPDATE qso SET {column} = {value}");
+        let pool = pool.clone();
+        async move { sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool).await.is_ok() }
+    };
+    for (column, good, bad) in [
+        ("qsl_sent", &["'Y'", "'N'", "'R'", "'Q'", "'I'"][..], &["NULL", "'y'", "'X'", "'M'", "''"][..]),
+        ("qsl_rcvd", &["'Y'", "'N'", "'R'", "'I'"][..], &["NULL", "'y'", "'V'", "'Q'", "''"][..]),
+        ("qsl_sent_via", &["'B'", "'D'", "'E'", "NULL"][..], &["'b'", "'M'", "''"][..]),
+    ] {
+        for v in good {
+            assert!(set(column, v).await, "{column} = {v}");
+        }
+        for v in bad {
+            assert!(!set(column, v).await, "{column} = {v}");
+        }
+    }
 }

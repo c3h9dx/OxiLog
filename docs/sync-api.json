@@ -439,6 +439,10 @@
           "eqsl_qslsdate",
           "clublog_qso_upload_status",
           "clublog_qso_upload_date",
+          "qsl_sent",
+          "qslsdate",
+          "qsl_sent_via",
+          "qsl_via",
           "adif_extra",
           "station"
         ],
@@ -733,6 +737,43 @@
               "string",
               "null"
             ]
+          },
+          "qsl_sent": {
+            "type": "string",
+            "enum": [
+              "N",
+              "R",
+              "Q",
+              "Y",
+              "I"
+            ],
+            "description": "Stan własnej karty QSL (ADIF QSL_SENT)."
+          },
+          "qslsdate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Data wysłania karty YYYYMMDD, tylko przy stanie Y."
+          },
+          "qsl_sent_via": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "B",
+              "D",
+              "E",
+              null
+            ]
+          },
+          "qsl_via": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Manager QSL korespondenta."
           },
           "adif_extra": {
             "type": "array",

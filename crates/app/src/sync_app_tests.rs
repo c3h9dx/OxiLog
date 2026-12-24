@@ -53,6 +53,7 @@ async fn add_qsos(path: &Path, profile: Uuid, first: usize, count: usize) {
             qso: NewQso { call: format!("DL{}ABC", i), band: Some("20M".into()), mode: "CW".into(), ..Default::default() },
             qsl: Default::default(),
             upload: Default::default(),
+            card_sent: Default::default(),
             adif_extra: None,
         })
         .collect();

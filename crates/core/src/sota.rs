@@ -218,6 +218,7 @@ mod tests {
             dxcc: Default::default(),
             qsl: Default::default(),
             upload: Default::default(),
+            card_sent: Default::default(),
             operator: None,
             station,
             overridden: Default::default(),

@@ -4,7 +4,7 @@
 //! Zamiany rozkładają struktury bez `..`, więc nowe pole QSO nie skompiluje się bez decyzji.
 
 use oxilog_core::adif::{Field, decode_fields, encode_fields};
-use oxilog_core::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, Propagation, QsoRecord, SentState, SolarIndices, UploadStatus};
+use oxilog_core::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, Propagation, QsoRecord, SentState, SolarIndices, UploadStatus};
 use oxilog_core::station_fields::{FieldType, STATION_FIELDS};
 use oxilog_core::sync::{FieldDiff, LogSnapshot, ProfileDiff, ProfileQuestion, QuestionKind};
 use oxilog_core::{NewQso, QsoProfile, StationValues, Value};
@@ -152,8 +152,34 @@ pub struct Qso {
     pub clublog_qso_upload_status: Option<char>,
     #[serde(deserialize_with = "required")]
     pub clublog_qso_upload_date: Option<String>,
+    /// Własna karta QSL: litera stanu jest zawsze (add-qsl-card-sending D5).
+    #[serde(serialize_with = "card_state_letter", deserialize_with = "card_state")]
+    pub qsl_sent: CardState,
+    #[serde(deserialize_with = "required")]
+    pub qslsdate: Option<String>,
+    #[serde(serialize_with = "card_via_letter", deserialize_with = "card_via")]
+    pub qsl_sent_via: Option<CardVia>,
+    #[serde(deserialize_with = "required")]
+    pub qsl_via: Option<String>,
     pub adif_extra: Vec<ExtraField>,
     pub station: Station,
+}
+
+fn card_state_letter<S: Serializer>(state: &CardState, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_char(state.code())
+}
+
+fn card_state<'de, D: Deserializer<'de>>(d: D) -> Result<CardState, D::Error> {
+    CardState::from_code(char::deserialize(d)?).ok_or_else(|| D::Error::custom("invalid value of field `qsl_sent`"))
+}
+
+fn card_via_letter<S: Serializer>(via: &Option<CardVia>, s: S) -> Result<S::Ok, S::Error> {
+    via.map(CardVia::code).serialize(s)
+}
+
+fn card_via<'de, D: Deserializer<'de>>(d: D) -> Result<Option<CardVia>, D::Error> {
+    let bad = || D::Error::custom("invalid value of field `qsl_sent_via`");
+    Option::<char>::deserialize(d)?.map(|c| CardVia::from_code(c).ok_or_else(bad)).transpose()
 }
 
 /// Pole ADIF, którego program nie obsługuje.
@@ -373,7 +399,7 @@ impl From<Profile> for QsoProfile {
 
 impl From<&QsoRecord> for Qso {
     fn from(r: &QsoRecord) -> Self {
-        let QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, adif_extra } = r.clone();
+        let QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, card_sent, adif_extra } = r.clone();
         let NewQso {
             call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, tx_pwr,
             solar: SolarIndices { sfi, k_index, a_index },
@@ -390,11 +416,12 @@ impl From<&QsoRecord> for Qso {
         let SentState { code: lotw_qsl_sent, date: lotw_qslsdate } = lotw;
         let SentState { code: eqsl_qsl_sent, date: eqsl_qslsdate } = eqsl;
         let SentState { code: clublog_qso_upload_status, date: clublog_qso_upload_date } = clublog;
+        let CardSent { state: qsl_sent, date: qslsdate, via: qsl_sent_via, manager: qsl_via } = card_sent;
         let adif_extra =
             adif_extra.as_deref().map(decode_fields).unwrap_or_default().into_iter().map(|Field { name, value }| ExtraField { name, value }).collect();
         let station = Station(overrides);
         Self {
-            id, profile_id, qso_time, operator, call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, tx_pwr, sfi, k_index, a_index, prop_mode, sat_name, band_rx, freq_rx, vucc_grids, sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate, lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date, adif_extra, station
+            id, profile_id, qso_time, operator, call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, tx_pwr, sfi, k_index, a_index, prop_mode, sat_name, band_rx, freq_rx, vucc_grids, sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate, lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date, qsl_sent, qslsdate, qsl_sent_via, qsl_via, adif_extra, station
         }
     }
 }
@@ -402,7 +429,7 @@ impl From<&QsoRecord> for Qso {
 impl From<Qso> for QsoRecord {
     fn from(q: Qso) -> Self {
         let Qso {
-            id, profile_id, qso_time, operator, call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, tx_pwr, sfi, k_index, a_index, prop_mode, sat_name, band_rx, freq_rx, vucc_grids, sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate, lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date, adif_extra, station
+            id, profile_id, qso_time, operator, call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment, tx_pwr, sfi, k_index, a_index, prop_mode, sat_name, band_rx, freq_rx, vucc_grids, sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate, lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date, qsl_sent, qslsdate, qsl_sent_via, qsl_via, adif_extra, station
         } = q;
         let extra: Vec<Field> = adif_extra.into_iter().map(|ExtraField { name, value }| Field { name, value }).collect();
         Self {
@@ -428,6 +455,7 @@ impl From<Qso> for QsoRecord {
                 eqsl: SentState { code: eqsl_qsl_sent, date: eqsl_qslsdate },
                 clublog: SentState { code: clublog_qso_upload_status, date: clublog_qso_upload_date },
             },
+            card_sent: CardSent { state: qsl_sent, date: qslsdate, via: qsl_sent_via, manager: qsl_via },
             adif_extra: encode_fields(&extra),
         }
     }

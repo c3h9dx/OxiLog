@@ -124,7 +124,7 @@ QSO ze slave, którego identyfikator jest na masterze, SHALL być ponownie zaimp
 - **THEN** QSO jest niezgodne i pozostaje w „SP DX 2026”
 
 ### Requirement: Dane pomijane w porównaniu QSO
-Porównanie QSO SHALL pomijać stany wysłania i potwierdzenia (LoTW, eQSL, Club Log, karta QSL) oraz DXCC, kontynent i strefy korespondenta. Różnica w każdym innym polu MUST dawać niezgodność, także gdy pole jest wypełnione tylko po jednej stronie.
+Porównanie QSO SHALL pomijać stany wysłania i potwierdzenia (LoTW, eQSL, Club Log, karta QSL), drogę wysłania własnej karty i managera QSL oraz DXCC, kontynent i strefy korespondenta. Różnica w każdym innym polu MUST dawać niezgodność, także gdy pole jest wypełnione tylko po jednej stronie.
 
 #### Scenario: QSO wysłane i potwierdzone na masterze
 - **GIVEN** zaimportowane QSO, które z mastera wysłano do LoTW i którego potwierdzenie nie zmieniło innych pól niż DXCC i strefy
@@ -135,6 +135,11 @@ Porównanie QSO SHALL pomijać stany wysłania i potwierdzenia (LoTW, eQSL, Club
 - **GIVEN** zaimportowane QSO bez lokatora, któremu potwierdzenie LoTW na masterze dodało lokator JO90
 - **WHEN** użytkownik importuje ponownie
 - **THEN** QSO jest niezgodne, a na masterze ma nadal lokator JO90
+
+#### Scenario: Karta obsłużona na masterze
+- **GIVEN** zaimportowane QSO, któremu na masterze ustawiono managera SP9ZZ i własną kartę „wysłana” przez biuro
+- **WHEN** użytkownik importuje ponownie
+- **THEN** QSO jest ponownie zaimportowane, nie niezgodne, a na masterze karta jest nadal „wysłana”
 
 ### Requirement: Podwójnie zalogowane QSO
 QSO ze slave, którego identyfikatora nie ma na masterze, SHALL być podwójnie zalogowane i pominięte, gdy master ma QSO z tym samym znakiem, pasmem i emisją, z czasem różnym najwyżej o 5 minut. Porównanie MUST pomijać QSO mastera, których identyfikatory są na slave, i MUST NOT porównywać QSO ze slave między sobą.
@@ -215,3 +220,11 @@ Udany import i udana wysyłka profili SHALL dodać wpis INFO z liczbami, a każd
 #### Scenario: Odrzucona wysyłka profili
 - **WHEN** wysyłka kończy się błędem z powodu profilu „SOTA SP/BZ-001”
 - **THEN** wpis ERROR to `Log sync: profiles rejected: "SOTA SP/BZ-001" differs: MY_GRIDSQUARE master KN09AC, slave KN09AB`
+
+### Requirement: Własna karta w nowych QSO ze slave
+Nowe QSO ze slave SHALL być zapisane na masterze ze stanem własnej karty, datą wysłania, drogą i managerem ze slave.
+
+#### Scenario: Karta w kolejce na slave
+- **GIVEN** nowe QSO na slave z kartą „w kolejce do druku”, drogą „biuro” i managerem SP9ZZ
+- **WHEN** użytkownik je importuje
+- **THEN** QSO na masterze ma ten sam stan, drogę i managera

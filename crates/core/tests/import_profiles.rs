@@ -142,6 +142,7 @@ async fn blad_zapisu_wycofuje_profil() {
             qso: NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), overrides: station(&[("station_call", "SP9NEW")]), ..Default::default() },
             qsl: Default::default(),
             upload: Default::default(),
+            card_sent: Default::default(),
             adif_extra: None,
         },
     };
@@ -320,6 +321,7 @@ async fn eksport_nazwy_profilu() {
         qso: NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() },
         qsl: Default::default(),
         upload: Default::default(),
+        card_sent: Default::default(),
         adif_extra: None,
     };
     let (with, without) = (rec("DL1ABC", Some(gory.id)), rec("DL2ABC", None));

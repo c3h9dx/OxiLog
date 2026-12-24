@@ -356,6 +356,14 @@ Zmiana pól tej sekcji nie oznacza QSO jako zmienionego po wysłaniu do Club Log
 
 W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i data (RRRR-MM-DD; pusta oznacza dzisiejszą).
 
+Niżej są dane własnej karty, czyli wysyłanej do korespondenta:
+
+- **Wysłanie karty QSL:** „niewysłana” (tak zaczyna każde nowe QSO), „poproszono o kartę”, „w kolejce do druku”, „wysłana” albo „nie wysyłać”. Datę ma tylko karta „wysłana”; pusta oznacza dzisiejszą (UTC), a zmiana na inny stan ją usuwa.
+- **Droga wysłania karty:** „biuro”, „direct” albo „elektronicznie”.
+- **Manager QSL:** znak albo dowolny tekst.
+
+Drogę i managera można wpisać przed wysłaniem karty. Własna karta nie potwierdza QSO i nie zmienia stanów wysłania do LoTW, eQSL i Club Log.
+
 **Log → Importuj potwierdzenia…** wczytuje plik ADIF (`.adi`, `.adif`) pobrany z LoTW (raport „QSL” z `lotwreport.adi`) albo ze skrzynki eQSL; rodzaj wybiera się przed wyborem pliku. Rekord pasuje do QSO z tym samym znakiem, pasmem (albo pasmem z częstotliwości) i grupą emisji, z czasem różnym najwyżej o 30 minut; przy kilku kandydatach wybierany jest najbliższy w czasie. Z LoTW liczą się tylko rekordy z `QSL_RCVD=Y`. Import zmienia pola potwierdzenia, a z LoTW także dane korespondenta: DXCC i strefy CQ/ITU zastępują wartości QSO (z wpisem WARN w Dzienniku), a lokator (także lokatory graniczne), stan, hrabstwo, IOTA, propagacja i satelita uzupełniają puste pola. Gdy LoTW podaje inny lokator niż QSO z kategorii VUCC, QSO się nie zmienia, a Dziennik dostaje wpis WARN ([docs/lotw.md](docs/lotw.md)). Raport podaje liczbę potwierdzonych, już potwierdzonych, pominiętych, a z LoTW też QSO ze zmienionymi danymi, oraz rekordów bez pasującego QSO. Te ostatnie z całą zawartością pokazuje przycisk **Pokaż problematyczne (N)** ([Problematyczne wpisy](#problematyczne-wpisy)), tak samo po pobraniu z LoTW i eQSL.
 
 **eQSL.cc** (szczegóły: [docs/eqsl.md](docs/eqsl.md)). W Ustawieniach, na karcie Serwisy, włącz eQSL i wpisz login (znak konta eQSL) i hasło. QTH Nickname podaj, gdy znak ma w eQSL kilka kont. Hasło jest zaszyfrowane w pliku ustawień.
@@ -403,7 +411,9 @@ Profile i QSO zapisują się w jednej transakcji, a po imporcie Dziennik dostaje
 - Import jest wykonywany w całości albo wcale. Cofnąć go nie można, więc **przed dużym importem zrób kopię pliku logu** (zamknij log i skopiuj plik `.oxilog`).
 - Kraj DXCC uzupełnia się w zaimportowanych QSO bez pola `DXCC` poleceniem **Log → Przelicz DXCC**.
 
-**Pola dodatkowe.** Pola ADIF, których OxiLog nie obsługuje (np. `NOTES`, `QSL_VIA`, `QSL_SENT`, a z danych stacji `MY_RIG`, `MY_ANTENNA`, `MY_LAT`, `MY_LON` i `MY_ALTITUDE`), są zapisywane w QSO bez zmian. Tak samo wartość znanego pola, której nie da się przyjąć (np. lokator `JO9`). Pól dodatkowych nie edytuje się w programie, a Edycja QSO ich nie zmienia. Wracają przy eksporcie; pole poprawione później w Edycji QSO (np. lokator) zastępuje wartość z pliku.
+**Pola dodatkowe.** Pola ADIF, których OxiLog nie obsługuje (np. `NOTES`, `QSLMSG`, a z danych stacji `MY_RIG`, `MY_ANTENNA`, `MY_LAT`, `MY_LON` i `MY_ALTITUDE`), są zapisywane w QSO bez zmian. Tak samo wartość znanego pola, której nie da się przyjąć (np. lokator `JO9`). Pól dodatkowych nie edytuje się w programie, a Edycja QSO ich nie zmienia. Wracają przy eksporcie; pole poprawione później w Edycji QSO (np. lokator) zastępuje wartość z pliku.
+
+**Własna karta QSL.** Import i eksport obejmują stan karty (`QSL_SENT`: N, R, Q, Y albo I), datę wysłania (`QSLSDATE`), drogę (`QSL_SENT_VIA`: B, D albo E) i managera (`QSL_VIA`). Znaczenie stanów jest w części [Potwierdzenia QSL](#potwierdzenia-qsl). Data liczy się tylko przy karcie wysłanej; data przy innym stanie i wartości spoza list zostają polami dodatkowymi. `QSL_SENT` N i `QSL_RCVD` N znaczą to samo co brak pola, więc eksport ich nie zapisuje.
 
 **Log → Eksportuj ADIF…** zapisuje plik `.adi` (ADIF 3.1.5) z całego logu albo z QSO widocznych w oknie Log po bieżących filtrach. Domyślna nazwa to `<nazwa logu>-RRRR-MM-DD.adi`. Rekord zawiera pola QSO, operatora, wartości efektywne pól stacji i pola dodatkowe; emisje zapisywane w ADIF jako `SUBMODE` mają `MODE` ogólny (FT4 → `MFSK` + `FT4`, USB → `SSB` + `USB`, LSB → `SSB` + `LSB`). Ogólne SSB ma samo `MODE=SSB`: program nie zgaduje wstęgi z pasma.
 

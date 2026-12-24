@@ -63,6 +63,7 @@ pub(crate) fn full_qso(profile: &QsoProfile) -> QsoRecord {
         },
         qsl: Confirmations { lotw: rcvd("20261221"), eqsl: rcvd("20261222"), card: rcvd("20261223") },
         upload: UploadStatus { lotw: sent('Y', "20261220"), eqsl: sent('I', "20261220"), clublog: sent('M', "20261220") },
+        card_sent: CardSent { state: CardState::Sent, date: s("20261221"), via: Some(CardVia::Bureau), manager: s("SP9ZZ") },
         adif_extra: encode_fields(&[Field { name: "NOTES".into(), value: "żółć".into() }, Field { name: "APP_X".into(), value: "1".into() }]),
     }
 }
@@ -76,6 +77,7 @@ fn empty_qso() -> QsoRecord {
         qso: NewQso { call: "OK1ABC".into(), band: Some("40M".into()), mode: "SSB".into(), ..Default::default() },
         qsl: Default::default(),
         upload: Default::default(),
+        card_sent: Default::default(),
         adif_extra: None,
     }
 }
@@ -170,6 +172,33 @@ fn moc_w_qso() {
     assert!(refused(&|d| _ = d["qsos"][0].as_object_mut().unwrap().remove("tx_pwr")));
     assert!(refused(&|d| d["qsos"][0]["tx_pwr"] = json!("5")));
     assert!(refused(&|d| d["profiles"][0]["station"]["tx_pwr"] = json!(5)));
+}
+
+/// add-qsl-card-sending 3.1: stan karty jest zawsze literą, a wartości spoza listy są odrzucane.
+#[test]
+fn wlasna_karta_w_qso() {
+    let good = to_json(&Snapshot::from(&LogSnapshot { profiles: vec![], qsos: vec![empty_qso()] }));
+    assert_eq!((&good["qsos"][0]["qsl_sent"], &good["qsos"][0]["qsl_sent_via"]), (&json!("N"), &Json::Null));
+    let accepted = |column: &str, value: Json| {
+        let mut data = good.clone();
+        data["qsos"][0][column] = value;
+        let ok = decode::<Snapshot>(data.to_string().as_bytes()).is_ok();
+        if ok {
+            assert_schema("Snapshot", &data);
+        }
+        ok
+    };
+    for (column, ok, bad) in [
+        ("qsl_sent", vec![json!("N"), json!("R"), json!("Q"), json!("Y"), json!("I")], vec![Json::Null, json!("q"), json!("X"), json!("")]),
+        ("qsl_sent_via", vec![json!("B"), json!("D"), json!("E"), Json::Null], vec![json!("M"), json!("b"), json!("")]),
+    ] {
+        for v in ok {
+            assert!(accepted(column, v.clone()), "{column} {v}");
+        }
+        for v in bad {
+            assert!(!accepted(column, v.clone()), "{column} {v}");
+        }
+    }
 }
 
 /// Opis zna każdy rodzaj błędu i każdą kolumnę stacji.

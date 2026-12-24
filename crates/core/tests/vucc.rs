@@ -110,7 +110,7 @@ async fn propagacja_z_wsjtx() {
 #[tokio::test]
 async fn edycja_propagacji_i_satelity() {
     let (lb, p) = z_profilem().await;
-    import(&lb, &p, &[("DL1ABC", "<GRIDSQUARE:4>JO90"), ("DL2ABC", "<PROP_MODE:3>XYZ<QSL_VIA:3>tnx")]).await;
+    import(&lb, &p, &[("DL1ABC", "<GRIDSQUARE:4>JO90"), ("DL2ABC", "<PROP_MODE:3>XYZ<NOTES:3>tnx")]).await;
     let q = by_call(&lb, "DL1ABC").await;
     assert_eq!(list(&state(&lb).await, "144 MHz"), [("JO90".into(), false)]);
     let edit = QsoEdit { prop_mode: Some("SAT".into()), sat_name: Some("RS-44 ".into()), ..q.to_edit() };
@@ -127,9 +127,9 @@ async fn edycja_propagacji_i_satelity() {
     let extra = |f: Vec<oxilog_core::adif::Field>| f.into_iter().map(|f| f.name).collect::<Vec<_>>();
     let b = by_call(&lb, "DL2ABC").await;
     let b = lb.edit_qso(b.id, QsoEdit { name: Some("Ewa".into()), ..b.to_edit() }).await.unwrap();
-    assert_eq!(extra(lb.adif_extra(b.id).await.unwrap()), ["PROP_MODE", "QSL_VIA"], "edycja innego pola nic nie usuwa");
+    assert_eq!(extra(lb.adif_extra(b.id).await.unwrap()), ["PROP_MODE", "NOTES"], "edycja innego pola nic nie usuwa");
     let b = lb.edit_qso(b.id, QsoEdit { prop_mode: Some("SAT".into()), ..b.to_edit() }).await.unwrap();
-    assert_eq!(extra(lb.adif_extra(b.id).await.unwrap()), ["QSL_VIA"]);
+    assert_eq!(extra(lb.adif_extra(b.id).await.unwrap()), ["NOTES"]);
 
     let err = lb.edit_qso(b.id, QsoEdit { prop_mode: Some("XYZ".into()), ..b.to_edit() }).await.unwrap_err();
     assert!(matches!(err, Error::Validation { field: field::PROP_MODE, kind: Invalid::OutOfRange }), "{err:?}");
@@ -288,7 +288,7 @@ async fn wlasna_lista_z_wsjtx() {
 #[tokio::test]
 async fn edycja_odbioru_i_lokatorow_granicznych() {
     let (lb, p) = z_profilem().await;
-    let bad = "<GRIDSQUARE:4>JO90<VUCC_GRIDS:9>JO90,JO92<BAND_RX:3>11m<FREQ_RX:3>abc<QSL_VIA:3>tnx";
+    let bad = "<GRIDSQUARE:4>JO90<VUCC_GRIDS:9>JO90,JO92<BAND_RX:3>11m<FREQ_RX:3>abc<NOTES:3>tnx";
     import(&lb, &p, &[("DL1ABC", bad)]).await;
     let q = by_call(&lb, "DL1ABC").await;
     lb.mark_uploaded(UploadService::ClubLog, &[q.id], "20261202").await.unwrap();
@@ -300,7 +300,7 @@ async fn edycja_odbioru_i_lokatorow_granicznych() {
     let q = lb.edit_qso(q.id, QsoEdit { vucc_grids: Some("jo90, jo91".into()), qsl, ..q.to_edit() }).await.unwrap();
     assert_eq!(q.prop.vucc_grids.as_deref(), Some("JO90,JO91"));
     assert_eq!(list(&state(&lb).await, "144 MHz"), [("JO90".into(), true), ("JO91".into(), true)]);
-    assert_eq!(names(lb.adif_extra(q.id).await.unwrap()), ["BAND_RX", "FREQ_RX", "QSL_VIA"]);
+    assert_eq!(names(lb.adif_extra(q.id).await.unwrap()), ["BAND_RX", "FREQ_RX", "NOTES"]);
     assert_eq!(get(&export(&lb).await.records[0], "VUCC_GRIDS"), Some("JO90,JO91"));
 
     // „Inne pasmo odbioru” i „Zmiana po wysłaniu do Club Log”.
@@ -310,7 +310,7 @@ async fn edycja_odbioru_i_lokatorow_granicznych() {
     let q = e.qso;
     assert_eq!((q.prop.band_rx.as_deref(), q.prop.freq_rx, q.upload.clublog.code), (Some("70CM"), Some(435_640_000), Some('Y')));
     assert_eq!(list(&state(&lb).await, "144 MHz"), []);
-    assert_eq!(names(lb.adif_extra(q.id).await.unwrap()), ["QSL_VIA"]);
+    assert_eq!(names(lb.adif_extra(q.id).await.unwrap()), ["NOTES"]);
 
     for (edit, name, invalid) in [
         (QsoEdit { vucc_grids: Some("JO90,JO92".into()), ..q.to_edit() }, field::VUCC_GRIDS, Invalid::NotAGridList),

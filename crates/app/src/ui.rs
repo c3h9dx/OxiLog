@@ -258,6 +258,27 @@ pub fn sent_label(v: oxilog_core::model::SentView) -> String {
     })
 }
 
+pub fn card_state_label(s: oxilog_core::model::CardState) -> String {
+    use oxilog_core::model::CardState;
+    tr!(match s {
+        CardState::No => "card-not-sent",
+        CardState::Requested => "card-requested",
+        CardState::Queued => "card-queued",
+        CardState::Sent => "card-sent",
+        CardState::Ignored => "card-ignored",
+    })
+}
+
+pub fn card_via_label(v: Option<oxilog_core::model::CardVia>) -> String {
+    use oxilog_core::model::CardVia;
+    tr!(match v {
+        None => "value-none",
+        Some(CardVia::Bureau) => "card-via-bureau",
+        Some(CardVia::Direct) => "card-via-direct",
+        Some(CardVia::Electronic) => "card-via-electronic",
+    })
+}
+
 fn label(s: impl Into<String>) -> El<'static> {
     text(s.into()).size(SIZE).into()
 }
@@ -1911,6 +1932,28 @@ impl App {
                 .spacing(6)
                 .align_y(Alignment::Center),
             );
+        }
+        // Własna karta QSL (add-qsl-card-sending 4.1).
+        {
+            use oxilog_core::model::{CardState, CardVia};
+            let states = CardState::ALL.map(|s| pick(card_state_label(s), s));
+            let state = states.iter().find(|p| p.value == edit.card.state).cloned();
+            let vias: Vec<_> = std::iter::once(None).chain(CardVia::ALL.map(Some)).map(|v| pick(card_via_label(v), v)).collect();
+            let via = vias.iter().find(|p| p.value == edit.card.via).cloned();
+            let line = |name: &str| row![container(label(field_label(name))).width(150)].spacing(6).align_y(Alignment::Center);
+            form = form
+                .push(rule::horizontal(1))
+                .push(weak(tr!("edit-card-hint")))
+                .push(
+                    line(oxilog_core::field::QSLSDATE)
+                        .push(pick_list(states, state, |p: Pick<CardState>| Message::EditCardState(p.value)).style(style::pick).text_size(SIZE).width(200))
+                        .push(input(&tr!("edit-qsl-date-hint"), &edit.card.date, 110.0, |s| Message::Edit(EditField::CardDate, s))),
+                )
+                .push(
+                    line("qsl_sent_via")
+                        .push(pick_list(vias, via, |p: Pick<Option<CardVia>>| Message::EditCardVia(p.value)).style(style::pick).text_size(SIZE).width(200)),
+                )
+                .push(line("qsl_via").push(input("SP9ZZ", &edit.card.manager, 200.0, |s| Message::Edit(EditField::CardManager, s))));
         }
         // Stany wysłania do serwisów (add-online-services 3.1): „zmienione po wysłaniu” tylko w Club Log.
         form = form.push(rule::horizontal(1)).push(weak(tr!("edit-upload-hint")));

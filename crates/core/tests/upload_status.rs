@@ -42,6 +42,7 @@ async fn zapis_i_odczyt_kazdego_stanu() {
             qso: qso("DL1ABC"),
             qsl: Default::default(),
             upload: upload.clone(),
+            card_sent: Default::default(),
             adif_extra: None,
         });
         expected.push((id, upload));
@@ -300,6 +301,7 @@ async fn z_innym_znakiem(lb: &Logbook, p: &QsoProfile, call: &str, minute: u32, 
             qso: contact,
             qsl: Default::default(),
             upload,
+            card_sent: Default::default(),
             adif_extra: None,
         }],
         None,
@@ -449,6 +451,7 @@ async fn wybor_bez_znaku_konta() {
             qso: qso("DL3ABC"),
             qsl: Default::default(),
             upload: UploadStatus::default(),
+            card_sent: Default::default(),
             adif_extra: None,
         }],
         None,

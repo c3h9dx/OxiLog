@@ -210,6 +210,85 @@ impl UploadEdit {
     }
 }
 
+/// Stan własnej karty QSL (ADIF `QSL_SENT`, add-qsl-card-sending D2). Osobny od [`UploadService`]:
+/// brak wartości znaczy tu „niewysłana”, a nie „do wysłania”.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CardState {
+    #[default]
+    No,
+    /// Korespondent poprosił o kartę.
+    Requested,
+    /// W kolejce do druku.
+    Queued,
+    Sent,
+    /// Nie wysyłać.
+    Ignored,
+}
+
+impl CardState {
+    pub const ALL: [CardState; 5] = [CardState::No, CardState::Requested, CardState::Queued, CardState::Sent, CardState::Ignored];
+
+    /// Litera ADIF, zawsze wielka.
+    pub fn code(self) -> char {
+        match self {
+            CardState::No => 'N',
+            CardState::Requested => 'R',
+            CardState::Queued => 'Q',
+            CardState::Sent => 'Y',
+            CardState::Ignored => 'I',
+        }
+    }
+
+    pub fn from_code(code: char) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.code() == code)
+    }
+}
+
+/// Droga wysłania własnej karty (ADIF `QSL_SENT_VIA`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardVia {
+    Bureau,
+    Direct,
+    Electronic,
+}
+
+impl CardVia {
+    pub const ALL: [CardVia; 3] = [CardVia::Bureau, CardVia::Direct, CardVia::Electronic];
+
+    /// Litera ADIF, zawsze wielka.
+    pub fn code(self) -> char {
+        match self {
+            CardVia::Bureau => 'B',
+            CardVia::Direct => 'D',
+            CardVia::Electronic => 'E',
+        }
+    }
+
+    pub fn from_code(code: char) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.code() == code)
+    }
+}
+
+/// Własna karta QSL dla korespondenta. Droga i manager nie zależą od stanu.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardSent {
+    pub state: CardState,
+    /// Data wysłania `YYYYMMDD`, tylko przy [`CardState::Sent`]; import może jej nie mieć.
+    pub date: Option<String>,
+    pub via: Option<CardVia>,
+    /// Manager QSL korespondenta (ADIF `QSL_VIA`), dowolny tekst.
+    pub manager: Option<String>,
+}
+
+/// Zmiany własnej karty w Edycji QSO; zewnętrzne `None` = bez zmian (add-qsl-card-sending D3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardEdit {
+    /// Stan i data `YYYYMMDD`; „wysłana” bez daty dostaje dzisiejszą.
+    pub state: Option<(CardState, Option<String>)>,
+    pub via: Option<Option<CardVia>>,
+    pub manager: Option<Option<String>>,
+}
+
 /// Wiersz zestawienia „zrobione/potwierdzone” (add-dxcc D4): jedna kombinacja kraju,
 /// pasma, emisji, strefy, referencji i znaku stacji z logu, z informacją o potwierdzeniach.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -351,6 +430,8 @@ pub struct QsoEdit {
     pub qsl: Confirmations,
     /// Zmiany stanów wysłania; domyślnie bez zmian.
     pub upload: UploadEdit,
+    /// Zmiany własnej karty QSL; domyślnie bez zmian.
+    pub card_sent: CardEdit,
 }
 
 /// Wiersz listy QSO (okna Log i Last QSO) ze wszystkimi danymi, które można pokazać w kolumnach
@@ -450,6 +531,8 @@ pub struct QsoRecord {
     pub qsl: Confirmations,
     /// Stany wysłania (przy imporcie ADIF; nowe QSO mają wszystkie „do wysłania”).
     pub upload: UploadStatus,
+    /// Własna karta QSL (nowe QSO: „niewysłana”).
+    pub card_sent: CardSent,
     /// Pola dodatkowe ADIF w zapisie kolumny `adif_extra` (add-adif-exchange D3).
     pub adif_extra: Option<String>,
 }
@@ -485,6 +568,7 @@ pub struct Qso {
     pub dxcc: DxccFields,
     pub qsl: Confirmations,
     pub upload: UploadStatus,
+    pub card_sent: CardSent,
     pub operator: Option<String>,
     /// Wartości efektywne: nadpisanie z QSO, a gdy go brak, wartość z profilu.
     pub station: StationValues,
@@ -528,6 +612,7 @@ impl Qso {
             dxcc: self.dxcc.clone(),
             qsl: self.qsl.clone(),
             upload: UploadEdit::default(),
+            card_sent: CardEdit::default(),
         }
     }
 }

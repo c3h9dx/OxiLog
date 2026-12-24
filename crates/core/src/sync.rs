@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::adif::{Field, export_record, format_mhz};
 use crate::error::{Error, Result};
 use crate::logbook::{validate_profile, validate_qso};
-use crate::model::{ContactedRefs, NewQso, Propagation, Qso, QsoProfile, QsoRecord, SolarIndices, UploadService, new_id};
+use crate::model::{CardState, ContactedRefs, NewQso, Propagation, Qso, QsoProfile, QsoRecord, SolarIndices, UploadService, new_id};
 use crate::station_fields::STATION_FIELDS;
 use crate::time::{is_adif_date, is_utc, parse_utc};
 use crate::values::{StationValues, Value};
@@ -199,8 +199,8 @@ fn twin<'a>(profiles: &'a [QsoProfile], p: &QsoProfile) -> Option<&'a QsoProfile
 /// Porównywane pola łączności: nazwa ADIF i wartość. Rozkład bez `..`: nowe pole QSO
 /// wymaga decyzji, czy jest porównywane (design, Risks).
 fn contact_fields(r: &QsoRecord) -> Vec<(&'static str, Option<String>)> {
-    // Potwierdzenia, stany wysłania i DXCC zmienia zwykła praca na masterze (design D4).
-    let QsoRecord { id: _, profile_id: _, qso_time, operator, qso, qsl: _, upload: _, adif_extra: _ } = r;
+    // Potwierdzenia, stany wysłania, własną kartę z managerem i DXCC zmienia zwykła praca na masterze (design D4).
+    let QsoRecord { id: _, profile_id: _, qso_time, operator, qso, qsl: _, upload: _, card_sent: _, adif_extra: _ } = r;
     let NewQso {
         call,
         freq_hz,
@@ -267,9 +267,12 @@ fn contact_fields(r: &QsoRecord) -> Vec<(&'static str, Option<String>)> {
 /// Pola dodatkowe bez niepoprawnych stanów wysłania i potwierdzeń (design D4). Powtórzone
 /// pole ma wartości połączone w kolejności z QSO.
 fn extra_fields(r: &QsoRecord) -> BTreeMap<String, String> {
-    const RECEIVED: [&str; 6] = ["LOTW_QSL_RCVD", "LOTW_QSLRDATE", "EQSL_QSL_RCVD", "EQSL_QSLRDATE", "QSL_RCVD", "QSLRDATE"];
+    const QSL: [&str; 10] = [
+        "LOTW_QSL_RCVD", "LOTW_QSLRDATE", "EQSL_QSL_RCVD", "EQSL_QSLRDATE", "QSL_RCVD", "QSLRDATE",
+        "QSL_SENT", "QSLSDATE", "QSL_SENT_VIA", "QSL_VIA",
+    ];
     let status = |name: &str| {
-        RECEIVED.contains(&name) || UploadService::ALL.iter().any(|s| s.adif_fields().0 == name || s.adif_fields().1 == name)
+        QSL.contains(&name) || UploadService::ALL.iter().any(|s| s.adif_fields().0 == name || s.adif_fields().1 == name)
     };
     let mut out = BTreeMap::<String, String>::new();
     for f in r.adif_extra.as_deref().map(crate::adif::decode_fields).unwrap_or_default() {
@@ -295,7 +298,7 @@ fn effective_station(r: &QsoRecord, profile: Option<&QsoProfile>) -> StationValu
 /// bez `..`: nowe pole QSO musi trafić do rekordu.
 fn adif_record(r: &QsoRecord, profile: Option<&QsoProfile>) -> Vec<Field> {
     let station = effective_station(r, profile);
-    let QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, adif_extra } = r.clone();
+    let QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, card_sent, adif_extra } = r.clone();
     let NewQso {
         call,
         freq_hz,
@@ -347,6 +350,7 @@ fn adif_record(r: &QsoRecord, profile: Option<&QsoProfile>) -> Vec<Field> {
         dxcc,
         qsl,
         upload,
+        card_sent,
         operator,
         station,
         overridden: BTreeSet::new(),
@@ -443,6 +447,13 @@ fn check_snapshot(s: &LogSnapshot) -> Result<()> {
         }
         if UploadService::ALL.into_iter().any(|s| r.upload.get(s).code.is_some_and(|c| !s.codes().contains(&c))) {
             return Err(bad(&"invalid upload status"));
+        }
+        let card = &r.card_sent;
+        if card.date.as_ref().is_some_and(|d| card.state != CardState::Sent || !is_adif_date(d)) {
+            return Err(bad(&"invalid QSL card sent date"));
+        }
+        if card.manager.as_ref().is_some_and(|m| m.is_empty() || m.trim() != m) {
+            return Err(bad(&"QSL manager is not normalized"));
         }
     }
     Ok(())

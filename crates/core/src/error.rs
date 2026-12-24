@@ -79,6 +79,8 @@ pub mod field {
     pub const LOTW_QSLRDATE: &str = "lotw_qslrdate";
     pub const EQSL_QSLRDATE: &str = "eqsl_qslrdate";
     pub const QSLRDATE: &str = "qslrdate";
+    /// Data wysłania własnej karty QSL.
+    pub const QSLSDATE: &str = "qslsdate";
     pub const LOTW_QSLSDATE: &str = "lotw_qslsdate";
     pub const EQSL_QSLSDATE: &str = "eqsl_qslsdate";
     pub const CLUBLOG_QSO_UPLOAD_DATE: &str = "clublog_qso_upload_date";

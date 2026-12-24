@@ -381,6 +381,8 @@ fn assert_row_matches(r: &oxilog_core::QsoRow, q: &oxilog_core::Qso) {
     let oxilog_core::Qso {
         id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty,
         grid, name, qth, comment, tx_pwr, solar, prop, refs, dxcc, qsl, upload, operator, station, overridden,
+        // Własnej karty nie ma w kolumnach listy (add-qsl-card-sending).
+        card_sent: _,
     } = q;
     assert_eq!((&r.id, &r.profile_id, &r.call, &r.qso_time), (id, profile_id, call, qso_time));
     assert_eq!((&r.freq_hz, &r.band, &r.mode, &r.rst_sent, &r.rst_rcvd), (freq_hz, band, mode, rst_sent, rst_rcvd));
@@ -460,6 +462,7 @@ async fn pelny_wiersz_listy() {
         },
         qsl: Confirmations { lotw: confirmed("20260503"), eqsl: confirmed("20260504"), card: confirmed("20260505") },
         upload: UploadStatus { lotw: sent('Y', "20260501"), eqsl: sent('Y', "20260502"), clublog: sent('M', "20260506") },
+        card_sent: Default::default(),
         adif_extra: None,
     };
     let records = vec![

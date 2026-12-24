@@ -528,6 +528,7 @@ pub mod tests {
             dxcc: Default::default(),
             qsl: Default::default(),
             upload: Default::default(),
+            card_sent: Default::default(),
             operator: Some("SP9ABC".to_owned()),
             station: oxilog_core::StationValues::new().with("station_call", "sp9abc").unwrap(),
             overridden: Default::default(),

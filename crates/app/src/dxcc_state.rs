@@ -302,6 +302,7 @@ mod tests {
             dxcc: oxilog_core::model::DxccFields { dxcc: Some(291), cqz: Some(5), ..Default::default() },
             qsl: Default::default(),
             upload: Default::default(),
+            card_sent: Default::default(),
             operator: None,
             station: Default::default(),
             overridden: Default::default(),

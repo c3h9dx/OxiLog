@@ -19,14 +19,14 @@ Dokumentacja Club Log opisuje `oqrs-matches` jako „kto prosił Ciebie o kartę
 
 **Non-Goals:**
 - Dopasowania logów (`/matches`) i stan LoTW z Club Log (`/lotw-state`).
-- Stan wysyłania własnych kart (`QSL_SENT`).
+- Stan wysyłania własnych kart (`QSL_SENT`): zmiana `add-qsl-card-sending`.
 - Widok albo filtr kart zamówionych.
 
 ## Decisions
 
 ### D1. Stan karty „zamówiona”
 
-`Confirmation` dostaje pole `requested: bool`, używane tylko dla karty QSL. Kolumna `qsl_rcvd` przechowuje literę ADIF: `Y` (otrzymana, z datą `qslrdate`), `R` (zamówiona, bez daty) albo NULL (nieotrzymana). Schemat bazy się nie zmienia.
+`Confirmation` dostaje pole `requested: bool`, używane tylko dla karty QSL. Kolumna `qsl_rcvd` przechowuje literę ADIF: `Y` (otrzymana, z datą `qslrdate`), `R` (zamówiona, bez daty) albo `N` (nieotrzymana, wartość domyślna). Kolumna z `NOT NULL` i listą dozwolonych liter pochodzi ze zmiany `add-qsl-card-sending`, więc ta zmiana nie zmienia schematu.
 
 - „Otrzymana” ma pierwszeństwo: zapis karty otrzymanej czyści „zamówiona”, a import zamówień nigdy nie zmienia karty otrzymanej.
 - DXCC i dyplomy liczą tylko `rcvd`, więc karta zamówiona nie potwierdza QSO.
@@ -54,7 +54,7 @@ Odpowiedzi:
 Nowe źródło `QslSource::ClubLogOqrs`:
 - `MatchRow` dostaje znak stacji. Dla tego źródła wiersze pochodzą z `qso_effective` (efektywny znak stacji), a rekord pasuje tylko do QSO, którego znak stacji równa się `STATION_CALLSIGN` rekordu. Poza tym zasady dopasowania są te same co dla LoTW i eQSL (znak, pasmo, grupa emisji, czas ±30 min, dokładna emisja ma pierwszeństwo).
 - „Już potwierdzone” to karta otrzymana albo już zamówiona: takie QSO trafia do licznika bez zmian.
-- Zapis: `UPDATE qso SET qsl_rcvd = 'R' WHERE id = ? AND (qsl_rcvd IS NULL OR UPPER(TRIM(qsl_rcvd)) NOT IN ('Y', 'R'))`, bez zmiany `qslrdate`.
+- Zapis: `UPDATE qso SET qsl_rcvd = 'R' WHERE id = ? AND qsl_rcvd NOT IN ('Y', 'R')`, bez zmiany `qslrdate`.
 
 ### D5. Polecenie i raport
 

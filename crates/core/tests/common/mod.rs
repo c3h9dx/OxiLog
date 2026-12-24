@@ -49,6 +49,7 @@ pub async fn save_imported(lb: &Logbook, q: NewQso) -> Qso {
         qso: q,
         qsl: Default::default(),
         upload: Default::default(),
+        card_sent: Default::default(),
         adif_extra: None,
     };
     lb.import_qsos(vec![record], None).await.unwrap();

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use oxilog_core::model::{Confirmation, Confirmations, QsoRecord, SentState, UploadStatus, new_id};
+use oxilog_core::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, QsoRecord, SentState, UploadStatus, new_id};
 use oxilog_core::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, QuestionKind, SyncOutcome, SyncReport};
 use oxilog_core::{Confirm, DeleteMode, Error, Log, Logbook, QsoProfile, Reply, Request, Service};
 
@@ -21,6 +21,7 @@ async fn add(lb: &Logbook, call: &str, time: &str, profile: Option<&QsoProfile>)
         qso: qso(call),
         qsl: Default::default(),
         upload: Default::default(),
+        card_sent: Default::default(),
         adif_extra: None,
     };
     lb.import_qsos(vec![r.clone()], None).await.unwrap();
@@ -71,6 +72,7 @@ async fn migawka_zachowuje_wszystkie_dane() {
         qso: qso("DL1ABC"),
         qsl: Confirmations { lotw: Confirmation { rcvd: true, date: Some("20261221".into()) }, ..Default::default() },
         upload: UploadStatus { clublog: SentState { code: Some('M'), date: Some("20261220".into()) }, ..Default::default() },
+        card_sent: Default::default(),
         adif_extra: Some("<NOTES:4>abcd".into()),
     };
     full.qso.overrides.set("my_grid", "JO90").unwrap();
@@ -329,6 +331,7 @@ async fn rekordy_raportu_jak_w_eksporcie_slave() {
         qso: qso("OK1ABC"),
         qsl: Confirmations { lotw: Confirmation { rcvd: true, date: Some("20261221".into()) }, ..Default::default() },
         upload: UploadStatus { clublog: SentState { code: Some('M'), date: Some("20261220".into()) }, ..Default::default() },
+        card_sent: Default::default(),
         adif_extra: Some("<NOTES:4>abcd".into()),
     };
     full.qso.overrides.set("my_cq_zone", 15i64).unwrap();
@@ -356,4 +359,48 @@ async fn rekordy_raportu_jak_w_eksporcie_slave() {
     assert_eq!(get("APP_OXILOG_PROFILE_NAME"), Some("SOTA"));
     assert_eq!((get("MY_SOTA_REF"), get("NOTES"), get("MY_GRIDSQUARE")), (Some("SP/BZ-001"), Some("abcd"), Some("KN09AC")));
     assert_eq!((adif::get(&d.record, "TIME_ON"), d.master_time.as_str()), (Some("123200"), "2026-12-20T12:30:00Z"));
+}
+
+/// add-qsl-card-sending 3.1: „Karta w kolejce na slave”, „Karta obsłużona na masterze”
+/// i niepoprawne dane karty.
+#[tokio::test]
+async fn wlasna_karta_w_synchronizacji() {
+    let (master, slave) = (logbook().await, logbook().await);
+    let queued = CardSent { state: CardState::Queued, date: None, via: Some(CardVia::Bureau), manager: Some("SP9ZZ".into()) };
+    let r = QsoRecord {
+        id: new_id(),
+        profile_id: None,
+        qso_time: "2026-12-20T10:00:00Z".into(),
+        operator: None,
+        qso: qso("DL1ABC"),
+        qsl: Default::default(),
+        upload: Default::default(),
+        card_sent: queued.clone(),
+        adif_extra: None,
+    };
+    slave.import_qsos(vec![r.clone()], None).await.unwrap();
+    let plain = add(&slave, "OK1ABC", "11:00:00", None).await;
+    assert_eq!(import(&master, &slave).await.new, 2);
+    assert_eq!(master.qso(r.id).await.unwrap().card_sent, queued);
+
+    let q = master.qso(plain.id).await.unwrap();
+    let mut e = q.to_edit();
+    e.card_sent.state = Some((CardState::Sent, Some("20261222".into())));
+    e.card_sent.via = Some(Some(CardVia::Bureau));
+    e.card_sent.manager = Some(Some("SP9ZZ".into()));
+    let handled = master.edit_qso(q.id, e).await.unwrap().card_sent;
+    let again = import(&master, &slave).await;
+    assert_eq!((again.new, again.already_imported, again.mismatched.len()), (0, 2, 0));
+    assert_eq!(master.qso(plain.id).await.unwrap().card_sent, handled);
+
+    for (what, card) in [
+        ("zła data", CardSent { state: CardState::Sent, date: Some("2026-12-22".into()), ..Default::default() }),
+        ("data bez wysłania", CardSent { date: Some("20261222".into()), ..queued.clone() }),
+        ("pusty manager", CardSent { manager: Some(String::new()), ..Default::default() }),
+        ("manager ze spacją", CardSent { manager: Some("SP9ZZ ".into()), ..Default::default() }),
+    ] {
+        let mut data = slave.snapshot().await.unwrap();
+        data.qsos[0].card_sent = card;
+        assert!(matches!(master.sync_import(&data, &[]).await, Err(Error::SyncInvalidData(_))), "{what}");
+    }
 }

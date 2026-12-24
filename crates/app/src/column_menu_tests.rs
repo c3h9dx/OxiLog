@@ -26,6 +26,7 @@ fn record(call: &str, minute: u8, profile: Uuid) -> QsoRecord {
         qso: oxilog_core::NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() },
         qsl: Default::default(),
         upload: Default::default(),
+        card_sent: Default::default(),
         adif_extra: None,
     }
 }

@@ -84,6 +84,12 @@ CREATE TABLE qso (
     eqsl_qslsdate             TEXT,
     clublog_qso_upload_status TEXT,
     clublog_qso_upload_date   TEXT,
+    -- Własna karta QSL (ADIF QSL_SENT, QSLSDATE, QSL_SENT_VIA, QSL_VIA; add-qsl-card-sending D1). Stan 'N' jak brak
+    -- pola w ADIF; data YYYYMMDD tylko przy 'Y'; droga i manager: NULL = brak.
+    qsl_sent     TEXT NOT NULL DEFAULT 'N' CHECK (qsl_sent IN ('Y', 'N', 'R', 'Q', 'I')),
+    qslsdate     TEXT,
+    qsl_sent_via TEXT CHECK (qsl_sent_via IN ('B', 'D', 'E')),
+    qsl_via      TEXT,
     station_call TEXT,
     my_grid      TEXT,
     my_vucc_grids TEXT,

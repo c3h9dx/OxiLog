@@ -172,11 +172,11 @@ async fn emisja_z_submode_i_pasmo_z_czestotliwosci() {
 #[tokio::test]
 async fn pola_dodatkowe_w_raporcie() {
     let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
-    let text = "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NOTES:3>tnx<QSL_VIA:5>SP9ZZ<EOR>\n\
+    let text = "<CALL:5>SP9AA<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NOTES:3>tnx<MY_RIG:3>KX2<EOR>\n\
                 <CALL:5>SP9AB<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW<NOTES:2>73<EOR>\n\
                 <CALL:5>SP9AC<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<NOTES:3>Bez<EOR>";
     let r = import(&lb, &p, text).await;
-    assert_eq!(r.extra_fields.into_iter().collect::<Vec<_>>(), vec![("NOTES".into(), 2), ("QSL_VIA".into(), 1)], "tylko z zaimportowanych QSO");
+    assert_eq!(r.extra_fields.into_iter().collect::<Vec<_>>(), vec![("MY_RIG".into(), 1), ("NOTES".into(), 2)], "tylko z zaimportowanych QSO");
 }
 
 #[tokio::test]
@@ -207,6 +207,7 @@ async fn blad_zapisu_w_polowie_paczki_zostawia_log_bez_zmian() {
         qso: NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() },
         qsl: Default::default(),
         upload: Default::default(),
+        card_sent: Default::default(),
         adif_extra: None,
     };
     let id = uuid::Uuid::now_v7();
@@ -311,7 +312,7 @@ async fn wymiana_bez_utraty_danych() {
         <RST_SENT:3>599<RST_RCVD:3>579<GRIDSQUARE:6>JO62QM<NAME:4>Hans<QTH:6>Berlin<COMMENT:7>tnx QSO\
         <QSL_SENT:1>Y<QSL_SENT_VIA:1>B<CONTEST_ID:8>CQ-WW-CW<STX:2>15<SRX_STRING:2>14<DXCC:3>230<CQZ:2>14\
         <SOTA_REF:9>DM/BW-001<TX_PWR:3>100<MY_GRIDSQUARE:4>JO90<MY_LAT:11>N050 03.900<OPERATOR:6>SP9ABC\
-        <LOTW_QSL_RCVD:1>Y<LOTW_QSLRDATE:8>20240601<QSL_RCVD:1>N<APP_INNY_X:3>abc<GRIDSQUARE_EXT:2>AB<EOR>\n\
+        <LOTW_QSL_RCVD:1>Y<LOTW_QSLRDATE:8>20240601<APP_INNY_X:3>abc<GRIDSQUARE_EXT:2>AB<EOR>\n\
         <CALL:6>OK1XYZ<QSO_DATE:8>20240502<TIME_ON:6>070000<FREQ:5>7.074<MODE:4>MFSK<SUBMODE:3>FT4\
         <GRIDSQUARE:3>JO9<NOTES:13>linia1\nlinia2<EOR>\n";
     import(&lb, &p, text).await;

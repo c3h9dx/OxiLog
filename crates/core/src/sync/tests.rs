@@ -1,7 +1,7 @@
 //! Reguły uzgadniania na danych w pamięci (add-log-sync-import, zadania 1.2, 1.3 i 3.2).
 
 use super::*;
-use crate::model::{Confirmation, DxccFields, SentState};
+use crate::model::{CardSent, CardVia, Confirmation, DxccFields, SentState};
 
 fn profile(name: &str, grid: &str) -> QsoProfile {
     let station = StationValues::new().with("station_call", "SP9XYZ/P").unwrap().with("my_grid", grid).unwrap();
@@ -25,6 +25,7 @@ fn record(call: &str, time: &str, profile: Option<&QsoProfile>) -> QsoRecord {
         },
         qsl: Default::default(),
         upload: Default::default(),
+        card_sent: Default::default(),
         adif_extra: None,
     }
 }
@@ -77,8 +78,10 @@ fn pola_pomijane_w_porownaniu() {
     let sent = SentState { code: Some('Y'), date: Some("20261221".into()) };
     master.upload = crate::model::UploadStatus { lotw: sent.clone(), eqsl: sent.clone(), clublog: sent };
     master.qso.dxcc = DxccFields { dxcc: Some(230), cont: Some("EU".into()), cqz: Some(14), ituz: Some(28) };
+    // „Karta obsłużona na masterze”.
+    master.card_sent = CardSent { state: CardState::Sent, date: Some("20261223".into()), via: Some(CardVia::Bureau), manager: Some("SP9ZZ".into()) };
     let mut slave = slave;
-    slave.adif_extra = Some("<LOTW_QSL_SENT:1>X <QSL_RCVD:1>?".into());
+    slave.adif_extra = Some("<LOTW_QSL_SENT:1>X <QSL_RCVD:1>? <QSL_SENT:1>X <QSLSDATE:3>abc <QSL_SENT_VIA:1>M".into());
     assert_eq!(compare(&log(&[&p], &[&master]), &log(&[&p], &[&slave])), []);
 
     // Lokator uzupełniony na masterze z potwierdzenia LoTW to niezgodność.

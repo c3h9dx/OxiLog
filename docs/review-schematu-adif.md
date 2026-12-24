@@ -12,13 +12,13 @@ Schemat SQLite odtworzyłem w pamięci, stosując migracje 1–8 (stan po zmiani
 
 | Zakres | Z odpowiednikiem | Pozostałe |
 |---|---:|---:|
-| 181 pól ADIF rekordu QSO | 70 mapowań do kolumn `qso` | 111 bez dedykowanej kolumny |
-| 71 kolumn `qso` | 68 | 3 techniczne lub zbiorcze |
+| 181 pól ADIF rekordu QSO | 74 mapowania do kolumn `qso` | 107 bez dedykowanej kolumny |
+| 75 kolumn `qso` | 72 | 3 techniczne lub zbiorcze |
 | 25 kolumn `qso_profile` | 22 | 3 wewnętrzne |
 
-`QSO_DATE` i `TIME_ON` tworzą `qso_time`, a `MODE` i `SUBMODE` korzystają z `mode`. Dlatego 70 tagów odpowiada 68 kolumnom. `SFI`, `K_INDEX` i `A_INDEX` mają kolumny `sfi`, `k_index` i `a_index` (add-qso-space-weather); program dopisuje je przy zapisie QSO z New QSO i WSJT-X, a import przenosi tylko wartości z pliku. Sześć kolumn poza bezpośrednim mapowaniem to `qso.id`, `qso.profile_id`, `qso.adif_extra` oraz `qso_profile.id`, `qso_profile.name` i `qso_profile.locked`.
+`QSO_DATE` i `TIME_ON` tworzą `qso_time`, a `MODE` i `SUBMODE` korzystają z `mode`. Dlatego 74 tagi odpowiadają 72 kolumnom. `SFI`, `K_INDEX` i `A_INDEX` mają kolumny `sfi`, `k_index` i `a_index` (add-qso-space-weather); program dopisuje je przy zapisie QSO z New QSO i WSJT-X, a import przenosi tylko wartości z pliku. Sześć kolumn poza bezpośrednim mapowaniem to `qso.id`, `qso.profile_id`, `qso.adif_extra` oraz `qso_profile.id`, `qso_profile.name` i `qso_profile.locked`.
 
-`NAME`, `QTH` i `COMMENT` mają kolumny `name`, `qth` i `comment`. Stany i daty wysłania do LoTW, eQSL i Club Log mają sześć własnych kolumn. Pola QSO bez dedykowanej kolumny, np. `NOTES`, `SAT_MODE` i `TIME_OFF`, mogą być zachowywane w `qso.adif_extra` przy imporcie ADI. Kontener przechowuje nazwę i wartość bez oryginalnego wskaźnika typu. Przy eksporcie wartość z kolumny ma pierwszeństwo, jeśli występuje pod tą samą nazwą. OxiLog generuje cztery pola nagłówkowe: `ADIF_VER`, `CREATED_TIMESTAMP`, `PROGRAMID` i `PROGRAMVERSION`. Deklaracje nagłówka `USERDEFn` z importowanego pliku nie są odtwarzane w eksporcie.
+`NAME`, `QTH` i `COMMENT` mają kolumny `name`, `qth` i `comment`. Stany i daty wysłania do LoTW, eQSL i Club Log mają sześć własnych kolumn, a własna karta QSL cztery (add-qsl-card-sending). Pola QSO bez dedykowanej kolumny, np. `NOTES`, `SAT_MODE` i `TIME_OFF`, mogą być zachowywane w `qso.adif_extra` przy imporcie ADI. Kontener przechowuje nazwę i wartość bez oryginalnego wskaźnika typu. Przy eksporcie wartość z kolumny ma pierwszeństwo, jeśli występuje pod tą samą nazwą. OxiLog generuje cztery pola nagłówkowe: `ADIF_VER`, `CREATED_TIMESTAMP`, `PROGRAMID` i `PROGRAMVERSION`. Deklaracje nagłówka `USERDEFn` z importowanego pliku nie są odtwarzane w eksporcie.
 
 ## Pola w serwisach
 
@@ -42,7 +42,7 @@ Szczegóły każdego pola są w CSV. Zestawienie obejmuje tylko to, co robi prog
 | `DXCC`, `MY_DXCC` | Kod `0` oznacza stację poza podmiotem DXCC | Typowany import `DXCC` wymaga 1–999. `MY_DXCC` korzysta z osobnego, ogólnego parsera liczby całkowitej. Ujednolicenie powinno rozróżniać jawne 0 od braku danych. |
 | `POTA_REF`, `MY_POTA_REF` | Lista może zawierać referencję z lokalizacją, np. `VE-5082@CA-AB` | Walidator `POTA_REF` przyjmuje referencje bez sufiksu `@…`. Wartość odrzucona może wrócić z `adif_extra`. `MY_POTA_REF` jest obsługiwane przez ogólny parser tekstu pól stacji. |
 | `MODE`, `SUBMODE` | Odrębne wartości, podemisja zależna od emisji | Import zapisuje w `mode` niepuste `SUBMODE`, a bez niego `MODE`; USB, LSB i ogólne SSB zostają bez zmian. Eksport zamienia `mode` na parę `MODE`/`SUBMODE` jedną funkcją (`band::adif_mode`): USB → `SSB` + `USB`, FT4 → `MFSK` + `FT4`, ogólne SSB bez `SUBMODE`. Wstęga nie jest wnioskowana z pasma. |
-| Pola `*_QSL_RCVD`, `QSL_RCVD` i daty | Standard przewiduje więcej stanów niż Y oraz odrębne reguły dat | Zapis typowany używa Y lub NULL. Pozostałe wartości i daty bez zaliczonego potwierdzenia mogą być zachowane w `adif_extra`. Jeżeli mają służyć do filtrów, potrzebny jest model stanów. |
+| Pola `*_QSL_RCVD`, `QSL_RCVD` i daty | Standard przewiduje więcej stanów niż Y oraz odrębne reguły dat | Zapis typowany używa Y lub NULL, a w `QSL_RCVD` Y lub N (`QSL_RCVD` N z importu jest przyjęte). Pozostałe wartości i daty bez zaliczonego potwierdzenia mogą być zachowane w `adif_extra`. Jeżeli mają służyć do filtrów, potrzebny jest model stanów. |
 | `GRIDSQUARE_EXT`, `MY_GRIDSQUARE_EXT` | Odrębne dopełnienie lokatora | Brak dedykowanych kolumn. Obecne kolumny odpowiadają bazowym lokatorom do 8 znaków. Wykorzystanie dłuższych lokatorów w obliczeniach wymaga złożenia obu części. |
 | `QSO_DATE_OFF`, `TIME_OFF` | Koniec QSO | OxiLog typuje tylko początek QSO. Dedykowane kolumny mają uzasadnienie, jeśli program ma liczyć czas QSO lub filtrować te wartości. |
 | Dodatkowe pola, w tym `*_INTL` | ADIF przewiduje dane międzynarodowe i pola niestandardowe. Typy Intl są dostępne w ADX | OxiLog odczytuje i zapisuje ADI. `adif_extra` zachowuje treść pól niemapowanych, ale nie odtwarza wskaźników typu ani deklaracji nagłówka. |
@@ -108,7 +108,7 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `lotw_qslrdate` | TEXT | tak | `LOTW_QSLRDATE` | YYYYMMDD, zapis typowany powiązany z otrzymanym potwierdzeniem. |
 | `eqsl_qsl_rcvd` | TEXT | tak | `EQSL_QSL_RCVD` | Y albo NULL w zapisie typowanym. |
 | `eqsl_qslrdate` | TEXT | tak | `EQSL_QSLRDATE` | YYYYMMDD, zapis typowany powiązany z otrzymanym potwierdzeniem. |
-| `qsl_rcvd` | TEXT | tak | `QSL_RCVD` | Y albo NULL w zapisie typowanym. |
+| `qsl_rcvd` | TEXT | nie | `QSL_RCVD` | Y, N, R albo I, domyślnie N. Zapis typowany używa Y i N. |
 | `qslrdate` | TEXT | tak | `QSLRDATE` | YYYYMMDD, zapis typowany powiązany z otrzymanym potwierdzeniem. |
 | `stx_string` | TEXT | tak | `STX_STRING` |  |
 | `srx_string` | TEXT | tak | `SRX_STRING` |  |
@@ -128,6 +128,10 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `eqsl_qslsdate` | TEXT | tak | `EQSL_QSLSDATE` | YYYYMMDD. |
 | `clublog_qso_upload_status` | TEXT | tak | `CLUBLOG_QSO_UPLOAD_STATUS` | Y, N albo M. |
 | `clublog_qso_upload_date` | TEXT | tak | `CLUBLOG_QSO_UPLOAD_DATE` | YYYYMMDD. |
+| `qsl_sent` | TEXT | nie | `QSL_SENT` | Własna karta: N (domyślnie), R, Q, Y albo I. |
+| `qslsdate` | TEXT | tak | `QSLSDATE` | YYYYMMDD, tylko przy `qsl_sent` Y. |
+| `qsl_sent_via` | TEXT | tak | `QSL_SENT_VIA` | B, D albo E. |
+| `qsl_via` | TEXT | tak | `QSL_VIA` | Manager QSL, dowolny tekst. |
 | `cnty` | TEXT | tak | `CNTY` | Uzupełniane z LoTW. |
 | `prop_mode` | TEXT | tak | `PROP_MODE` | Kod ze słownika ADIF, wielkimi literami. |
 | `sat_name` | TEXT | tak | `SAT_NAME` |  |

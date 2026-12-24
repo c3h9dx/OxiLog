@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use super::{Field, parse, write_field};
 use crate::band::{adif_mode, band_for_freq, log_mode};
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, Qso, SentState, UploadService, UploadStatus};
+use crate::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, Qso, SentState, UploadService, UploadStatus};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
 
@@ -31,6 +31,8 @@ pub struct ImportedQso {
     pub qsl: Confirmations,
     /// Stany wysłania do LoTW, eQSL i Club Log.
     pub upload: UploadStatus,
+    /// Własna karta QSL.
+    pub card_sent: CardSent,
     /// Pola dodatkowe w kolejności z pliku.
     pub extra: Vec<Field>,
 }
@@ -119,6 +121,9 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     let mut vucc_grids: Option<(String, &Field)> = None;
     let mut qsl = Confirmations::default();
     let mut upload = UploadStatus::default();
+    let mut card_sent = CardSent::default();
+    // Czeka do końca rekordu: bez `QSL_SENT` = Y jest polem dodatkowym (add-qsl-card-sending D3).
+    let mut card_date: Option<&Field> = None;
     // Daty potwierdzeń czekają do końca rekordu: bez `*_QSL_RCVD` = Y są polami dodatkowymi.
     let mut qsl_dates: [Option<&Field>; 3] = [None, None, None];
     for f in record {
@@ -256,7 +261,8 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
                     _ => &mut qsl.card,
                 };
                 c.rcvd = ok;
-                keep(ok);
+                // `QSL_RCVD` N to wartość domyślna kolumny (add-qsl-card-sending D4).
+                keep(ok || f.name == "QSL_RCVD" && v.eq_ignore_ascii_case("N"));
             }
             // Stany wysłania (add-online-services D7): litera spoza pola zostaje polem dodatkowym.
             "LOTW_QSL_SENT" | "EQSL_QSL_SENT" | "CLUBLOG_QSO_UPLOAD_STATUS" => {
@@ -270,6 +276,18 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
                 upload.get_mut(sent_service(&f.name)).date = ok.then(|| v.to_owned());
                 keep(ok);
             }
+            // Własna karta QSL (add-qsl-card-sending D3, D4).
+            "QSL_SENT" => {
+                let state = single_char(v).and_then(CardState::from_code);
+                card_sent.state = state.unwrap_or_default();
+                keep(state.is_some());
+            }
+            "QSL_SENT_VIA" => {
+                card_sent.via = single_char(v).and_then(CardVia::from_code);
+                keep(card_sent.via.is_some());
+            }
+            "QSL_VIA" => card_sent.manager = Some(v.to_owned()),
+            "QSLSDATE" => card_date = Some(f),
             "LOTW_QSLRDATE" => qsl_dates[0] = Some(f),
             "EQSL_QSLRDATE" => qsl_dates[1] = Some(f),
             "QSLRDATE" => qsl_dates[2] = Some(f),
@@ -287,6 +305,15 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
         let v = d.value.trim();
         if c.rcvd && crate::time::is_adif_date(v) {
             c.date = Some(v.to_owned());
+        } else {
+            extra.push(d.clone());
+        }
+    }
+
+    if let Some(d) = card_date {
+        let v = d.value.trim();
+        if card_sent.state == CardState::Sent && crate::time::is_adif_date(v) {
+            card_sent.date = Some(v.to_owned());
         } else {
             extra.push(d.clone());
         }
@@ -344,7 +371,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     q.band = band;
     q.mode = log_mode(mode.as_deref(), submode.as_deref()).ok_or(Reject::NoMode)?;
     q.overrides = overrides;
-    Ok(ImportedQso { qso_time, has_seconds, operator, profile_name, qso: q, qsl, upload, extra })
+    Ok(ImportedQso { qso_time, has_seconds, operator, profile_name, qso: q, qsl, upload, card_sent, extra })
 }
 
 /// Serwis pola stanu albo daty wysłania.
@@ -427,6 +454,12 @@ pub fn from_qso(q: &Qso) -> Vec<Field> {
     for service in UploadService::ALL {
         push_sent(&mut out, service, q.upload.get(service));
     }
+    // „Niewysłana” to brak pola: każde QSO miałoby zbędne `N` (add-qsl-card-sending D4).
+    let CardSent { state, date, via, manager } = &q.card_sent;
+    push(&mut out, "QSL_SENT", (*state != CardState::No).then(|| state.code().to_string()));
+    push(&mut out, "QSLSDATE", date.clone());
+    push(&mut out, "QSL_SENT_VIA", via.map(|v| v.code().to_string()));
+    push(&mut out, "QSL_VIA", manager.clone());
     push(&mut out, "OPERATOR", q.operator.clone());
     for s in STATION_FIELDS {
         push(&mut out, s.adif, q.station.get(s.column).map(Value::to_string));
@@ -489,6 +522,7 @@ mod tests {
             dxcc: i.qso.dxcc.clone(),
             qsl: i.qsl.clone(),
             upload: i.upload.clone(),
+            card_sent: i.card_sent.clone(),
             operator: i.operator.clone(),
             station: i.qso.overrides.clone(),
             overridden: BTreeSet::new(),
@@ -611,7 +645,7 @@ mod tests {
         assert_eq!(q.qsl.card, Confirmation::default());
         assert_eq!(
             q.extra,
-            rec(&[("MY_DXCC", "abc"), ("MY_LAT", "N050 03.900"), ("NAME", "Drugi"), ("QSL_RCVD", "N"), ("QSLRDATE", "20240601")])
+            rec(&[("MY_DXCC", "abc"), ("MY_LAT", "N050 03.900"), ("NAME", "Drugi"), ("QSLRDATE", "20240601")])
         );
         assert_eq!(q.qso.name.as_deref(), Some("Hans"), "pierwsze NAME jest polem QSO, powtórzone zostaje dodatkowe");
     }
@@ -704,14 +738,14 @@ mod tests {
 
     #[test]
     fn pola_dodatkowe_w_eksporcie_bez_powtorzen() {
-        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("GRIDSQUARE", "JO9"), ("QSL_VIA", "tnx")])).unwrap();
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("GRIDSQUARE", "JO9"), ("NOTES", "tnx")])).unwrap();
         let extra = encode_fields(&q.extra).unwrap();
-        assert_eq!(extra, "<GRIDSQUARE:3>JO9 <QSL_VIA:3>tnx");
+        assert_eq!(extra, "<GRIDSQUARE:3>JO9 <NOTES:3>tnx");
         assert_eq!(decode_fields(&extra), q.extra);
         let mut qso = qso_from(&q);
         let f = export_record(&qso, None, Some(&extra));
         assert_eq!(field(&f, "GRIDSQUARE"), Some("JO9"));
-        assert_eq!(field(&f, "QSL_VIA"), Some("tnx"));
+        assert_eq!(field(&f, "NOTES"), Some("tnx"));
         // Lokator poprawiony później w Edycji QSO zastępuje niepoprawny z pliku.
         qso.grid = Some("JO62".into());
         let f = export_record(&qso, None, Some(&extra));

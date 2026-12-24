@@ -13,8 +13,8 @@ ALTER TABLE qso ADD COLUMN lotw_qsl_rcvd TEXT;
 ALTER TABLE qso ADD COLUMN lotw_qslrdate TEXT;
 ALTER TABLE qso ADD COLUMN eqsl_qsl_rcvd TEXT;
 ALTER TABLE qso ADD COLUMN eqsl_qslrdate TEXT;
--- Karta QSL.
-ALTER TABLE qso ADD COLUMN qsl_rcvd TEXT;
+-- Karta QSL: zawsze litera, 'N' = nieotrzymana (add-qsl-card-sending D1).
+ALTER TABLE qso ADD COLUMN qsl_rcvd TEXT NOT NULL DEFAULT 'N' CHECK (qsl_rcvd IN ('Y', 'N', 'R', 'I'));
 ALTER TABLE qso ADD COLUMN qslrdate TEXT;
 
 -- Zestawienia DXCC (kraj na paśmie, strefa) i dopasowanie potwierdzeń po znaku.

@@ -34,6 +34,7 @@ pub(super) fn record(call: &str, band: &str, mode: &str, dxcc: u16, profile: Uui
         },
         qsl: Default::default(),
         upload: Default::default(),
+        card_sent: Default::default(),
         adif_extra: None,
     }
 }

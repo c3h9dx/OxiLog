@@ -144,6 +144,9 @@ pub enum EditField {
     QslDate(crate::state::QslKind),
     /// Data wysłania do serwisu (add-online-services 3.1).
     SentDate(oxilog_core::model::UploadService),
+    /// Data wysłania i manager własnej karty QSL (add-qsl-card-sending 4.1).
+    CardDate,
+    CardManager,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,6 +408,9 @@ pub enum Message {
     EditQsl(crate::state::QslKind, bool),
     /// Stan wysłania do serwisu w Edycji QSO.
     EditSent(oxilog_core::model::UploadService, oxilog_core::model::SentView),
+    /// Stan i droga własnej karty QSL w Edycji QSO.
+    EditCardState(oxilog_core::model::CardState),
+    EditCardVia(Option<oxilog_core::model::CardVia>),
     EditSave,
     EditDelete,
     EditDeleteConfirm(bool),
@@ -1633,6 +1639,8 @@ impl App {
                         EditField::Ituz => &mut e.dxcc.ituz,
                         EditField::QslDate(k) => &mut e.qsl[k as usize].date,
                         EditField::SentDate(s) => &mut e.upload[s as usize].date,
+                        EditField::CardDate => &mut e.card.date,
+                        EditField::CardManager => &mut e.card.manager,
                         EditField::Ref(k) => {
                             e.refs.set(k, v);
                             return Task::none();
@@ -1649,6 +1657,16 @@ impl App {
             Message::EditSent(service, view) => {
                 if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) {
                     e.upload[service as usize].view = view;
+                }
+            }
+            Message::EditCardState(state) => {
+                if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) {
+                    e.card.state = state;
+                }
+            }
+            Message::EditCardVia(via) => {
+                if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) {
+                    e.card.via = via;
                 }
             }
             Message::EditOverride(col, v) => {
@@ -2519,6 +2537,7 @@ impl App {
                 })?,
                 qsl: edit.confirmations(),
                 upload: edit.upload_changes(),
+                card_sent: edit.card_changes(),
             };
             Ok::<_, String>((changes, ops))
         })();
@@ -4183,6 +4202,10 @@ mod cluster_status_tests;
 mod cluster_table_tests;
 
 #[cfg(test)]
+#[path = "card_sent_tests.rs"]
+mod card_sent_tests;
+
+#[cfg(test)]
 #[path = "column_resize_tests.rs"]
 mod column_resize_tests;
 
@@ -4236,6 +4259,7 @@ mod integration {
                     qso: oxilog_core::NewQso { call: (*call).into(), band: Some("20M".into()), mode: "CW".into(), overrides, ..Default::default() },
                     qsl: Default::default(),
                     upload: UploadStatus { eqsl: SentState { code: *eqsl, date: None }, ..Default::default() },
+                    card_sent: Default::default(),
                     adif_extra: None,
                 }],
                 None,
@@ -4438,7 +4462,7 @@ mod integration {
                 // Wyjątek z importu: inny znak stacji.
                 qso.overrides.set("station_call", "SP9ABC/P").unwrap();
             }
-            let record = QsoRecord { id, profile_id: Some(profile), qso_time: format!("2026-12-01T12:{i:02}:00Z"), operator: None, qso, qsl: Default::default(), upload, adif_extra: None };
+            let record = QsoRecord { id, profile_id: Some(profile), qso_time: format!("2026-12-01T12:{i:02}:00Z"), operator: None, qso, qsl: Default::default(), upload, card_sent: Default::default(), adif_extra: None };
             book.import_qsos(vec![record], None).await.unwrap();
             ids.push(id);
         }
@@ -4485,7 +4509,7 @@ mod integration {
         let book = open_book(&path).await;
         let upload = UploadStatus { clublog: SentState { code: Some('Y'), date: Some("20261202".into()) }, ..Default::default() };
         let qso = oxilog_core::NewQso { call: "DL1ABC".into(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() };
-        let record = QsoRecord { id: Uuid::now_v7(), profile_id: Some(profile), qso_time: "2026-12-01T12:00:00Z".into(), operator: None, qso, qsl: Default::default(), upload, adif_extra: None };
+        let record = QsoRecord { id: Uuid::now_v7(), profile_id: Some(profile), qso_time: "2026-12-01T12:00:00Z".into(), operator: None, qso, qsl: Default::default(), upload, card_sent: Default::default(), adif_extra: None };
         book.import_qsos(vec![record], None).await.unwrap();
         let station = book.profile(profile).await.unwrap().station;
         book.close().await;
@@ -4521,7 +4545,7 @@ mod integration {
         let upload = UploadStatus { clublog: SentState { code: Some('Y'), date: Some("20261202".into()) }, ..Default::default() };
         let qso = oxilog_core::NewQso { call: call.clone(), band: Some("20M".into()), mode: "CW".into(), ..Default::default() };
         let id = Uuid::now_v7();
-        let record = QsoRecord { id, profile_id: Some(profile), qso_time: "2026-12-01T12:34:00Z".into(), operator: None, qso, qsl: Default::default(), upload, adif_extra: None };
+        let record = QsoRecord { id, profile_id: Some(profile), qso_time: "2026-12-01T12:34:00Z".into(), operator: None, qso, qsl: Default::default(), upload, card_sent: Default::default(), adif_extra: None };
         book.import_qsos(vec![record], None).await.unwrap();
         let edit = oxilog_core::QsoEdit { rst_rcvd: Some("559".into()), ..book.qso(id).await.unwrap().to_edit() };
         book.close().await;
@@ -5172,7 +5196,7 @@ mod integration {
         let imported = Uuid::now_v7();
         let overrides = oxilog_core::StationValues::new().with("my_grid", "JO90").unwrap();
         let qso = oxilog_core::NewQso { call: "DL1ABC".into(), band: Some("20M".into()), mode: "CW".into(), overrides, ..Default::default() };
-        let record = QsoRecord { id: imported, profile_id: Some(profile), qso_time: "2026-12-01T12:34:00Z".into(), operator: None, qso, qsl: Default::default(), upload: Default::default(), adif_extra: None };
+        let record = QsoRecord { id: imported, profile_id: Some(profile), qso_time: "2026-12-01T12:34:00Z".into(), operator: None, qso, qsl: Default::default(), upload: Default::default(), card_sent: Default::default(), adif_extra: None };
         book.import_qsos(vec![record], None).await.unwrap();
         book.close().await;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
@@ -5619,6 +5643,7 @@ mod integration {
             qso: oxilog_core::NewQso { call: call.into(), band: Some("20M".into()), mode: "CW".into(), overrides, ..Default::default() },
             qsl: Default::default(),
             upload: UploadStatus { clublog: SentState { code, date: None }, ..Default::default() },
+            card_sent: Default::default(),
             adif_extra: None,
         };
         let exception = oxilog_core::StationValues::new().with("my_grid", "JO91").unwrap();
@@ -5739,6 +5764,7 @@ mod integration {
                 qso: oxilog_core::NewQso { call: "DL1ABC".into(), band: Some("20M".into()), mode: "CW".into(), rst_rcvd: Some("579".into()), ..Default::default() },
                 qsl: Default::default(),
                 upload: UploadStatus { lotw: yes("20261201"), eqsl: SentState::default(), clublog: yes("20261202") },
+                card_sent: Default::default(),
                 adif_extra: None,
             }],
             None,
@@ -5808,7 +5834,7 @@ mod integration {
         let id = Uuid::now_v7();
         let dxcc = DxccFields { dxcc: Some(96), ..Default::default() };
         let qso = oxilog_core::NewQso { call: "J61SY".into(), band: Some("160M".into()), mode: "FT8".into(), dxcc, ..Default::default() };
-        let record = QsoRecord { id, profile_id: Some(profile), qso_time: "2026-11-10T22:15:00Z".into(), operator: None, qso, qsl: Default::default(), upload: Default::default(), adif_extra: None };
+        let record = QsoRecord { id, profile_id: Some(profile), qso_time: "2026-11-10T22:15:00Z".into(), operator: None, qso, qsl: Default::default(), upload: Default::default(), card_sent: Default::default(), adif_extra: None };
         book.import_qsos(vec![record], None).await.unwrap();
         book.close().await;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), Some(path.clone()));
@@ -8261,6 +8287,7 @@ mod integration {
                 qso: oxilog_core::NewQso { call: "DL9SKP".into(), band: Some("20M".into()), mode: "CW".into(), overrides, ..Default::default() },
                 qsl: Default::default(),
                 upload: Default::default(),
+                card_sent: Default::default(),
                 adif_extra: None,
             };
             lb.import_qsos(vec![record], None).await.unwrap();
@@ -9944,7 +9971,7 @@ mod integration {
         let book = open_book(&path).await;
         let id = Uuid::now_v7();
         let qso = oxilog_core::NewQso { call: "J61SY".into(), band: Some("160M".into()), mode: "FT8".into(), ..Default::default() };
-        let record = QsoRecord { id, profile_id: Some(profile), qso_time: "2026-11-10T22:15:00Z".into(), operator: None, qso, qsl: Default::default(), upload: Default::default(), adif_extra: None };
+        let record = QsoRecord { id, profile_id: Some(profile), qso_time: "2026-11-10T22:15:00Z".into(), operator: None, qso, qsl: Default::default(), upload: Default::default(), card_sent: Default::default(), adif_extra: None };
         book.import_qsos(vec![record], None).await.unwrap();
         book.close().await;
 

@@ -187,9 +187,10 @@ mod tests {
         assert_eq!(row.get::<String, _>("call"), "DL1ABC");
         assert_eq!(row.get::<String, _>("sota_ref"), "DM/BW-001");
         assert_eq!(row.get::<String, _>("station_call"), "SP9XYZ");
-        for c in ["dxcc", "cont", "cqz", "ituz", "lotw_qsl_rcvd", "lotw_qslrdate", "eqsl_qsl_rcvd", "qsl_rcvd", "qslrdate"] {
+        for c in ["dxcc", "cont", "cqz", "ituz", "lotw_qsl_rcvd", "lotw_qslrdate", "eqsl_qsl_rcvd", "qslrdate"] {
             assert!(row.try_get_raw(c).unwrap().is_null(), "{c} po migracji pusty");
         }
+        assert_eq!(row.get::<String, _>("qsl_rcvd"), "N", "karta nieotrzymana");
         let idx: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'qso' ORDER BY name")
             .fetch_all(&pool)
             .await

@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::error::{Error, Result};
 use crate::qsl::{ContactDetails, DetailsUpdate, MatchRow, QslSource};
 use crate::contest::ContestNames;
-use crate::model::{Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, NewQso, Propagation, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, SolarIndices, UploadService, UploadStatus, WorkedRow};
+use crate::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, NewQso, Propagation, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, SolarIndices, UploadService, UploadStatus, WorkedRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, SyncOutcome};
 use crate::values::{StationValues, Value};
@@ -83,6 +83,7 @@ pub trait QsoRepository {
         id: Uuid,
         e: &QsoEdit,
         upload: &UploadStatus,
+        card_sent: &CardSent,
         adif_extra: Option<Option<String>>,
     ) -> impl Future<Output = Result<bool>> + Send;
     fn delete_qso(&self, id: Uuid) -> impl Future<Output = Result<bool>> + Send;
@@ -203,6 +204,22 @@ fn rcvd_flag(c: &Confirmation) -> Option<&'static str> {
     c.rcvd.then_some("Y")
 }
 
+/// `qsl_rcvd` nie przyjmuje `NULL` (add-qsl-card-sending D1).
+fn card_rcvd_code(c: &Confirmation) -> &'static str {
+    if c.rcvd { "Y" } else { "N" }
+}
+
+/// Własna karta QSL; literę spoza listy odrzuca baza.
+fn read_card_sent(row: &SqliteRow) -> Result<CardSent> {
+    let code = |v: Option<String>| v.and_then(|v| v.chars().next());
+    Ok(CardSent {
+        state: code(row.try_get("qsl_sent")?).and_then(CardState::from_code).unwrap_or_default(),
+        date: row.try_get("qslsdate")?,
+        via: code(row.try_get("qsl_sent_via")?).and_then(CardVia::from_code),
+        manager: row.try_get("qsl_via")?,
+    })
+}
+
 /// Stan wysłania z kolumn litery i daty (add-online-services D5).
 fn read_sent(row: &SqliteRow, service: UploadService) -> Result<SentState> {
     let (code, date) = service.columns();
@@ -296,6 +313,7 @@ fn read_qso(row: &SqliteRow) -> Result<Qso> {
         dxcc: read_dxcc(row)?,
         qsl: read_confirmations(row)?,
         upload: read_upload(row)?,
+        card_sent: read_card_sent(row)?,
         operator: row.try_get("operator")?,
         station: read_station(row)?,
         overridden,
@@ -326,13 +344,13 @@ async fn read_snapshot(conn: &mut sqlx::SqliteConnection) -> Result<LogSnapshot>
 fn record(q: Qso, adif_extra: Option<String>) -> QsoRecord {
     let Qso {
         id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty,
-        grid, name, qth, comment, tx_pwr, solar, prop, refs, dxcc, qsl, upload, operator, station, overridden: _,
+        grid, name, qth, comment, tx_pwr, solar, prop, refs, dxcc, qsl, upload, card_sent, operator, station, overridden: _,
     } = q;
     let qso = NewQso {
         call, freq_hz, band, mode, rst_sent, rst_rcvd, stx_string, srx_string, stx, srx, state, cnty, grid, name, qth, comment,
         tx_pwr, solar, prop, refs, dxcc, overrides: station,
     };
-    QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, adif_extra }
+    QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, card_sent, adif_extra }
 }
 
 /// Zapytanie o QSO: wartości efektywne z `qso_effective` i flagi nadpisań z `qso`.
@@ -450,8 +468,8 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
              sota_ref, pota_ref, wwff_ref, iota, dxcc, cont, cqz, ituz, stx_string, srx_string, stx, srx, state, cnty, operator,
              lotw_qsl_rcvd, lotw_qslrdate, eqsl_qsl_rcvd, eqsl_qslrdate, qsl_rcvd, qslrdate,
              lotw_qsl_sent, lotw_qslsdate, eqsl_qsl_sent, eqsl_qslsdate, clublog_qso_upload_status, clublog_qso_upload_date,
-             adif_extra, {})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
+             qsl_sent, qslsdate, qsl_sent_via, qsl_via, adif_extra, {})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{})",
         cols(""),
         ", ?".repeat(STATION_FIELDS.len())
     );
@@ -497,7 +515,7 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.qsl.lotw.date.clone())
         .bind(rcvd_flag(&r.qsl.eqsl))
         .bind(r.qsl.eqsl.date.clone())
-        .bind(rcvd_flag(&r.qsl.card))
+        .bind(card_rcvd_code(&r.qsl.card))
         .bind(r.qsl.card.date.clone())
         .bind(sent_code(&r.upload.lotw))
         .bind(r.upload.lotw.date.clone())
@@ -505,6 +523,10 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.upload.eqsl.date.clone())
         .bind(sent_code(&r.upload.clublog))
         .bind(r.upload.clublog.date.clone())
+        .bind(r.card_sent.state.code().to_string())
+        .bind(r.card_sent.date.clone())
+        .bind(r.card_sent.via.map(|v| v.code().to_string()))
+        .bind(r.card_sent.manager.clone())
         .bind(r.adif_extra.clone());
     bind_station(q, &r.qso.overrides)
 }
@@ -1099,7 +1121,7 @@ impl QsoRepository for SqliteStore {
         rows.iter().map(read_qso).collect()
     }
 
-    async fn update_qso(&self, id: Uuid, e: &QsoEdit, upload: &UploadStatus, adif_extra: Option<Option<String>>) -> Result<bool> {
+    async fn update_qso(&self, id: Uuid, e: &QsoEdit, upload: &UploadStatus, card_sent: &CardSent, adif_extra: Option<Option<String>>) -> Result<bool> {
         // Nowy profil: pola stacji tracą wyjątki i dziedziczą jego wartości.
         let profile = if e.profile_id.is_some() {
             let inherit: String = STATION_FIELDS.iter().map(|f| format!(", {} = NULL", f.column)).collect();
@@ -1115,6 +1137,7 @@ impl QsoRepository for SqliteStore {
                  lotw_qsl_rcvd = ?, lotw_qslrdate = ?, eqsl_qsl_rcvd = ?, eqsl_qslrdate = ?, qsl_rcvd = ?, qslrdate = ?,
                  lotw_qsl_sent = ?, lotw_qslsdate = ?, eqsl_qsl_sent = ?, eqsl_qslsdate = ?,
                  clublog_qso_upload_status = ?, clublog_qso_upload_date = ?,
+                 qsl_sent = ?, qslsdate = ?, qsl_sent_via = ?, qsl_via = ?,
                  adif_extra = CASE WHEN ? THEN ? ELSE adif_extra END
              WHERE id = ?"
         );
@@ -1158,7 +1181,7 @@ impl QsoRepository for SqliteStore {
         .bind(e.qsl.lotw.date.clone())
         .bind(rcvd_flag(&e.qsl.eqsl))
         .bind(e.qsl.eqsl.date.clone())
-        .bind(rcvd_flag(&e.qsl.card))
+        .bind(card_rcvd_code(&e.qsl.card))
         .bind(e.qsl.card.date.clone())
         .bind(sent_code(&upload.lotw))
         .bind(upload.lotw.date.clone())
@@ -1166,6 +1189,10 @@ impl QsoRepository for SqliteStore {
         .bind(upload.eqsl.date.clone())
         .bind(sent_code(&upload.clublog))
         .bind(upload.clublog.date.clone())
+        .bind(card_sent.state.code().to_string())
+        .bind(card_sent.date.clone())
+        .bind(card_sent.via.map(|v| v.code().to_string()))
+        .bind(card_sent.manager.clone())
         .bind(adif_extra.is_some())
         .bind(adif_extra.flatten())
         .bind(id.to_string())

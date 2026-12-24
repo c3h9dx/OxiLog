@@ -368,6 +368,40 @@ impl SentField {
     }
 }
 
+/// Własna karta QSL w Edycji QSO (add-qsl-card-sending D2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardForm {
+    pub state: oxilog_core::model::CardState,
+    /// Data wysłania w formacie formularza (`RRRR-MM-DD`); liczy się tylko przy „wysłana”.
+    pub date: String,
+    pub via: Option<oxilog_core::model::CardVia>,
+    pub manager: String,
+}
+
+impl CardForm {
+    fn from_card(c: &oxilog_core::model::CardSent) -> Self {
+        Self {
+            state: c.state,
+            date: c.date.as_deref().map(adif_date_to_form).unwrap_or_default(),
+            via: c.via,
+            manager: c.manager.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Dane zmienione względem zapisanych; nieruszone zostają `None` (bez zmian, D3).
+    fn changes(&self, saved: &oxilog_core::model::CardSent) -> oxilog_core::model::CardEdit {
+        use oxilog_core::model::{CardEdit, CardState};
+        let saved = Self::from_card(saved);
+        let sent = self.state == CardState::Sent;
+        CardEdit {
+            state: (self.state != saved.state || sent && self.date.trim() != saved.date)
+                .then(|| (self.state, Some(form_date_to_adif(&self.date)).filter(|d| sent && !d.is_empty()))),
+            via: (self.via != saved.via).then_some(self.via),
+            manager: (self.manager.trim() != saved.manager).then(|| Some(self.manager.clone())),
+        }
+    }
+}
+
 /// Okno Edycja QSO (log-view).
 pub struct EditQso {
     pub id: Uuid,
@@ -405,6 +439,7 @@ pub struct EditQso {
     pub qsl: [QslField; 3],
     /// Stany wysłania w kolejności [`oxilog_core::model::UploadService::ALL`].
     pub upload: [SentField; 3],
+    pub card: CardForm,
     pub overrides: BTreeMap<&'static str, String>,
     pub pending: Vec<Request>,
     pub confirming_delete: bool,
@@ -445,6 +480,7 @@ impl EditQso {
             dxcc: DxccForm::default(),
             qsl: Default::default(),
             upload: Default::default(),
+            card: CardForm::default(),
             overrides: empty_fields(),
             pending: Vec::new(),
             confirming_delete: false,
@@ -485,6 +521,7 @@ impl EditQso {
             QslField { rcvd: c.rcvd, date: c.date.as_deref().map(adif_date_to_form).unwrap_or_default() }
         });
         self.upload = oxilog_core::model::UploadService::ALL.map(|s| SentField::from_state(q.upload.get(s), s));
+        self.card = CardForm::from_card(&q.card_sent);
         for f in STATION_FIELDS {
             let text = if q.is_overridden(f.column) { format_value(q.station.get(f.column)) } else { String::new() };
             self.overrides.insert(f.column, text);
@@ -535,6 +572,11 @@ impl EditQso {
             out.set(service, Some(SentChange { view: field.view, date }));
         }
         out
+    }
+
+    /// Zmiany własnej karty QSL.
+    pub fn card_changes(&self) -> oxilog_core::model::CardEdit {
+        self.qso.as_ref().map(|q| self.card.changes(&q.card_sent)).unwrap_or_default()
     }
 
     pub fn saved_override(&self, column: &str) -> String {
