@@ -187,7 +187,7 @@ Jedno hasło klucza z sekcji LoTW jest używane dla wszystkich kluczy. Gdy klucz
 ## Risks / Trade-offs
 
 - [Hasło klucza w argumencie `tqsl.exe` na Windows jest przez chwilę widoczne na liście procesów] → Hasło jest potrzebne tylko dla klucza chronionego hasłem; README to opisuje. Wpisy Dziennika podają polecenie bez wartości `-p`.
-- [Na Windows raport nie wskazuje, które QSO TQSL pominął jako duplikaty] → Stany QSO są poprawne („wysłane”), raport podaje liczbę (spec).
+- [Na Windows wynik każdego QSO, także duplikatu, zależy od tekstu wypisanego przez `tqsl`, który nie jest oficjalnym interfejsem] → Duplikaty rozpoznaje stały wpis `Duplicate QSO dupekey=` w pliku `-t`, a przy kodzie 8 QSO bez rozpoznanego opisu zostaje do wysłania (D6).
 - [Format `station_data` i `certs/user` może się zmienić w nowym TQSL] → Testy na próbkach z TQSL 2.5 i 2.8. Błąd odczytu daje komunikat w sekcji LoTW i wpis ERROR.
 
 - [TQSL nie jest zainstalowany albo jego biblioteki nie da się załadować] → Sekcja LoTW pokazuje, że potrzebny jest zainstalowany TQSL, i podaje ścieżki, które program sprawdził. Wpis ERROR w Dzienniku podaje przyczynę. Pobieranie potwierdzeń działa bez TQSL, bo nie wymaga podpisu.
@@ -204,4 +204,4 @@ Nie dotyczy.
 
 ## Open Questions
 
-- Czy `tqsllib2.dll` z TQSL na Windows jest 64-bitowa? Rozstrzyga zadanie 1.2 (`dumpbin /headers` albo załadowanie przez spike). Wynik nie zmienia specyfikacji, tylko to, czy LoTW działa na Windows.
+Brak. Pytanie o `tqsllib2.dll` na Windows rozstrzygnęło zadanie 1.2: biblioteka jest 32-bitowa, więc OxiLog używa tam `tqsl.exe` (D1, D6).

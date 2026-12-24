@@ -141,7 +141,19 @@ fn normalize(field: &'static StationField, value: Value) -> Result<Option<Value>
                 Some(Value::Text(s.to_owned()))
             }
         }
-        (FieldType::Integer, Value::Integer(v)) => Some(Value::Integer(v)),
+        (FieldType::Integer, Value::Integer(v)) => {
+            // Zakresy ADIF, te same co `CHECK` w bazie (constrain-adif-columns D5).
+            let range = match field.column {
+                "my_dxcc" => 0..=999,
+                "my_cq_zone" => 1..=40,
+                "my_itu_zone" => 1..=90,
+                _ => i64::MIN..=i64::MAX,
+            };
+            if !range.contains(&v) {
+                return Err(Error::Validation { field: field.column, kind: Invalid::OutOfRange });
+            }
+            Some(Value::Integer(v))
+        }
         _ => return Err(Error::WrongType(field.column)),
     })
 }
@@ -163,6 +175,19 @@ mod tests {
         assert_eq!(v.text("my_city"), Some("Bielsko-Biała"));
         assert_eq!(v.get("my_dxcc"), Some(&Value::Integer(269)));
         assert_eq!(v.get("my_state"), None, "pusty tekst oznacza brak wartości");
+    }
+
+    #[test]
+    fn zakresy_dxcc_i_stref() {
+        for (column, lo, hi) in [("my_dxcc", 0, 999), ("my_cq_zone", 1, 40), ("my_itu_zone", 1, 90)] {
+            for v in [lo, hi] {
+                assert!(StationValues::new().set(column, v).is_ok(), "{column} {v}");
+            }
+            for v in [lo - 1, hi + 1] {
+                let e = StationValues::new().set(column, v).unwrap_err();
+                assert!(matches!(e, Error::Validation { field, kind: Invalid::OutOfRange } if field == column), "{column} {v}: {e}");
+            }
+        }
     }
 
     #[test]

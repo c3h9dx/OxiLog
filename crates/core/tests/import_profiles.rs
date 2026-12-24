@@ -116,9 +116,14 @@ async fn auto_bez_znaku_stacji_odrzuca_plik() {
     ] {
         let text = good.clone() + &last;
         let err = import(&lb, ImportProfile::Auto, &text).await.unwrap_err();
-        assert!(matches!(err, Error::MissingStationCall { record: 2 }), "{err:?}");
+        assert!(matches!(&err, Error::MissingStationCall { records } if *records == [2]), "{err:?}");
         assert_eq!(counts(&lb).await, (0, 0), "bez profili i QSO");
     }
+    // Brakujące i puste pole w kilku rekordach: wszystkie numery w kolejności z pliku.
+    let text = record("DL2ABC", 2, &[]) + &good + &record("DL3ABC", 3, &[("STATION_CALLSIGN", " ")]) + &good + &record("DL4ABC", 4, &[]);
+    let err = import(&lb, ImportProfile::Auto, &text).await.unwrap_err();
+    assert!(matches!(&err, Error::MissingStationCall { records } if *records == [1, 3, 5]), "{err:?}");
+    assert_eq!(counts(&lb).await, (0, 0), "bez profili i QSO");
     let dom = profile(&lb, "Dom", &[("station_call", "SP9XYZ")]).await;
     let text = good + &record("DL2ABC", 2, &[("OPERATOR", "SP9OP")]);
     let r = import(&lb, ImportProfile::Profile(dom.id), &text).await.unwrap();

@@ -4,7 +4,7 @@
 //! Zamiany rozkładają struktury bez `..`, więc nowe pole QSO nie skompiluje się bez decyzji.
 
 use oxilog_core::adif::{Field, decode_fields, encode_fields};
-use oxilog_core::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, Propagation, QsoRecord, SentState, SolarIndices, UploadStatus};
+use oxilog_core::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, Propagation, QslRcvd, QsoRecord, SentState, SolarIndices, UploadService, UploadStatus};
 use oxilog_core::station_fields::{FieldType, STATION_FIELDS};
 use oxilog_core::sync::{FieldDiff, LogSnapshot, ProfileDiff, ProfileQuestion, QuestionKind};
 use oxilog_core::{NewQso, QsoProfile, StationValues, Value};
@@ -131,13 +131,16 @@ pub struct Qso {
     pub cqz: Option<u8>,
     #[serde(deserialize_with = "required")]
     pub ituz: Option<u8>,
-    pub lotw_qsl_rcvd: bool,
+    #[serde(serialize_with = "rcvd_letter", deserialize_with = "rcvd")]
+    pub lotw_qsl_rcvd: QslRcvd,
     #[serde(deserialize_with = "required")]
     pub lotw_qslrdate: Option<String>,
-    pub eqsl_qsl_rcvd: bool,
+    #[serde(serialize_with = "rcvd_letter", deserialize_with = "rcvd")]
+    pub eqsl_qsl_rcvd: QslRcvd,
     #[serde(deserialize_with = "required")]
     pub eqsl_qslrdate: Option<String>,
-    pub qsl_rcvd: bool,
+    #[serde(serialize_with = "rcvd_letter", deserialize_with = "rcvd")]
+    pub qsl_rcvd: QslRcvd,
     #[serde(deserialize_with = "required")]
     pub qslrdate: Option<String>,
     #[serde(deserialize_with = "required")]
@@ -171,6 +174,14 @@ fn card_state_letter<S: Serializer>(state: &CardState, s: S) -> Result<S::Ok, S:
 
 fn card_state<'de, D: Deserializer<'de>>(d: D) -> Result<CardState, D::Error> {
     CardState::from_code(char::deserialize(d)?).ok_or_else(|| D::Error::custom("invalid value of field `qsl_sent`"))
+}
+
+fn rcvd_letter<S: Serializer>(state: &QslRcvd, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_char(state.code())
+}
+
+fn rcvd<'de, D: Deserializer<'de>>(d: D) -> Result<QslRcvd, D::Error> {
+    QslRcvd::from_code(char::deserialize(d)?).ok_or_else(|| D::Error::custom("invalid QSL received status"))
 }
 
 fn card_via_letter<S: Serializer>(via: &Option<CardVia>, s: S) -> Result<S::Ok, S::Error> {
@@ -451,8 +462,8 @@ impl From<Qso> for QsoRecord {
                 card: Confirmation { rcvd: qsl_rcvd, date: qslrdate },
             },
             upload: UploadStatus {
-                lotw: SentState { code: lotw_qsl_sent, date: lotw_qslsdate },
-                eqsl: SentState { code: eqsl_qsl_sent, date: eqsl_qslsdate },
+                lotw: SentState { code: UploadService::Lotw.code_from_adif(lotw_qsl_sent), date: lotw_qslsdate },
+                eqsl: SentState { code: UploadService::Eqsl.code_from_adif(eqsl_qsl_sent), date: eqsl_qslsdate },
                 clublog: SentState { code: clublog_qso_upload_status, date: clublog_qso_upload_date },
             },
             card_sent: CardSent { state: qsl_sent, date: qslsdate, via: qsl_sent_via, manager: qsl_via },

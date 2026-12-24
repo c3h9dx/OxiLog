@@ -181,7 +181,7 @@ async fn import_potwierdzen_z_menu() {
     drop(app);
     let book = open_book(&path).await;
     let qsl = book.qso(ids[0]).await.unwrap().qsl;
-    assert!(qsl.eqsl.rcvd && !qsl.lotw.rcvd, "potwierdzenie rodzaju z polecenia");
+    assert!(qsl.eqsl.received() && !qsl.lotw.received(), "potwierdzenie rodzaju z polecenia");
     book.close().await;
     let _ = std::fs::remove_file(file);
     let _ = std::fs::remove_file(path);

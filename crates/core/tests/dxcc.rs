@@ -46,16 +46,16 @@ async fn otrzymana_karta_qsl_z_dzisiejsza_data() {
     let lb = z_profilem().await;
     let q = save(&lb, "DL1ABC").await;
     let today = oxilog_core::time::today_adif();
-    let qsl = Confirmations { card: Confirmation { rcvd: true, date: None }, ..Default::default() };
+    let qsl = Confirmations { card: Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: None }, ..Default::default() };
     let e = lb.edit_qso(q.id, QsoEdit { qsl, ..q.to_edit() }).await.unwrap();
-    assert_eq!(e.qsl.card, Confirmation { rcvd: true, date: Some(today) });
+    assert_eq!(e.qsl.card, Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: Some(today) });
     assert_eq!(lb.qso(q.id).await.unwrap().qsl, e.qsl);
     // Podana data zostaje; odznaczenie usuwa datę.
-    let qsl = Confirmations { lotw: Confirmation { rcvd: true, date: Some("20261210".into()) }, ..Default::default() };
+    let qsl = Confirmations { lotw: Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: Some("20261210".into()) }, ..Default::default() };
     let e = lb.edit_qso(q.id, QsoEdit { qsl, ..e.to_edit() }).await.unwrap();
     assert_eq!(e.qsl.lotw.date.as_deref(), Some("20261210"));
     assert_eq!(e.qsl.card, Confirmation::default());
-    let bad = Confirmations { eqsl: Confirmation { rcvd: true, date: Some("20261340".into()) }, ..Default::default() };
+    let bad = Confirmations { eqsl: Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: Some("20261340".into()) }, ..Default::default() };
     let err = lb.edit_qso(q.id, QsoEdit { qsl: bad, ..e.to_edit() }).await.unwrap_err();
     assert!(matches!(err, Error::Validation { field: "eqsl_qslrdate", kind: Invalid::NotADate }), "{err:?}");
 }
@@ -171,7 +171,7 @@ async fn zero_w_potwierdzeniach_lotw() {
         let r = lb.import_confirmations(QslSource::Lotw, f.as_bytes(), Some(&cty())).await.unwrap();
         assert_eq!(r.confirmed, 1, "{call}");
         let q = lb.qso(q.id).await.unwrap();
-        assert_eq!((q.qsl.lotw.rcvd, q.dxcc), (true, after), "{call}");
+        assert_eq!((q.qsl.lotw.received(), q.dxcc), (true, after), "{call}");
         assert_eq!(r.overwritten.iter().map(|o| (o.field, o.old, o.new)).collect::<Vec<_>>(), overwritten.map(|(a, b)| ("DXCC", a, b)).into_iter().collect::<Vec<_>>(), "{call}");
     }
 }
@@ -182,7 +182,7 @@ use oxilog_core::qsl::QslSource;
 
 /// QSO z czasem ustawionym ręcznie (zapis bierze bieżący czas).
 async fn qso_o(lb: &oxilog_core::Logbook, call: &str, time: &str, band: &str, mode: &str) -> oxilog_core::Qso {
-    let q = lb.save_qso(NewQso { band: Some(band.into()), mode: mode.into(), ..qso(call) }).await.unwrap();
+    let q = lb.save_qso(NewQso { band: Some(band.into()), freq_hz: None, mode: mode.into(), ..qso(call) }).await.unwrap();
     lb.edit_qso(q.id, QsoEdit { qso_time: time.into(), freq_hz: None, ..q.to_edit() }).await.unwrap()
 }
 
@@ -195,7 +195,7 @@ async fn import_raportu_lotw_zmienia_tylko_potwierdzenie() {
     let r = lb.import_confirmations(QslSource::Lotw, f, None).await.unwrap();
     assert_eq!((r.records, r.confirmed, r.already), (1, 1, 0));
     let after = lb.qso(q.id).await.unwrap();
-    assert_eq!(after.qsl.lotw, Confirmation { rcvd: true, date: Some("20261210".into()) });
+    assert_eq!(after.qsl.lotw, Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: Some("20261210".into()) });
     assert_eq!(after.qsl.eqsl, Confirmation::default());
     assert_eq!(QsoEdit { qsl: before.qsl.clone(), ..after.to_edit() }, before.to_edit(), "inne pola bez zmian");
     // Ponowny import: rekord już potwierdzony.
@@ -223,7 +223,7 @@ async fn dane_korespondenta_z_raportu_lotw() {
     let after = lb.qso(a.id).await.unwrap();
     assert_eq!(after.dxcc, DxccFields { dxcc: Some(97), cont: Some("NA".into()), cqz: Some(8), ituz: Some(11) });
     assert_eq!((after.grid.as_deref(), after.state.as_deref(), after.cnty.as_deref(), after.refs.iota.as_deref()), (Some("FK93"), Some("XX"), Some("ABC"), Some("NA-108")));
-    assert_eq!(after.qsl.lotw, Confirmation { rcvd: true, date: Some("20261220".into()) });
+    assert_eq!(after.qsl.lotw, Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: Some("20261220".into()) });
     let b2 = lb.qso(b.id).await.unwrap();
     assert_eq!(QsoEdit { qsl: b.qsl.clone(), ..b2.to_edit() }, b.to_edit(), "rekord bez danych korespondenta");
     assert!([&after, &b2].iter().all(|q| q.upload == b.upload && q.upload.clublog.code == Some('Y')));
@@ -247,7 +247,7 @@ async fn potwierdzenie_eqsl_z_innym_czasem() {
     let f = b"<CALL:6>DL1ABC<BAND:3>20M<MODE:2>CW<QSO_DATE:8>20261201<TIME_ON:4>1240<EOR>";
     let r = lb.import_confirmations(QslSource::Eqsl, f, None).await.unwrap();
     assert!(r.unmatched.is_empty(), "{:?}", r.unmatched);
-    assert!(lb.qso(q.id).await.unwrap().qsl.eqsl.rcvd);
+    assert!(lb.qso(q.id).await.unwrap().qsl.eqsl.received());
 }
 
 #[tokio::test]

@@ -29,7 +29,7 @@
 
 ## 3. Paczki, archiwa i CI
 
-- [ ] 3.1 Zrobić paczki z Hamlib (razem z zadaniem 3.1 zmiany `add-platforms` albo po nim):
+- [x] 3.1 Zrobić paczki z Hamlib (razem z zadaniem 3.1 zmiany `add-platforms` albo po nim):
   - osobne pliki konfiguracji pakowania (D3): `crates/app/packager-windows.toml` z `resources` z DLL dla `.msi` i `crates/app/packager-linux.toml` z `appimage.files` z `usr/lib/libhamlib.so.4` i `usr/lib/libusb-1.0.so.0`; macOS zostaje przy `[package.metadata.packager]` w `crates/app/Cargo.toml`;
   - przygotowanie biblioteki w `before-packaging-command` każdej z tych konfiguracji;
   - pliki licencji według D7.
@@ -39,18 +39,20 @@
   - model Dummy się łączy, a Dziennik ma `Hamlib library loaded` ze ścieżką z D3;
   - podpowiedź portów pokazuje port USB (Windows `COM`, Linux `/dev/serial/by-id`);
   - z prawdziwym radiem na porcie `COM10` lub wyższym (jeśli dostępny) albo na zwykłym porcie USB odczyt częstotliwości działa.
-- [ ] 3.2 Artefakty z Hamlib w `build.yml` (D8):
+
+  Wynik: operator potwierdził 2026-12-24 działanie na Windows (`.msi`) i Linuksie (AppImage), bez podania szczegółów. Nota licencyjna `libusb` w paczkach Windows dodana tego samego dnia w `bundle-hamlib-windows.ps1`, skrypt po tej zmianie jeszcze nie był uruchomiony.
+- [x] 3.2 Artefakty z Hamlib w `build.yml` (D8):
   - macOS: `brew install hamlib`, `cargo packager --release -p oxilog-app`, `OxiLog.app` w `.tar.gz`;
   - Linux: `cargo packager --release --config crates/app/packager-linux.toml`, AppImage jako artefakt;
   - Windows: Hamlib z `actions/cache` (D5), DLL obok `oxilog.exe` w `.zip`, pliki licencji;
   - usunięcie `exe_dir/lib/libhamlib.so.4` z `candidates()` (archiwum Linuksa znika).
 
-  Weryfikacja: pobrane artefakty uruchomione na systemie bez Hamlib (macOS bez Homebrew i MacPorts w ścieżce szukania, Windows, Linux) łączą się z modelem Dummy, a wpis `Hamlib library loaded` wskazuje bibliotekę z artefaktu.
+  Weryfikacja: pobrane artefakty uruchomione na systemie bez Hamlib (macOS bez Homebrew i MacPorts w ścieżce szukania, Windows, Linux) łączą się z modelem Dummy, a wpis `Hamlib library loaded` wskazuje bibliotekę z artefaktu. Wynik: macOS sprawdzony 2026-12-24 na artefakcie `oxilog-0.1.0-1510dc4-macos-arm64` (przebieg Build 51574752742, pusty katalog domowy): `Hamlib library loaded: Hamlib 4.7.2 (…/OxiLog.app/Contents/MacOS/../Frameworks/libhamlib.4.dylib)`, połączenie z Dummy; Windows i Linux potwierdził operator 2026-12-24.
 - [x] 3.3 Dodać przygotowanie Hamlib i `OXILOG_HAMLIB` do testów w `ci.yml` na trzech systemach (D5; macierz z zadania 1.2 zmiany `add-platforms`). Weryfikacja: w logu przebiegu na każdym systemie nie ma komunikatu „pominięte: brak biblioteki Hamlib w systemie”, a przebieg kończy się sukcesem. Wynik: przebieg CI 50931063992 (commit `5820919`) zielony na trzech systemach, `prawdziwa_biblioteka` bez pominięcia.
 
 ## 4. Dokumentacja
 
-- [ ] 4.1 Zaktualizować `README.md`, sekcje „Sterowanie radiem (Hamlib)” i pakowania:
+- [x] 4.1 Zaktualizować `README.md`, sekcje „Sterowanie radiem (Hamlib)” i pakowania:
   - Hamlib w `.msi`, AppImage, `.app` i archiwum Windows;
   - kolejność szukania biblioteki (D3);
   - porty na Windows i Linuksie oraz grupa `dialout` (`uucp` w Arch);
@@ -58,4 +60,4 @@
   - licencja i podmiana biblioteki (D7);
   - minimalna wersja 4.5 i Ubuntu 22.04 z systemową 4.3.1.
 
-  Weryfikacja: polecenia z README wykonane na Linuksie prowadzą do AppImage z działającym połączeniem bezpośrednim.
+  Weryfikacja: polecenia z README wykonane na Linuksie prowadzą do AppImage z działającym połączeniem bezpośrednim. Wynik: potwierdził operator 2026-12-24.

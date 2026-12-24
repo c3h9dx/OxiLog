@@ -471,10 +471,10 @@ mod tests {
     #[test]
     fn prosba_o_karte() {
         let mut cards = [card("DL1ABC", "2026-12-01T10:00", None, None), card("DL1ABC", "2026-12-02T10:00", None, None)];
-        cards[0].qsl.card.rcvd = true;
+        cards[0].qsl.card.rcvd = oxilog_core::model::QslRcvd::Yes;
         let some = items(&cards, &L7160);
         assert!(texts(&some).contains(&"PSE QSL") && texts(&some).contains(&"Confirming our 2-way QSOs"));
-        cards[1].qsl.card.rcvd = true;
+        cards[1].qsl.card.rcvd = oxilog_core::model::QslRcvd::Yes;
         let all = items(&cards, &L7160);
         assert!(texts(&all).contains(&"TNX QSL") && !texts(&all).contains(&"PSE QSL"));
     }

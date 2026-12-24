@@ -56,7 +56,7 @@ async fn main() -> oxilog_core::Result<()> {
                 ..Default::default()
             },
             // Połowa QSO wysłana do LoTW i potwierdzona.
-            qsl: Confirmations { lotw: Confirmation { rcvd: confirmed, date: confirmed.then(|| date.clone()) }, ..Default::default() },
+            qsl: Confirmations { lotw: Confirmation { rcvd: if confirmed { oxilog_core::model::QslRcvd::Yes } else { Default::default() }, date: confirmed.then(|| date.clone()) }, ..Default::default() },
             upload: UploadStatus { lotw: SentState { code: confirmed.then_some('Y'), date: confirmed.then_some(date) }, ..Default::default() },
             card_sent: Default::default(),
             adif_extra: None,

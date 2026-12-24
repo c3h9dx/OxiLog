@@ -7,7 +7,7 @@ Określa okno Ustawień z kategoriami na kartach oraz ustawienia tej kopii progr
 ## Requirements
 
 ### Requirement: Kategorie Ustawień na kartach
-Okno Ustawień SHALL dzielić ustawienia na kategorie przełączane kartami u góry okna. Karty MUST być w kolejności: Ogólne, Profile QSO, Radio, Cluster, Pasma i emisje, Komunikaty, Serwisy. Nowe funkcje programu MAY dodawać własne karty, które działają tak samo jak pozostałe.
+Okno Ustawień SHALL dzielić ustawienia na kategorie przełączane kartami u góry okna. Karty MUST być w kolejności: Ogólne, Profile QSO, CAT, Cluster, Pasma i emisje, Komunikaty, Serwisy. Nowe funkcje programu MAY dodawać własne karty, które działają tak samo jak pozostałe.
 
 #### Scenario: Przełączenie kategorii
 - **GIVEN** otwarte okno Ustawień na karcie Ogólne
@@ -218,8 +218,8 @@ Po zmianie granic program SHALL zapisać w Dzienniku jeden wpis INFO na zmienion
 Zakładki kart SHALL być w jednym rzędzie, bez tła, z podkreśloną wybraną zakładką. W domyślnym rozmiarze okna wszystkie MUST być widoczne w całości, w każdym języku interfejsu. Gdy okno jest za wąskie, rząd MUST przewijać się w poziomie, a nie zawijać.
 
 #### Scenario: Wybrana zakładka
-- **WHEN** użytkownik wybiera kartę Radio
-- **THEN** podkreślona jest tylko zakładka Radio
+- **WHEN** użytkownik wybiera kartę CAT
+- **THEN** podkreślona jest tylko zakładka CAT
 
 #### Scenario: Zwężone okno
 - **GIVEN** osobne okno Ustawień węższe niż rząd zakładek
@@ -281,7 +281,7 @@ Przed wyborem innego profilu, rozpoczęciem nowego i zamknięciem Ustawień prog
 
 #### Scenario: Inna karta
 - **GIVEN** zmieniony i niezapisany lokator profilu „Dom”
-- **WHEN** użytkownik przechodzi na kartę Radio i wraca
+- **WHEN** użytkownik przechodzi na kartę CAT i wraca
 - **THEN** program nie pyta, a pole ma wpisany lokator
 
 #### Scenario: Cofnięta zmiana

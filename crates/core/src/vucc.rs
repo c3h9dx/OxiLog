@@ -196,7 +196,7 @@ impl From<&Qso> for VuccRow {
             my_grid: q.station.text("my_grid").map(str::to_owned),
             my_vucc_grids: q.station.text("my_vucc_grids").map(str::to_owned),
             profile_id: q.profile_id,
-            confirmed: q.qsl.lotw.rcvd || q.qsl.card.rcvd,
+            confirmed: q.qsl.lotw.received() || q.qsl.card.received(),
             station_call: q.station.text("station_call").map(str::to_owned),
         }
     }

@@ -7,8 +7,9 @@
 use std::collections::HashSet;
 
 use super::{Field, parse, write_field};
-use crate::band::{adif_mode, band_for_freq, log_mode};
-use crate::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, Qso, SentState, UploadService, UploadStatus};
+use crate::band::{FileBand, adif_mode, band_for_freq, band_from_file, band_name, log_mode};
+use crate::logbook::CONTINENTS;
+use crate::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, QslRcvd, Qso, SentState, UploadService, UploadStatus};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::values::{StationValues, Value};
 
@@ -35,21 +36,25 @@ pub struct ImportedQso {
     pub card_sent: CardSent,
     /// Pola dodatkowe w kolejności z pliku.
     pub extra: Vec<Field>,
+    /// Liczba pasm (`BAND`, `BAND_RX`) podanych bez jednostki i poprawionych.
+    pub bands_corrected: u64,
 }
 
 /// Powód pominięcia rekordu przy imporcie.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reject {
     NoCall,
     /// Brak albo niepoprawna data (`QSO_DATE`) lub czas (`TIME_ON`).
     NoTime,
     NoBandOrFreq,
+    /// `BAND` nie jest pasmem ADIF, a rekord nie ma poprawnej częstotliwości.
+    UnknownBand,
+    /// `BAND` i `FREQ` wskazują różne pasma; pasmo z pliku i częstotliwość w Hz.
+    BandMismatch { band: String, freq_hz: i64 },
     NoMode,
     /// QSO nie przechodzi walidacji zapisu; identyfikator pola jak w [`crate::Error::Validation`].
     Invalid(&'static str),
 }
-
-const CONTINENTS: [&str; 7] = ["AF", "AN", "AS", "EU", "NA", "OC", "SA"];
 
 /// Częstotliwość w MHz (`7.0125`) jako Hz, bez błędów zaokrągleń liczb zmiennoprzecinkowych.
 /// Cyfry poniżej 1 Hz są pomijane.
@@ -69,7 +74,7 @@ fn parse_mhz(s: &str) -> Option<i64> {
 }
 
 /// Hz jako MHz z kropką, bez zbędnych zer (zawsze co najmniej jedna cyfra po kropce).
-pub(crate) fn format_mhz(hz: i64) -> String {
+pub fn format_mhz(hz: i64) -> String {
     let frac = format!("{:06}", hz % 1_000_000);
     let frac = frac.trim_end_matches('0');
     format!("{}.{}", hz / 1_000_000, if frac.is_empty() { "0" } else { frac })
@@ -115,7 +120,10 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     let mut overrides = StationValues::new();
     let (mut call, mut date, mut time, mut band, mut mode, mut submode, mut operator) = (None, None, None, None, None, None, None);
     let mut profile_name: Option<String> = None;
-    let mut freq: Option<(i64, &Field)> = None;
+    let mut freq: Option<i64> = None;
+    let mut bands_corrected = 0;
+    // Częstotliwość potrzebna do sprawdzenia pasma, zanim dojdzie do niej pętla.
+    let mhz = |name: &str| record.iter().find(|f| f.name == name && !f.value.trim().is_empty()).and_then(|f| parse_mhz(&f.value));
     // Sprzeczne pary sprawdzamy po całym rekordzie: kolejność pól jest dowolna (add-vucc-award D3).
     let mut freq_rx: Option<(i64, &Field)> = None;
     let mut vucc_grids: Option<(String, &Field)> = None;
@@ -155,10 +163,15 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             "QSO_DATE" => date = Some(v),
             "TIME_ON" => time = Some(v),
             "FREQ" => match parse_mhz(v) {
-                Some(hz) => freq = Some((hz, f)),
+                Some(hz) => freq = Some(hz),
                 None => keep(false),
             },
-            "BAND" => band = Some(up()),
+            // Nieznane pasmo zastępuje pasmo z `FREQ` (constrain-adif-columns D2).
+            "BAND" => {
+                let found = band_from_file(v, mhz("FREQ"));
+                keep(found != FileBand::Unknown);
+                band = Some((up(), found));
+            }
             "MODE" => mode = Some(up()),
             "SUBMODE" => submode = Some(up()),
             "RST_SENT" => q.rst_sent = Some(up()),
@@ -191,11 +204,11 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
                 keep(q.solar.a_index.is_some());
             }
             "STX" => {
-                q.stx = int_in(v, 1, i64::MAX);
+                q.stx = int_in(v, 0, i64::MAX);
                 keep(q.stx.is_some());
             }
             "SRX" => {
-                q.srx = int_in(v, 1, i64::MAX);
+                q.srx = int_in(v, 0, i64::MAX);
                 keep(q.srx.is_some());
             }
             "GRIDSQUARE" => {
@@ -211,7 +224,16 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             }
             "SAT_NAME" => q.prop.sat_name = Some(v.to_owned()),
             "BAND_RX" => {
-                q.prop.band_rx = crate::band::band_edges(v).map(|_| up());
+                // Sprzeczność i nieznane pasmo odbioru nie odrzucają rekordu.
+                let name = match band_from_file(v, mhz("FREQ_RX")) {
+                    FileBand::Known(name) => Some(name),
+                    FileBand::Corrected(name) => {
+                        bands_corrected += 1;
+                        Some(name)
+                    }
+                    FileBand::Mismatch | FileBand::Unknown => band_name(v),
+                };
+                q.prop.band_rx = name.map(str::to_owned);
                 keep(q.prop.band_rx.is_some());
             }
             "FREQ_RX" => match parse_mhz(v) {
@@ -254,21 +276,22 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
                 keep(q.dxcc.ituz.is_some());
             }
             "LOTW_QSL_RCVD" | "EQSL_QSL_RCVD" | "QSL_RCVD" => {
-                let ok = v.eq_ignore_ascii_case("Y");
+                // V (zaliczone do dyplomu) ADIF dopuszcza tylko w imporcie i znaczy ono Y
+                // (constrain-adif-columns D3).
+                let state = single_char(v).and_then(|c| if c == 'V' { Some(QslRcvd::Yes) } else { QslRcvd::from_code(c) });
                 let c = match f.name.as_str() {
                     "LOTW_QSL_RCVD" => &mut qsl.lotw,
                     "EQSL_QSL_RCVD" => &mut qsl.eqsl,
                     _ => &mut qsl.card,
                 };
-                c.rcvd = ok;
-                // `QSL_RCVD` N to wartość domyślna kolumny (add-qsl-card-sending D4).
-                keep(ok || f.name == "QSL_RCVD" && v.eq_ignore_ascii_case("N"));
+                c.rcvd = state.unwrap_or_default();
+                keep(state.is_some());
             }
             // Stany wysłania (add-online-services D7): litera spoza pola zostaje polem dodatkowym.
             "LOTW_QSL_SENT" | "EQSL_QSL_SENT" | "CLUBLOG_QSO_UPLOAD_STATUS" => {
                 let service = sent_service(&f.name);
                 let code = single_char(v).filter(|c| service.codes().contains(c));
-                upload.get_mut(service).code = code;
+                upload.get_mut(service).code = service.code_from_adif(code);
                 keep(code.is_some());
             }
             "LOTW_QSLSDATE" | "EQSL_QSLSDATE" | "CLUBLOG_QSO_UPLOAD_DATE" => {
@@ -303,7 +326,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
     for (c, d) in [&mut qsl.lotw, &mut qsl.eqsl, &mut qsl.card].into_iter().zip(qsl_dates) {
         let Some(d) = d else { continue };
         let v = d.value.trim();
-        if c.rcvd && crate::time::is_adif_date(v) {
+        if c.received() && crate::time::is_adif_date(v) {
             c.date = Some(v.to_owned());
         } else {
             extra.push(d.clone());
@@ -319,7 +342,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
         }
     }
 
-    // Jak przy `BAND` i `FREQ`: pasmo wygrywa ze sprzeczną częstotliwością, a lokator z listą.
+    // Pasmo odbioru wygrywa ze sprzeczną częstotliwością, a lokator z listą.
     if let Some((hz, f)) = freq_rx {
         if q.prop.band_rx.is_some() && band_for_freq(hz).is_some_and(|b| Some(b) != q.prop.band_rx.as_deref()) {
             extra.push(f.clone());
@@ -352,26 +375,22 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
         }
         _ => return Err(Reject::NoTime),
     };
-    match (&band, freq) {
+    q.band = match (band, freq) {
         (None, None) => return Err(Reject::NoBandOrFreq),
-        (None, Some((hz, _))) => {
-            band = band_for_freq(hz).map(str::to_owned);
-            q.freq_hz = Some(hz);
+        (Some((_, FileBand::Unknown)), None) => return Err(Reject::UnknownBand),
+        (Some((band, FileBand::Mismatch)), hz) => return Err(Reject::BandMismatch { band, freq_hz: hz.unwrap_or_default() }),
+        (Some((_, FileBand::Known(name))), _) => Some(name),
+        (Some((_, FileBand::Corrected(name))), _) => {
+            bands_corrected += 1;
+            Some(name)
         }
-        (Some(b), Some((hz, f))) => {
-            // Pasmo z pliku wygrywa; sprzeczna częstotliwość zostaje polem dodatkowym.
-            if band_for_freq(hz).is_some_and(|fb| fb != b) {
-                extra.push(f.clone());
-            } else {
-                q.freq_hz = Some(hz);
-            }
-        }
-        (Some(_), None) => {}
+        (None | Some((_, FileBand::Unknown)), Some(hz)) => band_for_freq(hz),
     }
-    q.band = band;
+    .map(str::to_owned);
+    q.freq_hz = freq;
     q.mode = log_mode(mode.as_deref(), submode.as_deref()).ok_or(Reject::NoMode)?;
     q.overrides = overrides;
-    Ok(ImportedQso { qso_time, has_seconds, operator, profile_name, qso: q, qsl, upload, card_sent, extra })
+    Ok(ImportedQso { qso_time, has_seconds, operator, profile_name, qso: q, qsl, upload, card_sent, extra, bands_corrected })
 }
 
 /// Serwis pola stanu albo daty wysłania.
@@ -399,8 +418,11 @@ fn push(out: &mut Vec<Field>, name: &str, value: Option<String>) {
 }
 
 fn push_qsl(out: &mut Vec<Field>, rcvd: &str, date: &str, c: &Confirmation) {
-    if c.rcvd {
-        push(out, rcvd, Some("Y".into()));
+    // Nieotrzymane (N) to brak pola.
+    if c.rcvd != QslRcvd::No {
+        push(out, rcvd, Some(c.rcvd.code().to_string()));
+    }
+    if c.received() {
         push(out, date, c.date.clone());
     }
 }
@@ -587,12 +609,56 @@ mod tests {
         assert_eq!((q.qso.freq_hz, q.qso.band), (Some(27_200_000), None));
     }
 
+    /// constrain-adif-columns: „Nieznane pasmo”, „Pasmo bez jednostki” i „Pasmo sprzeczne
+    /// z częstotliwością”, bez względu na kolejność pól.
     #[test]
-    fn pasmo_sprzeczne_z_czestotliwoscia() {
-        let q = to_qso(&base(&[("BAND", "20m"), ("FREQ", "7.030"), ("MODE", "CW")])).unwrap();
-        assert_eq!(q.qso.band.as_deref(), Some("20M"));
-        assert_eq!(q.qso.freq_hz, None);
-        assert_eq!(field(&q.extra, "FREQ"), Some("7.030"));
+    fn pasmo_z_rekordu() {
+        let read = |fields: &[(&str, &str)]| {
+            let reversed: Vec<_> = fields.iter().rev().copied().collect();
+            let [a, b] = [fields, &reversed].map(|f| to_qso(&base(&[&[("MODE", "CW")], f].concat())));
+            assert_eq!(a, b, "{fields:?}");
+            a
+        };
+        for (band, freq, expected, hz, extra, corrected) in [
+            ("XYZ", Some("14.074"), Some("20M"), Some(14_074_000), true, 0),
+            ("XYZ", Some("27.205"), None, Some(27_205_000), true, 0),
+            ("20", Some("14.074"), Some("20M"), Some(14_074_000), false, 1),
+            ("6", Some("5760"), Some("6CM"), Some(5_760_000_000), false, 1),
+            ("20", None, Some("20M"), None, false, 1),
+            ("20m", Some("14.351"), Some("20M"), Some(14_351_000), false, 0),
+        ] {
+            let mut fields = vec![("BAND", band)];
+            fields.extend(freq.map(|f| ("FREQ", f)));
+            let q = read(&fields).unwrap();
+            assert_eq!((q.qso.band.as_deref(), q.qso.freq_hz, q.bands_corrected), (expected, hz, corrected), "{fields:?}");
+            assert_eq!(q.extra, if extra { rec(&[("BAND", band)]) } else { vec![] }, "{fields:?}");
+        }
+        assert_eq!(read(&[("BAND", "11m")]).unwrap_err(), Reject::UnknownBand);
+        assert_eq!(read(&[("BAND", "11m"), ("FREQ", "abc")]).unwrap_err(), Reject::UnknownBand);
+        assert_eq!(read(&[("BAND", "70")]).unwrap_err(), Reject::UnknownBand);
+        for band in ["20M", "20"] {
+            assert_eq!(read(&[("BAND", band), ("FREQ", "7.074")]).unwrap_err(), Reject::BandMismatch { band: band.into(), freq_hz: 7_074_000 });
+        }
+        let q = read(&[("BAND", "2m"), ("BAND_RX", "70"), ("FREQ_RX", "435.640")]).unwrap();
+        assert_eq!((q.qso.prop.band_rx.as_deref(), q.qso.prop.freq_rx, q.bands_corrected), (Some("70CM"), Some(435_640_000), 1));
+        assert!(q.extra.is_empty());
+        let q = read(&[("BAND", "2m"), ("BAND_RX", "70"), ("FREQ_RX", "145.950")]).unwrap();
+        assert_eq!((q.qso.prop.band_rx, q.qso.prop.freq_rx, q.extra), (None, Some(145_950_000), rec(&[("BAND_RX", "70")])));
+    }
+
+    /// constrain-adif-columns: „Zero z pliku”; ujemne zostaje dodatkowe.
+    #[test]
+    fn numer_zero() {
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("STX", "0"), ("SRX", "0")])).unwrap();
+        assert_eq!((q.qso.stx, q.qso.srx, q.extra.len()), (Some(0), Some(0), 0));
+        let f = from_qso(&qso_from(&q));
+        assert_eq!((field(&f, "STX"), field(&f, "SRX")), (Some("0"), Some("0")));
+        let q = to_qso(&base(&[("BAND", "20m"), ("MODE", "CW"), ("STX", "-1")])).unwrap();
+        assert_eq!((q.qso.stx, q.extra), (None, rec(&[("STX", "-1")])));
+    }
+
+    #[test]
+    fn pasmo_zgodne_z_czestotliwoscia() {
         // Zgodne zostają oba.
         let q = to_qso(&base(&[("BAND", "40M"), ("FREQ", "7.030"), ("MODE", "CW")])).unwrap();
         assert_eq!((q.qso.band.as_deref(), q.qso.freq_hz), (Some("40M"), Some(7_030_000)));
@@ -641,7 +707,7 @@ mod tests {
         assert_eq!(q.qso.overrides.text("my_grid"), Some("JO90"));
         assert_eq!(q.qso.tx_pwr, Some(100.0));
         assert_eq!(q.qso.overrides.get("my_dxcc"), None);
-        assert_eq!(q.qsl.lotw, Confirmation { rcvd: true, date: Some("20240602".into()) });
+        assert_eq!(q.qsl.lotw, Confirmation { rcvd: crate::model::QslRcvd::Yes, date: Some("20240602".into()) });
         assert_eq!(q.qsl.card, Confirmation::default());
         assert_eq!(
             q.extra,

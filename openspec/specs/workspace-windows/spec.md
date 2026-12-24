@@ -194,17 +194,17 @@ Przewijana lista wewnątrz okna (lista pól Profilu QSO, lista wyników importu,
 - **THEN** pasek przewijania listy pól jest przy prawej krawędzi okna, a lista profili po lewej ma własny pasek przy swojej prawej krawędzi, gdy się nie mieści
 
 ### Requirement: Kolejność menu programu
-Na Windows i Linuksie menu SHALL występować w kolejności: Log, Synchronizacja, Operator, Contest, Dyplomy, Okno, Ustawienia, Pomoc. Na macOS menu systemowe SHALL mieć kolejność: OxiLog, Log, Synchronizacja, Operator, Contest, Dyplomy, Okno, Pomoc. Menu Contest MUST nazywać się „Contest” w obu językach interfejsu.
+Na Windows i Linuksie menu SHALL występować w kolejności: Log, Synchronizacja, Operator, Contest, Dyplomy, QSL, Okno, Ustawienia, Pomoc. Na macOS menu systemowe SHALL mieć kolejność: OxiLog, Log, Synchronizacja, Operator, Contest, Dyplomy, QSL, Okno, Pomoc. Menu Contest i QSL MUST nazywać się „Contest” i „QSL” w obu językach interfejsu.
 
 #### Scenario: Kolejność menu na Windows i Linuksie
 - **GIVEN** program na Windows albo Linuksie z interfejsem po angielsku
 - **WHEN** użytkownik patrzy na pasek menu okna głównego
-- **THEN** menu występują w kolejności Log, Sync, Operator, Contest, Awards, Window, Settings, Help
+- **THEN** menu występują w kolejności Log, Sync, Operator, Contest, Awards, QSL, Window, Settings, Help
 
 #### Scenario: Kolejność menu na macOS
 - **GIVEN** program na macOS z interfejsem po polsku
 - **WHEN** użytkownik patrzy na menu systemowe
-- **THEN** menu występują w kolejności OxiLog, Log, Synchronizacja, Operator, Contest, Dyplomy, Okno, Pomoc
+- **THEN** menu występują w kolejności OxiLog, Log, Synchronizacja, Operator, Contest, Dyplomy, QSL, Okno, Pomoc
 
 ### Requirement: Zawartość menu Pomoc i Okno
 Menu Pomoc SHALL zawierać kolejno polecenia „Pomoc” i „Lista zmian”, a po nich „Dziennik”; na Windows i Linuksie przed „Dziennikiem” jest także „O programie OxiLog”, które na macOS pozostaje w menu OxiLog. Menu Okno MUST zawierać okna robocze, tryb okien i wygląd, bez poleceń „Pomoc”, „Lista zmian”, „Dziennik” i „Przełącz tryb Standard / Contest”.
@@ -376,3 +376,36 @@ Gdy po upuszczeniu, otwarciu albo zamknięciu ramki Mapa jest mniejsza niż jej 
 - **GIVEN** okno główne 520 px szerokości z trzema ramkami obok siebie, w tym Mapą
 - **WHEN** użytkownik upuszcza między nimi czwartą ramkę
 - **THEN** ramka jest w wybranym miejscu, a mapa ma mniej niż 300 px szerokości
+
+### Requirement: Zawartość menu QSL
+Menu QSL SHALL zawierać trzy grupy oddzielone kreskami, w kolejności: „Drukuj karty…”, polecenia LoTW, polecenia eQSL. Grupa serwisu SHALL zawierać kolejno wysyłkę oczekujących QSO, pobranie potwierdzeń i import potwierdzeń tego serwisu z pliku ADIF. „Drukuj karty…” i oba importy MUST być aktywne zawsze przy otwartym logu i tylko wtedy. Menu Log MUST NOT zawierać importu potwierdzeń.
+
+#### Scenario: Układ menu QSL
+- **GIVEN** interfejs po polsku
+- **WHEN** użytkownik otwiera menu QSL
+- **THEN** menu ma kolejno: „Drukuj karty…”, kreskę, „Wyślij oczekujące do LoTW”, „Pobierz potwierdzenia z LoTW”, „Importuj potwierdzenia LoTW z ADIF…”, kreskę, „Wyślij oczekujące do eQSL”, „Pobierz potwierdzenia z eQSL”, „Importuj potwierdzenia eQSL z ADIF…”
+
+#### Scenario: Import potwierdzeń w menu QSL
+- **GIVEN** otwarty log
+- **WHEN** użytkownik wybiera QSL → Importuj potwierdzenia eQSL z ADIF… i wskazuje plik
+- **THEN** program importuje plik jako potwierdzenia eQSL, bez pytania o rodzaj potwierdzeń
+
+#### Scenario: Rezygnacja z wyboru pliku
+- **GIVEN** otwarty log
+- **WHEN** użytkownik wybiera import potwierdzeń LoTW i zamyka okno wyboru pliku bez wskazania pliku
+- **THEN** log nie zmienia się, a program nie pokazuje żadnego okna
+
+#### Scenario: Import przy wyłączonym serwisie
+- **GIVEN** otwarty log i wyłączony LoTW
+- **WHEN** użytkownik otwiera menu QSL
+- **THEN** „Importuj potwierdzenia LoTW z ADIF…” jest aktywne
+
+#### Scenario: Menu QSL bez logu
+- **GIVEN** włączone LoTW i eQSL i żaden otwarty log
+- **WHEN** użytkownik otwiera menu QSL
+- **THEN** wszystkie pozycje są widoczne i nieaktywne
+
+#### Scenario: Menu Log bez importu potwierdzeń
+- **GIVEN** otwarty log
+- **WHEN** użytkownik otwiera menu Log
+- **THEN** menu ma polecenia importu i eksportu ADIF, a nie ma importu potwierdzeń LoTW ani eQSL

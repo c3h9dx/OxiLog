@@ -11,7 +11,7 @@ Karta Serwisy w Ustawieniach SHALL mieć sekcję Club Log z przełącznikiem i t
 
 #### Scenario: Brak tokenu
 - **GIVEN** włączony Club Log bez tokenu
-- **WHEN** użytkownik otwiera menu Log → Serwisy
+- **WHEN** użytkownik otwiera menu Synchronizacja
 - **THEN** polecenie „Wyślij oczekujące do Club Log” jest niedostępne, a sekcja Club Log wskazuje brak tokenu
 
 ### Requirement: Znak stacji w wysyłce do Club Log

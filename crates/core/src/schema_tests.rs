@@ -181,7 +181,7 @@ async fn stany_wyslania_w_tabeli_i_widoku() {
         .unwrap();
     assert_eq!(r.get::<String, _>(0), "Y");
     assert_eq!(r.get::<String, _>(1), "20261201");
-    assert_eq!(r.get::<Option<String>, _>(2), None);
+    assert_eq!(r.get::<String, _>(2), "N", "domyślnie „do wysłania”");
     assert_eq!(r.get::<String, _>(3), "M");
 }
 
@@ -226,4 +226,89 @@ async fn ograniczenia_kolumn_karty_qsl() {
             assert!(!set(column, v).await, "{column} = {v}");
         }
     }
+}
+
+/// Wartości z `CHECK (<kolumna> IN (…))` w definicji tabeli `qso`.
+async fn check_list(pool: &SqlitePool, column: &str) -> Vec<String> {
+    let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'qso'").fetch_one(pool).await.unwrap();
+    let (_, rest) = sql.split_once(&format!("CHECK ({column} IN (")).unwrap_or_else(|| panic!("brak listy {column}"));
+    rest.split_once(')').unwrap().0.split(',').map(|v| v.trim().trim_matches('\'').to_owned()).collect()
+}
+
+/// constrain-adif-columns 4.1 („Wartość spoza listy”, „Wartość spoza zakresu”, „Tekst w kolumnie
+/// liczbowej”, „Nieznany kraj i kontynent”, „Stany nowego QSO”): listy w bazie są takie same jak
+/// w kodzie, a wartości spoza list i zakresów są odrzucane.
+#[tokio::test]
+async fn wartosci_adif_pilnowane_przez_baze() {
+    use crate::model::{CardState, QslRcvd, UploadService};
+    let pool = connect_sqlite_memory().await.unwrap();
+    migrate(&pool).await.unwrap();
+    sqlx::query("INSERT INTO qso (id, call, qso_time, freq_hz, mode) VALUES ('q', 'DL1ABC', '2026-12-24T12:00:00Z', 14025000, 'CW')").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO qso_profile (id, name, station_call) VALUES ('p', 'Dom', 'SP9XYZ')").execute(&pool).await.unwrap();
+    // Wartość jako literał SQL; w transakcji wycofywanej, więc próby są niezależne.
+    let accepts = async |table: &str, column: &str, value: &str| {
+        let mut tx = pool.begin().await.unwrap();
+        let r = sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {table} SET {column} = {value}"))).execute(&mut *tx).await;
+        if let Err(e) = &r {
+            assert!(e.as_database_error().is_some_and(|e| e.message().contains("constraint failed") || e.message().contains("cannot store")), "{column} {value}: {e}");
+        }
+        r.is_ok()
+    };
+
+    let letters = |codes: &[char]| codes.iter().map(char::to_string).collect::<Vec<_>>();
+    let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let bands: Vec<String> = crate::band::BANDS.iter().map(|(name, ..)| (*name).to_owned()).collect();
+    let rcvd = letters(&QslRcvd::ALL.map(QslRcvd::code));
+    for (column, expected, nullable) in [
+        ("band", bands.clone(), true),
+        ("band_rx", bands, true),
+        ("prop_mode", names(&crate::band::PROP_MODES), true),
+        ("cont", names(&crate::logbook::CONTINENTS), true),
+        ("qsl_rcvd", rcvd.clone(), false),
+        ("lotw_qsl_rcvd", rcvd.clone(), false),
+        ("eqsl_qsl_rcvd", rcvd, false),
+        ("qsl_sent", letters(&CardState::ALL.map(CardState::code)), false),
+        ("lotw_qsl_sent", letters(UploadService::Lotw.codes()), false),
+        ("eqsl_qsl_sent", letters(UploadService::Eqsl.codes()), false),
+        ("clublog_qso_upload_status", letters(UploadService::ClubLog.codes()), true),
+    ] {
+        let (mut listed, mut in_code) = (check_list(&pool, column).await, expected.clone());
+        listed.sort();
+        in_code.sort();
+        assert_eq!(listed, in_code, "lista {column}");
+        for v in &expected {
+            assert!(accepts("qso", column, &format!("'{v}'")).await, "{column} {v}");
+            // Baza przyjmuje tylko wielkie litery.
+            assert!(!accepts("qso", column, &format!("'{}'", v.to_lowercase())).await, "{column} {v} małymi literami");
+        }
+        for bad in ["'XX'", "''", "'11M'", "0"] {
+            assert!(!accepts("qso", column, bad).await, "{column} {bad}");
+        }
+        assert_eq!(accepts("qso", column, "NULL").await, nullable, "{column} NULL");
+    }
+
+    let ranges = [("dxcc", 0, Some(999)), ("cqz", 1, Some(40)), ("ituz", 1, Some(90)), ("stx", 0, None), ("srx", 0, None)];
+    let station = [("my_dxcc", 0, Some(999)), ("my_cq_zone", 1, Some(40)), ("my_itu_zone", 1, Some(90))];
+    let all = ranges.iter().chain(&station).map(|r| ("qso", r)).chain(station.iter().map(|r| ("qso_profile", r)));
+    for (table, &(column, lo, hi)) in all {
+        for ok in [lo, hi.unwrap_or(100_000)] {
+            assert!(accepts(table, column, &ok.to_string()).await, "{table}.{column} {ok}");
+        }
+        for bad in [Some(lo - 1), hi.map(|h: i64| h + 1)].into_iter().flatten() {
+            assert!(!accepts(table, column, &bad.to_string()).await, "{table}.{column} {bad}");
+        }
+        assert!(!accepts(table, column, "'abc'").await && accepts(table, column, "NULL").await, "{table}.{column}");
+    }
+
+    // Typy pilnowane w każdej tabeli.
+    assert!(!accepts("qso", "freq_hz", "'abc'").await);
+    let loose: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND strict = 0 AND name NOT LIKE 'sqlite_%'")
+        .fetch_all(&pool).await.unwrap();
+    assert!(loose.is_empty(), "tabele bez STRICT: {loose:?}");
+
+    // Nowe QSO bez podanych stanów.
+    let row = sqlx::query("SELECT qsl_sent, qsl_rcvd, lotw_qsl_sent, lotw_qsl_rcvd, eqsl_qsl_sent, eqsl_qsl_rcvd, clublog_qso_upload_status, dxcc, cont, cqz, ituz FROM qso")
+        .fetch_one(&pool).await.unwrap();
+    assert!((0..6).all(|i| row.get::<String, _>(i) == "N"));
+    assert_eq!(row.get::<Option<String>, _>(6), None);
 }

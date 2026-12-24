@@ -180,7 +180,7 @@ impl Column {
         }
         /// Bez potwierdzenia, potwierdzone bez daty, potem według dat.
         fn rcvd(a: &Confirmation, b: &Confirmation) -> Ordering {
-            (a.rcvd, &a.date).cmp(&(b.rcvd, &b.date))
+            (a.received(), &a.date).cmp(&(b.received(), &b.date))
         }
         /// Najpierw QSO niewysłane, według stanu, potem wysłane według dat.
         fn sent(service: UploadService, a: &SentState, b: &SentState) -> Ordering {
@@ -769,7 +769,7 @@ mod tests {
     #[test]
     fn sortowanie_wedlug_dat_potwierdzen() {
         let mut rows = sample();
-        let confirmed = |date: Option<&str>| Confirmation { rcvd: true, date: date.map(str::to_owned) };
+        let confirmed = |date: Option<&str>| Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: date.map(str::to_owned) };
         for (row, call) in rows.iter_mut().zip(["A", "B", "C", "D"]) {
             row.call = call.into();
         }

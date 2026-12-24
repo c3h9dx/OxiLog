@@ -22,8 +22,9 @@ pub enum ImportStage {
     Running { adif: Arc<Adif>, progress: Arc<AtomicU64> },
     /// Podsumowanie i problematyczne wpisy.
     Done { lines: Vec<String>, problems: Problems },
-    /// Błąd odczytu albo importu; log bez zmian.
-    Failed(String),
+    /// Błąd odczytu albo importu; log bez zmian. Problematyczne wpisy są tylko po odmowie Auto
+    /// z powodu braku znaku stacji (show-records-without-station-call D2).
+    Failed { error: String, problems: Problems },
 }
 
 /// Okno „Import ADIF”.
@@ -70,11 +71,13 @@ pub fn percent(total: usize, progress: &AtomicU64) -> f32 {
 }
 
 /// Powód odrzucenia rekordu.
-pub fn reject_reason(r: Reject) -> String {
+pub fn reject_reason(r: &Reject) -> String {
     match r {
         Reject::NoCall => tr!("adif-reject-no-call"),
         Reject::NoTime => tr!("adif-reject-no-time"),
         Reject::NoBandOrFreq => tr!("adif-reject-no-band"),
+        Reject::UnknownBand => tr!("adif-reject-unknown-band"),
+        Reject::BandMismatch { band, freq_hz } => tr!("adif-reject-band-mismatch", band = band.as_str(), freq = oxilog_core::adif::format_mhz(*freq_hz)),
         Reject::NoMode => tr!("adif-reject-no-mode"),
         Reject::Invalid(field) => tr!("adif-reject-invalid", field = field_label(field)),
     }
@@ -94,12 +97,24 @@ fn duplicate_line(d: &Duplicate) -> String {
     }
 }
 
+/// Rekord `number` (od 1) z pliku z komentarzem.
+fn problem(adif: &Adif, number: usize, comment: String) -> Problem {
+    Problem { comment, record: adif.records.get(number - 1).cloned().unwrap_or_default() }
+}
+
+/// Rekordy bez znaku stacji, przez które Auto odrzuca cały plik; pusto przy innym błędzie
+/// (show-records-without-station-call D2, D3).
+pub fn failed_problems(error: &oxilog_core::Error, adif: &Adif) -> Vec<Problem> {
+    let oxilog_core::Error::MissingStationCall { records } = error else { return Vec::new() };
+    let comment = |n: usize| tr!("adif-report-rejected-line", number = n, reason = tr!("adif-reject-no-station-call"));
+    records.iter().map(|&n| problem(adif, n, comment(n))).collect()
+}
+
 /// Problematyczne wpisy importu: rekordy odrzucone, a po nich duplikaty
 /// (add-import-problems-window D4).
 pub fn problems(r: &ImportSummary, adif: &Adif) -> Vec<Problem> {
-    let problem = |number: usize, comment| Problem { comment, record: adif.records.get(number - 1).cloned().unwrap_or_default() };
-    let rejected = r.rejected.iter().map(|(n, why)| problem(*n, tr!("adif-report-rejected-line", number = *n, reason = reject_reason(*why))));
-    let duplicates = r.duplicates.iter().map(|d| problem(d.record, duplicate_line(d)));
+    let rejected = r.rejected.iter().map(|(n, why)| problem(adif, *n, tr!("adif-report-rejected-line", number = *n, reason = reject_reason(why))));
+    let duplicates = r.duplicates.iter().map(|d| problem(adif, d.record, duplicate_line(d)));
     rejected.chain(duplicates).collect()
 }
 
@@ -127,11 +142,19 @@ pub fn report_lines(r: &ImportSummary) -> Vec<String> {
 }
 
 /// Wpisy Dziennika po udanym imporcie (po zatwierdzeniu transakcji): WARN dla każdej
-/// zapisanej różnicy od wskazanego profilu i podsumowanie INFO z trybem. Pojedyncze duplikaty
+/// zapisanej różnicy od wskazanego profilu, zbiorcze wpisy o pasmach i podsumowanie INFO z trybem. Pojedyncze duplikaty
 /// są tylko w oknie problematycznych wpisów (exact-adif-duplicates D5).
 pub fn log_import(r: &ImportSummary) {
     for warning in &r.warnings {
         crate::applog::warn("adif", warning.clone());
+    }
+    if r.bands_corrected > 0 {
+        crate::applog::info("adif", format!("ADIF import: {} band value(s) without unit corrected", r.bands_corrected));
+    }
+    let count = |of: fn(&Reject) -> bool| r.rejected.iter().filter(|(_, why)| of(why)).count();
+    let (unknown, mismatch) = (count(|r| *r == Reject::UnknownBand), count(|r| matches!(r, Reject::BandMismatch { .. })));
+    if unknown + mismatch > 0 {
+        crate::applog::warn("adif", format!("ADIF import: records rejected: unknown band={unknown}, band and frequency mismatch={mismatch}"));
     }
     let mode = if r.auto { "auto" } else { "profile" };
     crate::applog::info(
@@ -192,6 +215,21 @@ mod tests {
         let expected =
             ["Rekordy w pliku: 52", "Zaimportowane QSO: 2", "Duplikaty (pominięte): 48", "Rekordy odrzucone: 2", "Pola zachowane w QSO jako dodatkowe:", "  NOTES: 2"];
         assert_eq!(report_lines(&r), expected);
+    }
+
+    /// constrain-adif-columns 2.2: obie przyczyny dotyczące pasma, w obu językach.
+    #[test]
+    fn przyczyny_odrzucenia_pasma() {
+        use crate::i18n::{Lang, set_lang};
+        let mismatch = |band: &str| Reject::BandMismatch { band: band.into(), freq_hz: 7_074_000 };
+        let r = ImportSummary { records: 3, rejected: vec![(1, mismatch("20M")), (2, mismatch("20")), (3, Reject::UnknownBand)], ..Default::default() };
+        for (lang, expected) in [
+            (Lang::En, ["record 1: band 20M does not match the frequency 7.074 MHz", "record 2: band 20 does not match the frequency 7.074 MHz", "record 3: unknown band"]),
+            (Lang::Pl, ["rekord 1: pasmo 20M nie zgadza się z częstotliwością 7.074 MHz", "rekord 2: pasmo 20 nie zgadza się z częstotliwością 7.074 MHz", "rekord 3: nieznane pasmo"]),
+        ] {
+            set_lang(lang);
+            assert!(problems(&r, &file(3)).iter().map(|p| p.comment.as_str()).eq(expected));
+        }
     }
 
     /// „Rekord odrzucony”, „Duplikat QSO z logu” i „Duplikat w pliku”, w obu językach; odrzucone

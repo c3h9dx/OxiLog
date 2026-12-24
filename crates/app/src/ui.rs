@@ -591,6 +591,7 @@ impl App {
             MainDialog::Problems => tr!("problems-title"),
             MainDialog::SyncLogs => tr!("sync-logs-title"),
             MainDialog::SyncShare => tr!("sync-share-title"),
+            MainDialog::ContestPicker if self.contest_picker.as_ref().is_some_and(|p| p.new_only) => tr!("contest-new-title"),
             MainDialog::ContestPicker => tr!("contest-select-title"),
             MainDialog::Operator => tr!("operator-title"),
         }
@@ -628,12 +629,14 @@ impl App {
         } else {
             body = body.push(pick_list(options, selection, |item| Message::ContestChoose(item.value)).placeholder(tr!("contest-select-title")));
             if let Some(log) = self.core.log.as_ref().filter(|_| picker.selected.is_some()) {
-                let definition = picker.selected.as_ref().and_then(|id| self.contest_catalog.definitions.get(id));
-                let profiles = definition.map(|d| crate::app::contest_app::fitting_profiles(&log.profiles, d)).unwrap_or_default();
-                let options: Vec<_> = std::iter::once(pick(tr!("contest-new-profile"), None))
-                    .chain(profiles.into_iter().map(|profile| pick(profile.name.clone(), Some(profile.id)))).collect();
-                let selected = options.iter().find(|item| item.value == picker.profile).cloned();
-                body = body.push(pick_list(options, selected, |item| Message::ContestProfile(item.value)));
+                if !picker.new_only {
+                    let definition = picker.selected.as_ref().and_then(|id| self.contest_catalog.definitions.get(id));
+                    let profiles = definition.map(|d| crate::app::contest_app::fitting_profiles(&log.profiles, d)).unwrap_or_default();
+                    let options: Vec<_> = std::iter::once(pick(tr!("contest-new-profile"), None))
+                        .chain(profiles.into_iter().map(|profile| pick(profile.name.clone(), Some(profile.id)))).collect();
+                    let selected = options.iter().find(|item| item.value == picker.profile).cloned();
+                    body = body.push(pick_list(options, selected, |item| Message::ContestProfile(item.value)));
+                }
                 if picker.profile.is_none() {
                     body = body.push(input("", &picker.new_name, 360.0, Message::ContestProfileName));
                     if log.active_profile().is_none() {
@@ -912,9 +915,9 @@ impl App {
                 body = body.push(container(vscroll(list).height(Length::Shrink)).max_height(320.0));
                 buttons = buttons.push(problems_button(problems)).push(btn(tr!("report-close"), close.clone()));
             }
-            ImportStage::Failed(e) => {
+            ImportStage::Failed { error: e, problems } => {
                 body = body.push(error(e.clone()));
-                buttons = buttons.push(btn(tr!("report-close"), close.clone()));
+                buttons = buttons.push(problems_button(problems)).push(btn(tr!("report-close"), close.clone()));
             }
         }
         body.push(buttons).into()

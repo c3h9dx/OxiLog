@@ -49,7 +49,7 @@ Czcionka DejaVu (Sans, Sans Bold, Sans Mono) jest wbudowana. Czcionki interfejsu
 
 ### D4. Arkusz
 
-Arkusz to: rozmiar strony, rozmiar naklejki, liczba kolumn i wierszy, lewy i górny margines oraz krok poziomy i pionowy, w milimetrach. Avery L7160 ma stałe wartości z próby (margines 7,25 i 15,15 mm, krok 66,0 i 38,1 mm). Marginesy są wyliczone z symetrii arkusza, więc przed wdrożeniem potwierdza je wydruk.
+Arkusz to: rozmiar strony, rozmiar naklejki, liczba kolumn i wierszy, lewy i górny margines oraz krok poziomy i pionowy, w milimetrach. Avery L7160 ma stałe wartości z próby (margines 7,25 i 15,15 mm, krok 66,0 i 38,1 mm). Marginesy są wyliczone z symetrii arkusza, a operator potwierdził wszystkie wymiary wydrukiem na arkuszu naklejek.
 
 Własny format ma stronę A4 i te same pola do wpisania. Program sprawdza, że wszystkie naklejki mieszczą się na stronie, nie nachodzą na siebie i mają co najmniej 40 × 20 mm, żeby zmieściła się jedna łączność.
 
@@ -88,7 +88,7 @@ Rezygnacja i strona próbna dają wpis DEBUG. Wpisy nie zawierają ścieżki pli
 
 ## Risks / Trade-offs
 
-- [Wymiary L7160 są wyliczone, nie zmierzone] → Próbny wydruk przed wdrożeniem układu, przesunięcie X/Y i strona próbna.
+- [Drukarka może przesuwać wydruk względem arkusza] → Przesunięcie X/Y i strona próbna. Same wymiary L7160 są potwierdzone wydrukiem.
 - [Podgląd PDF na Windows i Linuksie może skalować stronę] → Przypomnienie w oknie i obrysy na stronie próbnej, które od razu pokazują zmianę skali.
 - [„Wysłano do druku” nie znaczy, że papier wyszedł poprawnie] → Oznaczenie wymaga potwierdzenia operatora.
 - [Bez zbiorczego dodawania kolejka jest niewygodna przy wielu kartach] → Świadomie odłożone; okno i druk się przy tym nie zmienią.

@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::error::{Error, Result};
 use crate::qsl::{ContactDetails, DetailsUpdate, MatchRow, QslSource};
 use crate::contest::ContestNames;
-use crate::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, NewQso, Propagation, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, SolarIndices, UploadService, UploadStatus, WorkedRow};
+use crate::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, NewQso, Propagation, QslRcvd, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, SolarIndices, UploadService, UploadStatus, WorkedRow};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, SyncOutcome};
 use crate::values::{StationValues, Value};
@@ -199,19 +199,16 @@ fn read_profile(row: &SqliteRow) -> Result<QsoProfile> {
     })
 }
 
-/// Potwierdzenie z kolumn `*_qsl_rcvd` (`Y` = otrzymane) i daty.
+/// Potwierdzenie z kolumn `*_qsl_rcvd` i daty, którą ma tylko otrzymane.
 fn read_qsl(row: &SqliteRow, rcvd: &str, date: &str) -> Result<Confirmation> {
-    let r = row.try_get::<Option<String>, _>(rcvd)?.is_some_and(|v| v.eq_ignore_ascii_case("Y"));
-    Ok(Confirmation { rcvd: r, date: if r { row.try_get(date)? } else { None } })
+    let code = row.try_get::<Option<String>, _>(rcvd)?.and_then(|v| v.chars().next());
+    let rcvd = code.and_then(QslRcvd::from_code).unwrap_or_default();
+    Ok(Confirmation { rcvd, date: if rcvd == QslRcvd::Yes { row.try_get(date)? } else { None } })
 }
 
-fn rcvd_flag(c: &Confirmation) -> Option<&'static str> {
-    c.rcvd.then_some("Y")
-}
-
-/// `qsl_rcvd` nie przyjmuje `NULL` (add-qsl-card-sending D1).
-fn card_rcvd_code(c: &Confirmation) -> &'static str {
-    if c.rcvd { "Y" } else { "N" }
+/// Litera kolumny `*_qsl_rcvd`, która nie przyjmuje `NULL`.
+fn rcvd_code(c: &Confirmation) -> String {
+    c.rcvd.code().to_string()
 }
 
 /// Własna karta QSL; literę spoza listy odrzuca baza.
@@ -229,7 +226,7 @@ fn read_card_sent(row: &SqliteRow) -> Result<CardSent> {
 fn read_sent(row: &SqliteRow, service: UploadService) -> Result<SentState> {
     let (code, date) = service.columns();
     let code = row.try_get::<Option<String>, _>(code)?.and_then(|c| c.trim().chars().next()).map(|c| c.to_ascii_uppercase());
-    Ok(SentState { code, date: row.try_get(date)? })
+    Ok(SentState { code: service.code_from_adif(code), date: row.try_get(date)? })
 }
 
 fn read_upload(row: &SqliteRow) -> Result<UploadStatus> {
@@ -240,8 +237,10 @@ fn read_upload(row: &SqliteRow) -> Result<UploadStatus> {
     })
 }
 
-fn sent_code(s: &SentState) -> Option<String> {
-    s.code.map(String::from)
+/// Litera kolumny stanu wysłania. „Do wysłania” to N w LoTW i eQSL, a `NULL` w Club Log
+/// (constrain-adif-columns D4).
+fn sent_code(upload: &UploadStatus, service: UploadService) -> Option<String> {
+    upload.get(service).code.or((service != UploadService::ClubLog).then_some('N')).map(String::from)
 }
 
 fn read_solar(row: &SqliteRow) -> Result<SolarIndices> {
@@ -524,17 +523,17 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
         .bind(r.qso.state.clone())
         .bind(r.qso.cnty.clone())
         .bind(r.operator.clone())
-        .bind(rcvd_flag(&r.qsl.lotw))
+        .bind(rcvd_code(&r.qsl.lotw))
         .bind(r.qsl.lotw.date.clone())
-        .bind(rcvd_flag(&r.qsl.eqsl))
+        .bind(rcvd_code(&r.qsl.eqsl))
         .bind(r.qsl.eqsl.date.clone())
-        .bind(card_rcvd_code(&r.qsl.card))
+        .bind(rcvd_code(&r.qsl.card))
         .bind(r.qsl.card.date.clone())
-        .bind(sent_code(&r.upload.lotw))
+        .bind(sent_code(&r.upload, UploadService::Lotw))
         .bind(r.upload.lotw.date.clone())
-        .bind(sent_code(&r.upload.eqsl))
+        .bind(sent_code(&r.upload, UploadService::Eqsl))
         .bind(r.upload.eqsl.date.clone())
-        .bind(sent_code(&r.upload.clublog))
+        .bind(sent_code(&r.upload, UploadService::ClubLog))
         .bind(r.upload.clublog.date.clone())
         .bind(r.card_sent.state.code().to_string())
         .bind(r.card_sent.date.clone())
@@ -886,7 +885,7 @@ impl QsoRepository for SqliteStore {
                 band: band.or_else(|| freq.and_then(crate::band::band_for_freq).map(str::to_owned)),
                 group: crate::band::mode_group(&mode),
                 mode,
-                confirmed: row.try_get::<Option<String>, _>("rcvd")?.is_some_and(|v| v.eq_ignore_ascii_case("Y")),
+                confirmed: row.try_get::<Option<String>, _>("rcvd")?.is_some_and(|v| v == "Y"),
                 details: ContactDetails {
                     dxcc: row.try_get::<Option<i64>, _>("dxcc")?.and_then(|v| u16::try_from(v).ok()),
                     cqz: row.try_get::<Option<i64>, _>("cqz")?.and_then(|v| u8::try_from(v).ok()),
@@ -1205,17 +1204,17 @@ impl QsoRepository for SqliteStore {
         .bind(e.srx)
         .bind(e.state.as_deref())
         .bind(e.cnty.as_deref())
-        .bind(rcvd_flag(&e.qsl.lotw))
+        .bind(rcvd_code(&e.qsl.lotw))
         .bind(e.qsl.lotw.date.clone())
-        .bind(rcvd_flag(&e.qsl.eqsl))
+        .bind(rcvd_code(&e.qsl.eqsl))
         .bind(e.qsl.eqsl.date.clone())
-        .bind(card_rcvd_code(&e.qsl.card))
+        .bind(rcvd_code(&e.qsl.card))
         .bind(e.qsl.card.date.clone())
-        .bind(sent_code(&upload.lotw))
+        .bind(sent_code(upload, UploadService::Lotw))
         .bind(upload.lotw.date.clone())
-        .bind(sent_code(&upload.eqsl))
+        .bind(sent_code(upload, UploadService::Eqsl))
         .bind(upload.eqsl.date.clone())
-        .bind(sent_code(&upload.clublog))
+        .bind(sent_code(upload, UploadService::ClubLog))
         .bind(upload.clublog.date.clone())
         .bind(card_sent.state.code().to_string())
         .bind(card_sent.date.clone())

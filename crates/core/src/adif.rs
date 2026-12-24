@@ -9,8 +9,8 @@
 
 mod map;
 
-pub(crate) use map::{format_mhz, int_in};
-pub use map::{ImportedQso, PROFILE_NAME_FIELD, Reject, decode_fields, encode_fields, export_record, from_qso, to_qso};
+pub(crate) use map::int_in;
+pub use map::{ImportedQso, PROFILE_NAME_FIELD, Reject, decode_fields, encode_fields, export_record, format_mhz, from_qso, to_qso};
 
 /// Pole ADIF: nazwa wielkimi literami i wartość.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub struct ImportSummary {
     pub rejected: Vec<(usize, Reject)>,
     /// Pola zachowane jako dodatkowe w zaimportowanych QSO, z liczbą wystąpień.
     pub extra_fields: std::collections::BTreeMap<String, u64>,
+    /// Pasma podane bez jednostki i poprawione w zaimportowanych QSO.
+    pub bands_corrected: u64,
     /// Import w trybie Auto (bez wskazanego profilu).
     pub auto: bool,
     /// Profile utworzone przez import Auto.

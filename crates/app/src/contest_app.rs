@@ -18,6 +18,8 @@ pub(crate) struct ContestPicker {
     pub new_name: String,
     pub station_call: String,
     pub busy: bool,
+    /// Okno „Nowe zawody”: zawsze nowy profil, bez listy istniejących (add-new-contest-command D1).
+    pub new_only: bool,
 }
 
 pub(crate) struct ActiveContest {
@@ -53,6 +55,16 @@ pub(crate) fn fitting_profiles<'a>(profiles: &'a [QsoProfile], definition: &Defi
     let mut fitting: Vec<_> = profiles.iter().filter(|p| profile_fits(p, definition)).collect();
     fitting.sort_by(|a, b| a.name.cmp(&b.name));
     fitting
+}
+
+/// `base` albo, gdy taki profil już jest, `base` z pierwszym wolnym numerem od 2
+/// (add-new-contest-command D4).
+fn free_profile_name(profiles: &[QsoProfile], base: String) -> String {
+    let free = |name: &str| !profiles.iter().any(|p| p.name == name);
+    if free(&base) {
+        return base;
+    }
+    (2..).map(|n| format!("{base} {n}")).find(|name| free(name)).expect("wolna nazwa")
 }
 
 /// Klucz jedynej definicji pasującej do profilu; brak profilu, pusty lub nieznany
@@ -129,14 +141,41 @@ pub(crate) fn load_catalog(dirs: &ContestDirs) -> Catalog {
 
 impl App {
     pub(crate) fn toggle_contest(&mut self) {
-        if self.settings.work_mode == WorkMode::Contest {
-            self.leave_contest();
-        } else if self.contest_picker.is_some() {
-            // Wybór już otwarty: wraca na wierzch z zaznaczonymi zawodami.
+        if self.contest_picker.is_some() {
+            // Wybór już otwarty, także w trybie Contest: wraca na wierzch z zaznaczonymi zawodami.
             self.raise_dialog = true;
+        } else if self.settings.work_mode == WorkMode::Contest {
+            self.leave_contest();
         } else if self.core.log.is_some() && self.contest_pending.is_none() {
             self.contest_catalog = load_catalog(&self.contest_dirs);
             self.select_contest();
+        }
+    }
+
+    /// Contest → Nowe zawody…: okno wyboru, które zawsze tworzy nowy profil, w obu trybach pracy
+    /// (add-new-contest-command D2).
+    pub(crate) fn new_contest(&mut self) {
+        if let Some(picker) = &mut self.contest_picker {
+            if !picker.busy {
+                picker.new_only = true;
+                picker.profile = None;
+            }
+            self.raise_dialog = true;
+        } else if self.core.log.is_some() && self.contest_pending.is_none() {
+            self.contest_catalog = load_catalog(&self.contest_dirs);
+            self.contest_picker = Some(ContestPicker { new_only: true, ..ContestPicker::default() });
+            self.entry_active = false;
+        }
+    }
+
+    /// Profil, do którego wróci tryb Standard: przy przejściu między zawodami ten sprzed
+    /// pierwszych z nich (add-new-contest-command D3).
+    fn profile_before_contest(&self) -> Option<Uuid> {
+        let log = self.core.log.as_ref()?;
+        if self.active_contest.is_some() {
+            self.settings.contest_sessions.get(&log.info.log_id)?.previous_profile
+        } else {
+            log.session.active_profile()
         }
     }
 
@@ -179,7 +218,7 @@ impl App {
             .and_then(|log| self.settings.contest_sessions.get(&log.info.log_id));
         // Zapamiętany profil tylko wtedy, gdy nadal istnieje i pasuje do wybranych zawodów.
         picker.profile = previous
-            .filter(|session| session.contest == id)
+            .filter(|session| !picker.new_only && session.contest == id)
             .map(|session| session.profile)
             .filter(|profile| {
                 self.core.log.as_ref().is_some_and(|log| {
@@ -188,11 +227,14 @@ impl App {
                         .any(|p| p.id == *profile && profile_fits(p, definition))
                 })
             });
-        picker.new_name = format!("{} {}", definition.name, &oxilog_core::time::now_utc()[..4]);
+        let name = format!("{} {}", definition.name, &oxilog_core::time::now_utc()[..4]);
+        let profiles = self.core.log.as_ref().map_or(&[][..], |log| &log.profiles);
+        picker.new_name = free_profile_name(profiles, name);
         picker.selected = Some(id);
     }
 
     pub(crate) fn accept_contest(&mut self) {
+        let previous = self.profile_before_contest();
         let (Some(picker), Some(log)) = (&mut self.contest_picker, &self.core.log) else {
             return;
         };
@@ -205,7 +247,6 @@ impl App {
         if picker.busy {
             return;
         }
-        let previous = log.session.active_profile();
         if let Some(profile) = picker.profile
             && !log.profiles.iter().any(|p| p.id == profile && profile_fits(p, definition))
         {
@@ -353,7 +394,7 @@ impl App {
             let session = ContestSession {
                 contest: contest.clone(),
                 profile,
-                previous_profile: log.session.active_profile(),
+                previous_profile: self.profile_before_contest(),
             };
             self.contest_pending = Some((log.info.log_id, session));
             self.core.send(
@@ -370,8 +411,10 @@ impl App {
                 .get(&session.contest)
                 .cloned()
         {
-            log.previous_filter = Some(log.filter.clone());
-            log.previous_sort = Some(log.sort);
+            // Zapisane wcześniej zostają: to stan sprzed pierwszych zawodów, a nie sprzed zmiany
+            // zawodów (add-new-contest-command D3).
+            log.previous_filter.get_or_insert_with(|| log.filter.clone());
+            log.previous_sort.get_or_insert(log.sort);
             log.filter.profile = Some(Some(session.profile));
             log.contest_profile = Some(session.profile);
             log.views_dirty = true;

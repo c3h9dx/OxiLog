@@ -36,4 +36,4 @@ Poza zakresem: zbiorcze dodawanie kart do kolejki (na razie tylko w Edycji QSO),
 - **Czcionka DejaVu** w programie, ok. 1,7 MB, z plikiem licencji. Zmiana `add-third-party-licenses` ma objąć także ją i nowe pakiety.
 - **Baza:** bez zmian schematu.
 - **Dokumentacja:** `README.md`, `docs/eqsl.md`.
-- Rozwiązanie jest sprawdzone próbą w `spikes/qsl-labels`; wymiary arkusza czekają na próbny wydruk.
+- Rozwiązanie jest sprawdzone próbą w `spikes/qsl-labels`; wymiary arkusza są potwierdzone wydrukiem.

@@ -191,7 +191,7 @@ async fn lokator_poprawiony_wedlug_karty() {
     let (lb, p) = z_profilem().await;
     import(&lb, &p, &[("DL1ABC", "<GRIDSQUARE:4>JO90")]).await;
     let q = by_call(&lb, "DL1ABC").await;
-    let qsl = Confirmations { card: Confirmation { rcvd: true, date: None }, ..Default::default() };
+    let qsl = Confirmations { card: Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: None }, ..Default::default() };
     lb.edit_qso(q.id, QsoEdit { grid: Some("JO91".into()), qsl, ..q.to_edit() }).await.unwrap();
     assert_eq!(list(&state(&lb).await, "144 MHz"), [("JO91".into(), true)]);
 }
@@ -296,7 +296,7 @@ async fn edycja_odbioru_i_lokatorow_granicznych() {
     let names = |f: Vec<oxilog_core::adif::Field>| f.into_iter().map(|f| f.name).collect::<Vec<_>>();
 
     // „Lokatory graniczne z karty” i „Niepoprawna lista z importu”.
-    let qsl = Confirmations { card: Confirmation { rcvd: true, date: None }, ..Default::default() };
+    let qsl = Confirmations { card: Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: None }, ..Default::default() };
     let q = lb.edit_qso(q.id, QsoEdit { vucc_grids: Some("jo90, jo91".into()), qsl, ..q.to_edit() }).await.unwrap();
     assert_eq!(q.prop.vucc_grids.as_deref(), Some("JO90,JO91"));
     assert_eq!(list(&state(&lb).await, "144 MHz"), [("JO90".into(), true), ("JO91".into(), true)]);

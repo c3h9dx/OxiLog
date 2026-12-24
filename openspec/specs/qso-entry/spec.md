@@ -668,7 +668,7 @@ Kliknięcie prawym przyciskiem myszy przycisku F1–F8 SHALL otworzyć Ustawieni
 - **AND** po powrocie do New QSO przy emisji CW przycisk F7 jest aktywny
 
 #### Scenario: Ustawienia otwarte na innej karcie
-- **GIVEN** tryb wielookienkowy i okno Ustawienia na karcie Radio, zasłonięte przez okno główne
+- **GIVEN** tryb wielookienkowy i okno Ustawienia na karcie CAT, zasłonięte przez okno główne
 - **WHEN** operator klika prawym przyciskiem myszy przycisk F8 bez treści
 - **THEN** okno Ustawienia jest na wierzchu na karcie Komunikaty, z kursorem w treści F8
 

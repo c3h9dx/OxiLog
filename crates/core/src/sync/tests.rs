@@ -73,7 +73,7 @@ fn pola_pomijane_w_porownaniu() {
     let p = profile("Dom", "KN09AB");
     let slave = record("DL1ABC", "12:30:00", Some(&p));
     let mut master = slave.clone();
-    let yes = Confirmation { rcvd: true, date: Some("20261222".into()) };
+    let yes = Confirmation { rcvd: crate::model::QslRcvd::Yes, date: Some("20261222".into()) };
     master.qsl = crate::model::Confirmations { lotw: yes.clone(), eqsl: yes.clone(), card: yes };
     let sent = SentState { code: Some('Y'), date: Some("20261221".into()) };
     master.upload = crate::model::UploadStatus { lotw: sent.clone(), eqsl: sent.clone(), clublog: sent };
@@ -98,7 +98,7 @@ fn roznica_kazdego_pola() {
         ("CALL", |r| r.qso.call = "DL2ABC".into()),
         ("TIME_ON", |r| r.qso_time = "2026-12-20T12:31:00Z".into()),
         ("FREQ", |r| r.qso.freq_hz = Some(14_026_000)),
-        ("BAND", |r| r.qso.band = Some("40M".into())),
+        ("BAND", |r| r.qso.band = None),
         ("MODE", |r| r.qso.mode = "RTTY".into()),
         ("RST_SENT", |r| r.qso.rst_sent = Some("579".into())),
         ("RST_RCVD", |r| r.qso.rst_rcvd = Some("57".into())),
@@ -260,7 +260,7 @@ fn podwojnie_zalogowane_do_5_minut() {
     assert_eq!(check("12:25:00", |_| {}).double_logged.len(), 1, "300 s wcześniej");
     assert_eq!(check("12:35:01", |_| {}).new, 1, "301 s");
     assert_eq!(check("12:30:00", |r| r.qso.mode = "SSB".into()).new, 1, "inna emisja");
-    assert_eq!(check("12:30:00", |r| r.qso.band = Some("40M".into())).new, 1, "inne pasmo");
+    assert_eq!(check("12:30:00", |r| (r.qso.band, r.qso.freq_hz) = (Some("40M".into()), Some(7_025_000))).new, 1, "inne pasmo");
     // Pasmo z częstotliwości i inny raport nie przeszkadzają.
     let r = check("12:31:00", |r| (r.qso.band, r.qso.rst_rcvd) = (None, Some("33".into())));
     assert_eq!(r.double_logged.len(), 1);
@@ -295,7 +295,7 @@ fn niespojne_dane_slave() {
         ("czas", changed(|r| r.qso_time = "2026-12-20 12:30".into())),
         ("znak małymi literami", changed(|r| r.qso.call = "dl1abc".into())),
         ("bez pasma i częstotliwości", changed(|r| (r.qso.band, r.qso.freq_hz) = (None, None))),
-        ("data potwierdzenia", changed(|r| r.qsl.lotw = Confirmation { rcvd: true, date: Some("2026".into()) })),
+        ("data potwierdzenia", changed(|r| r.qsl.lotw = Confirmation { rcvd: crate::model::QslRcvd::Yes, date: Some("2026".into()) })),
         ("stan wysłania", changed(|r| r.upload.lotw.code = Some('X'))),
     ];
     for (what, slave) in cases {

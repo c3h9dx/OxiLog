@@ -342,7 +342,7 @@ async fn wiersze_po_zmianach_danych() {
     // Potwierdzenie bez danych korespondenta.
     let data = b"<eoh><CALL:6>OK1XYZ<BAND:3>20M<MODE:2>CW<QSO_DATE:8>20261201<TIME_ON:4>1202<QSL_RCVD:1>Y<QSLRDATE:8>20261203<EOR>".to_vec();
     app.core.send(Request::ImportConfirmations { source: QslSource::Lotw, data, cty: None }, Kind::Load);
-    let confirmed = Confirmation { rcvd: true, date: Some("20261203".into()) };
+    let confirmed = Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: Some("20261203".into()) };
     until(&mut app, |app| row(app).qsl.lotw == confirmed).await;
 
     let book = open_book(&path).await;

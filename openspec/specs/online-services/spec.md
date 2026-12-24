@@ -88,11 +88,11 @@ Gdy pliku klucza brakuje albo nie da się nim odszyfrować zapisanej wartości, 
 - **THEN** program nie łączy się z serwisem, a Ustawienia serwisu wskazują, że hasło trzeba wpisać ponownie
 
 ### Requirement: Maskowanie haseł i kluczy
-Pola haseł i kluczy API w Ustawieniach SHALL pokazywać znaki maskujące zamiast wpisanej wartości. Program MUST NOT pokazywać tych wartości na pasku stanu, w Dzienniku programu ani w komunikatach błędów. Przy polach SHALL być widoczna informacja, że hasło jest chronione tylko przed odczytem samego pliku ustawień.
+Pola haseł i kluczy API w Ustawieniach SHALL pokazywać znaki maskujące zamiast wpisanej wartości. Program MUST NOT pokazywać tych wartości na pasku stanu, w Dzienniku programu ani w komunikatach błędów. Pole MUST NOT mieć stałej informacji o zakresie ochrony hasła.
 
 #### Scenario: Wpisanie hasła
 - **WHEN** użytkownik wpisuje hasło w Ustawieniach serwisu
-- **THEN** pole pokazuje znaki maskujące, a obok jest informacja o zakresie ochrony hasła
+- **THEN** pole pokazuje znaki maskujące, bez ostrzeżenia o ochronie hasła obok
 
 ### Requirement: Wpisy serwisów w Dzienniku
 OxiLog SHALL dodawać wpis INFO przed każdym działaniem serwisu (nazwa serwisu, rodzaj działania, liczba QSO) i po jego powodzeniu (wynik). Działanie nieudane MUST dać wpis ERROR z nazwą serwisu i przyczyną. Szczegóły zapytania i odpowiedzi MUST być wpisami DEBUG.
@@ -130,13 +130,43 @@ Każdy serwis SHALL mieć jedno konto w tej kopii programu. Konto serwisu, któr
 - **WHEN** użytkownik wysyła oczekujące QSO do serwisu
 - **THEN** program wysyła tylko QSO ze znakiem SP9ABC, a raport podaje 1 QSO pominięte z powodu innego znaku stacji
 
-### Requirement: Polecenia serwisów w menu Log
-Menu Log SHALL mieć podmenu „Serwisy” z poleceniami każdego włączonego serwisu (na przykład „Wyślij oczekujące do eQSL” i „Pobierz potwierdzenia z eQSL”), także w natywnym menu macOS. Polecenia MUST być niedostępne, gdy żaden log nie jest otwarty albo trwa inne działanie tego samego serwisu.
+### Requirement: Polecenia serwisów w menu
+Polecenia wysyłki i pobierania LoTW i eQSL SHALL być w menu QSL, a Club Log w menu Synchronizacja, pod kreską po poleceniach sieciowych, także w natywnym menu macOS. Polecenia MUST być widoczne zawsze, także przy wyłączonym serwisie. Polecenie MUST być niedostępne, gdy serwis jest wyłączony albo nie ma danych logowania, żaden log nie jest otwarty, trwa inne działanie tego samego serwisu albo serwis nie może teraz wykonać tego polecenia.
 
 #### Scenario: Brak otwartego logu
-- **GIVEN** włączony serwis i żaden otwarty log
-- **WHEN** użytkownik otwiera menu Log → Serwisy
-- **THEN** polecenia serwisu są niedostępne
+- **GIVEN** włączony Club Log i żaden otwarty log
+- **WHEN** użytkownik otwiera menu Synchronizacja
+- **THEN** polecenie Club Log jest widoczne i niedostępne
+
+#### Scenario: Wyłączony serwis
+- **GIVEN** otwarty log, wyłączony LoTW i włączony eQSL z danymi logowania
+- **WHEN** użytkownik otwiera menu QSL
+- **THEN** wysyłka i pobieranie LoTW są widoczne i niedostępne, a wysyłka i pobieranie eQSL są dostępne
+
+#### Scenario: Włączenie serwisu
+- **GIVEN** otwarty log i wyłączony eQSL z zapisanymi danymi logowania
+- **WHEN** użytkownik włącza eQSL w Ustawieniach i otwiera menu QSL
+- **THEN** wysyłka i pobieranie eQSL są dostępne bez ponownego uruchomienia programu
+
+#### Scenario: LoTW bez TQSL
+- **GIVEN** otwarty log, włączony LoTW z danymi logowania i brak TQSL w systemie
+- **WHEN** użytkownik otwiera menu QSL
+- **THEN** „Wyślij oczekujące do LoTW” jest widoczne i niedostępne, a „Pobierz potwierdzenia z LoTW” jest dostępne
+
+#### Scenario: Działanie w toku
+- **GIVEN** otwarty log, włączone LoTW i eQSL z danymi logowania i trwające pobieranie z eQSL
+- **WHEN** użytkownik otwiera menu QSL
+- **THEN** wysyłka i pobieranie eQSL są niedostępne, a pobieranie z LoTW jest dostępne
+
+#### Scenario: Club Log w menu Synchronizacja
+- **GIVEN** otwarty log i wyłączony Club Log
+- **WHEN** użytkownik otwiera menu Synchronizacja
+- **THEN** menu ma kolejno: „Udostępnij log”, „Logi w sieci…”, kreskę i niedostępne „Wyślij oczekujące do Club Log”
+
+#### Scenario: Menu Log bez serwisów
+- **GIVEN** otwarty log i włączone LoTW, eQSL i Club Log
+- **WHEN** użytkownik otwiera menu Log
+- **THEN** menu nie ma podmenu „Serwisy” ani poleceń serwisów
 
 ### Requirement: Wysyłka oczekujących QSO
 Polecenie „Wyślij oczekujące” SHALL wysłać do serwisu wszystkie QSO otwartego logu ze stanem „do wysłania” w tym serwisie (dla Club Log także „zmienione po wysłaniu”) i ze znakiem stacji konta. QSO przyjęte przez serwis albo zgłoszone jako już obecne MUST dostać stan „wysłane” z bieżącą datą UTC. Pozostałe MUST zachować stan.

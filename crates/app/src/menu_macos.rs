@@ -142,6 +142,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let imports: Vec<(MenuItem, Command)> = Command::QSL_GROUPS.iter().map(|(_, cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
     let network_logs = plain("menu-network-logs", Command::NetworkLogs, None);
     let entry_layout = plain("menu-entry-layout", Command::ToggleWorkMode, accel(Code::KeyL));
+    let new_contest = plain("menu-new-contest", Command::NewContest, None);
     let change_operator = plain("menu-change-operator", Command::ChangeOperator, accel(Code::KeyO));
 
     let predefined = |item: PredefinedMenuItem, key: &'static str, labels: &mut Vec<(Item, &'static str)>| {
@@ -223,8 +224,8 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let items_of = |id: ServiceId| service_items.iter().filter(move |(s, _)| *s == id).map(|(_, i)| i as &dyn muda::IsMenuItem);
     let log_refs: Vec<&dyn muda::IsMenuItem> = log_items.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
     let log = Submenu::with_items(tr!("menu-log"), true, &log_refs).ok()?;
-    // Contest: przełącznik trybu (Cmd+L) i eksport Cabrillo (reorganize-help-contest-menus).
-    let contest = Submenu::with_items(tr!("menu-contest"), true, &[&entry_layout, &PredefinedMenuItem::separator(), &cabrillo]).ok()?;
+    // Contest: przełącznik trybu (Cmd+L), nowe zawody i eksport Cabrillo (reorganize-help-contest-menus).
+    let contest = Submenu::with_items(tr!("menu-contest"), true, &[&entry_layout, &new_contest, &PredefinedMenuItem::separator(), &cabrillo]).ok()?;
     labels.push((Item::Sub(contest.clone()), "menu-contest"));
     // Pod kreską Club Log (move-lotw-eqsl-to-qsl-menu D5).
     let sync_line = PredefinedMenuItem::separator();
@@ -300,6 +301,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     needs_log.push((network_logs, Command::NetworkLogs));
     needs_log.push((change_operator, Command::ChangeOperator));
     needs_log.push((entry_layout, Command::ToggleWorkMode));
+    needs_log.push((new_contest, Command::NewContest));
     Some(NativeMenu {
         _menu: menu,
         labels,

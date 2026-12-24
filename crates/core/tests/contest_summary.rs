@@ -113,6 +113,13 @@ async fn numer_nadany_z_calej_sesji() {
     let state = ContestState::from_qsos(&def, None, Some(&cty), &rows);
     assert_eq!(state.summary.qsos, 0);
     assert_eq!(state.next_serial(), Some(8));
+
+    // Samo zero w numerze nadanym: numeracja nadal zaczyna się od 1 (constrain-adif-columns D5).
+    let zero = profile(&lb, "Zero", &[("station_call", "DL1ABC"), ("contest_id", "SPDXContest")]).await;
+    import_to(&lb, zero.id, &adif_contact(&cty, "SP3ABC", "1100", &[("SRX_STRING", "P"), ("STX", "0")])).await;
+    let rows = lb.contest_qsos(zero.id).await.unwrap();
+    assert_eq!(rows[0].serial, Some(0));
+    assert_eq!(ContestState::from_qsos(&def, None, Some(&cty), &rows).next_serial(), Some(1));
 }
 
 /// accept-dxcc-zero, „Korespondent z DXCC 0 w zawodach”: QSO bez mnożnika kraju, także „spoza

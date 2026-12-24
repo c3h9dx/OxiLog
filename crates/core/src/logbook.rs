@@ -200,7 +200,7 @@ pub struct DxccRecalc {
     pub unassigned: u64,
 }
 
-const CONTINENTS: [&str; 7] = ["AF", "AN", "AS", "EU", "NA", "OC", "SA"];
+pub(crate) const CONTINENTS: [&str; 7] = ["AF", "AN", "AS", "EU", "NA", "OC", "SA"];
 
 /// Kraj DXCC i strefy w dozwolonych zakresach (DXCC 0–999, CQ 1–40, ITU 1–90).
 fn validate_dxcc(d: &DxccFields) -> Result<DxccFields> {
@@ -216,15 +216,15 @@ fn validate_dxcc(d: &DxccFields) -> Result<DxccFields> {
 /// Potwierdzenie otrzymane bez daty dostaje dzisiejszą datę UTC; nieotrzymane nie ma daty.
 fn validate_qsl(q: &Confirmations) -> Result<Confirmations> {
     let one = |c: &Confirmation, field: &'static str| -> Result<Confirmation> {
-        if !c.rcvd {
-            return Ok(Confirmation::default());
+        if !c.received() {
+            return Ok(Confirmation { rcvd: c.rcvd, date: None });
         }
         let date = match optional(c.date.as_deref(), false) {
             None => crate::time::today_adif(),
             Some(d) if crate::time::is_adif_date(&d) => d,
             Some(_) => return Err(Error::Validation { field, kind: Invalid::NotADate }),
         };
-        Ok(Confirmation { rcvd: true, date: Some(date) })
+        Ok(Confirmation { rcvd: c.rcvd, date: Some(date) })
     };
     Ok(Confirmations {
         lotw: one(&q.lotw, field::LOTW_QSLRDATE)?,
@@ -281,10 +281,18 @@ pub(crate) fn validate_qso(q: NewQso) -> Result<NewQso> {
     if q.freq_hz.is_none() && band.is_none() {
         return Err(Error::Validation { field: field::BAND_OR_FREQ, kind: Invalid::Required });
     }
+    // Program nie poprawia wpisanego pasma; częstotliwość poza pasmami jest dozwolona
+    // (constrain-adif-columns D5).
+    if let Some(band) = &band {
+        let known = crate::band::band_name(band).ok_or(Error::Validation { field: field::BAND, kind: Invalid::UnknownBand })?;
+        if q.freq_hz.and_then(crate::band::band_for_freq).is_some_and(|b| b != known) {
+            return Err(Error::Validation { field: field::FREQ, kind: Invalid::OutsideTxBand });
+        }
+    }
     let mode = required(&q.mode, field::MODE, true)?;
     for (field, serial) in [(field::STX, q.stx), (field::SRX, q.srx)] {
-        if serial.is_some_and(|number| number <= 0) {
-            return Err(Error::Validation { field, kind: Invalid::NotPositive });
+        if serial.is_some_and(|number| number < 0) {
+            return Err(Error::Validation { field, kind: Invalid::Negative });
         }
     }
     let grid = validate_grid(q.grid.as_deref())?;
@@ -623,6 +631,8 @@ impl Logbook {
                 Reject::NoCall => (field::CALL, Invalid::Required),
                 Reject::NoTime => (field::QSO_TIME, Invalid::NotAUtcTime),
                 Reject::NoBandOrFreq => (field::BAND_OR_FREQ, Invalid::Required),
+                Reject::UnknownBand => (field::BAND, Invalid::UnknownBand),
+                Reject::BandMismatch { .. } => (field::FREQ, Invalid::OutsideTxBand),
                 Reject::NoMode => (field::MODE, Invalid::Required),
                 Reject::Invalid(f) => (f, Invalid::Required),
             };
@@ -813,10 +823,10 @@ impl Logbook {
         };
         if chosen.is_none() {
             // Przed walidacją i deduplikacją: także rekordy pomijane później blokują plik.
-            for (i, rec) in adif.records.iter().enumerate() {
-                if crate::adif::get(rec, "STATION_CALLSIGN").is_none_or(|v| v.trim().is_empty()) {
-                    return Err(Error::MissingStationCall { record: i + 1 });
-                }
+            let missing = |rec: &[Field]| crate::adif::get(rec, "STATION_CALLSIGN").is_none_or(|v| v.trim().is_empty());
+            let records: Vec<usize> = adif.records.iter().enumerate().filter(|(_, rec)| missing(rec)).map(|(i, _)| i + 1).collect();
+            if !records.is_empty() {
+                return Err(Error::MissingStationCall { records });
             }
         }
         let mut index: HashMap<(String, Option<String>, String), Vec<KnownQso>> = HashMap::new();
@@ -866,6 +876,7 @@ impl Logbook {
             }
             let at = known.partition_point(|k| k.time < time);
             known.insert(at, KnownQso { time, has_seconds: q.has_seconds, record: Some(i + 1) });
+            out.bands_corrected += q.bands_corrected;
             for f in &q.extra {
                 *out.extra_fields.entry(f.name.clone()).or_default() += 1;
             }

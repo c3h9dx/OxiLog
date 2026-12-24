@@ -30,7 +30,7 @@ pub(crate) fn full_profile() -> QsoProfile {
 /// QSO z wartością każdego pola.
 pub(crate) fn full_qso(profile: &QsoProfile) -> QsoRecord {
     let s = |v: &str| Some(v.to_owned());
-    let rcvd = |d: &str| Confirmation { rcvd: true, date: s(d) };
+    let rcvd = |d: &str| Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: s(d) };
     let sent = |c, d: &str| SentState { code: Some(c), date: s(d) };
     QsoRecord {
         id: Uuid::now_v7(),
@@ -155,6 +155,32 @@ fn niepoprawne_wartosci_pol_stacji() {
         data["station"][column] = value;
         let e = decode::<Profile>(data.to_string().as_bytes()).unwrap_err();
         assert!(e.detail.contains(column), "{e:?}");
+    }
+}
+
+/// constrain-adif-columns 3.5: litera każdego stanu potwierdzenia; „Nieznany stan”.
+#[test]
+fn stany_potwierdzen() {
+    use oxilog_core::model::QslRcvd;
+    let p = full_profile();
+    for state in QslRcvd::ALL {
+        let mut q = full_qso(&p);
+        for c in [&mut q.qsl.lotw, &mut q.qsl.eqsl, &mut q.qsl.card] {
+            *c = Confirmation { rcvd: state, date: c.date.take().filter(|_| state == QslRcvd::Yes) };
+        }
+        let log = LogSnapshot { profiles: vec![p.clone()], qsos: vec![q] };
+        let json = to_json(&Snapshot::from(&log));
+        assert_schema("Snapshot", &json);
+        assert_eq!(json["qsos"][0]["lotw_qsl_rcvd"], json!(state.code().to_string()));
+        assert_eq!(LogSnapshot::from(decode::<Snapshot>(json.to_string().as_bytes()).unwrap()), log);
+    }
+    let good = to_json(&Snapshot::from(&LogSnapshot { profiles: vec![p.clone()], qsos: vec![full_qso(&p)] }));
+    for column in ["lotw_qsl_rcvd", "eqsl_qsl_rcvd", "qsl_rcvd"] {
+        for bad in [json!("X"), json!("y"), json!(true), json!(null)] {
+            let mut data = good.clone();
+            data["qsos"][0][column] = bad;
+            assert!(decode::<Snapshot>(data.to_string().as_bytes()).is_err(), "{column}");
+        }
     }
 }
 

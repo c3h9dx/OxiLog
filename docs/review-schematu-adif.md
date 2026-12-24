@@ -38,11 +38,11 @@ Szczegóły każdego pola są w CSV. Zestawienie obejmuje tylko to, co robi prog
 
 | Pole lub grupa | ADIF 3.1.8 | OxiLog i skutki dla review |
 |---|---|---|
-| `STX`, `SRX` | Liczby całkowite od 0 | Kolumny i walidacja zapisu wymagają liczby dodatniej. Import może zachować 0 jako wartość dodatkową. Można dopuścić edycję zera przy zachowaniu dodatniej numeracji zawodów. |
-| `DXCC`, `MY_DXCC` | Kod `0` oznacza stację poza podmiotem DXCC | Import i Edycja QSO przyjmują `DXCC` 0–999; NULL oznacza nieustalony kraj, a 0 nie liczy się jako kraj w dyplomach i zawodach. `MY_DXCC` korzysta z osobnego, ogólnego parsera liczby całkowitej. |
+| `STX`, `SRX` | Liczby całkowite od 0 | Kolumny, walidacja zapisu i import przyjmują liczby od 0. Program nadaje numery w zawodach od 1. |
+| `DXCC`, `MY_DXCC` | Kod `0` oznacza stację poza podmiotem DXCC | Import i Edycja QSO przyjmują `DXCC` 0–999; NULL oznacza nieustalony kraj, a 0 nie liczy się jako kraj w dyplomach i zawodach. `MY_DXCC` ma ten sam zakres w profilu, imporcie i bazie. |
 | `POTA_REF`, `MY_POTA_REF` | Lista może zawierać referencję z lokalizacją, np. `VE-5082@CA-AB` | Walidator `POTA_REF` przyjmuje referencje bez sufiksu `@…`. Wartość odrzucona może wrócić z `adif_extra`. `MY_POTA_REF` jest obsługiwane przez ogólny parser tekstu pól stacji. |
 | `MODE`, `SUBMODE` | Odrębne wartości, podemisja zależna od emisji | Import zapisuje w `mode` niepuste `SUBMODE`, a bez niego `MODE`; USB, LSB i ogólne SSB zostają bez zmian. Eksport zamienia `mode` na parę `MODE`/`SUBMODE` jedną funkcją (`band::adif_mode`): USB → `SSB` + `USB`, FT4 → `MFSK` + `FT4`, ogólne SSB bez `SUBMODE`. Wstęga nie jest wnioskowana z pasma. |
-| Pola `*_QSL_RCVD`, `QSL_RCVD` i daty | Standard przewiduje więcej stanów niż Y oraz odrębne reguły dat | Zapis typowany używa Y lub NULL, a w `QSL_RCVD` Y lub N (`QSL_RCVD` N z importu jest przyjęte). Pozostałe wartości i daty bez zaliczonego potwierdzenia mogą być zachowane w `adif_extra`. Jeżeli mają służyć do filtrów, potrzebny jest model stanów. |
+| Pola `*_QSL_RCVD`, `QSL_RCVD` i daty | Standard przewiduje więcej stanów niż Y oraz odrębne reguły dat | Kolumny mają stany Y, N, R i I, domyślnie N, a V z importu staje się Y. Nieznane wartości i daty bez otrzymanego potwierdzenia zostają w `adif_extra`. |
 | `GRIDSQUARE_EXT`, `MY_GRIDSQUARE_EXT` | Odrębne dopełnienie lokatora | Brak dedykowanych kolumn. Obecne kolumny odpowiadają bazowym lokatorom do 8 znaków. Wykorzystanie dłuższych lokatorów w obliczeniach wymaga złożenia obu części. |
 | `QSO_DATE_OFF`, `TIME_OFF` | Koniec QSO | OxiLog typuje tylko początek QSO. Dedykowane kolumny mają uzasadnienie, jeśli program ma liczyć czas QSO lub filtrować te wartości. |
 | Dodatkowe pola, w tym `*_INTL` | ADIF przewiduje dane międzynarodowe i pola niestandardowe. Typy Intl są dostępne w ADX | OxiLog odczytuje i zapisuje ADI. `adif_extra` zachowuje treść pól niemapowanych, ale nie odtwarza wskaźników typu ani deklaracji nagłówka. |
@@ -50,7 +50,7 @@ Szczegóły każdego pola są w CSV. Zestawienie obejmuje tylko to, co robi prog
 ## Optymalizacja do rozważenia
 
 1. **Zachować dziedziczenie profilu i nadpisania.** Powtórzenie nazw 22 kolumn w obu tabelach realizuje dwie funkcje. W profilu leży wartość domyślna, w QSO ewentualne nadpisanie. `qso_effective` daje spójny odczyt. Przeniesienie nadpisań do osobnej tabeli warto rozważyć po pomiarze rozmiaru bazy i kosztu zapytań.
-2. **Najpierw zweryfikować zgodność formatów.** Dodać próby importu i ponownego eksportu dla serialu 0, POTA z lokalizacją i podemisji SSB. Dedykowane kolumny warto dodawać dla danych, które OxiLog pokazuje, edytuje, filtruje albo wykorzystuje do obliczeń.
+2. **Najpierw zweryfikować zgodność formatów.** Dodać próby importu i ponownego eksportu dla POTA z lokalizacją i podemisji SSB. Dedykowane kolumny warto dodawać dla danych, które OxiLog pokazuje, edytuje, filtruje albo wykorzystuje do obliczeń.
 3. **Zmierzyć indeksy z nakładającymi się prefiksami.** `qso_profile_id(profile_id)` jest prefiksem `qso_profile_call(profile_id, call)`, a `qso_call(call)` jest prefiksem `qso_call_band_profile(call, band, profile_id)`. Węższy indeks może być tańszy dla części odczytów, a każdy indeks kosztuje zapis. Przed usunięciem porównać `EXPLAIN QUERY PLAN` i czasy filtrowania profilu, Last QSO, wykrywania duplikatów i importu.
 4. **Zachować jeden czas UTC i częstotliwość w całkowitych Hz.** Obecna reprezentacja nadaje się do sortowania czasu i porównywania częstotliwości. Pole końca QSO lub częstotliwość RX oznaczają odrębne dane i mogą dostać własne kolumny, gdy funkcja ich potrzebuje.
 5. **Zmierzyć zawartość `adif_extra` na reprezentatywnej kopii logu.** Częstość tagów i rozmiar danych dodatkowych pomogą zdecydować, które pola mają uzasadnienie jako osobne kolumny. Jeżeli celem jest wierna wymiana niestandardowych danych, osobną decyzją jest sposób przechowywania wskaźników typu i deklaracji nagłówka.
@@ -70,7 +70,7 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `call` | TEXT | nie | `CALL` |  |
 | `qso_time` | TEXT | nie | `QSO_DATE` + `TIME_ON` | UTC jako YYYY-MM-DDTHH:MM:SSZ, połączenie dwóch pól ADIF. |
 | `freq_hz` | INTEGER | tak | `FREQ` | ADIF w MHz, baza w całkowitych Hz. |
-| `band` | TEXT | tak | `BAND` | Tekst, np. 20M. Import może wyliczyć z częstotliwości. |
+| `band` | TEXT | tak | `BAND` | 33 pasma ADIF, np. 20M. Import może wyliczyć z częstotliwości i poprawia pasmo bez jednostki. |
 | `mode` | TEXT | nie | `MODE` + `SUBMODE` | Emisja lub podemisja, w tym USB, LSB i ogólne SSB. |
 | `rst_sent` | TEXT | tak | `RST_SENT` |  |
 | `rst_rcvd` | TEXT | tak | `RST_RCVD` |  |
@@ -78,9 +78,9 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `station_call` | TEXT | tak | `STATION_CALLSIGN` | NULL dziedziczy z profilu. |
 | `my_grid` | TEXT | tak | `MY_GRIDSQUARE` | NULL dziedziczy z profilu. |
 | `my_city` | TEXT | tak | `MY_CITY` | NULL dziedziczy z profilu. |
-| `my_dxcc` | INTEGER | tak | `MY_DXCC` | NULL dziedziczy z profilu. |
-| `my_cq_zone` | INTEGER | tak | `MY_CQ_ZONE` | NULL dziedziczy z profilu. |
-| `my_itu_zone` | INTEGER | tak | `MY_ITU_ZONE` | NULL dziedziczy z profilu. |
+| `my_dxcc` | INTEGER | tak | `MY_DXCC` | 0–999. NULL dziedziczy z profilu. |
+| `my_cq_zone` | INTEGER | tak | `MY_CQ_ZONE` | 1–40. NULL dziedziczy z profilu. |
+| `my_itu_zone` | INTEGER | tak | `MY_ITU_ZONE` | 1–90. NULL dziedziczy z profilu. |
 | `my_state` | TEXT | tak | `MY_STATE` | NULL dziedziczy z profilu. |
 | `my_cnty` | TEXT | tak | `MY_CNTY` | NULL dziedziczy z profilu. |
 | `my_lat` | REAL | tak | `MY_LAT` | Stopnie dziesiętne w SQLite. ADIF używa półkuli, stopni i minut. NULL dziedziczy z profilu. |
@@ -100,20 +100,20 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `pota_ref` | TEXT | tak | `POTA_REF` | Lista po przecinku. Walidator nie przyjmuje zapisu @lokalizacja. |
 | `wwff_ref` | TEXT | tak | `WWFF_REF` |  |
 | `iota` | TEXT | tak | `IOTA` |  |
-| `dxcc` | INTEGER | tak | `DXCC` | Import typowany ogranicza do 0–999; 0 to stacja poza podmiotem DXCC. `COUNTRY` nie ma kolumny i jest pomijane. |
-| `cont` | TEXT | tak | `CONT` |  |
-| `cqz` | INTEGER | tak | `CQZ` |  |
-| `ituz` | INTEGER | tak | `ITUZ` |  |
-| `lotw_qsl_rcvd` | TEXT | tak | `LOTW_QSL_RCVD` | Y albo NULL w zapisie typowanym. |
+| `dxcc` | INTEGER | tak | `DXCC` | 0–999; 0 to stacja poza podmiotem DXCC. `COUNTRY` nie ma kolumny i jest pomijane. |
+| `cont` | TEXT | tak | `CONT` | AF, AN, AS, EU, NA, OC albo SA. NULL oznacza nieznany. |
+| `cqz` | INTEGER | tak | `CQZ` | 1–40. |
+| `ituz` | INTEGER | tak | `ITUZ` | 1–90. |
+| `lotw_qsl_rcvd` | TEXT | nie | `LOTW_QSL_RCVD` | Y, N, R albo I, domyślnie N. |
 | `lotw_qslrdate` | TEXT | tak | `LOTW_QSLRDATE` | YYYYMMDD, zapis typowany powiązany z otrzymanym potwierdzeniem. |
-| `eqsl_qsl_rcvd` | TEXT | tak | `EQSL_QSL_RCVD` | Y albo NULL w zapisie typowanym. |
+| `eqsl_qsl_rcvd` | TEXT | nie | `EQSL_QSL_RCVD` | Y, N, R albo I, domyślnie N. |
 | `eqsl_qslrdate` | TEXT | tak | `EQSL_QSLRDATE` | YYYYMMDD, zapis typowany powiązany z otrzymanym potwierdzeniem. |
-| `qsl_rcvd` | TEXT | nie | `QSL_RCVD` | Y, N, R albo I, domyślnie N. Zapis typowany używa Y i N. |
+| `qsl_rcvd` | TEXT | nie | `QSL_RCVD` | Y, N, R albo I, domyślnie N. |
 | `qslrdate` | TEXT | tak | `QSLRDATE` | YYYYMMDD, zapis typowany powiązany z otrzymanym potwierdzeniem. |
 | `stx_string` | TEXT | tak | `STX_STRING` |  |
 | `srx_string` | TEXT | tak | `SRX_STRING` |  |
-| `stx` | INTEGER | tak | `STX` | OxiLog wymaga wartości dodatniej. |
-| `srx` | INTEGER | tak | `SRX` | OxiLog wymaga wartości dodatniej. |
+| `stx` | INTEGER | tak | `STX` | Od 0. |
+| `srx` | INTEGER | tak | `SRX` | Od 0. |
 | `state` | TEXT | tak | `STATE` |  |
 | `contest_id` | TEXT | tak | `CONTEST_ID` | Nadpisanie wartości profilu. |
 | `name` | TEXT | tak | `NAME` | Uzupełniane z callbooka. |
@@ -122,11 +122,11 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `sfi` | INTEGER | tak | `SFI` | 0–300. |
 | `k_index` | INTEGER | tak | `K_INDEX` | 0–9. |
 | `a_index` | INTEGER | tak | `A_INDEX` | 0–400. |
-| `lotw_qsl_sent` | TEXT | tak | `LOTW_QSL_SENT` | Y, N, R, Q albo I. |
+| `lotw_qsl_sent` | TEXT | nie | `LOTW_QSL_SENT` | Y, N, R, Q albo I, domyślnie N („do wysłania”). |
 | `lotw_qslsdate` | TEXT | tak | `LOTW_QSLSDATE` | YYYYMMDD. |
-| `eqsl_qsl_sent` | TEXT | tak | `EQSL_QSL_SENT` | Y, N, R, Q albo I. |
+| `eqsl_qsl_sent` | TEXT | nie | `EQSL_QSL_SENT` | Y, N, R, Q albo I, domyślnie N („do wysłania”). |
 | `eqsl_qslsdate` | TEXT | tak | `EQSL_QSLSDATE` | YYYYMMDD. |
-| `clublog_qso_upload_status` | TEXT | tak | `CLUBLOG_QSO_UPLOAD_STATUS` | Y, N albo M. |
+| `clublog_qso_upload_status` | TEXT | tak | `CLUBLOG_QSO_UPLOAD_STATUS` | Y, N albo M. NULL oznacza „do wysłania”. |
 | `clublog_qso_upload_date` | TEXT | tak | `CLUBLOG_QSO_UPLOAD_DATE` | YYYYMMDD. |
 | `qsl_sent` | TEXT | nie | `QSL_SENT` | Własna karta: N (domyślnie), R, Q, Y albo I. |
 | `qslsdate` | TEXT | tak | `QSLSDATE` | YYYYMMDD, tylko przy `qsl_sent` Y. |
@@ -152,9 +152,9 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `my_grid` | TEXT | tak | `MY_GRIDSQUARE` |  |
 | `my_vucc_grids` | TEXT | tak | `MY_VUCC_GRIDS` | Jak `vucc_grids`. |
 | `my_city` | TEXT | tak | `MY_CITY` |  |
-| `my_dxcc` | INTEGER | tak | `MY_DXCC` |  |
-| `my_cq_zone` | INTEGER | tak | `MY_CQ_ZONE` |  |
-| `my_itu_zone` | INTEGER | tak | `MY_ITU_ZONE` |  |
+| `my_dxcc` | INTEGER | tak | `MY_DXCC` | 0–999. |
+| `my_cq_zone` | INTEGER | tak | `MY_CQ_ZONE` | 1–40. |
+| `my_itu_zone` | INTEGER | tak | `MY_ITU_ZONE` | 1–90. |
 | `my_state` | TEXT | tak | `MY_STATE` |  |
 | `my_cnty` | TEXT | tak | `MY_CNTY` |  |
 | `my_lat` | REAL | tak | `MY_LAT` | Stopnie dziesiętne w SQLite. ADIF używa półkuli, stopni i minut. |

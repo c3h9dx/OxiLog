@@ -257,9 +257,11 @@ const FIELDS: &[&str] = &[
     "LOTW_QSLRDATE",
 ];
 
-/// Rekord ADIF jednego QSO dla Club Log (design D2), zakończony `<EOR>`.
+/// Rekord ADIF jednego QSO dla Club Log (design D2), zakończony `<EOR>`. Stan potwierdzenia
+/// jest w nim tylko dla otrzymanego (constrain-adif-columns D3).
 pub fn record(q: &QsoForUpload) -> String {
-    let fields: Vec<Field> = from_qso(q).into_iter().filter(|f| FIELDS.contains(&f.name.as_str())).collect();
+    let pending = |f: &Field| matches!(f.name.as_str(), "QSL_RCVD" | "LOTW_QSL_RCVD") && f.value != "Y";
+    let fields: Vec<Field> = from_qso(q).into_iter().filter(|f| FIELDS.contains(&f.name.as_str()) && !pending(f)).collect();
     let mut out = String::new();
     write_record(&mut out, &fields);
     out.trim_end().to_owned()
@@ -540,7 +542,7 @@ pub mod tests {
     #[test]
     fn qso_z_imieniem() {
         let mut q = qso("DL1ABC");
-        q.qsl.lotw = Confirmation { rcvd: true, date: Some("20261201".into()) };
+        q.qsl.lotw = Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: Some("20261201".into()) };
         q.dxcc.dxcc = Some(230);
         let r = record(&q);
         for want in ["<CALL:6>DL1ABC", "<QSO_DATE:8>20261220", "<TIME_ON:6>140300", "<BAND:3>20m", "<MODE:2>CW", "<RST_SENT:3>599", "<RST_RCVD:3>579", "<GRIDSQUARE:4>JO62", "<LOTW_QSL_RCVD:1>Y", "<LOTW_QSLRDATE:8>20261201"] {

@@ -64,7 +64,7 @@ async fn log() -> (PathBuf, Uuid, Uuid) {
     ];
     (rows[1].qso.state, rows[1].qso.grid) = (Some("NY".into()), Some("FN20".into()));
     (rows[3].qso.state, rows[3].qso.grid) = (Some("CA".into()), Some("CM87".into()));
-    rows[2].qsl.lotw = Confirmation { rcvd: true, date: Some("20261220".into()) };
+    rows[2].qsl.lotw = Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: Some("20261220".into()) };
     rows[5].qso.overrides = station(OTHER);
     for (r, call) in rows[6..].iter_mut().zip([Some(HOME), Some(PORTABLE), None]) {
         r.profile_id = None;

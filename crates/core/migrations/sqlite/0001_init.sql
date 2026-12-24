@@ -7,7 +7,7 @@
 CREATE TABLE schema_meta (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     version INTEGER NOT NULL
-);
+) STRICT;
 
 -- Metadane logu: jeden wiersz, zapisywany przy tworzeniu logu.
 CREATE TABLE log_meta (
@@ -15,7 +15,7 @@ CREATE TABLE log_meta (
     log_id     TEXT NOT NULL,
     backend    TEXT NOT NULL CHECK (backend IN ('sqlite', 'postgres')),
     created_at TEXT NOT NULL
-);
+) STRICT;
 
 -- Backend logu jest stały (log-storage: „Backend logu jest stały”).
 CREATE TRIGGER log_meta_backend_readonly
@@ -35,9 +35,9 @@ CREATE TABLE qso_profile (
     my_grid       TEXT,
     my_vucc_grids TEXT,
     my_city       TEXT,
-    my_dxcc       INTEGER,
-    my_cq_zone    INTEGER,
-    my_itu_zone   INTEGER,
+    my_dxcc       INTEGER CHECK (my_dxcc BETWEEN 0 AND 999),
+    my_cq_zone    INTEGER CHECK (my_cq_zone BETWEEN 1 AND 40),
+    my_itu_zone   INTEGER CHECK (my_itu_zone BETWEEN 1 AND 90),
     my_state      TEXT,
     my_cnty       TEXT,
     my_sota_ref   TEXT,
@@ -46,7 +46,7 @@ CREATE TABLE qso_profile (
     my_iota       TEXT,
     my_sig        TEXT,
     my_sig_info   TEXT
-);
+) STRICT;
 
 -- QSO. Pola stacji to nadpisania: NULL oznacza „dziedzicz z profilu” (design.md, D5).
 -- Nazwy kolumn jak pola ADIF; NULL = brak, o ile opis kolumny nie mówi inaczej.
@@ -58,22 +58,34 @@ CREATE TABLE qso (
     -- Łączność. Częstotliwości w Hz, moc nadawania w watach (pole QSO, nie profilu).
     call      TEXT NOT NULL CHECK (call <> ''),
     qso_time  TEXT NOT NULL,
-    band      TEXT,
+    -- Pasma i propagacja ze słowników ADIF 3.1.8, takich samych jak w crates/core/src/band.rs.
+    band      TEXT CHECK (band IN (
+        '2190M', '630M', '560M', '160M', '80M', '60M', '40M', '30M', '20M', '17M', '15M',
+        '12M', '10M', '8M', '6M', '5M', '4M', '2M', '1.25M', '70CM', '33CM', '23CM',
+        '13CM', '9CM', '6CM', '3CM', '1.25CM', '6MM', '4MM', '2.5MM', '2MM', '1MM', 'SUBMM'
+    )),
     freq_hz   INTEGER CHECK (freq_hz > 0),
-    band_rx   TEXT,
+    band_rx   TEXT CHECK (band_rx IN (
+        '2190M', '630M', '560M', '160M', '80M', '60M', '40M', '30M', '20M', '17M', '15M',
+        '12M', '10M', '8M', '6M', '5M', '4M', '2M', '1.25M', '70CM', '33CM', '23CM',
+        '13CM', '9CM', '6CM', '3CM', '1.25CM', '6MM', '4MM', '2.5MM', '2MM', '1MM', 'SUBMM'
+    )),
     freq_rx   INTEGER CHECK (freq_rx > 0),
     mode      TEXT NOT NULL CHECK (mode <> ''),
     rst_sent  TEXT,
     rst_rcvd  TEXT,
     tx_pwr    REAL CHECK (tx_pwr >= 0),
-    prop_mode TEXT,
+    prop_mode TEXT CHECK (prop_mode IN (
+        'AS', 'AUE', 'AUR', 'BS', 'ECH', 'EME', 'ES', 'F2', 'FAI', 'GWAVE', 'INTERNET',
+        'ION', 'IRL', 'LOS', 'MS', 'RPT', 'RS', 'SAT', 'TEP', 'TR'
+    )),
     sat_name  TEXT,
 
     -- Zawody: identyfikator (pole stacji, dziedziczone z profilu) i wymiana.
     contest_id TEXT,
-    stx        INTEGER CHECK (stx > 0),
+    stx        INTEGER CHECK (stx >= 0),
     stx_string TEXT,
-    srx        INTEGER CHECK (srx > 0),
+    srx        INTEGER CHECK (srx >= 0),
     srx_string TEXT,
 
     -- Korespondent. Lokatory Maidenhead wielkimi literami; vucc_grids to lokatory graniczne.
@@ -85,11 +97,10 @@ CREATE TABLE qso (
     -- Hrabstwo, np. CT,HARTFORD.
     cnty       TEXT,
     -- Kraj DXCC według numeru ADIF (np. 230 = Niemcy), z listy krajów w chwili zapisu.
-    dxcc       INTEGER,
-    -- Kontynent: AF, AN, AS, EU, NA, OC, SA.
-    cont       TEXT,
-    cqz        INTEGER,
-    ituz       INTEGER,
+    dxcc       INTEGER CHECK (dxcc BETWEEN 0 AND 999),
+    cont       TEXT CHECK (cont IN ('AF', 'AN', 'AS', 'EU', 'NA', 'OC', 'SA')),
+    cqz        INTEGER CHECK (cqz BETWEEN 1 AND 40),
+    ituz       INTEGER CHECK (ituz BETWEEN 1 AND 90),
 
     -- Referencje korespondenta, wielkimi literami: SOTA np. OK/KR-001; POTA np. SP-0001, kilka
     -- po przecinku (QSO na styku parków); WWFF np. SPFF-0001; IOTA np. EU-024.
@@ -115,20 +126,21 @@ CREATE TABLE qso (
     qsl_rcvd     TEXT NOT NULL DEFAULT 'N' CHECK (qsl_rcvd IN ('Y', 'N', 'R', 'I')),
     qslrdate     TEXT,
 
-    -- Serwisy (add-online-services D5). Wysłanie: surowa litera ADIF, NULL = brak pola
-    -- („do wysłania”). Odbiór: 'Y' albo NULL (= 'N'). Daty YYYYMMDD.
+    -- Serwisy (add-online-services D5, constrain-adif-columns D1). LoTW i eQSL zawsze mają
+    -- literę: 'N' = „do wysłania” albo nieotrzymane. W Club Log 'N' znaczy „nie wysyłać”,
+    -- a „do wysłania” to NULL. Daty YYYYMMDD, odbioru tylko przy 'Y'.
     -- LoTW
-    lotw_qsl_sent TEXT,
+    lotw_qsl_sent TEXT NOT NULL DEFAULT 'N' CHECK (lotw_qsl_sent IN ('Y', 'N', 'R', 'Q', 'I')),
     lotw_qslsdate TEXT,
-    lotw_qsl_rcvd TEXT,
+    lotw_qsl_rcvd TEXT NOT NULL DEFAULT 'N' CHECK (lotw_qsl_rcvd IN ('Y', 'N', 'R', 'I')),
     lotw_qslrdate TEXT,
     -- eQSL
-    eqsl_qsl_sent TEXT,
+    eqsl_qsl_sent TEXT NOT NULL DEFAULT 'N' CHECK (eqsl_qsl_sent IN ('Y', 'N', 'R', 'Q', 'I')),
     eqsl_qslsdate TEXT,
-    eqsl_qsl_rcvd TEXT,
+    eqsl_qsl_rcvd TEXT NOT NULL DEFAULT 'N' CHECK (eqsl_qsl_rcvd IN ('Y', 'N', 'R', 'I')),
     eqsl_qslrdate TEXT,
     -- Club Log
-    clublog_qso_upload_status TEXT,
+    clublog_qso_upload_status TEXT CHECK (clublog_qso_upload_status IN ('Y', 'N', 'M')),
     clublog_qso_upload_date   TEXT,
 
     -- Własna stacja.
@@ -137,9 +149,9 @@ CREATE TABLE qso (
     my_grid       TEXT,
     my_vucc_grids TEXT,
     my_city       TEXT,
-    my_dxcc       INTEGER,
-    my_cq_zone    INTEGER,
-    my_itu_zone   INTEGER,
+    my_dxcc       INTEGER CHECK (my_dxcc BETWEEN 0 AND 999),
+    my_cq_zone    INTEGER CHECK (my_cq_zone BETWEEN 1 AND 40),
+    my_itu_zone   INTEGER CHECK (my_itu_zone BETWEEN 1 AND 90),
     my_state      TEXT,
     my_cnty       TEXT,
     my_sota_ref   TEXT,
@@ -154,7 +166,7 @@ CREATE TABLE qso (
     adif_extra TEXT,
 
     CHECK (freq_hz IS NOT NULL OR band IS NOT NULL)
-);
+) STRICT;
 
 CREATE INDEX qso_profile_id ON qso (profile_id);
 CREATE INDEX qso_time ON qso (qso_time);
@@ -168,14 +180,14 @@ CREATE INDEX qso_profile_call ON qso (profile_id, call);
 -- Znani operatorzy logu (operator-session).
 CREATE TABLE operator (
     call TEXT PRIMARY KEY CHECK (call <> '')
-);
+) STRICT;
 
 -- Chwila ostatniego udanego pobrania potwierdzeń z serwisu (add-online-services D8):
 -- klucz serwisu i data `YYYYMMDD` (UTC). Brak wiersza = jeszcze nie pobierano.
 CREATE TABLE service_sync (
     service       TEXT PRIMARY KEY CHECK (service <> ''),
     last_download TEXT NOT NULL
-);
+) STRICT;
 
 -- Wartości efektywne QSO: zalecany sposób odczytu QSO przez inne projekty.
 CREATE VIEW qso_effective AS

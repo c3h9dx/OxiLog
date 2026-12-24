@@ -202,7 +202,7 @@ impl Contact {
             band: band.unwrap_or_default().to_uppercase(),
             mode: q.mode.clone(),
             rst: q.rst_sent.clone().unwrap_or_default(),
-            received: q.qsl.card.rcvd,
+            received: q.qsl.card.received(),
         }
     }
 }
@@ -363,7 +363,7 @@ pub mod tests {
         assert_eq!(text(&[qso("2026-12-01T12:34", None)]), "From: SP9XYZ To: DL1ABC\nDate: 01.12.26 Time: 12:34 Band: 20m Mode: CW RST: 599 QSL: PSE");
 
         let mut cards = [qso("2026-12-01T12:34", Some("dl9xyz")), qso("2026-12-02T08:05", Some("dl9xyz"))];
-        cards[1].qsl.card.rcvd = true;
+        cards[1].qsl.card.rcvd = oxilog_core::model::QslRcvd::Yes;
         assert_eq!(
             text(&cards),
             "From: SP9XYZ Via: DL9XYZ To: DL1ABC\n\

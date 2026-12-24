@@ -423,7 +423,7 @@ async fn pelny_wiersz_listy() {
     let home = lb.create_profile("Dom", full("DOM", 1)).await.unwrap();
     lb.set_active_profile(home.id).await.unwrap();
     let text = |s: &str| Some(s.to_owned());
-    let confirmed = |d: &str| Confirmation { rcvd: true, date: text(d) };
+    let confirmed = |d: &str| Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: text(d) };
     let sent = |c, d: &str| SentState { code: Some(c), date: text(d) };
     let record = |n: u8, profile_id, overrides| QsoRecord {
         id: uuid::Uuid::now_v7(),
@@ -595,9 +595,11 @@ async fn zapis_i_edycja_pol_zawodow() {
     }).await.unwrap();
     assert_eq!(edited.srx, Some(132));
     assert_eq!(edited.state.as_deref(), Some("K"));
-    let error = lb.edit_qso(saved.id, QsoEdit { srx: Some(0), ..edited.to_edit() }).await.unwrap_err();
-    assert!(matches!(error, Error::Validation { field: oxilog_core::field::SRX, kind: Invalid::NotPositive }));
+    let error = lb.edit_qso(saved.id, QsoEdit { srx: Some(-1), ..edited.to_edit() }).await.unwrap_err();
+    assert!(matches!(error, Error::Validation { field: oxilog_core::field::SRX, kind: Invalid::Negative }));
     assert_eq!(lb.qso(saved.id).await.unwrap().srx, Some(132));
+    let zero = lb.edit_qso(saved.id, QsoEdit { srx: Some(0), ..edited.to_edit() }).await.unwrap();
+    assert_eq!(zero.srx, Some(0));
 }
 
 #[tokio::test]

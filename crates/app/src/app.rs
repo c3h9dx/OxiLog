@@ -675,7 +675,7 @@ fn parse_contest_serial(value: &str, field: &str) -> Result<Option<i64>, String>
     if value.is_empty() {
         return Ok(None);
     }
-    value.parse().ok().filter(|&value| value > 0).map(Some)
+    value.parse().ok().filter(|&value| value >= 0).map(Some)
         .ok_or_else(|| tr!("contest-invalid-field", field = field))
 }
 
@@ -1237,7 +1237,7 @@ impl App {
             }
             Message::ContestChoose(id) => self.choose_contest(id),
             Message::ContestProfile(profile) => {
-                if let Some(picker) = &mut self.contest_picker && !picker.busy { picker.profile = profile; }
+                if let Some(picker) = &mut self.contest_picker && !picker.busy && !picker.new_only { picker.profile = profile; }
             }
             Message::ContestProfileName(name) => {
                 if let Some(picker) = &mut self.contest_picker && !picker.busy { picker.new_name = name; }
@@ -1771,7 +1771,7 @@ impl App {
                 {
                     import.stage = match result {
                         Ok(adif) => ImportStage::Ready(adif),
-                        Err(e) => ImportStage::Failed(e),
+                        Err(error) => ImportStage::Failed { error, problems: Default::default() },
                     };
                 }
             }
@@ -2138,6 +2138,7 @@ impl App {
                 return self.raise(kind);
             }
             Command::ToggleWorkMode => self.toggle_contest(),
+            Command::NewContest => self.new_contest(),
             #[cfg(target_os = "macos")]
             Command::Quit => return self.quit(),
             Command::SetTheme(theme) => self.settings.theme = theme,
@@ -4211,6 +4212,14 @@ mod card_sent_tests;
 mod column_resize_tests;
 
 #[cfg(test)]
+#[path = "adif_columns_tests.rs"]
+mod adif_columns_tests;
+
+#[cfg(test)]
+#[path = "new_contest_tests.rs"]
+mod new_contest_tests;
+
+#[cfg(test)]
 mod integration {
     use super::*;
     use std::path::Path;
@@ -4420,7 +4429,7 @@ mod integration {
         assert_eq!(book.qso(ids[0]).await.unwrap().upload.eqsl.code, Some('Y'), "duplikat to „wysłane”");
         assert_eq!(book.qso(ids[1]).await.unwrap().upload.eqsl.code, None, "inny znak stacji");
         let q = book.qso(ids[2]).await.unwrap();
-        assert!(q.qsl.eqsl.rcvd);
+        assert!(q.qsl.eqsl.received());
         assert_eq!(q.qsl.eqsl.date.as_deref(), Some("20261210"), "data z eQSL");
         book.close().await;
 
@@ -4594,7 +4603,7 @@ mod integration {
         assert!(ready(&app) && log_count(Error, "services", &["Serwis testowy", "503"]) > errors);
         let book = open_book(&path).await;
         assert_eq!(book.last_download("test").await.unwrap().as_deref(), Some("20261210"));
-        assert!(!book.qso(ids[0]).await.unwrap().qsl.eqsl.rcvd);
+        assert!(!book.qso(ids[0]).await.unwrap().qsl.eqsl.received());
         book.close().await;
 
         // Drugie pobranie: zapytanie od daty ostatniego pobrania, raport importu, nowa data.
@@ -4610,7 +4619,7 @@ mod integration {
         assert!(title.contains("Serwis testowy"), "{title}");
         let book = open_book(&path).await;
         assert_eq!(book.last_download("test").await.unwrap(), Some(oxilog_core::time::today_adif()));
-        assert!(book.qso(ids[0]).await.unwrap().qsl.eqsl.rcvd);
+        assert!(book.qso(ids[0]).await.unwrap().qsl.eqsl.received());
         book.close().await;
     }
 
@@ -5493,18 +5502,18 @@ mod integration {
             drop(app.view(app.main_id));
             let _task = app.handle(Message::AdifImportStart);
         };
-        let done = |app: &App| app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done { .. } | ImportStage::Failed(_)));
+        let done = |app: &App| app.core.log.as_ref().unwrap().adif_import.as_ref().is_some_and(|i| matches!(i.stage, ImportStage::Done { .. } | ImportStage::Failed { .. }));
 
         // Rekord bez znaku stacji: cały plik odrzucony, ERROR z treścią z paska stanu.
         let bad = file("bad", &format!("{first}{without}"));
         run(&mut app, bad.clone(), ImportProfile::Auto);
         until(&mut app, done).await;
         let (message, error) = app.core.status.clone().unwrap();
-        assert!(error && message.contains("Rekord 2") && message.contains("STATION_CALLSIGN"), "{message}");
+        assert!(error && message.contains("STATION_CALLSIGN: 1, pierwszy to rekord 2.") && message.contains("STATION_CALLSIGN"), "{message}");
         assert!(log_count(Error, "app", &[&message]) > 0);
         crate::i18n::set_lang(Lang::En);
-        let en = crate::i18n::core_error(&oxilog_core::Error::MissingStationCall { record: 2 });
-        assert!(en.contains("Record 2") && en.contains("STATION_CALLSIGN") && en.contains("QSO Profile"), "{en}");
+        let en = crate::i18n::core_error(&oxilog_core::Error::MissingStationCall { records: vec![2] });
+        assert!(en.contains("field: 1, the first is record 2.") && en.contains("STATION_CALLSIGN") && en.contains("QSO Profile"), "{en}");
         crate::i18n::set_lang(Lang::Pl);
         assert!(app.core.log.as_ref().unwrap().rows.is_empty());
         let _task = app.handle(Message::AdifImportClose);
@@ -6202,7 +6211,8 @@ mod integration {
     fn edycja_numeru_zawodow_odrzuca_nieprawidlowa_wartosc() {
         assert_eq!(parse_contest_serial(" 132 ", "SRX").unwrap(), Some(132));
         assert_eq!(parse_contest_serial("", "SRX").unwrap(), None);
-        for value in ["12A", "0", "-1"] {
+        assert_eq!(parse_contest_serial("0", "SRX").unwrap(), Some(0));
+        for value in ["12A", "-1"] {
             assert!(parse_contest_serial(value, "SRX").unwrap_err().contains("SRX"));
         }
     }
@@ -6611,7 +6621,13 @@ mod integration {
         let toggle = has(&app, "menu-contest", Command::ToggleWorkMode).expect("przełącznik w menu Contest");
         assert_eq!(toggle.shortcut.as_deref(), Some("Ctrl+L"));
         assert!(!toggle.enabled, "bez logu nieaktywny");
-        assert_eq!(crate::menubar::entries(&app, "menu-contest")[0].command, Command::ToggleWorkMode, "przed eksportem Cabrillo");
+        let contest: Vec<_> = crate::menubar::entries(&app, "menu-contest").into_iter().map(|e| e.command).collect();
+        assert_eq!(contest, [Command::ToggleWorkMode, Command::NewContest, Command::ExportCabrillo]);
+        let new = has(&app, "menu-contest", Command::NewContest).unwrap();
+        assert!(!new.enabled && new.shortcut.is_none(), "bez logu nieaktywne");
+        assert_eq!([pl.format("menu-new-contest", None), en.format("menu-new-contest", None)], ["Nowe zawody…", "New contest…"]);
+        let _task = app.run(Command::NewContest);
+        assert!(app.contest_picker.is_none(), "bez logu bez okna");
         assert!(has(&app, "menu-help", Command::ToggleWindow(WindowKind::AppLog)).unwrap().enabled, "Dziennik bez logu");
         let _task = app.run(Command::ToggleWorkMode);
         assert_eq!(app.settings.work_mode, WorkMode::Standard, "Ctrl+L bez logu nie zmienia trybu");
@@ -8755,7 +8771,7 @@ mod integration {
 
     /// Testowe definicje zawodów: region i numer w obu kierunkach oraz numer nadany ze strefą
     /// odebraną (redesign-contest-qso-entry 1.4).
-    fn test_contests() -> PathBuf {
+    pub(super) fn test_contests() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("oxilog-test-contests-{}", Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let region = r#"Text(name: "region", from_profile: Some("my_state"), check: Some(OneOf(["MA", "CA"])))"#;
@@ -10023,7 +10039,7 @@ mod integration {
         assert!(matches!(state(&app), ServiceState::AuthRejected { .. }), "{:?}", state(&app));
         assert!(app.core.status.as_ref().is_some_and(|(t, err)| *err && t.contains("LoTW")), "{:?}", app.core.status);
         let book = open_book(&path).await;
-        assert!(!book.qso(id).await.unwrap().qsl.lotw.rcvd);
+        assert!(!book.qso(id).await.unwrap().qsl.lotw.received());
         assert_eq!(book.last_download("lotw").await.unwrap(), None);
         book.close().await;
 
@@ -10045,7 +10061,7 @@ mod integration {
         drop(app);
         let book = open_book(&path).await;
         let q = book.qso(id).await.unwrap();
-        assert!(q.qsl.lotw.rcvd);
+        assert!(q.qsl.lotw.received());
         assert_eq!(q.qsl.lotw.date.as_deref(), Some("20261220"), "data z raportu");
         assert_eq!(book.last_download("lotw").await.unwrap(), Some(oxilog_core::time::today_adif()));
         book.close().await;

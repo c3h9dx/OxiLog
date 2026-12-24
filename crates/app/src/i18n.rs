@@ -183,11 +183,14 @@ pub fn core_error(err: &Error) -> String {
             let key = match kind {
                 Invalid::Required => "error-required",
                 Invalid::NotPositive => "error-not-positive",
+                Invalid::Negative => "error-negative",
                 Invalid::ProtectedByProfile => "error-protected-by-profile",
                 Invalid::NotAGrid => "error-not-a-grid",
                 Invalid::NotAGridList => "error-not-a-grid-list",
                 Invalid::GridNotInList => "error-grid-not-in-list",
                 Invalid::OutsideBand => "error-outside-band",
+                Invalid::OutsideTxBand => "error-outside-tx-band",
+                Invalid::UnknownBand => "error-unknown-band",
                 Invalid::NotAUtcTime => "error-not-a-utc-time",
                 Invalid::OutOfRange => "error-out-of-range",
                 Invalid::NotADate => "error-not-a-date",
@@ -201,7 +204,9 @@ pub fn core_error(err: &Error) -> String {
         Error::UnknownField(c) => tr!("error-unknown-field", field = c.as_str()),
         Error::WrongType(c) => tr!("error-wrong-type", field = field_label(c)),
         Error::NotAdif => tr("error-not-adif"),
-        Error::MissingStationCall { record } => tr!("error-missing-station-call", record = *record),
+        Error::MissingStationCall { records } => {
+            tr!("error-missing-station-call", count = records.len(), first = records.first().copied().unwrap_or_default())
+        }
         Error::ProfileNotFound => tr("error-profile-not-found"),
         Error::QsoNotFound => tr("error-qso-not-found"),
         Error::ProfileLocked => tr("error-profile-locked"),

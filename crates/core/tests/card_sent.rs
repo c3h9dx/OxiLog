@@ -187,11 +187,9 @@ async fn wartosci_zostajace_dodatkowe() {
     assert_eq!(q.card_sent, card(CardState::Sent, None, None, None));
     assert_eq!(extra(&lb, &q).await, ["QSLSDATE=20261341"]);
 
-    for letter in ["R", "I", "V"] {
-        let (lb, q, _) = import(&format!("<QSL_RCVD:1>{letter}")).await;
-        assert!(!q.qsl.card.rcvd);
-        assert_eq!(extra(&lb, &q).await, [format!("QSL_RCVD={letter}")]);
-    }
+    let (lb, q, _) = import("<QSL_RCVD:1>X").await;
+    assert!(!q.qsl.card.received());
+    assert_eq!(extra(&lb, &q).await, ["QSL_RCVD=X"]);
 }
 
 /// „Domyślne stany karty”.

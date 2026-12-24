@@ -201,7 +201,7 @@ fn cell_text(q: &QsoRow, column: Column) -> String {
         v.map(|v| v.to_string()).unwrap_or_default()
     }
     let date = |d: &Option<String>| d.as_deref().map(crate::state::adif_date_to_form);
-    let rcvd = |c: &Confirmation| if c.rcvd { date(&c.date).unwrap_or_else(|| tr!("col-received")) } else { String::new() };
+    let rcvd = |c: &Confirmation| if c.received() { date(&c.date).unwrap_or_else(|| tr!("col-received")) } else { String::new() };
     match column {
         Column::Time => q.qso_time.clone(),
         Column::Call => q.call.clone(),
@@ -487,7 +487,7 @@ mod tests {
         let sent = Column::Sent(UploadService::Lotw);
         assert_eq!((cell_text(&q, sent).as_str(), cell_text(&q, Column::LotwRcvd).as_str()), ("do wysłania", ""));
         q.upload.lotw = SentState { code: Some('Y'), date: Some("20260501".into()) };
-        q.qsl.lotw = Confirmation { rcvd: true, date: Some("20260503".into()) };
+        q.qsl.lotw = Confirmation { rcvd: oxilog_core::model::QslRcvd::Yes, date: Some("20260503".into()) };
         assert_eq!((cell_text(&q, sent).as_str(), cell_text(&q, Column::LotwRcvd).as_str()), ("wysłane 2026-05-01", "2026-05-03"));
         q.upload.lotw.date = None;
         q.qsl.lotw.date = None;

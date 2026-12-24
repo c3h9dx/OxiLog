@@ -20,7 +20,7 @@ const MAIN: Size = Size::new(880.0, 230.0);
 const NONE: keyboard::Modifiers = keyboard::Modifiers::empty();
 
 /// Program w trybie wielookienkowym z New QSO o domyślnym rozmiarze i ekranem 1920 × 1080.
-async fn multi() -> (App, PathBuf) {
+pub(super) async fn multi() -> (App, PathBuf) {
     let (mut app, path, _) = boot(WindowMode::Multi).await;
     app.main_size = MAIN;
     app.main_pos = Some(Point::new(100.0, 120.0));
@@ -29,7 +29,7 @@ async fn multi() -> (App, PathBuf) {
     (app, path)
 }
 
-fn finish(app: App, path: PathBuf) {
+pub(super) fn finish(app: App, path: PathBuf) {
     drop(app);
     let _ = std::fs::remove_file(path);
 }
@@ -111,7 +111,7 @@ async fn events(app: &App, id: window::Id, size: Size, focus: Option<&'static st
 }
 
 /// Pierwsza klatka okna dialogowego: pomiar treści, tak jak w programie.
-async fn first_frame(app: &mut App) {
+pub(super) async fn first_frame(app: &mut App) {
     let id = app.dialog_host();
     let size = app.dialog_size(shown(app).unwrap());
     let redraw = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
@@ -126,7 +126,7 @@ fn grid(size: Size) -> impl Iterator<Item = Point> {
     (0..size.height as usize).step_by(6).flat_map(move |y| (0..size.width as usize).step_by(15).map(move |x| Point::new(x as f32, y as f32)))
 }
 
-async fn click_all(app: &App, id: window::Id, size: Size) -> Vec<(Point, Message)> {
+pub(super) async fn click_all(app: &App, id: window::Id, size: Size) -> Vec<(Point, Message)> {
     clicks(app, id, size, mouse::Button::Left, grid(size)).await
 }
 

@@ -38,12 +38,17 @@ fn good(n: usize) -> String {
     format!("<CALL:{}>{call}<QSO_DATE:8>20260501<TIME_ON:6>{:02}{:02}00<BAND:3>20m<MODE:2>CW<EOR>\n", call.len(), n / 60 % 24, n % 60)
 }
 
-/// Import tekstu do profilu logu; zwraca wiersze i problematyczne wpisy podsumowania.
-async fn import(app: &mut App, profile: Uuid, text: &str) -> (Vec<String>, Problems) {
+/// Wybór pliku o podanej treści i rozpoczęcie importu.
+fn start_import(app: &mut App, profile: oxilog_core::ImportProfile, text: &str) {
     send(app, Message::AdifImportFile(Some("test.adi".into())));
     send(app, Message::AdifParsed(Ok(Arc::new(adif::parse(text.as_bytes()).unwrap()))));
-    send(app, Message::AdifProfile(oxilog_core::ImportProfile::Profile(profile)));
+    send(app, Message::AdifProfile(profile));
     send(app, Message::AdifImportStart);
+}
+
+/// Import tekstu do profilu logu; zwraca wiersze i problematyczne wpisy podsumowania.
+async fn import(app: &mut App, profile: Uuid, text: &str) -> (Vec<String>, Problems) {
+    start_import(app, oxilog_core::ImportProfile::Profile(profile), text);
     until(app, |app| matches!(log(app).adif_import.as_ref().unwrap().stage, ImportStage::Done { .. })).await;
     let ImportStage::Done { lines, problems } = &log(app).adif_import.as_ref().unwrap().stage else { panic!() };
     (lines.clone(), problems.clone())
@@ -107,6 +112,69 @@ async fn okno_z_podsumowania_importu() {
         escape(&mut app, captured);
         assert!(log(&app).problems_view.is_none() && log(&app).adif_import.is_some(), "{captured}");
         assert_eq!(log(&app).entry.call, "SP9TEST");
+    }
+    finish(app, path);
+}
+
+/// show-records-without-station-call: „Kilka rekordów bez znaku stacji”, „Rekordy bez znaku
+/// stacji” i „Powrót do komunikatu”.
+#[tokio::test]
+async fn odmowa_auto_pokazuje_rekordy_bez_znaku_stacji() {
+    let (mut app, path, _) = boot(WindowMode::Single).await;
+    let before = (log(&app).profiles.len(), log(&app).rows.len());
+    let record = |n: usize| {
+        let station = match n {
+            17 => "",
+            40 => "<STATION_CALLSIGN:1> ",
+            _ => "<STATION_CALLSIGN:6>SP9NEW",
+        };
+        let text = good(n).replace("<EOR>", &format!("{station}<NOTES:4>tnx!<EOR>"));
+        if n == 50 { text.replace("<MODE:2>CW", "") } else { text }
+    };
+    let file: String = (1..=100).map(record).collect();
+    start_import(&mut app, oxilog_core::ImportProfile::Auto, &file);
+    until(&mut app, |app| matches!(log(app).adif_import.as_ref().unwrap().stage, ImportStage::Failed { .. })).await;
+
+    let ImportStage::Failed { error, problems } = &log(&app).adif_import.as_ref().unwrap().stage else { panic!() };
+    let message = "Rekordy bez pola STATION_CALLSIGN: 2, pierwszy to rekord 17. Import Auto wymaga znaku stacji w każdym rekordzie; wybierz Profil QSO, aby zaimportować ten plik.";
+    assert!(error.ends_with(message), "{error}");
+    assert_eq!((problems.len(), log_count(Level::Error, "app", &[message])), (2, 1));
+    assert_eq!((log(&app).profiles.len(), log(&app).rows.len()), before);
+
+    let found = button(&app).await.expect("przycisk przy odmowie");
+    open(&mut app, found);
+    let text = shown(&app);
+    for n in [17, 40] {
+        assert!(text.contains(&format!("\nrekord {n}: brak znaku stacji (STATION_CALLSIGN)\n<CALL:7>DL0A0{n} ")), "{text}");
+    }
+    let source = records(&file);
+    assert_eq!(records(&text), [source[16].clone(), source[39].clone()], "wszystkie pola z pliku, bez rekordu 50");
+
+    escape(&mut app, false);
+    assert!(log(&app).problems_view.is_none());
+    assert!(matches!(log(&app).adif_import.as_ref().unwrap().stage, ImportStage::Failed { .. }));
+    assert_eq!(button(&app).await.expect("przycisk po powrocie").len(), 2);
+    finish(app, path);
+}
+
+/// show-records-without-station-call, „Inny błąd importu”: błąd zapisu i plik, który nie jest ADIF.
+#[tokio::test]
+async fn inny_blad_importu_nie_ma_przycisku() {
+    let (mut app, path, profile) = boot(WindowMode::Single).await;
+    let write_error = |app: &mut App| {
+        start_import(app, oxilog_core::ImportProfile::Profile(profile), &good(1));
+        let mut fx = Default::default();
+        app.core.on_error(Some(Kind::AdifImport), oxilog_core::Error::Corrupt("dysk".into()), &mut fx);
+    };
+    let not_adif = |app: &mut App| {
+        send(app, Message::AdifImportFile(Some("test.adi".into())));
+        send(app, Message::AdifParsed(Err(tr!("adif-not-adif"))));
+    };
+    for fail in [&write_error as &dyn Fn(&mut App), &not_adif] {
+        fail(&mut app);
+        let ImportStage::Failed { error, problems } = &log(&app).adif_import.as_ref().unwrap().stage else { panic!() };
+        assert!(!error.is_empty() && problems.is_empty(), "{error}");
+        assert!(button(&app).await.is_none());
     }
     finish(app, path);
 }

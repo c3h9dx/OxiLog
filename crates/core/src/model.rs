@@ -58,12 +58,50 @@ impl DxccFields {
     }
 }
 
-/// Jedno potwierdzenie otrzymane od korespondenta (`*_QSL_RCVD` = Y i data `*_QSLRDATE`).
+/// Stan potwierdzenia (ADIF `*_QSL_RCVD`, constrain-adif-columns D3). QSO potwierdza tylko
+/// [`QslRcvd::Yes`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QslRcvd {
+    #[default]
+    No,
+    Yes,
+    /// Zamówione.
+    Requested,
+    /// Pomijane.
+    Ignored,
+}
+
+impl QslRcvd {
+    pub const ALL: [QslRcvd; 4] = [QslRcvd::No, QslRcvd::Yes, QslRcvd::Requested, QslRcvd::Ignored];
+
+    /// Litera ADIF, zawsze wielka.
+    pub fn code(self) -> char {
+        match self {
+            QslRcvd::No => 'N',
+            QslRcvd::Yes => 'Y',
+            QslRcvd::Requested => 'R',
+            QslRcvd::Ignored => 'I',
+        }
+    }
+
+    pub fn from_code(code: char) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.code() == code)
+    }
+}
+
+/// Jedno potwierdzenie od korespondenta: stan i data otrzymania (`*_QSLRDATE`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Confirmation {
-    pub rcvd: bool,
+    pub rcvd: QslRcvd,
     /// Data otrzymania `YYYYMMDD` (jak w ADIF).
     pub date: Option<String>,
+}
+
+impl Confirmation {
+    /// Czy potwierdzenie jest otrzymane.
+    pub fn received(&self) -> bool {
+        self.rcvd == QslRcvd::Yes
+    }
 }
 
 /// Potwierdzenia QSO: LoTW, eQSL i karta QSL (add-dxcc, qsl-confirmations).
@@ -109,6 +147,12 @@ impl UploadService {
             UploadService::Lotw | UploadService::Eqsl => &['Y', 'N', 'R', 'Q', 'I'],
             UploadService::ClubLog => &['Y', 'N', 'M'],
         }
+    }
+
+    /// Litera z pliku, bazy albo synchronizacji w zapisie modelu: N w LoTW i eQSL to „do
+    /// wysłania”, czyli `None`. W Club Log N znaczy „nie wysyłać” (constrain-adif-columns D4).
+    pub fn code_from_adif(self, code: Option<char>) -> Option<char> {
+        code.filter(|c| *c != 'N' || self == UploadService::ClubLog)
     }
 
     /// Kanoniczna litera stanu z interfejsu; `None` dla „do wysłania” (brak pola).

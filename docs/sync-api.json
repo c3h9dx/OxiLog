@@ -670,7 +670,14 @@
             "maximum": 255
           },
           "lotw_qsl_rcvd": {
-            "type": "boolean"
+            "type": "string",
+            "enum": [
+              "N",
+              "Y",
+              "R",
+              "I"
+            ],
+            "description": "Stan potwierdzenia LoTW (ADIF LOTW_QSL_RCVD)."
           },
           "lotw_qslrdate": {
             "type": [
@@ -679,7 +686,14 @@
             ]
           },
           "eqsl_qsl_rcvd": {
-            "type": "boolean"
+            "type": "string",
+            "enum": [
+              "N",
+              "Y",
+              "R",
+              "I"
+            ],
+            "description": "Stan potwierdzenia eQSL (ADIF EQSL_QSL_RCVD)."
           },
           "eqsl_qslrdate": {
             "type": [
@@ -688,7 +702,14 @@
             ]
           },
           "qsl_rcvd": {
-            "type": "boolean"
+            "type": "string",
+            "enum": [
+              "N",
+              "Y",
+              "R",
+              "I"
+            ],
+            "description": "Stan otrzymanej karty QSL (ADIF QSL_RCVD)."
           },
           "qslrdate": {
             "type": [

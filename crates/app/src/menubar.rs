@@ -58,9 +58,10 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
             out
         }
         "menu-operator" => vec![Entry { shortcut: Some("Ctrl+O".into()), ..entry(tr!("menu-change-operator"), Command::ChangeOperator, has_log) }],
-        // Contest: przełącznik trybu (Ctrl+L) i eksport Cabrillo, oba przy otwartym logu.
+        // Contest: przełącznik trybu (Ctrl+L), nowe zawody i eksport Cabrillo, przy otwartym logu.
         "menu-contest" => vec![
             Entry { shortcut: Some("Ctrl+L".into()), ..entry(tr!("menu-entry-layout"), Command::ToggleWorkMode, has_log) },
+            entry(tr!("menu-new-contest"), Command::NewContest, has_log),
             entry(tr!("cab-export"), Command::ExportCabrillo, has_log),
         ],
         // Dyplomy (add-awards): otwarcie okna, bez znacznika, i eksport SOTA CSV; aktywne przy

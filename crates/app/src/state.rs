@@ -83,6 +83,8 @@ pub enum Command {
     ShowWindow(WindowKind),
     ToggleMode,
     ToggleWorkMode,
+    /// Contest → Nowe zawody… (add-new-contest-command).
+    NewContest,
     /// Alt+Q: powrót do Run na zapamiętaną częstotliwość (add-contest-bandmap-jump D6).
     ReturnToRun,
     /// Alt+U: Run ↔ S&P bez zmiany częstotliwości.
@@ -139,6 +141,7 @@ impl Command {
             | Command::ServiceDownload(_)
             | Command::ReturnToRun
             | Command::ToggleRun
+            | Command::NewContest
             | Command::ToggleWorkMode => true,
             Command::ToggleWindow(k) | Command::ShowWindow(k) => k.needs_log(),
             _ => false,
@@ -537,7 +540,7 @@ impl EditQso {
         self.dxcc = DxccForm::from_fields(&q.dxcc);
         self.qsl = QslKind::ALL.map(|k| {
             let c = k.get(&q.qsl);
-            QslField { rcvd: c.rcvd, date: c.date.as_deref().map(adif_date_to_form).unwrap_or_default() }
+            QslField { rcvd: c.received(), date: c.date.as_deref().map(adif_date_to_form).unwrap_or_default() }
         });
         self.upload = oxilog_core::model::UploadService::ALL.map(|s| SentField::from_state(q.upload.get(s), s));
         self.card = CardForm::from_card(&q.card_sent);
@@ -568,13 +571,19 @@ impl EditQso {
         self.qso.as_ref().map_or_else(Default::default, |q| (format_value(q.station.get(column)), q.is_overridden(column)))
     }
 
-    /// Potwierdzenia do zapisu (data w formacie ADIF).
+    /// Potwierdzenia do zapisu (data w formacie ADIF). Nieotrzymane zachowuje stan QSO, np.
+    /// zamówione; cofnięcie otrzymanego daje brak (constrain-adif-columns D3).
     pub fn confirmations(&self) -> oxilog_core::model::Confirmations {
-        let c = |f: &QslField| oxilog_core::model::Confirmation {
-            rcvd: f.rcvd,
-            date: Some(form_date_to_adif(&f.date)).filter(|d| !d.is_empty()),
+        use oxilog_core::model::QslRcvd;
+        let c = |k: QslKind| {
+            let f = &self.qsl[k as usize];
+            let saved = self.qso.as_ref().map(|q| k.get(&q.qsl).rcvd).filter(|s| *s != QslRcvd::Yes).unwrap_or_default();
+            oxilog_core::model::Confirmation {
+                rcvd: if f.rcvd { QslRcvd::Yes } else { saved },
+                date: Some(form_date_to_adif(&f.date)).filter(|d| !d.is_empty()),
+            }
         };
-        oxilog_core::model::Confirmations { lotw: c(&self.qsl[0]), eqsl: c(&self.qsl[1]), card: c(&self.qsl[2]) }
+        oxilog_core::model::Confirmations { lotw: c(QslKind::Lotw), eqsl: c(QslKind::Eqsl), card: c(QslKind::Card) }
     }
 
     /// Stany wysłania zmienione w formularzu; nieruszone zostają `None` (bez zmian, D5).
@@ -1743,7 +1752,7 @@ impl Core {
         }
     }
 
-    fn on_error(&mut self, kind: Option<Kind>, err: Error, fx: &mut Effects) {
+    pub(crate) fn on_error(&mut self, kind: Option<Kind>, err: Error, fx: &mut Effects) {
         if matches!(kind, Some(Kind::LoadProfiles)) && let Some(log) = &mut self.log {
             log.profiles_loaded = true;
         }
@@ -1820,8 +1829,13 @@ impl Core {
         if let Some(log) = &mut self.log {
             match kind {
                 Some(Kind::AdifImport) => {
+                    use crate::adif_app::{ImportStage, failed_problems};
                     if let Some(import) = &mut log.adif_import {
-                        import.stage = crate::adif_app::ImportStage::Failed(tr!("adif-import-failed", error = msg.as_str()));
+                        let problems = match &import.stage {
+                            ImportStage::Running { adif, .. } => failed_problems(&err, adif),
+                            _ => Vec::new(),
+                        };
+                        import.stage = ImportStage::Failed { error: tr!("adif-import-failed", error = msg.as_str()), problems: problems.into() };
                     }
                 }
                 Some(Kind::CabrilloRows(token)) => {

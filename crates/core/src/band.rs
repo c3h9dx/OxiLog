@@ -5,7 +5,7 @@
 
 /// Pasma ADIF od 2190M do SUBMM (wyliczenie Band z ADIF 3.1.8): nazwa (wielkimi literami, jak w logu), dolna i górna
 /// granica w Hz (obie włącznie).
-const BANDS: [(&str, i64, i64); 33] = [
+pub(crate) const BANDS: [(&str, i64, i64); 33] = [
     ("2190M", 135_700, 137_800),
     ("630M", 472_000, 479_000),
     ("560M", 501_000, 504_000),
@@ -64,6 +64,44 @@ pub fn band_range_for_freq(hz: i64) -> Option<(&'static str, i64, i64)> {
 /// Granice pasma o podanej nazwie (wielkość liter dowolna) w Hz, obie włącznie.
 pub fn band_edges(band: &str) -> Option<(i64, i64)> {
     BANDS.iter().find(|(name, ..)| name.eq_ignore_ascii_case(band.trim())).map(|(_, lo, hi)| (*lo, *hi))
+}
+
+/// Nazwa pasma ADIF wielkimi literami; `None` dla nieznanego.
+pub fn band_name(band: &str) -> Option<&'static str> {
+    BANDS.iter().find(|(name, ..)| name.eq_ignore_ascii_case(band.trim())).map(|(name, ..)| *name)
+}
+
+/// Pasmo z pliku ADIF sprawdzone z częstotliwością (constrain-adif-columns D2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileBand {
+    Known(&'static str),
+    /// Sama liczba uzupełniona do pasma.
+    Corrected(&'static str),
+    /// Pasmo i częstotliwość wskazują różne pasma ADIF.
+    Mismatch,
+    Unknown,
+}
+
+/// Ustala pasmo z tekstu w pliku i częstotliwości w Hz. Częstotliwość poza wszystkimi pasmami
+/// nie przeczy pasmu. Liczbę bez jednostki rozstrzyga najpierw częstotliwość (6 i 5760 MHz to
+/// 6CM), a bez niej dopisane `M`.
+pub(crate) fn band_from_file(text: &str, hz: Option<i64>) -> FileBand {
+    let text = text.trim();
+    let freq_band = hz.and_then(band_for_freq);
+    if let Some(name) = band_name(text) {
+        return if freq_band.is_some_and(|b| b != name) { FileBand::Mismatch } else { FileBand::Known(name) };
+    }
+    let is_number = text.bytes().any(|c| c.is_ascii_digit()) && text.bytes().all(|c| c.is_ascii_digit() || c == b'.') && text.matches('.').count() <= 1;
+    if !is_number {
+        return FileBand::Unknown;
+    }
+    let number = |name: &'static str| name.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    match freq_band {
+        Some(b) if number(b) == text => FileBand::Corrected(b),
+        Some(_) if BANDS.iter().any(|(name, ..)| number(name) == text) => FileBand::Mismatch,
+        Some(_) => FileBand::Unknown,
+        None => band_name(&format!("{text}M")).map_or(FileBand::Unknown, FileBand::Corrected),
+    }
 }
 
 /// Pozycja pasma w kolejności od najdłuższej fali (add-awards D3); `None` dla pasm spoza tabeli.
@@ -224,6 +262,38 @@ mod tests {
         assert_eq!(mode_group("SSB"), Some(ModeGroup::Phone));
         assert_eq!(mode_group("FM"), Some(ModeGroup::Phone));
         assert_eq!(mode_group(" "), None);
+    }
+
+    /// constrain-adif-columns 2.1.
+    #[test]
+    fn pasmo_z_pliku() {
+        use FileBand::*;
+        for (text, mhz, expected) in [
+            ("20m", None, Known("20M")),
+            (" 70cm ", Some(435.0), Known("70CM")),
+            ("20M", Some(14.351), Known("20M")),
+            ("20M", Some(7.074), Mismatch),
+            ("20", Some(14.074), Corrected("20M")),
+            ("6", Some(5760.0), Corrected("6CM")),
+            ("6", Some(50.1), Corrected("6M")),
+            ("1.25", Some(24_048.0), Corrected("1.25CM")),
+            ("1.25", None, Corrected("1.25M")),
+            ("20", None, Corrected("20M")),
+            ("20", Some(27.205), Corrected("20M")),
+            ("20", Some(7.074), Mismatch),
+            ("70", Some(7.074), Mismatch),
+            ("70", None, Unknown),
+            ("70", Some(27.205), Unknown),
+            ("11", Some(14.074), Unknown),
+            ("11m", None, Unknown),
+            ("XYZ", Some(14.074), Unknown),
+            (".", None, Unknown),
+            ("1.2.5", None, Unknown),
+            ("", Some(14.074), Unknown),
+        ] {
+            let hz = mhz.map(|m: f64| (m * 1e6).round() as i64);
+            assert_eq!(band_from_file(text, hz), expected, "{text:?} {mhz:?}");
+        }
     }
 
     #[test]

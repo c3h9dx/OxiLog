@@ -16,6 +16,8 @@ pub enum Invalid {
     Required,
     /// Liczba musi być większa od zera.
     NotPositive,
+    /// Liczba nie może być ujemna.
+    Negative,
     /// Pole własnej stacji pochodzi z Profilu QSO powiązanego z łącznością i nie może być
     /// zmienione w pojedynczym QSO (enforce-qso-profile-fields).
     ProtectedByProfile,
@@ -27,6 +29,10 @@ pub enum Invalid {
     GridNotInList,
     /// Częstotliwość odbioru leży w innym paśmie niż podane pasmo odbioru.
     OutsideBand,
+    /// Częstotliwość nadawania leży w innym paśmie niż podane pasmo.
+    OutsideTxBand,
+    /// Tekst nie jest pasmem ADIF.
+    UnknownBand,
     /// Czas nie jest poprawnym czasem UTC w formacie `YYYY-MM-DDTHH:MM:SSZ`.
     NotAUtcTime,
     /// Referencja programu dyplomowego (SOTA, POTA, WWFF, IOTA) w niepoprawnym formacie.
@@ -45,6 +51,7 @@ pub mod field {
     pub const PROFILE_NAME: &str = "profile_name";
     pub const CALL: &str = "call";
     pub const FREQ: &str = "freq_hz";
+    pub const BAND: &str = "band";
     pub const BAND_OR_FREQ: &str = "band_or_freq";
     pub const MODE: &str = "mode";
     /// Lokator korespondenta (kolumna `qso.grid`).
@@ -122,10 +129,10 @@ pub enum Error {
     #[error("QSO profile not found")]
     ProfileNotFound,
 
-    /// Import Auto: rekord (numer od 1) bez STATION_CALLSIGN; cały plik jest odrzucany
+    /// Import Auto: rekordy (numery od 1, co najmniej jeden) bez STATION_CALLSIGN; cały plik jest odrzucany
     /// (enforce-qso-profile-fields).
-    #[error("ADIF record {record} has no STATION_CALLSIGN")]
-    MissingStationCall { record: usize },
+    #[error("ADIF records without STATION_CALLSIGN: {records:?}")]
+    MissingStationCall { records: Vec<usize> },
 
     #[error("QSO not found")]
     QsoNotFound,

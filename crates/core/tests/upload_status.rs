@@ -8,7 +8,7 @@ fn sent(code: Option<char>, date: Option<&str>) -> SentState {
     SentState { code, date: date.map(str::to_owned) }
 }
 
-/// 1.2: nowe QSO (New QSO) ma wszystkie stany „do wysłania”, czyli NULL w bazie.
+/// 1.2: nowe QSO (New QSO) ma wszystkie stany „do wysłania”.
 #[tokio::test]
 async fn nowe_qso_do_wyslania() {
     let mut lb = logbook().await;
@@ -45,7 +45,11 @@ async fn zapis_i_odczyt_kazdego_stanu() {
             card_sent: Default::default(),
             adif_extra: None,
         });
-        expected.push((id, upload));
+        // N w LoTW i eQSL to „do wysłania” (constrain-adif-columns D4).
+        let mut read = upload;
+        read.lotw.code = read.lotw.code.filter(|c| *c != 'N');
+        read.eqsl.code = read.eqsl.code.filter(|c| *c != 'N');
+        expected.push((id, read));
     }
     lb.import_qsos(records, None).await.unwrap();
     for (id, upload) in expected {
@@ -185,7 +189,7 @@ async fn zmiana_tylko_potwierdzenia_i_inne_stany() {
     let (lb, p) = z_profilem().await;
     let (q, _) = import(&lb, &p, "<CLUBLOG_QSO_UPLOAD_STATUS:1>Y").await;
     let mut e = q.to_edit();
-    e.qsl.card.rcvd = true;
+    e.qsl.card.rcvd = oxilog_core::model::QslRcvd::Yes;
     let r = lb.edit_qso_checked(q.id, e).await.unwrap();
     assert!(!r.clublog_modified);
     assert_eq!(r.qso.upload.clublog.code, Some('Y'));
