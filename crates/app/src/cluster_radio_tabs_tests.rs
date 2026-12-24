@@ -146,7 +146,7 @@ fn models() -> &'static [Model] {
 }
 
 /// Okno, które między zdarzeniami zachowuje stan widżetów, z listą rozwijaną nad treścią.
-struct Ui {
+pub(super) struct Ui {
     renderer: iced::Renderer,
     tree: Option<Tree>,
     size: Size,
@@ -160,7 +160,7 @@ fn menu_bounds(node: &Node, at: Vector) -> Option<Rectangle> {
 }
 
 impl Ui {
-    async fn new(size: Size) -> Self {
+    pub(super) async fn new(size: Size) -> Self {
         let renderer = <iced::Renderer as Headless>::new(crate::table::UI_FONT, 13.into(), Some("tiny-skia")).await.unwrap();
         Self { renderer, tree: None, size }
     }
@@ -200,7 +200,7 @@ impl Ui {
         captured
     }
 
-    fn click(&mut self, app: &mut App, at: Point) {
+    pub(super) fn click(&mut self, app: &mut App, at: Point) {
         self.send(app, Event::Mouse(mouse::Event::CursorMoved { position: at }), Some(at));
         self.send(app, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)), Some(at));
         self.send(app, Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)), Some(at));
@@ -236,9 +236,10 @@ fn typed(c: char) -> Event {
     })
 }
 
-/// Karta Radio z połączeniem bezpośrednim, wybranym IC-7300 i listą `models`.
+/// Karta CAT z połączeniem bezpośrednim, wybranym IC-7300 i listą `models`.
 async fn radio_app(mode: WindowMode) -> (App, PathBuf) {
     let (mut app, path, _) = boot(mode).await;
+    app.settings.rig.enabled = true;
     app.settings.rig.connection = RigConnection::Direct;
     app.settings.rig.model = Some(IC7300);
     open_settings(&mut app, SettingsTab::Radio);

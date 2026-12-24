@@ -24,7 +24,7 @@ pub enum RigConnection {
     Direct,
 }
 
-/// Ustawienia karty Radio (add-rig-control D5, add-hamlib-direct D5).
+/// Ustawienia karty CAT (add-rig-control D5, add-hamlib-direct D5).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RigSettings {
@@ -65,12 +65,18 @@ impl RigSettings {
     /// na gałkę decyduje odpytywanie (add-hamlib-direct).
     pub const POLL_MIN: u64 = 50;
     pub const POLL_MAX: u64 = 2000;
-    /// Prędkości portu szeregowego na karcie Radio (D5).
+    /// Prędkości portu szeregowego na karcie CAT (D5).
     pub const SPEEDS: [u32; 6] = [4800, 9600, 19200, 38400, 57600, 115200];
 
     /// Wartość wpisana w polu odstępu odczytu, przycięta do zakresu; `None`: to nie liczba.
     pub fn poll_from_text(text: &str) -> Option<u64> {
         text.trim().parse::<u64>().ok().map(|ms| ms.clamp(Self::POLL_MIN, Self::POLL_MAX))
+    }
+
+    /// Połączenie bezpośrednie bez wybranego modelu: nie ma czego otwierać
+    /// (simplify-cat-and-services-settings D2).
+    pub fn waits_for_model(&self) -> bool {
+        self.connection == RigConnection::Direct && self.model.is_none()
     }
 
     fn poll(&self) -> Duration {

@@ -285,30 +285,60 @@ fn input<'a>(placeholder: &str, value: &str, width: f32, on_input: impl Fn(Strin
     text_input(placeholder, value).on_input(on_input).width(width).size(SIZE).padding(4).style(style::field)
 }
 
-/// Teksty pola hasła albo klucza API: wartość dla zamaskowanego pola i opisy pod nim
-/// (add-online-services 5.4). Opisy nigdy nie zawierają wartości.
+/// Teksty pola hasła albo klucza API: wartość dla zamaskowanego pola i prośba o ponowne wpisanie,
+/// gdy zapisanej wartości nie da się odszyfrować (add-online-services 5.4). Nigdy jej nie zawiera.
 pub(crate) struct SecretFieldText {
     pub value: String,
-    pub notes: Vec<(String, bool)>,
+    pub reenter: Option<String>,
 }
 
 pub(crate) fn secret_field_text(secret: &crate::secret::Secret) -> SecretFieldText {
-    let mut notes = vec![(tr!("secret-protection-note"), false)];
-    if secret.is_unavailable() {
-        notes.push((tr!("secret-reenter"), true));
-    }
-    SecretFieldText { value: secret.expose().unwrap_or_default().to_owned(), notes }
+    let reenter = secret.is_unavailable().then(|| tr!("secret-reenter"));
+    SecretFieldText { value: secret.expose().unwrap_or_default().to_owned(), reenter }
 }
 
-/// Pole hasła albo klucza API w sekcji serwisu: zamaskowane, z informacją o zakresie ochrony
-/// i ze wskazaniem, gdy zapisanej wartości nie da się odszyfrować. Używają go sekcje serwisów.
+/// Pole hasła albo klucza API w sekcji serwisu: zamaskowane, ze wskazaniem, gdy
+/// zapisanej wartości nie da się odszyfrować. Używają go sekcje serwisów.
 pub(crate) fn secret_field<'a>(name: String, secret: &crate::secret::Secret, on_input: impl Fn(String) -> Message + 'a) -> El<'a> {
     let t = secret_field_text(secret);
-    let mut col = column![labelled(name, input("", &t.value, 200.0, on_input).secure(true))].spacing(2);
-    for (note, warning) in t.notes {
-        col = col.push(if warning { error(note) } else { weak(note) });
+    column![labelled(name, input("", &t.value, 200.0, on_input).secure(true))].push(t.reenter.map(error)).spacing(2).into()
+}
+
+/// Lokalizacje stacji TQSL w sekcji LoTW, tylko do odczytu (simplify-cat-and-services-settings D5).
+/// Stan i powiat mają kolumnę tylko wtedy, gdy ma je któraś lokalizacja.
+fn locations_table(locations: &[crate::lotw::LotwLocation]) -> El<'static> {
+    const WIDTHS: [f32; 6] = [80.0, 66.0, 42.0, 26.0, 28.0, 54.0];
+    const STATE_W: f32 = 90.0;
+    const CERTIFICATE_W: f32 = 68.0;
+    let rows: Vec<_> = locations.iter().map(|x| (x, crate::lotw::StationData::of_location(&x.location))).collect();
+    let with_state = rows.iter().any(|(_, d)| !d.state.is_empty() || !d.county.is_empty());
+    let line = |name: String, cells: [String; 6], state: String, certificate: El<'static>, font: iced::Font| {
+        let cell = move |t: String, w: Length| container(Ellipsis::new(t, SIZE).font(font)).width(w);
+        let mut line = row![cell(name, Fill)].spacing(6);
+        for (text, w) in cells.into_iter().zip(WIDTHS) {
+            line = line.push(cell(text, w.into()));
+        }
+        line.push(with_state.then(|| cell(state, STATE_W.into()))).push(container(certificate).width(CERTIFICATE_W))
+    };
+    let header = [tr!("field-call"), tr!("col-grid"), tr!("col-dxcc"), tr!("col-cq-zone"), tr!("col-itu-zone"), tr!("col-iota")];
+    let header = line(tr!("settings-lotw-col-name"), header, tr!("settings-lotw-col-state"), strong(tr!("settings-lotw-col-certificate")), bold());
+    let mut table = column![container(header).padding([2, 4])];
+    let or_dash = |t: String| if t.is_empty() { "—".to_owned() } else { t };
+    let number = |n: Option<u32>| n.map_or_else(|| "—".to_owned(), |n| n.to_string());
+    for (n, (x, d)) in rows.into_iter().enumerate() {
+        let certificate = match x.has_certificate() {
+            true => label(tr!("settings-lotw-certificate-valid")),
+            false => tip(warn(tr!("settings-lotw-certificate-none")), tr!("settings-lotw-certificate-none-hint")),
+        };
+        let state = [d.state, d.county].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
+        let cells = [or_dash(d.call), or_dash(d.grid), number(d.dxcc), number(d.cqz), number(d.ituz), or_dash(d.iota)];
+        let line = line(x.location.name.clone(), cells, or_dash(state), certificate, crate::table::UI_FONT);
+        table = table.push(container(line).padding([2, 4]).style(move |t: &Theme| container::Style {
+            background: (n % 2 == 1).then(|| t.extended_palette().background.weak.color.into()),
+            ..Default::default()
+        }));
     }
-    col.into()
+    table.into()
 }
 
 fn labelled<'a>(name: String, field: impl Into<El<'a>>) -> El<'a> {
@@ -1194,13 +1224,7 @@ impl App {
         // Lista tylko do odczytu: lokalizację do QSO program dobiera sam (add-lotw-sync D8).
         if !probe.locations.is_empty() && probe.tqsl.is_ok() {
             col = col.push(strong(tr!("settings-lotw-locations")));
-            for x in &probe.locations {
-                let (name, data) = (x.location.name.clone(), crate::lotw::StationData::of_location(&x.location).describe());
-                col = col.push(text(match x.has_certificate() {
-                    true => tr!("settings-lotw-location-item", name = name, data = data),
-                    false => tr!("settings-lotw-location-item-nocert", name = name, data = data),
-                }).size(SIZE));
-            }
+            col = col.push(locations_table(&probe.locations));
             col = col.push(weak(tr!("settings-lotw-locations-note")));
         }
         if let Some(why) = probe.status().describe() {
@@ -1239,36 +1263,36 @@ impl App {
         col.push(weak(tr!("settings-clublog-changes-note"))).into()
     }
 
-    /// Karta Radio (add-rig-control D5, add-hamlib-direct D5): zmiany działają od razu.
+    /// Karta CAT (simplify-cat-and-services-settings D1): sposób sterowania i jego parametry.
+    /// Zmiany działają od razu.
     fn radio_tab(&self) -> El<'_> {
         use crate::rig::{RigConnection, RigSettings};
         let rig = &self.settings.rig;
-        let library = crate::hamlib::library();
+        let control = rig.enabled.then_some(rig.connection);
+        let choice = |name: String, value| radio(name, value, Some(control), Message::RigControl).size(14).text_size(SIZE);
         let mut col = column![
             weak(tr!("settings-local-note")),
-            checkbox(rig.enabled).label(tr!("settings-rig-enabled")).on_toggle(Message::RigEnabled).style(style::check).size(14).text_size(SIZE),
             strong(tr!("settings-rig-connection")),
-            radio(tr!("settings-rig-via-rigctld"), RigConnection::Rigctld, Some(rig.connection), Message::RigConnection).size(14).text_size(SIZE),
+            choice(tr!("settings-rig-off"), None),
+            choice(tr!("settings-rig-via-rigctld"), Some(RigConnection::Rigctld)),
         ]
         .spacing(6);
-        // Bez biblioteki połączenia bezpośredniego nie da się wybrać; zostaje widoczne, gdy jest
-        // już zapisane, żeby dało się wrócić do `rigctld`.
-        match &library {
+        // Bez biblioteki połączenia bezpośredniego nie da się wybrać; zostaje zaznaczone, gdy było
+        // włączone wcześniej.
+        let direct = Some(RigConnection::Direct);
+        match crate::hamlib::library() {
             Ok(lib) => {
-                col = col.push(radio(tr!("settings-rig-direct"), RigConnection::Direct, Some(rig.connection), Message::RigConnection).size(14).text_size(SIZE));
+                col = col.push(choice(tr!("settings-rig-direct"), direct));
                 col = col.push(weak(tr!("settings-rig-direct-note", version = lib.version.clone())));
             }
             Err(why) => {
-                if rig.connection == RigConnection::Direct {
-                    col = col.push(radio(tr!("settings-rig-direct"), RigConnection::Direct, Some(rig.connection), Message::RigConnection).size(14).text_size(SIZE));
-                } else {
-                    col = col.push(weak(tr!("settings-rig-direct")));
-                }
+                col = if control == direct { col.push(choice(tr!("settings-rig-direct"), direct)) } else { col.push(weak(tr!("settings-rig-direct"))) };
                 col = col.push(error(why.describe()));
             }
         }
+        let Some(connection) = control else { return col.into() };
         col = col.push(rule::horizontal(1));
-        match rig.connection {
+        match connection {
             RigConnection::Rigctld => {
                 col = col.push(weak(tr!("settings-rig-note")));
                 col = col.push(labelled(tr!("settings-rig-host"), input("localhost", &rig.host, 200.0, Message::RigHost)));
@@ -1298,6 +1322,8 @@ impl App {
         let mut col = column![weak(tr!("settings-rig-direct-busy-note")), labelled(tr!("settings-rig-model"), self.rig_model_field())].spacing(6);
         if self.rig_models.as_ref().is_some_and(|m| crate::hamlib::filter_models(m.list, &self.rig_model_query).is_empty()) {
             col = col.push(weak(tr!("settings-rig-model-nothing")));
+        } else if rig.waits_for_model() {
+            col = col.push(warn(tr!("settings-rig-model-choose")));
         }
         col = col.push(labelled(tr!("settings-rig-device"), input(crate::hamlib::port_example(), &rig.device, 260.0, Message::RigDevice)));
         col = col.push(weak(tr!("settings-rig-device-note")));
@@ -2065,20 +2091,18 @@ fn operator_list_scrolls_only_to_reveal_highlight() {
     assert_eq!(operator_scroll_target(19, first, height), Some(offset));
 }
 
-/// add-online-services 5.4: opisy pola hasła nie zawierają wartości; nieodszyfrowane hasło
-/// daje wskazanie „wpisz hasło ponownie” i puste pole.
+/// add-online-services 5.4: samo hasło nie ma opisu (simplify-cat-and-services-settings D4);
+/// nieodszyfrowane daje wskazanie „wpisz hasło ponownie” i puste pole.
 #[cfg(test)]
 #[test]
 fn pole_sekretu_bez_jawnej_wartosci() {
     use crate::secret::Secret;
     let t = secret_field_text(&Secret::new("tajne123"));
     assert_eq!(t.value, "tajne123", "wartość tylko w zamaskowanym polu");
-    assert!(t.notes.iter().all(|(n, _)| !n.contains("tajne123")));
-    assert_eq!(t.notes.len(), 1, "informacja o zakresie ochrony");
+    assert_eq!(t.reenter, None, "bez opisu pod polem");
     let t = secret_field_text(&Secret::Unavailable { stored: "enc:v1:AAAA".into() });
     assert!(t.value.is_empty());
-    assert!(t.notes.iter().all(|(n, _)| !n.contains("enc:v1")));
-    assert_eq!(t.notes.iter().filter(|(_, warning)| *warning).count(), 1, "wpisz hasło ponownie");
+    assert_eq!(t.reenter, Some(tr!("secret-reenter")), "wpisz hasło ponownie");
     let _ = secret_field(String::from("Hasło"), &Secret::new("tajne123"), |_| Message::Wake);
 }
 

@@ -25,7 +25,7 @@
   - Linux: dodatkowo `/dev/serial/by-id/*`.
 
   Funkcje filtrujące i sortujące nazwy wydzielić tak, żeby dało się je testować na każdym systemie. Weryfikacja: testy dla listy z `COM1`, `COM10`, `COM3` i innymi urządzeniami (wynik `COM1`, `COM3`, `COM10`) oraz dla katalogu z `ttyUSB0`, `ttyS0` i `by-id` (bez `ttyS0`) przechodzą.
-- [x] 2.3 Przykład w polu „Port albo adres” zależny od systemu (`COM3`, `/dev/ttyUSB0`, `/dev/cu.usbserial-0001`), w `ui.rs` i ewentualnie w `settings-rig-device-note` w obu plikach `.ftl`. Weryfikacja: `cargo test` i `cargo clippy --workspace --all-targets -- -D warnings` przechodzą na macOS; widok karty Radio sprawdzony w zadaniu 3.1.
+- [x] 2.3 Przykład w polu „Port albo adres” zależny od systemu (`COM3`, `/dev/ttyUSB0`, `/dev/cu.usbserial-0001`), w `ui.rs` i ewentualnie w `settings-rig-device-note` w obu plikach `.ftl`. Weryfikacja: `cargo test` i `cargo clippy --workspace --all-targets -- -D warnings` przechodzą na macOS; widok karty CAT sprawdzony w zadaniu 3.1.
 
 ## 3. Paczki, archiwa i CI
 
@@ -35,7 +35,7 @@
   - pliki licencji według D7.
 
   Weryfikacja na każdym systemie bez Hamlib w systemie, z paczki:
-  - karta Radio pokazuje połączenie bezpośrednie;
+  - karta CAT pokazuje połączenie bezpośrednie;
   - model Dummy się łączy, a Dziennik ma `Hamlib library loaded` ze ścieżką z D3;
   - podpowiedź portów pokazuje port USB (Windows `COM`, Linux `/dev/serial/by-id`);
   - z prawdziwym radiem na porcie `COM10` lub wyższym (jeśli dostępny) albo na zwykłym porcie USB odczyt częstotliwości działa.

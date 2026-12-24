@@ -311,16 +311,16 @@ pub enum Message {
     ServiceUploaded(crate::services::ServiceId, Result<crate::services::UploadOutcome, crate::services::ServiceError>),
     /// Odpowiedź protokołu serwisu na pobranie potwierdzeń (ADIF).
     ServiceDownloaded(crate::services::ServiceId, Result<Vec<u8>, crate::services::ServiceError>),
-    /// Karta Radio (add-rig-control D5).
-    RigEnabled(bool),
+    /// Karta CAT (add-rig-control D5).
+    /// Sposób sterowania radiem; `None` je wyłącza.
+    RigControl(Option<crate::rig::RigConnection>),
     RigHost(String),
     RigPort(String),
     RigPoll(String),
     /// Zatwierdzenie pola odstępu odczytu (Enter): wartość spoza zakresu przycięta do niego.
     RigPollCommit,
     /// Sposób połączenia z radiem (add-hamlib-direct D5).
-    RigConnection(crate::rig::RigConnection),
-    /// Wyszukiwanie modelu Hamlib na karcie Radio.
+    /// Wyszukiwanie modelu Hamlib na karcie CAT.
     /// Tekst wpisany w polu modelu radia, otwarcie jego listy i zamknięcie bez wyboru.
     RigModelQuery(String),
     RigModelOpen,
@@ -460,7 +460,7 @@ pub enum Message {
     StatusBarSize(Size),
 }
 
-/// Modele radia w polu z listą na karcie Radio (improve-cluster-and-radio-settings D3).
+/// Modele radia w polu z listą na karcie CAT (improve-cluster-and-radio-settings D3).
 pub struct RigModels {
     pub list: &'static [crate::hamlib::Model],
     pub state: combo_box::State<crate::ui::Pick<u32>>,
@@ -498,7 +498,7 @@ pub struct App {
     /// Pole treści komunikatu, które ma dostać kursor, gdy będzie widoczne (disable-idle-cw-buttons D3).
     macro_focus: Option<(OperatingMode, usize)>,
     pub station_name_edit: String,
-    /// Pola karty Radio w trakcie wpisywania (port i odstęp przyjmowane, gdy są poprawne).
+    /// Pola karty CAT w trakcie wpisywania (port i odstęp przyjmowane, gdy są poprawne).
     pub rig_port_edit: String,
     pub rig_poll_edit: String,
     menu_rx: mpsc::Receiver<Command>,
@@ -609,11 +609,11 @@ pub struct App {
     dxcc_source_changes: u32,
     /// Wpis o nieudanym łączeniu z radiem już dodany (bez wpisu po każdej próbie).
     rig_fail_logged: bool,
-    /// Wyszukiwanie modelu Hamlib na karcie Radio.
+    /// Wyszukiwanie modelu Hamlib na karcie CAT.
     pub rig_model_query: String,
-    /// Lista pola modelu radia; `None` bez biblioteki Hamlib i przed wejściem na kartę Radio.
+    /// Lista pola modelu radia; `None` bez biblioteki Hamlib i przed wejściem na kartę CAT.
     pub rig_models: Option<RigModels>,
-    /// Porty szeregowe z chwili otwarcia karty Radio (podpowiedź pola urządzenia).
+    /// Porty szeregowe z chwili otwarcia karty CAT (podpowiedź pola urządzenia).
     pub rig_ports: Vec<String>,
     pub console: crate::cluster::Consoles,
     pub cluster_input: String,
@@ -990,7 +990,7 @@ impl App {
         if self.space_weather.is_some() && self.space_weather_expired.len() < crate::space_weather::Field::ALL.len() {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::SpaceWeatherCheck));
         }
-        if self.settings.rig.enabled {
+        if self.rig_active() {
             // Nowe ustawienia radia to nowe zadanie (D2); wyłączenie kończy zadanie.
             subs.push(Subscription::run_with(self.settings.rig.clone(), crate::rig::events).map(Message::Rig));
         }
@@ -1411,14 +1411,7 @@ impl App {
             }
             Message::Lang(l) => self.set_language(l),
             Message::Mode(m) => self.set_mode(m),
-            Message::RigEnabled(on) => {
-                if on != self.settings.rig.enabled {
-                    self.settings.rig.enabled = on;
-                    self.rig_fail_logged = false;
-                    let text = if on { format!("Radio control enabled ({})", self.rig_target()) } else { "Radio control disabled".to_owned() };
-                    crate::applog::info("rig", text);
-                }
-            }
+            Message::RigControl(c) => self.set_rig_control(c),
             Message::RigHost(h) => self.settings.rig.host = h.trim().to_owned(),
             Message::RigPort(p) => {
                 if let Some(port) = p.trim().parse::<u16>().ok().filter(|p| *p > 0) {
@@ -1436,17 +1429,6 @@ impl App {
                 self.rig_poll_edit = p;
             }
             Message::RigPollCommit => self.commit_rig_poll(),
-            Message::RigConnection(c) => {
-                use crate::rig::RigConnection;
-                // Bez biblioteki Hamlib połączenia bezpośredniego nie da się wybrać (D1).
-                if c != self.settings.rig.connection && (c == RigConnection::Rigctld || crate::hamlib::library().is_ok()) {
-                    self.settings.rig.connection = c;
-                    self.rig_fail_logged = false;
-                    if c == RigConnection::Direct {
-                        self.rig_ports = crate::hamlib::serial_ports();
-                    }
-                }
-            }
             // Esc w tym polu tylko zamyka listę, więc New QSO przestaje być aktywne.
             Message::RigModelOpen => self.entry_active = false,
             Message::RigModelQuery(q) => self.rig_model_query = q,
@@ -2777,8 +2759,44 @@ impl App {
         }
     }
 
+    /// Zadanie radia działa: sterowanie jest włączone i wiadomo, z czym się łączyć.
+    pub(crate) fn rig_active(&self) -> bool {
+        self.settings.rig.enabled && !self.settings.rig.waits_for_model()
+    }
+
+    /// Lista „Sposób sterowania” (simplify-cat-and-services-settings D1): jedyny włącznik radia.
+    /// `None` zostawia parametry obu sposobów w ustawieniach.
+    fn set_rig_control(&mut self, control: Option<crate::rig::RigConnection>) {
+        use crate::rig::RigConnection;
+        let before = self.settings.rig.enabled.then_some(self.settings.rig.connection);
+        // Bez biblioteki Hamlib połączenia bezpośredniego nie da się wybrać (add-hamlib-direct D1).
+        if control == before || (control == Some(RigConnection::Direct) && crate::hamlib::library().is_err()) {
+            return;
+        }
+        if let Some(c) = control {
+            self.settings.rig.connection = c;
+            if c == RigConnection::Direct {
+                self.rig_ports = crate::hamlib::serial_ports();
+            }
+        }
+        self.settings.rig.enabled = control.is_some();
+        self.rig_fail_logged = false;
+        // Poprzednie zadanie radia się kończy, a nowe może jeszcze czekać na wybór modelu.
+        self.rig_cmd = None;
+        self.rig_state = None;
+        match (before, control) {
+            (None, Some(_)) => crate::applog::info("rig", format!("Radio control enabled ({})", self.rig_target())),
+            (_, None) => crate::applog::info("rig", "Radio control disabled"),
+            _ => {}
+        }
+    }
+
     fn on_rig(&mut self, ev: crate::rig::RigEvent) {
         use crate::rig::RigEvent;
+        // Spóźnione zdarzenie zakończonego zadania.
+        if self.settings.rig.waits_for_model() {
+            return;
+        }
         match ev {
             RigEvent::Ready(tx) => {
                 self.rig_cmd = Some(tx);
@@ -2803,7 +2821,7 @@ impl App {
                     crate::applog::warn("rig", format!("Lost connection to the radio ({}); retrying", self.rig_target()));
                 } else if !self.rig_fail_logged {
                     self.rig_fail_logged = true;
-                    // Wybrane połączenie bezpośrednie bez biblioteki: opis jak na karcie Radio.
+                    // Wybrane połączenie bezpośrednie bez biblioteki: opis jak na karcie CAT.
                     let unavailable = (self.settings.rig.connection == crate::rig::RigConnection::Direct)
                         .then(crate::hamlib::library)
                         .and_then(Result::err);
@@ -4116,6 +4134,10 @@ mod main_size_tests;
 mod settings_tabs_tests;
 
 #[cfg(test)]
+#[path = "cat_services_tabs_tests.rs"]
+mod cat_services_tabs_tests;
+
+#[cfg(test)]
 #[path = "cluster_radio_tabs_tests.rs"]
 mod cluster_radio_tabs_tests;
 
@@ -4649,7 +4671,7 @@ mod integration {
     }
 
     /// Wpisy połączenia bezpośredniego (add-hamlib-direct). Bez biblioteki (np.
-    /// `OXILOG_HAMLIB=/nie/ma`) sprawdza jeden WARN z opisem z karty Radio.
+    /// `OXILOG_HAMLIB=/nie/ma`) sprawdza jeden WARN z opisem z karty CAT.
     #[tokio::test]
     async fn wpisy_polaczenia_bezposredniego() {
         use crate::applog::Level::{Info, Warn};
@@ -4661,23 +4683,23 @@ mod integration {
         app.settings.rig.model = Some(1);
         app.settings.rig.device = device.clone();
         let target = crate::hamlib::describe_rig(Some(1), &device);
-        let _ = app.handle(Message::RigEnabled(true));
-        assert_eq!(log_count(Info, "rig", &[&format!("Radio control enabled ({target})")]), 1);
-        for _ in 0..3 {
-            let _ = app.handle(Message::Rig(RigEvent::Disconnected));
-        }
         match crate::hamlib::library() {
             Err(why) => {
-                // Opis bez znacznika radia: liczymy wpisy dodane w tym teście.
-                let _ = app.handle(Message::RigEnabled(false));
+                // Połączenie bezpośrednie włączone wcześniej, gdy biblioteka jeszcze była. Opis bez
+                // znacznika radia: liczymy wpisy dodane w tym teście.
+                app.settings.rig.enabled = true;
                 let before = log_count(Warn, "rig", &[&why.describe()]);
-                let _ = app.handle(Message::RigEnabled(true));
                 for _ in 0..3 {
                     let _ = app.handle(Message::Rig(RigEvent::Disconnected));
                 }
                 assert_eq!(log_count(Warn, "rig", &[&why.describe()]), before + 1, "jeden WARN z opisem braku biblioteki");
             }
             Ok(_) => {
+                let _ = app.handle(Message::RigControl(Some(RigConnection::Direct)));
+                assert_eq!(log_count(Info, "rig", &[&format!("Radio control enabled ({target})")]), 1);
+                for _ in 0..3 {
+                    let _ = app.handle(Message::Rig(RigEvent::Disconnected));
+                }
                 assert!(target.starts_with("Hamlib Hamlib Dummy (1) /dev/rig-"), "{target}");
                 assert_eq!(log_count(Warn, "rig", &[&format!("Cannot connect to the radio ({target}); retrying")]), 1);
                 let state = RigState { freq_hz: 14_025_000, mode: "CW".into() };
@@ -4738,7 +4760,7 @@ mod integration {
         app.settings.rig.host = format!("rig-{tag}");
         app.settings.rig.port = port;
         let address = format!("rig-{tag}:{port}");
-        let _ = app.handle(Message::RigEnabled(true));
+        let _ = app.handle(Message::RigControl(Some(crate::rig::RigConnection::Rigctld)));
         assert_eq!(log_count(Info, "rig", &[&format!("Radio control enabled (rigctld {address})")]), 1);
         for _ in 0..4 {
             let _ = app.handle(Message::Rig(RigEvent::Disconnected));
@@ -4755,7 +4777,7 @@ mod integration {
         let _ = app.handle(Message::Rig(RigEvent::MorseRejected));
         assert!(log_count(Warn, "rig", &[&tr!("cw-radio-unsupported")]) >= 1);
         let before = log_count(Info, "rig", &["Radio control disabled"]);
-        let _ = app.handle(Message::RigEnabled(false));
+        let _ = app.handle(Message::RigControl(None));
         assert!(log_count(Info, "rig", &["Radio control disabled"]) > before);
 
         // WSJT-X: nasłuch, zajęty port (ERROR z portem i przyczyną), wyłączenie.
@@ -7904,7 +7926,7 @@ mod integration {
             assert_eq!(app.focus_macro().units(), FOCUS, "{mode:?}");
             assert_eq!(app.focus_macro().units(), 0, "{mode:?}: raz");
 
-            // Ustawienia już otwarte na karcie Radio i Pasma i emisje z niedokończonym wpisem.
+            // Ustawienia już otwarte na karcie CAT i Pasma i emisje z niedokończonym wpisem.
             let _task = app.update(Message::SettingsTab(SettingsTab::Radio));
             let _task = app.update(Message::RigPoll("99999".into()));
             let task = app.handle(open());

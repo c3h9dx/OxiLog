@@ -158,6 +158,8 @@ Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapami�
 
 `settings.ron` jest plikiem tekstowym w formacie RON. Możesz go edytować po zamknięciu programu, np. zmienić nazwę stanowiska na `station_name: "RUN1"`. Warto wcześniej zachować kopię pliku. Brakujące pola przyjmują wartości domyślne. Jeśli plik ma błąd składni, program uruchomi się z ustawieniami domyślnymi.
 
+Hasła, klucze i tokeny serwisów są w `settings.ron` zaszyfrowane losowym kluczem tej kopii programu. Chroni to przed odczytem samego pliku ustawień, ale nie przed kimś, kto ma też plik klucza: klucz jest w tym samym katalogu danych, więc kopia całego katalogu zawiera i hasła, i klucz.
+
 Kolumny tabel w oknach **Log**, **Last QSO** i **Łączności dyplomu** wybierasz w menu, które otwiera prawy przycisk myszy na nagłówku tabeli. Każde z tych okien ma własny wybór.
 
 - Menu ma wszystkie dane QSO, które program obsługuje, w grupach: Łączność, Korespondent, Potwierdzenia i wysyłka, Operator i Profil QSO, Wymiana w zawodach. Zmiana działa od razu, a menu zostaje otwarte. Zamyka je Esc albo kliknięcie obok.
@@ -372,7 +374,7 @@ W Edycji QSO są pola potwierdzeń LoTW, eQSL i karty QSL: „otrzymane” i dat
   - hasło klucza prywatnego podaj tylko wtedy, gdy klucz w TQSL jest chroniony hasłem; to jedno hasło program stosuje do wszystkich kluczy;
   - „Katalog TQSL” wskazuje instalację TQSL. Puste pole oznacza typowe miejsca: `/Applications/TrustedQSL` (także w `~/Applications`) na macOS, `/usr/lib/trustedqsl`, `/usr/lib64/trustedqsl` i `/usr/local/lib` na Linuksie oraz `Program Files\TrustedQSL` i `Program Files (x86)\TrustedQSL` na Windows. Zmienne `OXILOG_TQSLLIB` (biblioteka) i `OXILOG_TQSL` (program `tqsl`) wskazują jedyną ścieżkę.
 
-  Sekcja pokazuje znaleziony TQSL, listę lokalizacji stacji z TQSL z ich danymi i stanem certyfikatu oraz przyczynę, gdy wysyłka nie jest możliwa (brak TQSL, lokalizacji albo certyfikatu).
+  Sekcja pokazuje znaleziony TQSL, tabelę lokalizacji stacji z TQSL (nazwa, znak, lokator, DXCC, strefy, IOTA, certyfikat, a gdy ma je któraś lokalizacja, także stan i powiat) oraz przyczynę, gdy wysyłka nie jest możliwa (brak TQSL, lokalizacji albo certyfikatu).
 - **Dobór lokalizacji do QSO:** lokalizacji się nie wybiera. Program dobiera ją do każdego QSO według efektywnych danych stacji z logu, według reguł TQSL:
   - znak stacji QSO musi być równy znakowi lokalizacji;
   - pole ustawione w lokalizacji (lokator, DXCC, strefa CQ lub ITU, IOTA, stan, powiat) musi mieć w QSO tę samą wartość; puste pole w QSO też jest niezgodne (tu OxiLog jest ostrzejszy niż TQSL);
@@ -440,25 +442,25 @@ Wykrywanie przez mDNS w swojej sieci sprawdzisz poleceniem `cargo test -p oxilog
 
 ## Sterowanie radiem (Hamlib)
 
-OxiLog odczytuje częstotliwość i emisję radia, przestraja je i nadaje CW na jeden z dwóch sposobów, wybieranych w Ustawienia → Radio → „Sposób połączenia”:
+OxiLog odczytuje częstotliwość i emisję radia, przestraja je i nadaje CW na jeden z dwóch sposobów, wybieranych w Ustawienia → CAT → „Sposób sterowania”. Domyślne „Brak” wyłącza sterowanie i zwalnia radio, a parametry obu sposobów zostają zapisane.
 
-- **Przez rigctld** (domyślnie): program łączy się z uruchomionym `rigctld` z pakietu Hamlib. Sam go nie uruchamia. Ten sposób wybierz, gdy z radia korzystają też inne programy (np. WSJT-X).
+- **Przez rigctld:** program łączy się z uruchomionym `rigctld` z pakietu Hamlib. Sam go nie uruchamia. Ten sposób wybierz, gdy z radia korzystają też inne programy (np. WSJT-X).
 - **Bezpośrednio (biblioteka Hamlib):** OxiLog sam otwiera radio przez bibliotekę `libhamlib`, bez `rigctld`. Program szuka biblioteki najpierw obok siebie, potem w systemie:
   - macOS: `OxiLog.app/Contents/Frameworks` (paczka zawiera bibliotekę), potem `/opt/homebrew/lib`, `/opt/local/lib` (MacPorts) i `/usr/local/lib`;
   - Windows: `libhamlib-4.dll` w katalogu `oxilog.exe`, potem w `PATH`;
   - Linux: `../lib` względem programu (AppImage: program w `usr/bin`, biblioteka w `usr/lib`), potem systemowe `libhamlib.so.4`.
 
-  Zmienna `OXILOG_HAMLIB` wskazuje jedyną ścieżkę do biblioteki, np. `OXILOG_HAMLIB=/nie/ma` pozwala sprawdzić program bez Hamlib. Wymagana jest Hamlib 4.5 lub nowsza: systemowa Hamlib z Ubuntu 22.04 (4.3.1) jest za stara, więc tam potrzebna jest biblioteka dołączona do programu (`scripts/bundle-hamlib-linux.sh`, niżej). Gdy biblioteki brak, karta Radio pokazuje przyczynę, a połączenie przez `rigctld` działa jak dotąd.
+  Zmienna `OXILOG_HAMLIB` wskazuje jedyną ścieżkę do biblioteki, np. `OXILOG_HAMLIB=/nie/ma` pozwala sprawdzić program bez Hamlib. Wymagana jest Hamlib 4.5 lub nowsza: systemowa Hamlib z Ubuntu 22.04 (4.3.1) jest za stara, więc tam potrzebna jest biblioteka dołączona do programu (`scripts/bundle-hamlib-linux.sh`, niżej). Gdy biblioteki brak, karta CAT pokazuje przyczynę, a połączenie przez `rigctld` działa jak dotąd.
 
 Pozostałe działanie (podążanie New QSO za radiem, przestrajanie z innych okien, nadawanie CW, pasek stanu, ponowne łączenie co kilka sekund) jest takie samo przy obu sposobach.
 
 ### Połączenie bezpośrednie
 
-1. Ustawienia → Radio: „Sterowanie radiem”, sposób „Bezpośrednio”.
+1. Ustawienia → CAT: sposób sterowania „Bezpośrednio”. Program łączy się dopiero po wybraniu modelu.
 2. Model radia: kliknij pole i wybierz radio z listy wszystkich modeli Hamlib. Wpisany fragment nazwy, producenta albo numeru (np. `7300`) zawęża listę; Esc zamyka ją bez zmiany modelu.
 3. Port albo adres: port szeregowy radia (przyciski pod polem podpowiadają porty: `/dev/cu.*` na macOS, `COM<n>` na Windows, `/dev/ttyUSB*`, `/dev/ttyACM*` i stałe nazwy z `/dev/serial/by-id` na Linuksie) z prędkością portu („Domyślna modelu” albo 4800–115 200), albo adres radia sieciowego w postaci `host:port`, np. `192.168.33.100:9200`.
 
-Każdy odczyt pyta radio (OxiLog wyłącza pamięć podręczną Hamlib i jej wewnętrzny wątek odpytujący radio co sekundę, `poll_interval`), więc zmiana częstotliwości gałką pojawia się w New QSO po jednym odstępie odczytu. Odstęp odczytu (Ustawienia → Radio, od 50 do 2000 ms, domyślnie 500 ms) decyduje o szybkości reakcji: Hamlib nie obsługuje zmian wysyłanych przez radio (np. Auto Info w K4), więc program pyta radio w stałym rytmie. Dla radia sieciowego wystarcza 50–100 ms. Wartość spoza zakresu program po zatwierdzeniu pola (Enter, inna karta albo zamknięcie Ustawień) ustawia na 50 albo 2000 ms. Radio otwarte przez OxiLog nie jest dostępne dla innych programów. Na Linuksie użytkownik musi należeć do grupy `dialout` (w Arch `uucp`), np. `sudo usermod -aG dialout $USER` i ponowne zalogowanie; bez tego otwarcie portu się nie udaje, a karta Radio pokazuje brak połączenia. Nazwa z `/dev/serial/by-id` nie zmienia się po ponownym podłączeniu radia, w przeciwieństwie do `ttyUSB0`. Modele wymagające dodatkowej konfiguracji (np. innego adresu CI-V) obsłuż przez `rigctld` z pełną konfiguracją.
+Każdy odczyt pyta radio (OxiLog wyłącza pamięć podręczną Hamlib i jej wewnętrzny wątek odpytujący radio co sekundę, `poll_interval`), więc zmiana częstotliwości gałką pojawia się w New QSO po jednym odstępie odczytu. Odstęp odczytu (Ustawienia → CAT, od 50 do 2000 ms, domyślnie 500 ms) decyduje o szybkości reakcji: Hamlib nie obsługuje zmian wysyłanych przez radio (np. Auto Info w K4), więc program pyta radio w stałym rytmie. Dla radia sieciowego wystarcza 50–100 ms. Wartość spoza zakresu program po zatwierdzeniu pola (Enter, inna karta albo zamknięcie Ustawień) ustawia na 50 albo 2000 ms. Radio otwarte przez OxiLog nie jest dostępne dla innych programów. Na Linuksie użytkownik musi należeć do grupy `dialout` (w Arch `uucp`), np. `sudo usermod -aG dialout $USER` i ponowne zalogowanie; bez tego otwarcie portu się nie udaje, a karta CAT pokazuje brak połączenia. Nazwa z `/dev/serial/by-id` nie zmienia się po ponownym podłączeniu radia, w przeciwieństwie do `ttyUSB0`. Modele wymagające dodatkowej konfiguracji (np. innego adresu CI-V) obsłuż przez `rigctld` z pełną konfiguracją.
 
 ### Połączenie przez rigctld
 
@@ -472,7 +474,7 @@ Każdy odczyt pyta radio (OxiLog wyłącza pamięć podręczną Hamlib i jej wew
    rigctld -m 3073 -r /dev/cu.usbserial-1420 -s 115200
    ```
    Bez radia można sprawdzić działanie na radiu udawanym: `rigctld -m 1`.
-4. W OxiLog: Ustawienia → Radio → „Sterowanie radiem”, sposób „Przez rigctld”. Domyślny adres to `localhost`, port 4532 (domyślny port `rigctld`).
+4. W OxiLog: Ustawienia → CAT, sposób sterowania „Przez rigctld”. Domyślny adres to `localhost`, port 4532 (domyślny port `rigctld`).
 
 **Pamięć podręczna rigctld.** `rigctld` odpowiada z pamięci podręcznej (zwykle do 1 s), więc przy kręceniu gałką pole częstotliwości może się spóźniać. Opcja „Wyłącz pamięć podręczną rigctld” wysyła po połączeniu `\set_cache 0`, więc każdy odczyt pyta radio. Ustawienie dotyczy wszystkich programów podłączonych do tego `rigctld` i trwa do jego ponownego uruchomienia; OxiLog nie przywraca poprzedniej wartości. Domyślnie opcja jest wyłączona i OxiLog nie zmienia ustawień `rigctld`.
 

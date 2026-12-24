@@ -100,7 +100,7 @@ pub enum Unavailable {
 }
 
 impl Unavailable {
-    /// Opis dla karty Radio i Dziennika (przetłumaczony).
+    /// Opis dla karty CAT i Dziennika (przetłumaczony).
     pub fn describe(&self) -> String {
         let min = format!("{}.{}", MIN_VERSION.0, MIN_VERSION.1);
         match self {
@@ -304,7 +304,7 @@ impl Lib {
     }
 }
 
-/// Lista modeli z biblioteki, odczytana raz (karta Radio).
+/// Lista modeli z biblioteki, odczytana raz (karta CAT).
 pub fn models() -> Result<&'static [Model], Unavailable> {
     static MODELS: OnceLock<Vec<Model>> = OnceLock::new();
     let lib = library()?;
@@ -321,7 +321,7 @@ pub fn describe_rig(model: Option<u32>, device: &str) -> String {
     if device.is_empty() { format!("Hamlib {name}") } else { format!("Hamlib {name} {device}") }
 }
 
-/// Porty szeregowe do podpowiedzi na karcie Radio (add-hamlib-direct D5, add-hamlib-platforms
+/// Porty szeregowe do podpowiedzi na karcie CAT (add-hamlib-direct D5, add-hamlib-platforms
 /// D4): `/dev/cu.*` na macOS, `/dev/ttyUSB*`, `/dev/ttyACM*` i `/dev/serial/by-id/*` na Linuksie,
 /// `COM<n>` na Windows.
 pub fn serial_ports() -> Vec<String> {
