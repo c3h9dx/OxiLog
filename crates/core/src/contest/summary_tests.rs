@@ -289,6 +289,7 @@ fn prefiks_na_spocie() {
             spotter: String::new(),
             comment: String::new(),
             sota_ref: None,
+            info: Default::default(),
             sources: Vec::new(),
         };
         state.spot_mark(&def, &StationSide::default(), Some(269), Some(&cty), &spot).multiplier

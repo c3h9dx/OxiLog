@@ -30,9 +30,78 @@ pub struct Spot {
     pub comment: String,
     /// Referencja SOTA z komentarza, wielkimi literami.
     pub sota_ref: Option<String>,
+    /// Dane dodatkowe od serwera; większość tylko w formacie CC11 (add-cluster-cc11 D1).
+    pub info: SpotInfo,
     /// Źródła spotu w kolejności nadejścia; ustawia program, parser zostawia puste
     /// (`improve-cluster-window`, D2; `add-wsjt-x-udp`, D3).
     pub sources: Vec<SpotSource>,
+}
+
+/// Dane stacji DX i zgłaszającego podane przez serwer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpotInfo {
+    pub dx: StationInfo,
+    pub de: StationInfo,
+    /// Węzeł, na którym spot powstał.
+    pub node: Option<String>,
+}
+
+/// Dane jednej stacji od serwera. Numerów krajów nie ma, bo DXSpider i GoCluster numerują je
+/// inaczej.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StationInfo {
+    pub grid: Option<Grid>,
+    pub state: Option<String>,
+    pub country: Option<String>,
+    pub cqz: Option<u8>,
+    pub ituz: Option<u8>,
+}
+
+/// Lokator wielkimi literami; `approx`: wyliczony przez serwer (GoCluster pisze go małymi).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grid {
+    pub text: String,
+    pub approx: bool,
+}
+
+impl Grid {
+    /// Lokator od czterech znaków: krótszy tekst to w spotach stan, np. `CA`.
+    fn parse(s: &str) -> Option<Self> {
+        let text = s.to_ascii_uppercase();
+        (text.len() >= 4 && crate::logbook::is_maidenhead(&text)).then(|| Self { text, approx: s.starts_with(|c: char| c.is_ascii_lowercase()) })
+    }
+}
+
+/// Uzupełnia puste pole; zwraca, czy coś się zmieniło.
+fn fill<T>(known: &mut Option<T>, new: Option<T>) -> bool {
+    let changed = known.is_none() && new.is_some();
+    if changed {
+        *known = new;
+    }
+    changed
+}
+
+impl StationInfo {
+    /// Uzupełnia brakujące dane; dokładny lokator zastępuje przybliżony (add-cluster-cc11 D7).
+    fn merge(&mut self, new: Self) -> bool {
+        if self.grid.as_ref().is_some_and(|g| g.approx) && new.grid.as_ref().is_some_and(|g| !g.approx) {
+            self.grid = None;
+        }
+        // Bez `||`: każde pole ma się uzupełnić.
+        fill(&mut self.grid, new.grid)
+            | fill(&mut self.state, new.state)
+            | fill(&mut self.country, new.country)
+            | fill(&mut self.cqz, new.cqz)
+            | fill(&mut self.ituz, new.ituz)
+    }
+}
+
+/// Format, w którym serwer przysłał spot (add-cluster-cc11 D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpotFormat {
+    /// `DX de …` albo odpowiedź `sh/dx`.
+    Text,
+    Cc11,
 }
 
 /// Skąd przyszedł spot.
@@ -71,15 +140,62 @@ impl Spot {
     }
 }
 
-/// Linia serwera jako spot: `DX de …` albo wiersz odpowiedzi `sh/dx` w formacie DXSpider.
+/// Linia serwera jako spot z formatem: `CC11^…`, `DX de …` albo wiersz odpowiedzi `sh/dx`
+/// w formacie DXSpider.
 /// `now` to bieżący czas UTC w sekundach (do daty spotu z samą godziną).
-pub fn parse_line(line: &str, now: i64) -> Option<Spot> {
+pub fn parse_line(line: &str, now: i64) -> Option<(Spot, SpotFormat)> {
     let line = line.trim();
-    if line.len() > 6 && line[..6].eq_ignore_ascii_case("DX de ") {
+    if let Some(rest) = line.strip_prefix("CC11^") {
+        return Some((parse_cc11(rest)?, SpotFormat::Cc11));
+    }
+    let spot = if line.len() > 6 && line[..6].eq_ignore_ascii_case("DX de ") {
         parse_dx_de(&line[6..], now)
     } else {
         parse_show_dx(line)
+    };
+    Some((spot?, SpotFormat::Text))
+}
+
+/// Pola CC11 bez nagłówka (add-cluster-cc11 D1): kHz, DX, data, HHMMZ, komentarz, zgłaszający,
+/// numery krajów DX i zgłaszającego, węzeł, ITU i CQ DX, ITU i CQ zgłaszającego, a dalej stany,
+/// kraje i lokatory, po dwa w tej samej kolejności. Pola po zgłaszającym mogą nie istnieć.
+fn parse_cc11(rest: &str) -> Option<Spot> {
+    let fields: Vec<&str> = rest.split('^').map(str::trim).collect();
+    let &[khz, call, day, hour, comment, spotter, ref more @ ..] = fields.as_slice() else { return None };
+    // `^` w komentarzu przesuwa pola, więc zamiast numeru kraju wypada znak albo tekst.
+    if !more.iter().take(2).all(|f| f.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
     }
+    let (h, m) = hhmm(hour)?;
+    let time = date(day)? * 86_400 + i64::from(h) * 3600 + i64::from(m) * 60;
+    // Odstępy jak w zwykłym tekście, żeby komentarze tego samego spotu dały się porównać.
+    let comment = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut spot = build(time, khz, call, &comment, without_ssid(spotter))?;
+    let text = |n: usize| more.get(n).filter(|f| !f.is_empty()).map(|f| (*f).to_owned());
+    let zone = |n: usize, max: u8| more.get(n)?.parse().ok().filter(|z| (1..=max).contains(z));
+    let station = |ituz: usize, cqz: usize, texts: usize| StationInfo {
+        grid: more.get(texts + 4).and_then(|g| Grid::parse(g)),
+        state: text(texts).map(|s| s.to_uppercase()),
+        country: text(texts + 2),
+        cqz: zone(cqz, 40),
+        ituz: zone(ituz, 90),
+    };
+    spot.info = SpotInfo { dx: station(3, 4, 7), de: station(5, 6, 8), node: text(2) };
+    Some(spot)
+}
+
+/// Zgłaszający bez numeru sesji: GoCluster podaje `VE7XYZ-12`, a DXSpider sam `VE7XYZ`.
+fn without_ssid(spotter: &str) -> &str {
+    let spotter = without_mark(spotter);
+    match spotter.rsplit_once('-') {
+        Some((call, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => call,
+        _ => spotter,
+    }
+}
+
+/// Zgłaszający bez przyrostka automatu `-#` albo `-@`.
+fn without_mark(spotter: &str) -> &str {
+    spotter.strip_suffix("-#").or_else(|| spotter.strip_suffix("-@")).unwrap_or(spotter)
 }
 
 /// `<zgłaszający>: <kHz> <znak> <komentarz> <HHMM>Z [<lokator>]`
@@ -97,7 +213,10 @@ fn parse_dx_de(rest: &str, now: i64) -> Option<Spot> {
     if time > now + 300 {
         time -= 86_400;
     }
-    build(time, words[0], words[1], &words[2..t].join(" "), spotter)
+    let mut spot = build(time, words[0], words[1], &words[2..t].join(" "), spotter)?;
+    // Strefy CQ i ITU w tym miejscu nie da się odróżnić, więc liczy się tylko lokator.
+    spot.info.de.grid = words.get(t + 1).and_then(|w| Grid::parse(w));
+    Some(spot)
 }
 
 /// `<kHz> <znak> <DD-Mmm-RRRR> <HHMM>Z <komentarz> <<zgłaszający>>`
@@ -116,8 +235,7 @@ fn parse_show_dx(line: &str) -> Option<Spot> {
 fn build(time: i64, khz: &str, call: &str, comment: &str, spotter: &str) -> Option<Spot> {
     let freq_hz = khz_to_hz(khz)?;
     let dx_call = callsign(call)?;
-    let spotter = spotter.trim();
-    let spotter = spotter.strip_suffix("-#").or_else(|| spotter.strip_suffix("-@")).unwrap_or(spotter);
+    let spotter = without_mark(spotter.trim());
     // Zgłaszającym bywa też usługa (np. SOTAWATCH), więc cyfra nie jest wymagana.
     let spotter = spotter.to_ascii_uppercase();
     if spotter.is_empty() || spotter.len() > 20 || !spotter.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'-') {
@@ -136,6 +254,7 @@ fn build(time: i64, khz: &str, call: &str, comment: &str, spotter: &str) -> Opti
         spotter,
         sota_ref: find_sota(&comment),
         comment,
+        info: SpotInfo::default(),
         sources: Vec::new(),
     })
 }
@@ -197,6 +316,36 @@ pub fn mode_from_comment(comment: &str) -> Option<&'static str> {
     })
 }
 
+/// Pole, przez które spotu nie można wysłać (add-cluster-spotting D4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpotError {
+    Call,
+    /// Brak częstotliwości albo częstotliwość poza pasmami krótkofalarskimi.
+    Freq,
+    /// Znak inny niż drukowalny ASCII; koniec linii dopisałby serwerowi drugie polecenie.
+    Comment,
+}
+
+/// Komentarz spotu: emisja i niepuste referencje, każda po nazwie programu, np.
+/// `CW SOTA OK/KR-001` (add-cluster-spotting D4).
+pub fn spot_comment<'a>(mode: &'a str, refs: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let refs = refs.into_iter().filter(|(_, reference)| !reference.trim().is_empty());
+    let words = std::iter::once(mode).chain(refs.flat_map(|(programme, reference)| [programme, reference]));
+    words.map(str::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Polecenie `dx <kHz> <znak> <komentarz>` bez końca linii albo pierwsze błędne pole.
+pub fn spot_line(call: &str, freq_hz: Option<i64>, comment: &str) -> Result<String, SpotError> {
+    let call = callsign(call.trim()).ok_or(SpotError::Call)?;
+    let freq_hz = freq_hz.filter(|hz| band_for_freq(*hz).is_some()).ok_or(SpotError::Freq)?;
+    let comment = comment.trim();
+    if !comment.bytes().all(|b| b == b' ' || b.is_ascii_graphic()) {
+        return Err(SpotError::Comment);
+    }
+    let tenths = (freq_hz + 50) / 100;
+    Ok(format!("dx {}.{} {call} {comment}", tenths / 10, tenths % 10).trim_end().to_owned())
+}
+
 /// Lista spotów od najnowszych: bez duplikatów, z ostatnich [`SpotList::MAX_AGE`] sekund,
 /// najwyżej [`SpotList::MAX_LEN`] (dx-cluster, „Lista spotów”).
 #[derive(Debug, Clone, Default)]
@@ -204,6 +353,8 @@ pub struct SpotList {
     spots: Vec<Spot>,
     next_id: u64,
     plan: BandPlan,
+    /// Spoty ze zmienioną emisją albo referencją SOTA, dla [`SpotList::take_updated`].
+    updated: Vec<u64>,
 }
 
 impl SpotList {
@@ -243,7 +394,21 @@ impl SpotList {
             return changed;
         }
         if let Some(known) = self.spots.iter_mut().find(|s| s.is_duplicate(&spot)) {
-            // Ten sam spot z innego serwera: tylko dopisanie źródła (D2).
+            // Ten sam spot z innego serwera: dopisanie źródła (D2) i brakujących danych
+            // (add-cluster-cc11 D7).
+            if spot.comment.len() > known.comment.len() && spot.comment.starts_with(&known.comment) {
+                let before = (known.mode, known.sota_ref.take());
+                known.comment = spot.comment;
+                known.sota_ref = spot.sota_ref;
+                known.mode_from_freq = spot.mode.is_none();
+                known.mode = spot.mode;
+                known.apply_plan(&self.plan);
+                if before != (known.mode, known.sota_ref.clone()) {
+                    self.updated.push(known.id);
+                }
+                changed = true;
+            }
+            changed |= known.info.dx.merge(spot.info.dx) | known.info.de.merge(spot.info.de) | fill(&mut known.info.node, spot.info.node);
             for src in spot.sources {
                 if !known.sources.contains(&src) {
                     known.sources.push(src);
@@ -262,6 +427,11 @@ impl SpotList {
             changed = true;
         }
         changed
+    }
+
+    /// Numery spotów, które po uzupełnieniu mają inną emisję albo referencję SOTA; oddaje je raz.
+    pub fn take_updated(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.updated)
     }
 
     /// Usuwa wszystkie spoty; licznik numerów i granice pasm zostają (add-cluster-clear-menu D1).
@@ -291,6 +461,11 @@ mod tests {
     }
 
     const NOW: &str = "2026-12-18T12:50:00Z";
+
+    /// Sam spot, bez formatu.
+    fn parse_line(line: &str, now: i64) -> Option<Spot> {
+        super::parse_line(line, now).map(|(spot, _)| spot)
+    }
 
     /// Przykładowe sesje w formatach poszczególnych serwerów (`testdata/cluster`).
     fn spots(text: &str) -> Vec<Spot> {
@@ -390,6 +565,119 @@ mod tests {
         }
     }
 
+    // ---- CC11 (add-cluster-cc11) ----
+
+    const CC11: &str = "CC11^14062.0^OK1ABC/P^18-Dec-2026^1234Z^CW SOTA OK/KR-001 POTA OK-0012^SP9ABC^503^269^W1NODE^28^15^29^16^^^Czech Republic^Poland^JN89^KN09";
+
+    fn grid(text: &str, approx: bool) -> Option<Grid> {
+        Some(Grid { text: text.into(), approx })
+    }
+
+    /// Układ DXSpidera i GoClustera, wszystkie pola.
+    #[test]
+    fn cc11() {
+        let (s, format) = super::parse_line(CC11, at(NOW)).unwrap();
+        assert_eq!(format, SpotFormat::Cc11);
+        assert_eq!((s.dx_call.as_str(), s.freq_hz, s.band, s.spotter.as_str()), ("OK1ABC/P", 14_062_000, Some("20M"), "SP9ABC"));
+        assert_eq!(format_utc(s.time), "2026-12-18T12:34:00Z");
+        assert_eq!((s.mode, s.sota_ref.as_deref(), s.comment.as_str()), (Some("CW"), Some("OK/KR-001"), "CW SOTA OK/KR-001 POTA OK-0012"));
+        let station = |country: &str, ituz, cqz, grid| StationInfo { grid, state: None, country: Some(country.into()), cqz: Some(cqz), ituz: Some(ituz) };
+        assert_eq!(s.info, SpotInfo {
+            dx: station("Czech Republic", 28, 15, grid("JN89", false)),
+            de: station("Poland", 29, 16, grid("KN09", false)),
+            node: Some("W1NODE".into()),
+        });
+
+        let go = "CC11^14000.0^K1ABC^ 1-Jan-2027^0000Z^CW hello^VE7XYZ-12^291^1^N2WQ-2^8^5^2^3^MA^BC^United States^Canada^FN42^cn89";
+        let s = parse_line(go, at(NOW)).unwrap();
+        assert_eq!((format_utc(s.time).as_str(), s.spotter.as_str()), ("2027-01-01T00:00:00Z", "VE7XYZ"));
+        assert_eq!((s.info.dx.state.as_deref(), s.info.de.state.as_deref(), s.info.node.as_deref()), (Some("MA"), Some("BC"), Some("N2WQ-2")));
+        assert_eq!((s.info.dx.grid, s.info.de.grid), (grid("FN42", false), grid("CN89", true)), "małe litery: lokator wyliczony");
+        assert_eq!((s.info.dx.ituz, s.info.dx.cqz, s.info.de.ituz, s.info.de.cqz), (Some(8), Some(5), Some(2), Some(3)));
+    }
+
+    #[test]
+    fn cc11_bez_czesci_pol() {
+        let head = "CC11^14062.0^OK1ABC/P^18-Dec-2026^1234Z^CW^SP9ABC";
+        for tail in ["", "^503^269", "^^^^^^^^^^^^^", "^503^269^^0^41^x^^^^^^JN8^zz99^dalej"] {
+            let s = parse_line(&format!("{head}{tail}"), at(NOW)).unwrap_or_else(|| panic!("{tail}"));
+            assert_eq!((s.spotter.as_str(), s.info), ("SP9ABC", SpotInfo::default()), "{tail}");
+        }
+        for (spotter, expected) in [("DL8LAS-#", "DL8LAS"), ("DL8LAS-2-#", "DL8LAS"), ("SP9ABC-2", "SP9ABC"), ("SOTAWATCH", "SOTAWATCH")] {
+            let s = parse_line(&format!("CC11^14062.0^OK1ABC^18-Dec-2026^1234Z^^{spotter}^1^2"), at(NOW)).unwrap();
+            assert_eq!((s.spotter.as_str(), s.comment.as_str()), (expected, ""));
+        }
+    }
+
+    #[test]
+    fn cc11_uszkodzony() {
+        for l in [
+            "CC11^14062.0^OK1ABC/P",
+            "CC11^",
+            "CC11^14062.0^OK1ABC^18-Dec-2026^1234^CW^SP9ABC^1^2",
+            "CC11^14062.0^OK1ABC^18-Xxx-2026^1234Z^CW^SP9ABC^1^2",
+            "CC11^14062.0^OK1ABC^18-Dec-2026^1234Z^CW^up 2^SP9ABC^1^2^NODE",
+            // Reszta komentarza wygląda jak nazwa zgłaszającego.
+            "CC11^14062.0^OK1ABC^18-Dec-2026^1234Z^CW^up^SP9ABC^1^2^NODE",
+        ] {
+            assert_eq!(parse_line(l, at(NOW)), None, "{l}");
+        }
+    }
+
+    /// Po godzinie w zwykłym tekście może stać lokator, strefa albo stan.
+    #[test]
+    fn slowo_po_godzinie() {
+        for (word, expected) in [("JO90", grid("JO90", false)), ("JO90XA", grid("JO90XA", false)), ("15", None), ("CA", None), ("MA", None), ("", None)] {
+            let line = format!("DX de SP9XYZ:    14025.0  DL1ABC       CW up 1                        1234Z {word}");
+            let (s, format) = super::parse_line(&line, at(NOW)).unwrap();
+            assert_eq!((s.info, format), (SpotInfo { de: StationInfo { grid: expected, ..Default::default() }, ..Default::default() }, SpotFormat::Text), "{word}");
+        }
+    }
+
+    const FULL: &str = "CC11^14062.0^OK1ABC/P^18-Dec-2026^1234Z^QRP portable  up 5 SOTA OK/KR-001^SP9ABC-2^503^269^W1NODE^28^15^28^15^^^Czech Republic^Poland^JN89^kn09";
+    const SHORT: &str = "DX de SP9ABC:    14062.0  OK1ABC/P     QRP portable up 5 SOTA OK/KR-0 1234Z KN09";
+
+    fn from(line: &str, server: u32) -> Spot {
+        Spot { sources: vec![SpotSource::Server(server)], ..parse_line(line, at(NOW)).unwrap() }
+    }
+
+    /// Ten sam spot w dwóch formatach: jeden wpis i te same dane w obu kolejnościach.
+    #[test]
+    fn laczenie_danych() {
+        let now = at(NOW);
+        for (lines, updated) in [([SHORT, FULL], true), ([FULL, SHORT], false)] {
+            let mut l = SpotList::default();
+            assert!(l.add(from(lines[0], 1), now));
+            assert_eq!(l.spots()[0].sota_ref.is_none(), updated);
+            assert!(l.add(from(lines[1], 2), now));
+            let [s] = l.spots() else { panic!("{:?}", l.spots()) };
+            assert_eq!((s.comment.as_str(), s.sota_ref.as_deref()), ("QRP portable up 5 SOTA OK/KR-001", Some("OK/KR-001")));
+            assert_eq!((s.mode, s.mode_from_freq), (Some("CW"), true), "emisja nadal z częstotliwości");
+            assert_eq!((&s.info.dx.grid, &s.info.de.grid), (&grid("JN89", false), &grid("KN09", false)), "dokładny zastępuje wyliczony");
+            assert_eq!((s.info.node.as_deref(), s.info.dx.country.as_deref()), (Some("W1NODE"), Some("Czech Republic")));
+            assert_eq!(s.sources, [SpotSource::Server(1), SpotSource::Server(2)]);
+            let id = s.id;
+            assert_eq!(l.take_updated(), if updated { vec![id] } else { vec![] });
+            assert!(l.take_updated().is_empty());
+            assert!(!l.add(from(SHORT, 1), now) && !l.add(from(FULL, 2), now), "nic nowego");
+        }
+    }
+
+    #[test]
+    fn laczenie_komentarzy() {
+        let now = at(NOW);
+        let line = |comment: &str| format!("DX de SP9ABC: 14205.0 OK1ABC {comment} 1234Z");
+        let merged = |first: &str, second: &str| {
+            let mut l = SpotList::default();
+            l.add(from(&line(first), 1), now);
+            l.add(from(&line(second), 2), now);
+            (l.spots()[0].comment.clone(), l.spots()[0].mode)
+        };
+        assert_eq!(merged("tnx", "CW up 1"), ("tnx".into(), Some("SSB")), "inny komentarz nie zastępuje");
+        assert_eq!(merged("", "FT8 -10"), ("FT8 -10".into(), Some("FT8")));
+        assert_eq!(merged("tnx AM", "tnx AMATEUR"), ("tnx AMATEUR".into(), Some("SSB")), "ucięte słowo nie jest emisją");
+    }
+
     #[test]
     fn duplikaty() {
         let a = parse_line("DX de SP9XYZ: 14025.0 DL1ABC CW 1234Z", at(NOW)).unwrap();
@@ -414,6 +702,7 @@ mod tests {
             spotter: "SP9XYZ".into(),
             comment: String::new(),
             sota_ref: None,
+            info: SpotInfo::default(),
             sources: Vec::new(),
         }
     }
@@ -503,6 +792,39 @@ mod tests {
         assert_eq!(listed_mode("SSB", 14_025_000), Some("SSB"), "komentarz ma pierwszeństwo");
         assert_eq!(listed_mode("CQ", 432_200_000), None, "pasmo spoza tabeli");
         assert_eq!(listed_mode("CWT", 14_090_000), Some(DIGI), "tylko całe słowa");
+    }
+
+    #[test]
+    fn komentarz_wysylanego_spotu() {
+        let all = [("SOTA", "SP/BZ-001"), ("POTA", " PL-0001 "), ("WWFF", ""), ("IOTA", "EU-024")];
+        assert_eq!(spot_comment("SSB", all), "SSB SOTA SP/BZ-001 POTA PL-0001 IOTA EU-024");
+        assert_eq!(spot_comment(" CW ", [("SOTA", " ")]), "CW");
+        assert_eq!(spot_comment("", [("WWFF", "SPFF-0001")]), "WWFF SPFF-0001");
+        assert_eq!(spot_comment("", []), "");
+        // Własny parser odczytuje z podpowiedzi tę samą emisję i referencję.
+        let comment = spot_comment("CW", [("SOTA", "OK/KR-001")]);
+        let s = parse_line(&format!("DX de SP9XYZ:  14062.0  OK1ABC/P  {comment}  1249Z"), at(NOW)).unwrap();
+        assert_eq!((s.mode, s.sota_ref.as_deref(), s.comment.as_str()), (Some("CW"), Some("OK/KR-001"), "CW SOTA OK/KR-001"));
+    }
+
+    #[test]
+    fn linia_wysylanego_spotu() {
+        let line = |hz: i64, comment: &str| spot_line(" ok1abc/p ", Some(hz), comment);
+        assert_eq!(line(14_062_000, "CW SOTA OK/KR-001").unwrap(), "dx 14062.0 OK1ABC/P CW SOTA OK/KR-001");
+        assert_eq!(line(14_062_049, "").unwrap(), "dx 14062.0 OK1ABC/P", "pusty komentarz");
+        assert_eq!(line(14_062_050, " ").unwrap(), "dx 14062.1 OK1ABC/P");
+        assert_eq!(line(7_029_960, "up 1").unwrap(), "dx 7030.0 OK1ABC/P up 1");
+        for call in ["", "ABC", "123", "OK1 ABC", "OK1ABC\r\n", "OK1ABĆ"] {
+            // Odstępy na końcach są obcinane, więc sam koniec linii po znaku nie szkodzi.
+            let expected = if call.trim() == "OK1ABC" { Ok("dx 14062.0 OK1ABC".to_owned()) } else { Err(SpotError::Call) };
+            assert_eq!(spot_line(call, Some(14_062_000), ""), expected, "{call:?}");
+        }
+        for hz in [None, Some(0), Some(-7_030_000), Some(14_500_000)] {
+            assert_eq!(spot_line("OK1ABC", hz, ""), Err(SpotError::Freq), "{hz:?}");
+        }
+        for comment in ["głośno", "CW\r\nbye", "CW\ttnx", "CW\u{7f}!", "CW\u{ff}!"] {
+            assert_eq!(line(14_062_000, comment), Err(SpotError::Comment), "{comment:?}");
+        }
     }
 
     /// add-cluster-clear-menu 1.1: nowe numery po czyszczeniu, te same granice, spot może wrócić.

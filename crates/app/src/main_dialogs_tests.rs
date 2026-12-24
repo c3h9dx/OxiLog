@@ -67,6 +67,10 @@ fn summary(app: &mut App) {
 
 async fn open(app: &mut App, kind: MainDialog) {
     match kind {
+        MainDialog::Spot => {
+            log(app).spot = Some(Default::default());
+            send(app, Message::Wake);
+        }
         MainDialog::LogInfo => send(app, Message::Cmd(Command::LogInfo)),
         MainDialog::Report => {
             log(app).show_report("Raport".into(), (1..=15).map(|i| format!("wiersz {i}")).collect(), vec![]);

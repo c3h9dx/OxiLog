@@ -6,9 +6,11 @@ use iced::widget::canvas::{Path, Stroke};
 use iced::widget::{Space, button, canvas, checkbox, column, container, mouse_area, pick_list, row, rule, scrollable, stack, text, text_input};
 use iced::{Alignment, Fill, Point, Rectangle, Renderer, Size, Theme, mouse};
 
+use oxilog_core::spot::SpotFormat;
+
 use super::{El, PROFILE_LIST_W, SIZE, btn, error, input, label, labelled, pick, strong, tip, vscroll, weak};
 use crate::app::{App, ClusterFilterChoice, Message, ServerField, TableId, unix_now};
-use crate::bandmap::{menu_at, menu_catcher, menu_height, menu_item, menu_place};
+use crate::bandmap::{menu_at, menu_catcher, menu_height, menu_item, menu_place, text_width};
 use crate::cluster::{BandFilter, ClusterServer, ClusterSettings, ClusterStatus, FILTER_BANDS};
 use crate::column_menu::{RightClick, RightClickArea};
 use crate::dxcc_state::{Mark, SpotMarks};
@@ -20,6 +22,10 @@ use crate::table::{Bars, HEADER_RULE_H, ROW_H, bars, bold, fit_widths, horizonta
 /// Lista serwerów i pola wybranego serwera na karcie Cluster.
 pub(crate) const SERVER_LIST_ID: &str = "server-list";
 pub(crate) const SERVER_FIELDS_ID: &str = "server-fields";
+
+/// Pole wyboru serwera i odstęp przed jego nazwą.
+const CHECK_SIZE: f32 = 14.0;
+const CHECK_GAP: f32 = 8.0;
 
 pub(crate) const WIDTHS: [f32; 8] = [52.0, 110.0, 76.0, 56.0, 96.0, 260.0, 96.0, 110.0];
 
@@ -53,7 +59,7 @@ pub struct SpotLook {
 
 /// Wiek spotu w pełnych minutach; poniżej minuty, także przy czasie z przyszłości, „Teraz”
 /// (show-spot-age D1).
-fn age(now: i64, time: i64) -> String {
+pub(super) fn age(now: i64, time: i64) -> String {
     match (now - time) / 60 {
         ..1 => tr!("cluster-age-now"),
         minutes => tr!("cluster-age-min", count = minutes),
@@ -126,10 +132,13 @@ impl App {
         }
     }
 
-    /// Pasek serwerów: pole wyboru „połączony” i ikonka stanu (kilka serwerów naraz, D1).
+    /// Pasek serwerów: pole wyboru „połączony” i ikonka stanu (kilka serwerów naraz, D1). Nazwa
+    /// serwera do spotów jest pogrubiona, a prawy przycisk na nazwie otwiera menu serwera
+    /// (add-cluster-spotting D7).
     pub(crate) fn cluster_servers(&self) -> El<'_> {
         let c = &self.settings.cluster;
         let mut servers = row![].spacing(14).align_y(Alignment::Center);
+        let target = self.spot_server().map(|s| s.id);
         for s in &c.servers {
             let conn = self.clusters.get(&s.id);
             let id = s.id;
@@ -138,14 +147,26 @@ impl App {
                 Some(conn) => tip(canvas(StatusIcon(conn.status)).width(StatusIcon::SIZE).height(StatusIcon::SIZE), StatusIcon(conn.status).hint()),
                 None => Space::new().width(StatusIcon::SIZE).height(StatusIcon::SIZE).into(),
             };
-            servers = servers.push(
-                row![
-                    checkbox(conn.is_some()).label(s.name.clone()).on_toggle(move |on| Message::ClusterToggle(id, on)).style(style::check).size(14).text_size(SIZE),
-                    icon,
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            );
+            // Szerokość pogrubionej nazwy, także bez pogrubienia: zmiana serwera nie przesuwa paska.
+            let width = CHECK_SIZE + CHECK_GAP + text_width(&s.name, SIZE as f32, true).ceil() + 1.0;
+            let mut name = checkbox(conn.is_some())
+                .label(s.name.clone())
+                .on_toggle(move |on| Message::ClusterToggle(id, on))
+                .style(style::check)
+                .size(CHECK_SIZE)
+                .spacing(CHECK_GAP)
+                .text_size(SIZE)
+                .text_wrapping(text::Wrapping::None)
+                .width(width);
+            if target == Some(id) {
+                name = name.font(bold());
+            }
+            let name = RightClickArea::new(name, move |click: RightClick| Message::ServerMenu(Some((id, click.in_view))));
+            let name: El<'_> = match self.server_hint(id) {
+                Some(hint) => tip(name, hint),
+                None => name.into(),
+            };
+            servers = servers.push(row![name, icon].spacing(4).align_y(Alignment::Center));
         }
         if c.servers.is_empty() {
             servers = servers.push(weak(tr!("cluster-no-server")));
@@ -157,6 +178,19 @@ impl App {
             );
         }
         servers.into()
+    }
+
+    /// Dymek nad nazwą połączonego serwera: format spotów, a przy serwerze do spotów także
+    /// powód pogrubienia (add-cluster-cc11 D5).
+    pub(crate) fn server_hint(&self, id: u32) -> Option<String> {
+        let conn = self.clusters.get(&id).filter(|c| c.status == ClusterStatus::Connected)?;
+        let format = match conn.format {
+            Some(SpotFormat::Text) => tr!("cluster-format-text"),
+            Some(SpotFormat::Cc11) => tr!("cluster-format-cc11"),
+            None => tr!("cluster-format-unknown"),
+        };
+        let target = self.spot_server().is_some_and(|s| s.id == id);
+        Some(if target { format!("{format}\n{}", tr!("cluster-spot-target")) } else { format })
     }
 
     pub(super) fn cluster_window(&self) -> El<'_> {
@@ -217,7 +251,14 @@ impl App {
             let to = pick_list(targets, target, |p| Message::ClusterTarget(p.value)).style(style::pick).text_size(SIZE);
             col = col.push(rule::horizontal(1)).push(log).push(row![to, field, btn(tr!("cluster-send"), send)].spacing(6).align_y(Alignment::Center));
         }
-        col.into()
+        // Stos jest także przy zamkniętym menu, żeby otwarcie nie kasowało przewinięcia.
+        let menu = self.server_menu.and_then(|(id, at)| Some((c.server(id)?, at)));
+        let Some((server, at)) = menu else { return stack![col, Space::new()].into() };
+        let here = self.takes_spots(server).then_some(Message::ClusterSpotServer(server.id));
+        let menu = iced::widget::responsive(move |size| {
+            menu_at(menu_place(at, size, menu_height(1)), [menu_item(tr!("cluster-spot-here"), here.clone())])
+        });
+        stack![col, menu_catcher(Message::ServerMenu(None)), menu].into()
     }
 
     /// Tabela spotów z menu podręcznym nad nią. Stos jest także przy zamkniętym menu, żeby
@@ -271,6 +312,8 @@ impl App {
         let count = ((viewport_height / ROW_H).ceil() as usize + 2).min(spots.len() - first);
         let mut body = column![Space::new().height(first as f32 * ROW_H)];
         let now = unix_now();
+        let me = crate::map::positions(self).0;
+        let menu_open = self.cluster_menu.is_some() || self.server_menu.is_some();
         for (n, s) in spots[first..first + count].iter().enumerate() {
             let t13 = |v: String| -> El<'static> { Ellipsis::new(v, 13.0).into() };
             // Oznaczenie kraju trafia na znak DX, a oznaczenie pasma na częstotliwość.
@@ -301,7 +344,8 @@ impl App {
                     .into()
             });
             let line = container(row(line_cells)).style(move |theme| spot_row_style(theme, look.multiplier, selected, odd));
-            body = body.push(mouse_area(line).on_press(Message::SpotClick(s.id)).on_double_click(Message::SpotOpen(s.id)));
+            let line = mouse_area(line).on_press(Message::SpotClick(s.id)).on_double_click(Message::SpotOpen(s.id));
+            body = body.push(super::spot_hint::with_hint(line, (!menu_open).then(|| self.spot_hint(s, me, now))));
         }
         body = body.push(Space::new().height((spots.len() - first - count) as f32 * ROW_H));
         let rows = scrollable(body.width(total))
@@ -365,7 +409,11 @@ impl App {
         fields = fields
             .push(line(tr!("settings-cluster-login"), input(&tr!("settings-cluster-login-hint"), &s.login, 120.0, edit(ServerField::Login))))
             .push(weak(tr!("settings-cluster-note")))
-            .push(checkbox(s.connect_on_start).label(tr!("settings-cluster-on-start")).on_toggle(Message::ClusterOnStart).style(style::check).size(14).text_size(SIZE));
+            .push(column![label(tr!("settings-cluster-commands")), input("", &s.login_commands, 0.0, edit(ServerField::Commands)).width(Fill)].spacing(2))
+            .push(weak(tr!("settings-cluster-commands-note")))
+            .push(checkbox(s.connect_on_start).label(tr!("settings-cluster-on-start")).on_toggle(Message::ClusterOnStart).style(style::check).size(14).text_size(SIZE))
+            .push(checkbox(s.no_spots).label(tr!("settings-cluster-no-spots")).on_toggle(Message::ClusterNoSpots).style(style::check).size(14).text_size(SIZE))
+            .push(weak(tr!("settings-cluster-no-spots-note")));
         column![
             vscroll(fields).id(SERVER_FIELDS_ID).height(Fill),
             rule::horizontal(1),

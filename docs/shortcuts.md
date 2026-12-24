@@ -8,6 +8,7 @@ Na macOS zamiast Ctrl jest Cmd, a zamiast Alt jest Option.
 |---|---|
 | Ctrl+L | Przełącza tryb Standard / Contest. |
 | Ctrl+O | Otwiera wybór operatora. |
+| Ctrl+P | Otwiera okno Spot z danymi z New QSO. Enter w oknie wysyła spot, Esc zamyka je bez wysłania. |
 | Ctrl+, | Otwiera Ustawienia. |
 | Ctrl+↑, Ctrl+↓ | W oknie Operator: przesuwa wyróżnienie na liście. Enter zatwierdza wybór. |
 | Esc | W oknie Operator: wybiera „brak operatora”. Nie działa przy włączonej opcji multi-op. |

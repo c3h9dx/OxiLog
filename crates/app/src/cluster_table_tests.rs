@@ -79,7 +79,7 @@ async fn found(app: &App, size: Size) -> Found {
 
 fn spot(n: usize, call: &str, comment: &str) -> Spot {
     Spot { id: 0, time: unix_now(), dx_call: call.into(), freq_hz: 14_000_000 + 1_000 * n as i64, band: Some("20M"), mode: Some("CW"),
-        spotter: "SP1ABC".into(), comment: comment.into(), sota_ref: None, sources: vec![SpotSource::Server(901), SpotSource::Server(902)],
+        spotter: "SP1ABC".into(), comment: comment.into(), sota_ref: None, info: Default::default(), sources: vec![SpotSource::Server(901), SpotSource::Server(902)],
         mode_from_freq: false, outside: false }
 }
 

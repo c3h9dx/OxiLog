@@ -69,6 +69,8 @@ pub enum Command {
     /// Eksport logu albo QSO widocznych w oknie Log do pliku ADIF.
     ExportAdif,
     ExportCabrillo,
+    /// Log → Wyślij spot… i przycisk Spot w New QSO (add-cluster-spotting D6).
+    SendSpot,
     /// Dyplomy → Eksportuj SOTA CSV… (add-sota-csv-export).
     ExportSota,
     /// Synchronizacja → Udostępnij log: włącza i wyłącza (add-log-sync-network).
@@ -103,13 +105,14 @@ pub enum Command {
 
 impl Command {
     /// Pozycje menu Log, w kolejności.
-    pub const LOG_MENU: [(Command, &'static str); 7] = [
+    pub const LOG_MENU: [(Command, &'static str); 8] = [
         (Command::NewLog, "menu-new-log"),
         (Command::OpenLog, "menu-open-log"),
         (Command::LogInfo, "menu-log-info"),
         (Command::RecalcDxcc, "menu-recalc-dxcc"),
         (Command::ImportAdif, "menu-import-adif"),
         (Command::ExportAdif, "menu-export-adif"),
+        (Command::SendSpot, "menu-send-spot"),
         (Command::CloseLog, "menu-close-log"),
     ];
 
@@ -131,6 +134,7 @@ impl Command {
             | Command::ImportConfirmations(_)
             | Command::ImportAdif
             | Command::ExportCabrillo
+            | Command::SendSpot
             | Command::ExportSota
             | Command::ShareLog
             | Command::NetworkLogs
@@ -212,6 +216,16 @@ impl RefKind {
             RefKind::Pota => oxilog_core::field::POTA_REF,
             RefKind::Wwff => oxilog_core::field::WWFF_REF,
             RefKind::Iota => oxilog_core::field::IOTA,
+        }
+    }
+
+    /// Nazwa programu, taka sama w każdym języku.
+    pub fn programme(self) -> &'static str {
+        match self {
+            RefKind::Sota => "SOTA",
+            RefKind::Pota => "POTA",
+            RefKind::Wwff => "WWFF",
+            RefKind::Iota => "IOTA",
         }
     }
 
@@ -993,6 +1007,10 @@ pub struct OpenLog {
     pub cabrillo: Option<crate::cabrillo_app::Dialog>,
     pub adif_export: Option<crate::adif_app::AdifExport>,
     pub sota_export: Option<crate::sota_app::SotaDialog>,
+    /// Okno Spot (add-cluster-spotting D5).
+    pub spot: Option<crate::app::spot_app::SpotDialog>,
+    /// Ostatnie QSO zapisane w New QSO od otwarcia logu: dane spotu przy pustym polu znaku.
+    pub last_saved: Option<Qso>,
     /// Stan „zrobione/potwierdzone” logu (add-dxcc D4).
     pub dxcc: crate::dxcc_state::DxccState,
     /// Stan okna Dyplomy (add-awards D2).
@@ -1070,6 +1088,8 @@ impl OpenLog {
             adif_import: None,
             adif_export: None,
             sota_export: None,
+            spot: None,
+            last_saved: None,
             cabrillo: None,
             dxcc: Default::default(),
             awards: Default::default(),
@@ -1730,6 +1750,7 @@ impl Core {
                 log.contest_sent.remove("serial");
                 fx.contest_saved = true;
                 log.selected = Some(id);
+                log.last_saved = Some(q);
                 self.send(Request::QsoRow { id }, Kind::Row);
             }
             Some(Kind::EditLoaded) => {
@@ -2097,7 +2118,7 @@ mod tests {
         assert!(e.show_propagation);
 
         e.vucc_grids = "JO90,JO91".into();
-        let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14025.0  JA1ABC  CW  1244Z", 1_797_000_000).unwrap();
+        let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14025.0  JA1ABC  CW  1244Z", 1_797_000_000).unwrap().0;
         e.apply_spot(&spot);
         assert_eq!(e.propagation_summary(), "");
         assert!(e.show_propagation, "spot nie zwija sekcji");
@@ -2128,7 +2149,7 @@ mod tests {
 
     #[test]
     fn spot_do_new_qso() {
-        let spot = oxilog_core::spot::parse_line("DX de SOTAWATCH:  14062.0  OK1ABC/P     SOTA OK/KR-001 CW   1244Z", 1_797_000_000).unwrap();
+        let spot = oxilog_core::spot::parse_line("DX de SOTAWATCH:  14062.0  OK1ABC/P     SOTA OK/KR-001 CW   1244Z", 1_797_000_000).unwrap().0;
         let mut e = Entry { call: "DL1ABC".into(), rst_sent: "599".into(), grid: "JO62".into(), mode: "SSB".into(), ..Default::default() };
         e.set_freq("7150".into());
         e.refs.set(RefKind::Pota, "SP-0001".into());
@@ -2140,7 +2161,7 @@ mod tests {
         assert_eq!((e.rst_sent.as_str(), e.grid.as_str(), e.refs.pota.as_str()), ("", "", ""), "pozostałe pola łączności wyczyszczone");
         assert!(e.focus_call);
         // Spot bez znanej emisji zostawia emisję z New QSO.
-        let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14074.0  JA1XYZ  -12dB  1244Z", 1_797_000_000).unwrap();
+        let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14074.0  JA1XYZ  -12dB  1244Z", 1_797_000_000).unwrap().0;
         e.apply_spot(&spot);
         assert_eq!((e.mode.as_str(), e.refs.sota.as_str()), ("CW", ""));
         // Tak samo spot z nieznaną emisją cyfrową (add-band-segments D5).

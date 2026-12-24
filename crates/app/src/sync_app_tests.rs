@@ -329,6 +329,7 @@ async fn pobranie_logu() {
     connect(&mut master, &mut slave).await;
     download(&mut master, &mut slave).await;
     assert!(master.sync.logs.is_none());
+    assert!(master.core.log.as_ref().unwrap().last_saved.is_none(), "pobrane QSO nie jest podpowiedzią spotu");
     let report = |app: &App| app.core.log.as_ref().unwrap().report.clone().unwrap().lines;
     assert_eq!(report(&master)[..3], ["Nowe QSO: 47", "Pobrane wcześniej: 0", "Utworzone profile: 1"]);
     until(&mut master, |a| a.core.log.as_ref().is_some_and(|l| l.rows.len() == 47 && l.profiles.len() == 2)).await;

@@ -339,7 +339,7 @@ mod tests {
             outside: false,
             spotter: "SP1AAA".into(),
             comment: comment.into(),
-            sota_ref: sota.map(str::to_owned),
+            sota_ref: sota.map(str::to_owned), info: Default::default(),
             sources: vec![],
         }
     }

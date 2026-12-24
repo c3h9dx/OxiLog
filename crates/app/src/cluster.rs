@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use oxilog_core::spot::{Spot, SpotSource, parse_line};
+use oxilog_core::spot::{Spot, SpotFormat, SpotSource, parse_line};
 use iced::futures::{SinkExt, Stream};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,11 +26,32 @@ pub struct ClusterServer {
     /// Znak logowania; pusty: znak stacji aktywnego Profilu QSO.
     pub login: String,
     pub connect_on_start: bool,
+    /// „Nie wysyłaj spotów”: serwer tylko do odbioru (add-cluster-spotting D2).
+    pub no_spots: bool,
+    /// Polecenia po zalogowaniu, rozdzielone dosłownym `\n` (add-cluster-cc11 D2).
+    pub login_commands: String,
+}
+
+/// Domyślne polecenia: format CC11 i pięć ostatnich spotów.
+pub const LOGIN_COMMANDS: &str = r"set/ve7cc\nsh/dx 5";
+
+impl ClusterServer {
+    /// Niepuste polecenia po zalogowaniu, w kolejności, bez znaków sterujących.
+    pub fn commands(&self) -> Vec<String> {
+        let text = self.login_commands.replace(r"\n", "\n");
+        let clean = |line: &str| line.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned();
+        text.split('\n').map(clean).filter(|c| !c.is_empty()).collect()
+    }
+
+    /// Nazwa w komunikatach; bez nazwy adres.
+    pub fn label(&self) -> &str {
+        Some(self.name.trim()).filter(|n| !n.is_empty()).unwrap_or(&self.host)
+    }
 }
 
 impl Default for ClusterServer {
     fn default() -> Self {
-        Self { id: 0, name: String::new(), host: String::new(), port: 7300, login: String::new(), connect_on_start: false }
+        Self { id: 0, name: String::new(), host: String::new(), port: 7300, login: String::new(), connect_on_start: false, no_spots: false, login_commands: LOGIN_COMMANDS.into() }
     }
 }
 
@@ -67,6 +88,8 @@ pub struct ClusterSettings {
     pub band_filter: BandFilter,
     /// Widoczność spotów z WSJT-X w oknie Cluster (add-wsjt-x-udp D3).
     pub show_wsjtx: bool,
+    /// Serwer do spotów wskazany ręcznie; zostaje po rozłączeniu (add-cluster-spotting D2).
+    pub spot_server: Option<u32>,
 }
 
 impl Default for ClusterSettings {
@@ -74,9 +97,11 @@ impl Default for ClusterSettings {
         // Adresy sprawdzone 2026-12-18 połączeniem bez logowania (D5).
         let server = |id: u32, name: &str, host: &str| ClusterServer { id, name: name.into(), host: host.into(), ..Default::default() };
         Self {
-            servers: vec![server(1, "SOTA", "cluster.sota.org.uk"), server(2, "GB7DJK (DXSpider)", "gb7djk.dxcluster.net")],
+            // Serwer SOTA nie przyjmuje spotów.
+            servers: vec![ClusterServer { no_spots: true, ..server(1, "SOTA", "cluster.sota.org.uk") }, server(2, "GB7DJK (DXSpider)", "gb7djk.dxcluster.net")],
             band_filter: BandFilter::All,
             show_wsjtx: true,
+            spot_server: None,
         }
     }
 }
@@ -143,6 +168,13 @@ pub struct ClusterConn {
     pub target: ClusterTarget,
     pub cmd: Option<mpsc::UnboundedSender<ClusterCommand>>,
     pub status: ClusterStatus,
+    /// Program wysłał znak logowania w tym połączeniu, więc serwer może przyjąć spot
+    /// (add-cluster-spotting D1).
+    pub logged_in: bool,
+    /// Format ostatniego spotu z tego połączenia (add-cluster-cc11 D5).
+    pub format: Option<SpotFormat>,
+    /// Spoty przekazane zadaniu, na których wynik program czeka (add-cluster-spotting D3).
+    pub pending: Vec<PendingSpot>,
     /// Stan wpisów w Dzienniku: wpis o łączeniu, połączenie, wpis o nieudanym łączeniu.
     pub announced: bool,
     pub was_connected: bool,
@@ -151,8 +183,25 @@ pub struct ClusterConn {
 
 impl ClusterConn {
     pub fn new(target: ClusterTarget) -> Self {
-        Self { target, cmd: None, status: ClusterStatus::Connecting, announced: false, was_connected: false, fail_logged: false }
+        Self { target, cmd: None, status: ClusterStatus::Connecting, logged_in: false, format: None, pending: Vec::new(), announced: false, was_connected: false, fail_logged: false }
     }
+
+    /// Serwer we wpisach Dziennika: nazwa (bez niej adres) i cel połączenia.
+    pub fn log_name(&self, server: Option<&ClusterServer>) -> String {
+        let ClusterTarget { host, port, .. } = &self.target;
+        let name = server.map(|s| s.name.trim()).filter(|n| !n.is_empty()).unwrap_or(host);
+        format!("{name} ({host}:{port})")
+    }
+}
+
+/// Spot przekazany zadaniu połączenia: numer próby i dane do komunikatu o wyniku.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSpot {
+    pub attempt: u64,
+    pub call: String,
+    pub freq_hz: i64,
+    pub server: String,
+    pub line: String,
 }
 
 /// Dokąd i z jakim znakiem się łączyć; zmiana to nowe połączenie.
@@ -180,6 +229,9 @@ impl ClusterTarget {
 pub enum ClusterCommand {
     /// Polecenie tekstowe do serwera (np. `sh/dx 30`).
     Send(String),
+    /// Spot: linia trafia do serwera tylko po zalogowaniu, a wynik wraca z numerem próby
+    /// (add-cluster-spotting D3).
+    Spot { attempt: u64, line: String },
     /// Rozłączenie przez użytkownika: koniec zadania bez ponownego łączenia.
     Disconnect,
 }
@@ -196,8 +248,17 @@ pub enum ClusterEvent {
     /// Zadanie gotowe; kanał poleceń.
     Ready(mpsc::UnboundedSender<ClusterCommand>),
     Status(ClusterStatus),
+    /// Znak logowania wysłany (add-cluster-spotting D1).
+    LoggedIn,
+    /// Serwer odpowiedział na znak i o nic nie pyta, więc można wysłać polecenia po zalogowaniu;
+    /// raz na połączenie (add-cluster-cc11 D3).
+    AcceptsCommands,
+    /// Linia spotu zapisana do połączenia albo spot, który nie dotarł do serwera.
+    SpotSent(u64),
+    SpotFailed(u64),
     /// Linie z jednego odczytu: wszystkie do konsoli, rozpoznane spoty do listy.
-    Received { lines: Vec<String>, spots: Vec<Spot> },
+    /// `format`: format ostatniego z tych spotów.
+    Received { lines: Vec<String>, spots: Vec<Spot>, format: Option<SpotFormat> },
 }
 
 /// Czasy zadania (w testach krótsze).
@@ -207,6 +268,8 @@ struct Timing {
     backoff: &'static [Duration],
     /// Czas oczekiwania na zachętę do logowania.
     login_wait: Duration,
+    /// Czas oczekiwania na odpowiedź serwera na znak (add-cluster-cc11 D3).
+    reply_wait: Duration,
     connect_timeout: Duration,
     /// TCP keepalive: cisza przed pierwszą sondą, odstęp sond i ich liczba. Bez tego zerwanie
     /// sieci (odłączenie kabla, Wi‑Fi) nie daje błędu odczytu i połączenie wisi jako „połączony”.
@@ -229,6 +292,7 @@ const TIMING: Timing = Timing {
         Duration::from_secs(60),
     ],
     login_wait: Duration::from_secs(3),
+    reply_wait: Duration::from_secs(3),
     connect_timeout: Duration::from_secs(10),
     // Martwe połączenie wykryte najpóźniej 20 s + 4 × 5 s = 40 s po ostatnich danych.
     keepalive: (Duration::from_secs(20), Duration::from_secs(5), 4),
@@ -339,6 +403,43 @@ fn is_login_prompt(text: &str) -> bool {
     ["login:", "call:", "callsign:"].iter().any(|p| t.ends_with(p))
 }
 
+/// Odpowiedź serwera na znak logowania (add-cluster-cc11 D3).
+struct Reply {
+    login: String,
+    /// Początek linii, który był już przed wysłaniem znaku: zwykle samo pytanie o znak.
+    asked: String,
+    /// Kiedy przestać czekać na odpowiedź; `None`: czas minął.
+    deadline: Option<tokio::time::Instant>,
+    /// Ostatni niepusty tekst serwera po wysłaniu znaku.
+    last: String,
+}
+
+impl Reply {
+    /// Czy serwer czeka na znak albo hasło.
+    fn is_question(text: &str) -> bool {
+        is_login_prompt(text) || text.trim_end().to_ascii_lowercase().ends_with("password:")
+    }
+
+    /// Nowe linie i niezakończony fragment; zwraca, czy serwer przyjmuje polecenia.
+    fn feed(&mut self, lines: &[String], pending: &str) -> bool {
+        let mut answered = false;
+        for line in lines {
+            let asked = std::mem::take(&mut self.asked);
+            let line = line.strip_prefix(asked.as_str()).unwrap_or(line).trim();
+            if line.is_empty() {
+                continue;
+            }
+            answered |= !line.eq_ignore_ascii_case(&self.login) && !Self::is_question(line);
+            self.last = line.to_owned();
+        }
+        let pending = pending.strip_prefix(self.asked.as_str()).unwrap_or(pending).trim();
+        if !pending.is_empty() {
+            self.last = pending.to_owned();
+        }
+        answered && !Self::is_question(&self.last)
+    }
+}
+
 /// Dekoder strumienia telnet: usuwa sekwencje IAC i dzieli tekst na linie.
 #[derive(Debug, Default)]
 struct Telnet {
@@ -424,6 +525,8 @@ async fn session(stream: TcpStream, target: &ClusterTarget, timing: Timing, cmds
     let mut telnet = Telnet::default();
     let mut logged_in = false;
     let login_deadline = tokio::time::Instant::now() + timing.login_wait;
+    // Od wysłania znaku do zgłoszenia `AcceptsCommands`.
+    let mut reply: Option<Reply> = None;
     let mut buf = vec![0u8; 4096];
     loop {
         let login_timer = async {
@@ -432,8 +535,18 @@ async fn session(stream: TcpStream, target: &ClusterTarget, timing: Timing, cmds
             }
             tokio::time::sleep_until(login_deadline).await;
         };
+        let reply_deadline = reply.as_ref().and_then(|r| r.deadline);
+        let reply_timer = async {
+            match reply_deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         let mut send_login = false;
+        let mut accepts = false;
         tokio::select! {
+            // Najpierw odczyt: spot nie może pójść do połączenia, które serwer już zamknął.
+            biased;
             n = r.read(&mut buf) => {
                 let n = match n {
                     Ok(0) | Err(_) => return End::Lost,
@@ -443,21 +556,47 @@ async fn session(stream: TcpStream, target: &ClusterTarget, timing: Timing, cmds
                 if !logged_in && (lines.iter().any(|l| is_login_prompt(l)) || is_login_prompt(&telnet.pending())) {
                     send_login = true;
                 }
+                accepts = reply.as_mut().is_some_and(|r| r.feed(&lines, &telnet.pending()));
                 if !lines.is_empty() {
                     let t = now();
-                    let spots = lines.iter().filter_map(|l| parse_line(l, t)).collect();
-                    if events.send(ClusterEvent::Received { lines, spots }).is_err() {
+                    let mut format = None;
+                    let spots = lines
+                        .iter()
+                        .filter_map(|l| parse_line(l, t))
+                        .map(|(spot, of)| {
+                            format = Some(of);
+                            spot
+                        })
+                        .collect();
+                    if events.send(ClusterEvent::Received { lines, spots, format }).is_err() {
                         return End::Stop;
                     }
                 }
             }
             () = login_timer => send_login = true,
+            () = reply_timer => {
+                if let Some(r) = &mut reply {
+                    r.deadline = None;
+                    accepts = !Reply::is_question(&r.last);
+                }
+            }
             cmd = cmds.recv() => match cmd {
                 None | Some(ClusterCommand::Disconnect) => return End::Stop,
                 Some(ClusterCommand::Send(text)) => {
                     if w.write_all(format!("{}\r\n", text.trim()).as_bytes()).await.is_err() {
                         return End::Lost;
                     }
+                }
+                // Przed zalogowaniem serwer wziąłby spot za odpowiedź na pytanie o znak.
+                Some(ClusterCommand::Spot { attempt, .. }) if !logged_in => {
+                    let _ = events.send(ClusterEvent::SpotFailed(attempt));
+                }
+                Some(ClusterCommand::Spot { attempt, line }) => {
+                    if w.write_all(format!("{line}\r\n").as_bytes()).await.is_err() {
+                        let _ = events.send(ClusterEvent::SpotFailed(attempt));
+                        return End::Lost;
+                    }
+                    let _ = events.send(ClusterEvent::SpotSent(attempt));
                 }
             },
         }
@@ -466,6 +605,13 @@ async fn session(stream: TcpStream, target: &ClusterTarget, timing: Timing, cmds
             if w.write_all(format!("{}\r\n", target.login).as_bytes()).await.is_err() {
                 return End::Lost;
             }
+            let _ = events.send(ClusterEvent::LoggedIn);
+            let deadline = Some(tokio::time::Instant::now() + timing.reply_wait);
+            reply = Some(Reply { login: target.login.clone(), asked: telnet.pending(), deadline, last: String::new() });
+        }
+        if accepts {
+            reply = None;
+            let _ = events.send(ClusterEvent::AcceptsCommands);
         }
     }
 }
@@ -479,13 +625,19 @@ async fn run(target: ClusterTarget, timing: Timing, mut cmds: mpsc::UnboundedRec
             return;
         }
         let connect = tokio::time::timeout(timing.connect_timeout, TcpStream::connect((target.host.as_str(), target.port)));
-        let connected = tokio::select! {
-            r = connect => r.ok().and_then(Result::ok),
-            cmd = cmds.recv() => match cmd {
-                None | Some(ClusterCommand::Disconnect) => return,
-                // Polecenie przed połączeniem przepada.
-                Some(ClusterCommand::Send(_)) => None,
-            },
+        tokio::pin!(connect);
+        let connected = loop {
+            tokio::select! {
+                r = &mut connect => break r.ok().and_then(Result::ok),
+                cmd = cmds.recv() => match cmd {
+                    None | Some(ClusterCommand::Disconnect) => return,
+                    // Polecenie przed połączeniem przepada.
+                    Some(ClusterCommand::Send(_)) => break None,
+                    Some(ClusterCommand::Spot { attempt, .. }) => {
+                        let _ = events.send(ClusterEvent::SpotFailed(attempt));
+                    }
+                },
+            }
         };
         if let Some(stream) = connected {
             attempt = 0;
@@ -510,6 +662,9 @@ async fn run(target: ClusterTarget, timing: Timing, mut cmds: mpsc::UnboundedRec
                 cmd = cmds.recv() => match cmd {
                     None | Some(ClusterCommand::Disconnect) => return,
                     Some(ClusterCommand::Send(_)) => {}
+                    Some(ClusterCommand::Spot { attempt, .. }) => {
+                        let _ = events.send(ClusterEvent::SpotFailed(attempt));
+                    }
                 },
             }
         }
@@ -525,6 +680,7 @@ mod tests {
     const FAST: Timing = Timing {
         backoff: &[Duration::from_millis(50), Duration::from_millis(100)],
         login_wait: Duration::from_millis(300),
+        reply_wait: Duration::from_millis(300),
         connect_timeout: Duration::from_secs(1),
         keepalive: (Duration::from_secs(20), Duration::from_secs(5), 4),
     };
@@ -570,7 +726,7 @@ mod tests {
                 loop {
                     match self.events.recv().await.expect("zadanie działa") {
                         ClusterEvent::Status(s) if s == want => return,
-                        ClusterEvent::Received { lines, spots } => {
+                        ClusterEvent::Received { lines, spots, .. } => {
                             self.console.extend(lines);
                             self.spots.extend(spots);
                         }
@@ -581,10 +737,34 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(3), wait).await.unwrap_or_else(|_| panic!("brak statusu {want:?}"));
         }
 
+        fn spot(&self, attempt: u64) {
+            self.cmds.send(ClusterCommand::Spot { attempt, line: format!("dx 14062.0 OK1ABC/P próba {attempt}") }).unwrap();
+        }
+
+        /// Następne zdarzenie o zalogowaniu albo wyniku spotu.
+        async fn result(&mut self) -> ClusterEvent {
+            let wait = async {
+                loop {
+                    let ev = self.events.recv().await.expect("zadanie działa");
+                    if matches!(ev, ClusterEvent::LoggedIn | ClusterEvent::SpotSent(_) | ClusterEvent::SpotFailed(_)) {
+                        return ev;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(3), wait).await.expect("brak wyniku")
+        }
+
+        /// Czas od teraz do zgody serwera na polecenia; `None`, gdy nie przyszła przez `limit`.
+        async fn accepts(&mut self, limit: Duration) -> Option<Duration> {
+            let started = tokio::time::Instant::now();
+            let wait = async { while !matches!(self.events.recv().await.expect("zadanie działa"), ClusterEvent::AcceptsCommands) {} };
+            tokio::time::timeout(limit, wait).await.ok().map(|()| started.elapsed())
+        }
+
         async fn until_spot(&mut self) {
             let wait = async {
                 while self.spots.is_empty() {
-                    if let Some(ClusterEvent::Received { lines, spots }) = self.events.recv().await {
+                    if let Some(ClusterEvent::Received { lines, spots, .. }) = self.events.recv().await {
                         self.console.extend(lines);
                         self.spots.extend(spots);
                     }
@@ -677,6 +857,155 @@ mod tests {
         c.until(ClusterStatus::Connected).await;
     }
 
+    /// add-cluster-spotting 1.2: spot przed zalogowaniem nie dociera, a po zalogowaniu to jedna linia.
+    #[tokio::test]
+    async fn spot_dopiero_po_zalogowaniu() {
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = Client::start(srv.local_addr().unwrap().port());
+        let (sock, _) = srv.accept().await.unwrap();
+        c.until(ClusterStatus::Connected).await;
+        c.spot(1);
+        assert!(matches!(c.result().await, ClusterEvent::SpotFailed(1)));
+        let (r, mut w) = sock.into_split();
+        let mut r = BufReader::new(r);
+        w.write_all(b"login: ").await.unwrap();
+        assert!(matches!(c.result().await, ClusterEvent::LoggedIn));
+        assert_eq!(read_line(&mut r).await, "SP9XYZ\r\n", "bez spotu przed znakiem");
+        c.spot(2);
+        assert!(matches!(c.result().await, ClusterEvent::SpotSent(2)));
+        assert_eq!(read_line(&mut r).await, "dx 14062.0 OK1ABC/P próba 2\r\n");
+        c.cmds.send(ClusterCommand::Send("sh/dx".into())).unwrap();
+        assert_eq!(read_line(&mut r).await, "sh/dx\r\n", "tylko jedna linia spotu");
+    }
+
+    /// add-cluster-spotting 1.2: spot w przerwie między próbami i w trakcie łączenia kończy się
+    /// niepowodzeniem od razu, a po połączeniu serwer go nie dostaje.
+    #[tokio::test]
+    async fn spot_bez_polaczenia() {
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = Client::start(srv.local_addr().unwrap().port());
+        // Polecenie czeka w kanale, zanim zadanie zacznie się łączyć.
+        c.spot(1);
+        assert!(matches!(c.result().await, ClusterEvent::SpotFailed(1)));
+        let (sock, _) = srv.accept().await.unwrap();
+        c.until(ClusterStatus::Connected).await;
+        drop(sock);
+        c.until(ClusterStatus::Disconnected).await;
+        c.spot(2);
+        assert!(matches!(c.result().await, ClusterEvent::SpotFailed(2)));
+        let (sock, _) = tokio::time::timeout(Duration::from_secs(2), srv.accept()).await.expect("dalej się łączy").unwrap();
+        let (r, _w) = sock.into_split();
+        let mut r = BufReader::new(r);
+        assert_eq!(read_line(&mut r).await, "SP9XYZ\r\n", "serwer dostaje tylko znak");
+    }
+
+    /// Spot czekający w chwili zamknięcia połączenia przez serwer nie jest zgłoszony jako wysłany.
+    #[tokio::test]
+    async fn spot_po_zamknieciu_przez_serwer() {
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = Client::start(srv.local_addr().unwrap().port());
+        let (mut sock, _) = srv.accept().await.unwrap();
+        sock.write_all(b"login: ").await.unwrap();
+        assert!(matches!(c.result().await, ClusterEvent::LoggedIn));
+        // Zadanie działa w tym samym wątku, więc zobaczy zamknięcie i spot naraz.
+        drop(sock);
+        std::thread::sleep(Duration::from_millis(50));
+        c.spot(1);
+        assert!(matches!(c.result().await, ClusterEvent::SpotFailed(1)));
+    }
+
+    /// Serwer, który zapytał o znak i go dostał.
+    async fn logged_in(srv: &TcpListener) -> (Client, BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tcp::OwnedWriteHalf) {
+        let c = Client::start(srv.local_addr().unwrap().port());
+        let (r, mut w) = srv.accept().await.unwrap().0.into_split();
+        let mut r = BufReader::new(r);
+        w.write_all(b"login: ").await.unwrap();
+        assert_eq!(read_line(&mut r).await, "SP9XYZ\r\n");
+        (c, r, w)
+    }
+
+    const SOON: Duration = Duration::from_millis(150);
+    const LONG: Duration = Duration::from_millis(600);
+
+    /// add-cluster-cc11 D3: zgoda po odpowiedzi serwera, raz na połączenie, a echo znaku się nie liczy.
+    #[tokio::test]
+    async fn polecenia_po_odpowiedzi() {
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut c, _r, mut w) = logged_in(&srv).await;
+        w.write_all(b"SP9XYZ\r\n\r\n").await.unwrap();
+        assert_eq!(c.accepts(SOON).await, None, "samo echo");
+        w.write_all(b"Hello SP9XYZ\r\n").await.unwrap();
+        assert!(c.accepts(SOON).await.is_some());
+        w.write_all(b"More\r\n").await.unwrap();
+        assert_eq!(c.accepts(LONG).await, None, "tylko raz");
+    }
+
+    #[tokio::test]
+    async fn polecenia_bez_odpowiedzi() {
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut c, _r, _w) = logged_in(&srv).await;
+        let after = c.accepts(LONG).await.expect("po czasie oczekiwania");
+        assert!(after >= FAST.reply_wait - Duration::from_millis(50), "{after:?}");
+    }
+
+    /// „Pytanie o hasło”: także po zwykłej linii, po czasie oczekiwania i przy ponownym pytaniu o znak.
+    #[tokio::test]
+    async fn polecenia_nie_trafiaja_w_pytanie() {
+        for question in ["\r\npassword: ", "Hello SP9XYZ\r\nPassword:", "\r\nlogin: ", "password:\r\n"] {
+            let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (mut c, mut r, mut w) = logged_in(&srv).await;
+            w.write_all(question.as_bytes()).await.unwrap();
+            assert_eq!(c.accepts(LONG).await, None, "{question:?}");
+            c.cmds.send(ClusterCommand::Send("tajne".into())).unwrap();
+            assert_eq!(read_line(&mut r).await, "tajne\r\n");
+            w.write_all(b"\r\n").await.unwrap();
+            assert_eq!(c.accepts(SOON).await, None, "{question:?}: sam koniec linii");
+            w.write_all(b"Welcome\r\n").await.unwrap();
+            assert!(c.accepts(SOON).await.is_some(), "{question:?}");
+        }
+    }
+
+    /// Format z ostatniego spotu odczytu, w obu formatach w jednym połączeniu.
+    #[tokio::test]
+    async fn format_spotow() {
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut c, _r, mut w) = logged_in(&srv).await;
+        let text = "DX de SP5ABC:    14025.0  DL1ABC       CW up 1          1234Z\r\n";
+        let cc11 = "CC11^14025.0^DL1ABC^18-Dec-2026^1234Z^CW^SP5ABC^230^269\r\n";
+        // Pierwsza linia zaczyna się od pytania `login: `, więc spoty są od następnej.
+        for (sent, expected) in [("\r\n".into(), None), (text.to_owned(), Some(SpotFormat::Text)), (format!("{text}{cc11}Hello\r\n"), Some(SpotFormat::Cc11)), ("CC11^14025.0^DL1ABC\r\n".into(), None)] {
+            w.write_all(sent.as_bytes()).await.unwrap();
+            let format = loop {
+                if let ClusterEvent::Received { format, .. } = c.events.recv().await.unwrap() {
+                    break format;
+                }
+            };
+            assert_eq!(format, expected, "{sent}");
+        }
+    }
+
+    #[test]
+    fn podzial_polecen() {
+        let of = |text: &str| ClusterServer { login_commands: text.into(), ..Default::default() }.commands();
+        assert_eq!(ClusterServer::default().commands(), ["set/ve7cc", "sh/dx 5"]);
+        assert_eq!(of(" a b \\n\\n \\nc\r\nd\u{7}\\t"), ["a b", "c", r"d\t"], "dosłowny i prawdziwy koniec linii, puste części");
+        assert!(of("").is_empty() && of(r"\n \n").is_empty());
+    }
+
+    /// „Serwer z wcześniejszych ustawień” i „Wyczyszczone pole”.
+    #[test]
+    fn polecenia_w_ustawieniach() {
+        let old: ClusterSettings = ron::from_str(r#"(servers:[(id:1,name:"A",host:"a.example.org",port:7300)])"#).unwrap();
+        assert_eq!(old.servers[0].login_commands, LOGIN_COMMANDS);
+        assert!(ClusterSettings::default().servers.iter().all(|s| s.login_commands == LOGIN_COMMANDS));
+        for text in ["", LOGIN_COMMANDS] {
+            let mut c = ClusterSettings::default();
+            c.servers[0].login_commands = text.into();
+            let saved: ClusterSettings = ron::from_str(&ron::to_string(&c).unwrap()).unwrap();
+            assert_eq!(saved.servers[0].login_commands, text);
+        }
+    }
+
     #[test]
     fn odmowa_polaczenia_bez_znaku() {
         let mut s = ClusterServer { host: "dxc.example.org".into(), ..Default::default() };
@@ -710,7 +1039,7 @@ mod tests {
             mode_from_freq: false,
             outside: false,
             id: 0, time: 0, dx_call: "JA1ABC".into(), freq_hz: 14_075_250, band: Some("20M"), mode: Some("FT8"),
-            spotter: "SP9XYZ".into(), comment: String::new(), sota_ref: None, sources,
+            spotter: "SP9XYZ".into(), comment: String::new(), sota_ref: None, info: Default::default(), sources,
         };
         let wsjtx = spot(vec![SpotSource::Wsjtx]);
         let both = spot(vec![SpotSource::Server(1), SpotSource::Wsjtx]);

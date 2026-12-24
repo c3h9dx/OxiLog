@@ -599,6 +599,7 @@ mod spots {
             spotter: String::new(),
             comment: String::new(),
             sota_ref: None,
+            info: Default::default(),
             sources: Vec::new(),
         }
     }

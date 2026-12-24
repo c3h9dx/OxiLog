@@ -139,6 +139,8 @@ pub struct RightClick {
     pub at: Point,
     /// W oknie systemowym.
     pub in_window: Point,
+    /// Względem widocznej części przewijanego obszaru, w którym jest widżet.
+    pub in_view: Point,
 }
 
 /// Część treści, w której działa prawy przycisk; wysokość to górny pas z nagłówkiem tabeli.
@@ -226,7 +228,9 @@ impl<Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for R
         if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)))
             && let Some(in_window) = cursor.position().filter(|_| cursor.is_over(area))
         {
-            shell.publish((self.on_press)(RightClick { at: Point::new(in_window.x - bounds.x, in_window.y - bounds.y), in_window }));
+            // Przewijany obszar podaje kursor i widoczną część w położeniach swojej treści.
+            let in_view = Point::new(in_window.x - viewport.x, in_window.y - viewport.y);
+            shell.publish((self.on_press)(RightClick { at: Point::new(in_window.x - bounds.x, in_window.y - bounds.y), in_window, in_view }));
             shell.capture_event();
             return;
         }

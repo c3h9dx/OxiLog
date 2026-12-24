@@ -82,6 +82,11 @@ pub fn format_khz(hz: Option<i64>) -> String {
     .unwrap_or_default()
 }
 
+/// Częstotliwość spotu w polu okna Spot: tyle miejsc, ile dostaje serwer („14062,0”).
+pub fn spot_khz(hz: i64) -> String {
+    display_khz(hz, crate::i18n::lang()).chars().filter(|c| !matches!(c, '\u{a0}')).collect()
+}
+
 /// Częstotliwość do pokazania w interfejsie: kHz z jedną cyfrą po przecinku, tysiące
 /// oddzielone spacją, przecinek dziesiętny po polsku („14 025,0”), kropka po angielsku.
 pub fn display_khz(hz: i64, lang: crate::i18n::Lang) -> String {

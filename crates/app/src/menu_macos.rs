@@ -137,7 +137,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let cabrillo = plain("cab-export", Command::ExportCabrillo, None);
     let settings = plain("menu-settings-mac", Command::Settings, accel(Code::Comma));
     let log_items: Vec<(MenuItem, Command)> =
-        Command::LOG_MENU.iter().map(|(cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
+        Command::LOG_MENU.iter().map(|(cmd, key)| (plain(key, *cmd, if *cmd == Command::SendSpot { accel(Code::KeyP) } else { None }), *cmd)).collect();
     let print_cards = plain(Command::PRINT_CARDS.1, Command::PRINT_CARDS.0, None);
     let imports: Vec<(MenuItem, Command)> = Command::QSL_GROUPS.iter().map(|(_, cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
     let network_logs = plain("menu-network-logs", Command::NetworkLogs, None);

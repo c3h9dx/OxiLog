@@ -189,6 +189,35 @@ impl Ui {
         (messages, captured, menu)
     }
 
+    /// Czy po najechaniu na `at` jest warstwa nad widokiem, czyli dymek.
+    pub(super) fn hint<M: Clone>(&mut self, view: Element<'_, M, Theme, iced::Renderer>, at: Point) -> bool {
+        let mut view = view;
+        let tree = self.tree.get_or_insert_with(|| Tree::new(&view));
+        tree.diff(&view);
+        let node = view.as_widget_mut().layout(tree, &self.renderer, &Limits::new(Size::ZERO, self.size));
+        let area = Rectangle::with_size(self.size);
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+        let mut messages = Vec::new();
+        view.as_widget_mut().update(tree, &moved, Layout::new(&node), mouse::Cursor::Available(at), &self.renderer, &mut clipboard::Null, &mut Shell::new(&mut messages), &area);
+        view.as_widget_mut().overlay(tree, Layout::new(&node), &self.renderer, &area, Vector::ZERO).is_some()
+    }
+
+    /// Położenie otwartego dymka, bez zdarzenia.
+    pub(super) fn hint_place<M>(&mut self, view: Element<'_, M, Theme, iced::Renderer>) -> Option<Rectangle> {
+        let mut view = view;
+        let tree = self.tree.get_or_insert_with(|| Tree::new(&view));
+        tree.diff(&view);
+        let node = view.as_widget_mut().layout(tree, &self.renderer, &Limits::new(Size::ZERO, self.size));
+        let area = Rectangle::with_size(self.size);
+        let mut overlay = view.as_widget_mut().overlay(tree, Layout::new(&node), &self.renderer, &area, Vector::ZERO)?;
+        // Grupy warstw mają rozmiar okna; pierwszy mniejszy węzeł to dymek.
+        let mut node = overlay.as_overlay_mut().layout(&self.renderer, self.size);
+        while node.size() == self.size {
+            node = node.children().first()?.clone();
+        }
+        Some(node.bounds())
+    }
+
     /// Operacja na widoku z zachowanym stanem widżetów.
     pub(super) fn operate<M>(&mut self, view: Element<'_, M, Theme, iced::Renderer>, operation: &mut dyn iced::advanced::widget::Operation) {
         let mut view = view;

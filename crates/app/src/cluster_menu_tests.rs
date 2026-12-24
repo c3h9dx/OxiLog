@@ -15,7 +15,7 @@ const EMPTY: &str = "Brak spotów.";
 
 /// Teksty widoku i przesunięcia przewijanych obszarów.
 #[derive(Default)]
-struct Found {
+pub(super) struct Found {
     texts: Vec<(Rectangle, String)>,
     offsets: Vec<f32>,
 }
@@ -35,23 +35,31 @@ impl Operation for Found {
 }
 
 impl Found {
-    fn place(&self, text: &str) -> Option<Rectangle> {
+    pub(super) fn texts(&self) -> impl Iterator<Item = &str> {
+        self.texts.iter().map(|(_, t)| t.as_str())
+    }
+
+    pub(super) fn place(&self, text: &str) -> Option<Rectangle> {
         self.texts.iter().find(|(_, t)| t == text).map(|(bounds, _)| *bounds)
     }
 }
 
 /// Okno z tabelą: całe okno systemowe z Clusterem albo sama tabela w podanym rozmiarze.
-struct Window {
+pub(super) struct Window {
     ui: Ui,
     table_only: bool,
 }
 
 impl Window {
-    async fn cluster() -> Self {
+    pub(super) async fn cluster() -> Self {
         Self { ui: Ui::new(SIZE).await, table_only: false }
     }
 
-    async fn table(size: Size) -> Self {
+    pub(super) async fn sized(size: Size) -> Self {
+        Self { ui: Ui::new(size).await, table_only: false }
+    }
+
+    pub(super) async fn table(size: Size) -> Self {
         Self { ui: Ui::new(size).await, table_only: true }
     }
 
@@ -59,18 +67,50 @@ impl Window {
         if self.table_only { app.spot_table() } else { app.view(cluster_window(app)) }
     }
 
-    fn found(&mut self, app: &App) -> Found {
+    pub(super) fn found_in(&mut self, app: &App, id: window::Id) -> Found {
+        let mut found = Found::default();
+        self.ui.operate(app.view(id), &mut found);
+        found
+    }
+
+    /// Czy nad miejscem `at` pokazuje się dymek.
+    pub(super) fn hint_in(&mut self, app: &App, id: window::Id, at: Point) -> bool {
+        self.ui.hint(app.view(id), at)
+    }
+
+    pub(super) fn hint(&mut self, app: &App, at: Point) -> bool {
+        self.hint_in(app, cluster_window(app), at)
+    }
+
+    /// Położenie otwartego dymka w oknie albo w tabeli.
+    pub(super) fn hint_place(&mut self, app: &App) -> Option<Rectangle> {
+        self.ui.hint_place(self.view(app))
+    }
+
+    /// Kliknięcie w oknie `id`; program dostaje wszystkie komunikaty widoku.
+    pub(super) fn press_in(&mut self, app: &mut App, id: window::Id, button: mouse::Button, at: Point) -> Vec<Message> {
+        let mut sent = Vec::new();
+        for event in [mouse::Event::ButtonPressed(button), mouse::Event::ButtonReleased(button)] {
+            for message in self.ui.event(app.view(id), &Event::Mouse(event), Some(at)).0 {
+                sent.push(message.clone());
+                send(app, message);
+            }
+        }
+        sent
+    }
+
+    pub(super) fn found(&mut self, app: &App) -> Found {
         let mut found = Found::default();
         self.ui.operate(self.view(app), &mut found);
         found
     }
 
-    fn mouse(&mut self, app: &App, event: mouse::Event, at: Point) -> Vec<Message> {
+    pub(super) fn mouse(&mut self, app: &App, event: mouse::Event, at: Point) -> Vec<Message> {
         self.ui.event(self.view(app), &Event::Mouse(event), Some(at)).0
     }
 
     /// Naciśnięcie i puszczenie przycisku; program dostaje wszystkie komunikaty widoku.
-    fn press(&mut self, app: &mut App, button: mouse::Button, at: Point) -> Vec<Message> {
+    pub(super) fn press(&mut self, app: &mut App, button: mouse::Button, at: Point) -> Vec<Message> {
         let mut sent = Vec::new();
         for event in [mouse::Event::ButtonPressed(button), mouse::Event::ButtonReleased(button)] {
             for message in self.mouse(app, event, at) {
@@ -85,17 +125,17 @@ impl Window {
     }
 }
 
-fn cluster_window(app: &App) -> window::Id {
+pub(super) fn cluster_window(app: &App) -> window::Id {
     app.os_window(WindowKind::Cluster).unwrap_or(app.main_id)
 }
 
-fn esc() -> Event {
+pub(super) fn esc() -> Event {
     operator_key(Named::Escape, keyboard::Modifiers::empty())
 }
 
 fn spot(call: &str, freq_hz: i64, age_min: i64) -> Spot {
     Spot { id: 0, time: unix_now() - age_min * 60, dx_call: call.into(), freq_hz, band: oxilog_core::band::band_for_freq(freq_hz),
-        mode: Some("CW"), spotter: "SP1ABC".into(), comment: String::new(), sota_ref: None, sources: vec![SpotSource::Server(901)],
+        mode: Some("CW"), spotter: "SP1ABC".into(), comment: String::new(), sota_ref: None, info: Default::default(), sources: vec![SpotSource::Server(901)],
         mode_from_freq: false, outside: false }
 }
 
@@ -114,7 +154,7 @@ async fn app_with(mode: WindowMode, spots: impl IntoIterator<Item = Spot>) -> (A
 }
 
 fn receive(app: &mut App, spots: impl IntoIterator<Item = Spot>) {
-    send(app, Message::Cluster(901, ClusterEvent::Received { lines: Vec::new(), spots: spots.into_iter().collect() }));
+    send(app, Message::Cluster(901, ClusterEvent::Received { lines: Vec::new(), spots: spots.into_iter().collect(), format: None }));
 }
 
 fn done(app: App, path: PathBuf) {

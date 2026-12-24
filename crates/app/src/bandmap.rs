@@ -428,12 +428,12 @@ impl BandMapCanvas<'_> {
     }
 }
 
-/// Szerokość tekstu rysowanego przez [`put_text`].
-fn text_width(s: &str, bold: bool) -> f32 {
+/// Szerokość tekstu w jednym wierszu.
+pub(crate) fn text_width(s: &str, size: f32, bold: bool) -> f32 {
     <Renderer as atext::Renderer>::Paragraph::with_text(atext::Text {
         content: s,
         bounds: Size::INFINITE,
-        size: Pixels(TEXT_SIZE),
+        size: Pixels(size),
         line_height: atext::LineHeight::default(),
         font: if bold { crate::table::bold() } else { crate::table::UI_FONT },
         align_x: atext::Alignment::Default,
@@ -564,7 +564,7 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
                 Stroke::default().with_color(Color { a: color.a * 0.6, ..color }).with_width(1.0),
             );
             if let Some(frame) = frame {
-                let r = label_frame(scene.label_x, top, text_width(&label, !old));
+                let r = label_frame(scene.label_x, top, text_width(&label, TEXT_SIZE, !old));
                 f.stroke(&Path::rounded_rectangle(r.position(), r.size(), 3.0.into()), Stroke::default().with_color(frame).with_width(1.5));
             }
             put_text(&mut f, label, Point::new(scene.label_x, mid), color, alignment::Horizontal::Left, !old);
@@ -610,7 +610,7 @@ mod tests {
             outside: false,
             spotter: "SP9AAA".into(),
             comment: String::new(),
-            sota_ref: None,
+            sota_ref: None, info: Default::default(),
             sources: Vec::new(),
         }
     }
@@ -801,7 +801,7 @@ mod tests {
         let (upper, lower) = (label_frame(100.0, 0.0, 50.0), label_frame(100.0, LABEL_H, 50.0));
         assert!(lower.y - (upper.y + upper.height) >= 1.5);
         assert!(upper.x < 100.0 && upper.x + upper.width > 150.0);
-        assert!(text_width("DL1ABC", true) > text_width("DL1", true));
+        assert!(text_width("DL1ABC", TEXT_SIZE, true) > text_width("DL1", TEXT_SIZE, true));
     }
 
     #[test]

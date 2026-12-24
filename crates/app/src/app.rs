@@ -29,6 +29,8 @@ use crate::windows::{Workspace, clamp_rect};
 
 #[path = "contest_app.rs"]
 pub(crate) mod contest_app;
+#[path = "spot_app.rs"]
+pub(crate) mod spot_app;
 #[path = "sync_app.rs"]
 pub(crate) mod sync_app;
 #[path = "main_dialogs.rs"]
@@ -176,6 +178,8 @@ pub enum ServerField {
     Host,
     Port,
     Login,
+    /// Polecenia po zalogowaniu (add-cluster-cc11 D2).
+    Commands,
 }
 
 
@@ -342,6 +346,8 @@ pub enum Message {
     RigPorts,
     /// Karta Cluster (add-dx-cluster D5).
     ClusterOnStart(bool),
+    /// Opcja „Nie wysyłaj spotów” (add-cluster-spotting D2).
+    ClusterNoSpots(bool),
     /// Serwer wybrany do edycji na karcie Cluster.
     ClusterEdit(u32),
     ClusterAdd,
@@ -380,6 +386,13 @@ pub enum Message {
     BandMapClearAll,
     /// Menu podręczne tabeli spotów: otwarcie w miejscu względem tabeli albo zamknięcie.
     ClusterMenu(Option<iced::Point>),
+    /// Menu serwera na pasku okna Cluster (add-cluster-spotting D7) i jego „Wysyłaj spoty tutaj”.
+    ServerMenu(Option<(u32, iced::Point)>),
+    ClusterSpotServer(u32),
+    // Okno Spot
+    SpotEdit(spot_app::SpotField, String),
+    SpotSend,
+    SpotClose,
     /// Usunięcie wszystkich spotów z programu (add-cluster-clear-menu D1).
     ClusterClearSpots,
     SpotOpen(u64),
@@ -544,7 +557,7 @@ pub struct App {
     /// Okno z fokusem klawiatury; puste, gdy aktywny jest inny program.
     focused: Option<window::Id>,
     /// Okna dialogowe okna głównego otwarte przy ostatnim sprawdzeniu (raise-main-dialogs D1).
-    dialogs_seen: [bool; 11],
+    dialogs_seen: [bool; 12],
     /// Osobne okno z oknem dialogowym i zmierzone wysokości treści (add-dialog-window D1, D3).
     pub(crate) dialog_window: Option<main_dialogs::DialogWindow>,
     dialog_heights: BTreeMap<MainDialog, f32>,
@@ -565,6 +578,11 @@ pub struct App {
     pub bandmap_menu: Option<crate::bandmap::MenuPlace>,
     /// Otwarte menu podręczne tabeli spotów: miejsce kliknięcia względem tabeli.
     pub cluster_menu: Option<iced::Point>,
+    /// Otwarte menu serwera na pasku okna Cluster: numer serwera i miejsce w oknie
+    /// (add-cluster-spotting D7).
+    pub server_menu: Option<(u32, iced::Point)>,
+    /// Numer ostatniej próby wysłania spotu.
+    spot_attempt: u64,
     /// Otwarte menu kolumn tabeli QSO.
     pub column_menu: Option<crate::column_menu::ColumnMenu>,
     /// Trwające przeciąganie krawędzi kolumny; do ustawień trafia po puszczeniu przycisku.
@@ -808,7 +826,7 @@ impl App {
             contest_mode: OperatingMode::Run,
             run_place: None,
             focused: None,
-            dialogs_seen: [false; 11],
+            dialogs_seen: [false; 12],
             dialog_window: None,
             dialog_heights: BTreeMap::new(),
             raise_dialog: false,
@@ -822,6 +840,8 @@ impl App {
             bandmap_hidden: Default::default(),
             bandmap_menu: None,
             cluster_menu: None,
+            server_menu: None,
+            spot_attempt: 0,
             column_menu: None,
             column_drag: None,
             rig_cmd: None,
@@ -1956,7 +1976,25 @@ impl App {
                 self.bandmap_menu = None;
                 self.bandmap_hidden.extend(self.spots.spots().iter().map(|s| s.id));
             }
-            Message::ClusterMenu(at) => self.cluster_menu = at,
+            Message::ClusterMenu(at) => {
+                self.cluster_menu = at;
+                self.server_menu = None;
+            }
+            Message::ServerMenu(at) => {
+                self.server_menu = at;
+                self.cluster_menu = None;
+            }
+            Message::ClusterSpotServer(id) => {
+                self.server_menu = None;
+                self.settings.cluster.spot_server = Some(id);
+            }
+            Message::SpotEdit(field, value) => self.edit_spot(field, value),
+            Message::SpotSend => self.send_spot(),
+            Message::SpotClose => {
+                if let Some(log) = &mut self.core.log {
+                    log.spot = None;
+                }
+            }
             Message::ClusterClearSpots => {
                 self.cluster_menu = None;
                 self.spots.clear();
@@ -1982,6 +2020,7 @@ impl App {
             | Message::SpotClick(_)
             | Message::SpotOpen(_)
             | Message::ClusterOnStart(_)
+            | Message::ClusterNoSpots(_)
             | Message::ClusterEdit(_)
             | Message::ClusterAdd
             | Message::ClusterRemove
@@ -2093,6 +2132,7 @@ impl App {
                 self.raise_dialog = true;
                 return self.open_cabrillo();
             }
+            Command::SendSpot => self.open_spot_dialog(),
             Command::ShareLog => self.toggle_share(),
             Command::NetworkLogs => self.open_network_logs(),
             Command::ExportSota => {
@@ -2177,6 +2217,7 @@ impl App {
         self.panes = None;
         self.column_menu = None;
         self.cluster_menu = None;
+        self.server_menu = None;
         self.column_drag = None;
     }
 
@@ -2678,9 +2719,12 @@ impl App {
                 // Fokus mógł zostać w polu pod oknem: Esc zamyka okno, a nie czyści New QSO.
                 keyboard::Key::Named(Named::Escape)
                     if id == self.main_id
-                        && self.top_main_dialog() == Some(MainDialog::Problems) =>
+                        && matches!(self.top_main_dialog(), Some(MainDialog::Problems | MainDialog::Spot)) =>
                 {
                     return self.close_top_dialog();
+                }
+                keyboard::Key::Named(Named::Enter) if !captured && id == self.main_id && self.top_main_dialog() == Some(MainDialog::Spot) => {
+                    return self.handle(Message::SpotSend);
                 }
                 _ if id == self.main_id && self.core.log.as_ref().is_some_and(|l| l.cabrillo.is_some()) => {
                     return match key.as_ref() {
@@ -2703,13 +2747,14 @@ impl App {
                 {
                     self.column_menu = None;
                 }
-                // I menu tabeli spotów (add-cluster-clear-menu D5).
+                // I menu okna Cluster: tabeli spotów (add-cluster-clear-menu D5) i serwera.
                 keyboard::Key::Named(Named::Escape)
-                    if self.cluster_menu.is_some()
+                    if (self.cluster_menu.is_some() || self.server_menu.is_some())
                         && self.os_window(WindowKind::Cluster).unwrap_or(self.main_id) == id
                         && !(id == self.main_id && self.dialog_open()) =>
                 {
                     self.cluster_menu = None;
+                    self.server_menu = None;
                 }
                 // Skok po stacjach Band Mapy, także z kursorem w polu (add-contest-bandmap-jump D4).
                 keyboard::Key::Named(named @ (Named::ArrowUp | Named::ArrowDown))
@@ -2911,7 +2956,9 @@ impl App {
             self.spot_marks.clear();
         }
         let ids: std::collections::HashSet<u64> = self.spots.spots().iter().map(|s| s.id).collect();
-        self.spot_marks.retain(|id, _| ids.contains(id));
+        // Emisja albo SOTA uzupełniona z drugiego serwera zmienia oznaczenia (add-cluster-cc11 D7).
+        let updated = self.spots.take_updated();
+        self.spot_marks.retain(|id, _| ids.contains(id) && !updated.contains(id));
         self.bandmap_hidden.retain(|id| ids.contains(id));
         let default = crate::dxcc_state::DxccState::default();
         let state = self.core.log.as_ref().map_or(&default, |l| &l.dxcc);
@@ -2929,8 +2976,7 @@ impl App {
             ClusterEvent::Ready(tx) => conn.cmd = Some(tx),
             ClusterEvent::Status(s) => {
                 use crate::cluster::ClusterStatus;
-                let name = self.settings.cluster.server(id).map(|s| s.name.trim().to_owned()).filter(|n| !n.is_empty());
-                let server = format!("{} ({}:{})", name.as_deref().unwrap_or(&conn.target.host), conn.target.host, conn.target.port);
+                let server = conn.log_name(self.settings.cluster.server(id));
                 match s {
                     ClusterStatus::Connecting if !conn.announced => {
                         conn.announced = true;
@@ -2955,8 +3001,37 @@ impl App {
                     ClusterStatus::Disconnected => {}
                 }
                 conn.status = s;
+                conn.logged_in = false;
+                conn.format = None;
             }
-            ClusterEvent::Received { lines, spots } => {
+            ClusterEvent::LoggedIn => conn.logged_in = true,
+            ClusterEvent::AcceptsCommands => {
+                let Some(server) = self.settings.cluster.server(id) else { return };
+                let Some(tx) = &conn.cmd else { return };
+                let commands = server.commands();
+                if commands.is_empty() {
+                    return;
+                }
+                // Sama liczba: w poleceniach może być hasło (add-cluster-cc11 D6).
+                let (count, noun) = (commands.len(), if commands.len() == 1 { "command" } else { "commands" });
+                crate::applog::info("cluster", format!("Sent {count} login {noun} to cluster {}", conn.log_name(Some(server))));
+                for command in commands {
+                    self.console.push(id, format!("> {command}"));
+                    let _ = tx.send(crate::cluster::ClusterCommand::Send(command));
+                }
+            }
+            ClusterEvent::SpotSent(attempt) => self.spot_result(id, attempt, true),
+            ClusterEvent::SpotFailed(attempt) => self.spot_result(id, attempt, false),
+            ClusterEvent::Received { lines, spots, format } => {
+                if let Some(format) = format.filter(|f| conn.format != Some(*f)) {
+                    conn.format = Some(format);
+                    let name = match format {
+                        oxilog_core::spot::SpotFormat::Text => "plain text",
+                        oxilog_core::spot::SpotFormat::Cc11 => "CC11",
+                    };
+                    let server = conn.log_name(self.settings.cluster.server(id));
+                    crate::applog::debug("cluster", format!("Spot format of cluster {server}: {name}"));
+                }
                 for l in lines {
                     self.console.push(id, l);
                 }
@@ -3026,7 +3101,9 @@ impl App {
                 self.cluster_error = None;
                 if self.clusters.get(&id).map(|c| &c.target) != Some(&t) {
                     self.console.push(id, format!("— {}:{} ({})", t.host, t.port, t.login));
-                    self.clusters.insert(id, crate::cluster::ClusterConn::new(t));
+                    if let Some(old) = self.clusters.insert(id, crate::cluster::ClusterConn::new(t)) {
+                        self.drop_connection(&old);
+                    }
                 }
                 self.console.connected(id);
             }
@@ -3042,8 +3119,8 @@ impl App {
 
     fn cluster_disconnect(&mut self, id: u32) {
         if let Some(conn) = self.clusters.remove(&id) {
-            let name = self.settings.cluster.server(id).map(|s| s.name.trim().to_owned()).filter(|n| !n.is_empty());
-            let server = format!("{} ({}:{})", name.as_deref().unwrap_or(&conn.target.host), conn.target.host, conn.target.port);
+            self.drop_connection(&conn);
+            let server = conn.log_name(self.settings.cluster.server(id));
             crate::applog::info("cluster", format!("Disconnected from cluster {server}"));
             if let Some(tx) = conn.cmd {
                 let _ = tx.send(crate::cluster::ClusterCommand::Disconnect);
@@ -3265,6 +3342,9 @@ impl App {
                     let c = &mut self.settings.cluster;
                     let at = c.servers.iter().position(|s| s.id == id).unwrap_or(0);
                     c.servers.retain(|s| s.id != id);
+                    // Nowy serwer może dostać ten sam numer (add-cluster-spotting D2).
+                    c.spot_server = c.spot_server.filter(|chosen| *chosen != id);
+                    self.server_menu = self.server_menu.filter(|(server, _)| *server != id);
                     let next = c.servers.get(at.min(c.servers.len().saturating_sub(1))).map(|s| (s.id, s.port));
                     self.cluster_edit = next.map(|n| n.0);
                     self.cluster_port_edit = next.map(|n| n.1.to_string()).unwrap_or_default();
@@ -3275,6 +3355,11 @@ impl App {
                     s.connect_on_start = v;
                 }
             }
+            Message::ClusterNoSpots(v) => {
+                if let Some(s) = self.cluster_edit.and_then(|id| self.settings.cluster.server_mut(id)) {
+                    s.no_spots = v;
+                }
+            }
             Message::ClusterField(f, v) => {
                 let Some(id) = self.cluster_edit else { return Task::none() };
                 let Some(s) = self.settings.cluster.server_mut(id) else { return Task::none() };
@@ -3282,6 +3367,7 @@ impl App {
                     ServerField::Name => s.name = v,
                     ServerField::Host => s.host = v,
                     ServerField::Login => s.login = v,
+                    ServerField::Commands => s.login_commands = v,
                     ServerField::Port => {
                         if let Some(p) = v.trim().parse::<u16>().ok().filter(|p| *p > 0) {
                             s.port = p;
@@ -3289,8 +3375,8 @@ impl App {
                         self.cluster_port_edit = v;
                     }
                 }
-                // Nazwa nie zmienia celu połączenia, pozostałe pola tak.
-                if f != ServerField::Name {
+                // Nazwa i polecenia nie zmieniają celu połączenia, pozostałe pola tak.
+                if !matches!(f, ServerField::Name | ServerField::Commands) {
                     self.cluster_settings_changed(id);
                 }
             }
@@ -3733,6 +3819,7 @@ impl App {
         }
         if fx.opened || self.core.log.is_none() || !self.ws.is_open(WindowKind::Cluster) {
             self.cluster_menu = None;
+            self.server_menu = None;
         }
         // Przerwane przeciąganie nie zmienia szerokości (resize-qso-table-columns D5).
         let contest = self.core.log.as_ref().map(|log| log.contest_profile.is_some());
@@ -3761,7 +3848,8 @@ impl App {
             if log.edit.is_none() {
                 self.ws.close(WindowKind::EditQso);
             }
-            if !log.session.operator_pending() && std::mem::take(&mut log.entry.focus_call) {
+            // Przy otwartym oknie Spot kursor pola znaku czeka na jego zamknięcie.
+            if !log.session.operator_pending() && log.spot.is_none() && std::mem::take(&mut log.entry.focus_call) {
                 tasks.push(operation::focus(CALL_ID));
             }
         }
@@ -4188,12 +4276,20 @@ mod cat_services_tabs_tests;
 mod cluster_radio_tabs_tests;
 
 #[cfg(test)]
+#[path = "spot_tests.rs"]
+mod spot_tests;
+
+#[cfg(test)]
 #[path = "cluster_menu_tests.rs"]
 mod cluster_menu_tests;
 
 #[cfg(test)]
 #[path = "cluster_status_tests.rs"]
 mod cluster_status_tests;
+
+#[cfg(test)]
+#[path = "cluster_cc11_tests.rs"]
+mod cluster_cc11_tests;
 
 #[cfg(test)]
 #[path = "cluster_table_tests.rs"]
@@ -4827,7 +4923,7 @@ mod integration {
 
         // Cluster: łączenie, jeden wpis przy kolejnych nieudanych próbach, połączenie, utrata, rozłączenie.
         let name = format!("Klaster {tag}");
-        app.settings.cluster.servers.push(ClusterServer { id: 77, name: name.clone(), host: "127.0.0.1".into(), port, login: "SP9ABC".into(), connect_on_start: false });
+        app.settings.cluster.servers.push(ClusterServer { id: 77, name: name.clone(), host: "127.0.0.1".into(), port, login: "SP9ABC".into(), connect_on_start: false, no_spots: false, login_commands: String::new() });
         app.cluster_connect(77);
         let server = format!("{name} (127.0.0.1:{port})");
         let status = |app: &mut App, s: ClusterStatus| drop(app.handle(Message::Cluster(77, ClusterEvent::Status(s))));
@@ -4854,7 +4950,7 @@ mod integration {
         assert_eq!(log_count(Info, "cluster", &[&tag, "SP9ABC"]), 0, "login nie trafia do wpisów");
         // Brak znaku do logowania.
         let bez = format!("Bez znaku {tag}");
-        app.settings.cluster.servers.push(ClusterServer { id: 78, name: bez.clone(), host: "127.0.0.1".into(), port, login: String::new(), connect_on_start: false });
+        app.settings.cluster.servers.push(ClusterServer { id: 78, name: bez.clone(), host: "127.0.0.1".into(), port, login: String::new(), connect_on_start: false, no_spots: false, login_commands: String::new() });
         app.cluster_connect(78);
         assert_eq!(log_count(Warn, "cluster", &[&bez, "brak znaku do logowania"]), 1);
 
@@ -5207,7 +5303,7 @@ mod integration {
         let _ = app.run(Command::ChangeOperator);
         until(&mut app, App::operator_dialog_open).await;
         let now = oxilog_core::time::parse_utc("2026-12-19T12:34:00Z").unwrap();
-        let spot = oxilog_core::spot::parse_line("DX de SP1ABC: 14030.0 DL1ABC CW 1234Z", now).unwrap();
+        let spot = oxilog_core::spot::parse_line("DX de SP1ABC: 14030.0 DL1ABC CW 1234Z", now).unwrap().0;
         app.spots.add(spot, now);
         let _ = app.handle(Message::SpotClick(app.spots.spots()[0].id));
         let _ = app.handle(Message::EntrySubmit);
@@ -6252,7 +6348,7 @@ mod integration {
 
         let now = unix_now();
         let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "JA1ABC".into(), freq_hz: 14_025_000, band: Some("20M"),
-            mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new(), mode_from_freq: false, outside: false };
+            mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, info: Default::default(), sources: Vec::new(), mode_from_freq: false, outside: false };
         assert!(app.spots.add(spot.clone(), now));
         assert!(app.spots.add(oxilog_core::spot::Spot { band: Some("40M"), freq_hz: 7_025_000, ..spot }, now));
         app.spots_changed = true;
@@ -6812,7 +6908,7 @@ mod integration {
         assert_eq!(saved(&mut app, "OM1ABC").await.name, None);
 
         // Spot po pracy przez satelitę.
-        let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14025.0  JA1ABC  CW  1244Z", 1_797_000_000).unwrap();
+        let spot = oxilog_core::spot::parse_line("DX de SP9XYZ:  14025.0  JA1ABC  CW  1244Z", 1_797_000_000).unwrap().0;
         app.core.log.as_mut().unwrap().entry.apply_spot(&spot);
         let _task = app.handle(Message::EntrySubmit);
         assert_eq!(saved(&mut app, "JA1ABC").await.prop, Default::default());
@@ -7192,7 +7288,7 @@ mod integration {
     fn band_spot(call: &str, freq_hz: i64, age_min: i64) -> oxilog_core::spot::Spot {
         oxilog_core::spot::Spot { id: 0, time: unix_now() - age_min * 60, dx_call: call.into(), freq_hz,
             band: oxilog_core::band::band_for_freq(freq_hz), mode: Some("CW"), spotter: "SP9AAA".into(),
-            comment: String::new(), sota_ref: None, sources: Vec::new(), mode_from_freq: false, outside: false }
+            comment: String::new(), sota_ref: None, info: Default::default(), sources: Vec::new(), mode_from_freq: false, outside: false }
     }
 
     /// Znaki na skali pasma w całej jego szerokości.
@@ -8292,7 +8388,7 @@ mod integration {
             app.settings.cluster.band_filter = crate::cluster::BandFilter::Selected(["20M".to_owned()].into());
             let now = unix_now();
             let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "VP8TAA".into(), freq_hz: 7_225_000, band: Some("40M"),
-                mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, sources: Vec::new(), mode_from_freq: false, outside: false };
+                mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, info: Default::default(), sources: Vec::new(), mode_from_freq: false, outside: false };
             assert!(app.spots.add(spot, now) && app.spots.spots()[0].outside);
             assert_eq!(marks(&app, now), [(true, true)]);
             drop(app.view(window));

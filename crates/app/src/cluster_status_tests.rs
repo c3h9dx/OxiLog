@@ -12,15 +12,15 @@ use crate::cluster::{ClusterEvent, ClusterServer, ClusterStatus};
 use crate::ui::cluster_view::StatusIcon;
 
 const STATES: [ClusterStatus; 3] = [ClusterStatus::Connecting, ClusterStatus::Connected, ClusterStatus::Disconnected];
-const BAR: Size = Size::new(500.0, 40.0);
+pub(super) const BAR: Size = Size::new(500.0, 40.0);
 const SCALE: f32 = 4.0;
 
-async fn renderer() -> iced::Renderer {
+pub(super) async fn renderer() -> iced::Renderer {
     <iced::Renderer as Headless>::new(crate::table::UI_FONT, 13.into(), Some("tiny-skia")).await.unwrap()
 }
 
 /// Obraz widoku w skali `SCALE`, na tle okna.
-fn image(renderer: &mut iced::Renderer, view: Element<'_, Message, Theme, iced::Renderer>, theme: &Theme, size: Size) -> image::RgbaImage {
+pub(super) fn image(renderer: &mut iced::Renderer, view: Element<'_, Message, Theme, iced::Renderer>, theme: &Theme, size: Size) -> image::RgbaImage {
     let mut view = view;
     let mut tree = Tree::new(&view);
     let node = view.as_widget_mut().layout(&mut tree, renderer, &Limits::new(Size::ZERO, size));
@@ -33,7 +33,7 @@ fn image(renderer: &mut iced::Renderer, view: Element<'_, Message, Theme, iced::
 }
 
 /// Ile pikseli obszaru ma kolor `color`.
-fn count(image: &image::RgbaImage, area: Rectangle, color: Color) -> usize {
+pub(super) fn count(image: &image::RgbaImage, area: Rectangle, color: Color) -> usize {
     let wanted = color.into_rgba8();
     let near = |x: u32, y: u32| image.get_pixel(x, y).0[..3].iter().zip(&wanted[..3]).all(|(a, b)| a.abs_diff(*b) <= 2);
     let px = |v: f32| (v * SCALE) as u32;
@@ -73,7 +73,7 @@ impl Operation for Texts {
     }
 }
 
-async fn texts(app: &App) -> Vec<(Rectangle, String)> {
+pub(super) async fn texts(app: &App) -> Vec<(Rectangle, String)> {
     let renderer = renderer().await;
     let mut view = app.cluster_servers();
     let mut tree = Tree::new(&view);

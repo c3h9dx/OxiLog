@@ -43,7 +43,9 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
     let has_log = app.core.log.is_some();
     match menu {
         "menu-log" => {
-            Command::LOG_MENU.iter().map(|(cmd, key)| entry(tr!(key), *cmd, has_log || !cmd.needs_log())).collect()
+            let shortcut = |cmd: Command| (cmd == Command::SendSpot).then(|| "Ctrl+P".to_owned());
+            let item = |cmd: Command, key: &str| Entry { shortcut: shortcut(cmd), ..entry(tr!(key), cmd, has_log || !cmd.needs_log()) };
+            Command::LOG_MENU.iter().map(|(cmd, key)| item(*cmd, key)).collect()
         }
         // Synchronizacja logów w sieci lokalnej (add-log-sync-network), a pod kreską Club Log.
         "menu-sync" => {

@@ -6,6 +6,7 @@ use super::*;
 /// Okna dialogowe w kolejności od spodu; Operator jest przed wszystkimi (D2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MainDialog {
+    Spot,
     LogInfo,
     Report,
     AdifImport,
@@ -30,7 +31,8 @@ const SCREEN_HEIGHT: f32 = 800.0;
 const PROBLEMS_MIN: Size = Size::new(420.0, 200.0);
 
 impl MainDialog {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
+        Self::Spot,
         Self::LogInfo,
         Self::Report,
         Self::AdifImport,
@@ -46,7 +48,7 @@ impl MainDialog {
 
     pub fn width(self) -> f32 {
         match self {
-            Self::LogInfo | Self::Report | Self::SyncShare => 460.0,
+            Self::Spot | Self::LogInfo | Self::Report | Self::SyncShare => 460.0,
             Self::AdifExport | Self::SotaExport => 420.0,
             Self::AdifImport => 480.0,
             Self::Cabrillo => 610.0,
@@ -59,6 +61,7 @@ impl MainDialog {
     /// Wysokość przed pierwszym pomiarem; dobra ogranicza widoczny skok przy otwarciu (D3).
     fn first_height(self) -> f32 {
         match self {
+            Self::Spot => 210.0,
             Self::LogInfo => 150.0,
             Self::Report | Self::Operator => 180.0,
             Self::AdifImport => 90.0,
@@ -101,6 +104,7 @@ impl App {
         let log = self.core.log.as_ref();
         let open = |f: fn(&crate::state::OpenLog) -> bool| log.is_some_and(f);
         match kind {
+            MainDialog::Spot => open(|l| l.spot.is_some()),
             MainDialog::LogInfo => open(|l| l.show_info),
             MainDialog::Report => open(|l| l.report.is_some()),
             MainDialog::AdifImport => open(|l| l.adif_import.is_some()),
@@ -141,6 +145,7 @@ impl App {
     pub(crate) fn dialog_close(&self, kind: MainDialog) -> Option<Message> {
         let log = self.core.log.as_ref();
         let (busy, close) = match kind {
+            MainDialog::Spot => (false, Message::SpotClose),
             MainDialog::LogInfo => (false, Message::LogInfoClose),
             MainDialog::Report => (false, Message::ReportClose),
             MainDialog::AdifImport => (log.and_then(|l| l.adif_import.as_ref()).is_some_and(|i| i.busy()), Message::AdifImportClose),
@@ -173,13 +178,21 @@ impl App {
         let mut raise = std::mem::take(&mut self.raise_dialog) || opened;
         let multi = self.ws.mode() == WindowMode::Multi;
         // Pole istnieje dopiero w otwartym oknie.
-        let field = !multi || self.dialog_window.as_ref().is_some_and(|w| w.opened && w.shown == MainDialog::Operator);
+        let window = self.dialog_window.as_ref();
+        let field = |kind| !multi || window.is_some_and(|w| w.opened && w.shown == kind);
         let mut focus = Task::none();
         if let Some(log) = &mut self.core.log {
             // Raport przychodzi po czasie i nie odbiera klawiatury innemu programowi.
             self.raise_on_return |= std::mem::take(&mut log.report_shown);
-            if log.session.operator_pending() && field && std::mem::take(&mut log.focus_operator) {
-                focus = operation::focus(OPERATOR_ID);
+            if log.session.operator_pending() {
+                if field(MainDialog::Operator) && std::mem::take(&mut log.focus_operator) {
+                    focus = operation::focus(OPERATOR_ID);
+                }
+            } else if let Some(d) = &mut log.spot
+                && field(MainDialog::Spot)
+                && std::mem::take(&mut d.focus)
+            {
+                focus = operation::focus(spot_app::SPOT_COMMENT_ID);
             }
         }
         if self.focused.is_some() {
@@ -334,7 +347,9 @@ impl App {
         }
         match key.as_ref() {
             // Pole tekstowe tych okien przechwytuje Esc, ale nic z nim nie robi poza utratą fokusu.
-            keyboard::Key::Named(Named::Escape) if !captured || matches!(kind, MainDialog::Problems | MainDialog::Cabrillo) => self.close_main_dialog(kind),
+            keyboard::Key::Named(Named::Escape) if !captured || matches!(kind, MainDialog::Problems | MainDialog::Cabrillo | MainDialog::Spot) => self.close_main_dialog(kind),
+            // Enter bez kursora w polu; z pola wysyła samo pole.
+            keyboard::Key::Named(Named::Enter) if !captured && kind == MainDialog::Spot => self.handle(Message::SpotSend),
             // Zwykłe przejście obejmuje pola wszystkich okien, także zablokowanego New QSO.
             keyboard::Key::Named(Named::Tab) if !captured => {
                 use iced::advanced::widget::{operate, operation::{focusable, scope}};
@@ -376,6 +391,7 @@ pub(super) fn menu_shortcut(key: &keyboard::Key, modifiers: keyboard::Modifiers)
     match key.as_ref() {
         keyboard::Key::Character("l") => Some(Command::ToggleWorkMode),
         keyboard::Key::Character("o") => Some(Command::ChangeOperator),
+        keyboard::Key::Character("p") => Some(Command::SendSpot),
         keyboard::Key::Character(",") => Some(Command::Settings),
         _ => None,
     }

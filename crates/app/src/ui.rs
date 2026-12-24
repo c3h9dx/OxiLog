@@ -9,10 +9,12 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Fill, Length, Theme, window};
 
 use oxilog_core::{Backend, QsoProfile};
+use oxilog_core::spot::SpotError;
 use oxilog_core::station_fields::{STATION_FIELDS, StationField};
 use uuid::Uuid;
 
 use crate::app::main_dialogs::{DIALOG_ID, MainDialog};
+use crate::app::spot_app::{SPOT_COMMENT_ID, SpotDialog, SpotField};
 use crate::app::{App, CALL_ID, EditField, EntryField, FRAME_MIN, FRAME_SPACING, FRAMES_PAD, Message, OPERATOR_ID, RECEIVED_RST_ID};
 use crate::ellipsis::Ellipsis;
 use crate::fields::format_value;
@@ -48,6 +50,8 @@ mod about_view;
 pub(crate) use about_view::{browser_command, is_web_url};
 #[path = "document_view.rs"]
 mod document_view;
+#[path = "spot_hint.rs"]
+pub(crate) mod spot_hint;
 #[path = "cluster_view.rs"]
 pub(crate) mod cluster_view;
 pub use cluster_view::SpotLook;
@@ -582,6 +586,7 @@ impl App {
 
     pub(crate) fn dialog_title(&self, kind: MainDialog) -> String {
         match kind {
+            MainDialog::Spot => tr!("spot-title"),
             MainDialog::LogInfo => tr!("log-info-title"),
             MainDialog::Report => self.core.log.as_ref().and_then(|l| l.report.as_ref()).map(|r| r.title.clone()).unwrap_or_default(),
             MainDialog::AdifImport => tr!("adif-import-title"),
@@ -601,6 +606,7 @@ impl App {
     fn main_dialog_body(&self, kind: MainDialog) -> El<'_> {
         let log = self.core.log.as_ref();
         let body = match kind {
+            MainDialog::Spot => log.and_then(|l| l.spot.as_ref()).map(|d| self.spot_dialog(d)),
             MainDialog::LogInfo => Some(self.log_info()),
             MainDialog::Report => log.and_then(|l| l.report.as_ref()).map(|r| self.report(r)),
             MainDialog::AdifImport => log.and_then(|l| l.adif_import.as_ref()).map(|i| self.adif_import_dialog(i)),
@@ -974,6 +980,59 @@ impl App {
         ]
         .spacing(10)
         .into()
+    }
+
+    /// Okno Spot (add-cluster-spotting D5): dane spotu, bieżący serwer i zgłaszający.
+    fn spot_dialog<'a>(&'a self, d: &'a SpotDialog) -> El<'a> {
+        let wrong = d.line().err();
+        let field = |field: SpotField, error: SpotError, value: &'a str, width: f32| {
+            let input = input("", value, width, move |v| Message::SpotEdit(field, v)).on_submit(Message::SpotSend);
+            if wrong == Some(error) { input.style(style::field_error) } else { input }
+        };
+        let mut col = column![
+            row![
+                stacked(field_label(oxilog_core::field::CALL), field(SpotField::Call, SpotError::Call, &d.call, 150.0)),
+                stacked(tr!("entry-freq"), field(SpotField::Freq, SpotError::Freq, &d.freq, 100.0)),
+            ]
+            .spacing(10),
+            stacked(tr!("cluster-col-comment"), field(SpotField::Comment, SpotError::Comment, &d.comment, 0.0).id(SPOT_COMMENT_ID).width(Fill)),
+        ]
+        .spacing(10);
+        col = col.push(match self.spot_server() {
+            Some(s) => {
+                let spotter = self.clusters.get(&s.id).map(|c| c.target.login.as_str()).unwrap_or_default();
+                label(tr!("spot-target", server = s.label(), spotter = spotter))
+            }
+            None => warn(tr!("spot-no-server")),
+        });
+        if let Some(e) = &d.error {
+            col = col.push(error(e.clone()));
+        }
+        if let Some(wrong) = wrong {
+            col = col.push(warn(match wrong {
+                SpotError::Call => tr!("spot-wrong-call"),
+                SpotError::Freq => tr!("spot-wrong-freq"),
+                SpotError::Comment => tr!("spot-wrong-comment"),
+            }));
+        }
+        col.push(
+            row![
+                Space::new().width(Fill),
+                btn(tr!("edit-cancel"), Some(Message::SpotClose)),
+                btn(tr!("spot-send"), self.spot_ready().then_some(Message::SpotSend)),
+            ]
+            .spacing(8),
+        )
+        .into()
+    }
+
+    /// Przycisk Spot w New QSO; bez serwera nieaktywny, z przyczyną w dymku.
+    fn spot_button(&self) -> El<'_> {
+        if self.spot_server().is_some() {
+            btn(tr!("entry-spot"), Some(Message::Cmd(crate::state::Command::SendSpot))).into()
+        } else {
+            tip(btn(tr!("entry-spot"), None), tr!("spot-no-server"))
+        }
     }
 
     /// Raport z polecenia: tytuł, wiersze i zamknięcie (Esc też zamyka).
@@ -1610,6 +1669,7 @@ impl App {
                 radio(tr!("contest-run"), OperatingMode::Run, mode, Message::SetRunMode).size(14).text_size(SIZE),
                 radio(tr!("contest-sp"), OperatingMode::SearchAndPounce, mode, Message::SetRunMode).size(14).text_size(SIZE),
                 btn(tr!("entry-save"), Some(Message::EntrySubmit)),
+                self.spot_button(),
             ]
             .spacing(10)
             .align_y(Alignment::Center);
@@ -1657,6 +1717,7 @@ impl App {
             .spacing(6)
             .align_y(Alignment::Center),
             btn(tr!("entry-save"), Some(Message::EntrySubmit)),
+            self.spot_button(),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -1671,7 +1732,7 @@ impl App {
         // Referencje korespondenta: nazwy programów są takie same w każdym języku.
         let mut line3 = row![].spacing(10);
         for k in RefKind::ALL {
-            let name = k.column().trim_end_matches("_ref").to_uppercase();
+            let name = k.programme().to_owned();
             let input = input(k.example(), e.refs.get(k), 90.0, move |s| Message::Entry(EntryField::Ref(k), s)).on_submit(Message::EntrySubmit);
             line3 = line3.push(labelled(name, input));
         }
