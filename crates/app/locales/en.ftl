@@ -6,6 +6,7 @@
 menu-log = Log
 menu-new-log = New log…
 menu-open-log = Open log…
+menu-open-postgres = Open log from PostgreSQL…
 menu-log-info = Log information
 menu-close-log = Close log
 menu-recalc-dxcc = Recalculate DXCC
@@ -149,7 +150,7 @@ value-none = — none —
 ## Log backends
 
 backend-sqlite = SQLite (standalone log)
-backend-postgres = PostgreSQL (distributed log)
+backend-postgres = PostgreSQL (database on a server)
 
 ## Settings
 
@@ -207,7 +208,6 @@ settings-mode-multi = Separate windows
 
 start-new-log = New log
 start-choose-backend = Choose the log backend. It cannot be changed later.
-start-backend-later = Available in a future version of the program.
 start-create-log = Create log…
 start-existing-log = Existing log
 start-last-missing = The last used log was not found: { $path }. Choose or create a log.
@@ -221,6 +221,9 @@ file-filter = OxiLog log (SQLite)
 log-info-title = Log information
 log-info-backend = Backend:
 log-info-file = File:
+log-info-server = Server:
+log-info-database = Database:
+log-info-user = User:
 log-info-created = Created:
 log-info-id = Identifier:
 
@@ -524,6 +527,16 @@ error-operator-required = An operator is required when multi-op is on.
 error-no-log-open = No log is open.
 error-corrupt = Corrupt data in the log: { $detail }
 error-io = File error: { $detail }
+error-connection-lost = No connection to the log database: { $detail }
+error-save-unknown = The connection to the database was lost while saving. The QSO may have been saved: check the log before saving it again.
+error-login-rejected = The server rejected the user or the password: { $detail }
+error-no-database = There is no such database on the server: { $detail }
+error-tls = Could not establish an encrypted connection: { $detail }
+error-no-permission = The account has no permission for this operation in the database: { $detail }
+error-database-busy = Another copy of the program is running a longer operation in the database. Nothing was saved; try again in a moment.
+error-log-in-database = This database already contains a log. Open it instead of creating a new one.
+error-empty-database = This database is empty. Create a new log in it.
+error-foreign-database = This database contains tables of another program. Use a separate, empty database.
 error-db = Database error: { $detail }
 
 ## Plural test message (Log window counter)
@@ -1052,3 +1065,31 @@ qsl-print-too-small = A label must be at least 40 × 20 mm.
 qsl-print-too-wide = The labels do not fit the width of an A4 page.
 qsl-print-too-high = The labels do not fit the height of an A4 page.
 qsl-print-overlap = The labels overlap: the step is smaller than the label.
+
+## Połączenie z logiem PostgreSQL
+
+pg-create-title = New log in PostgreSQL
+pg-open-title = Log in PostgreSQL
+pg-create-hint = The log will be created in an empty database. The server administrator creates the database and the account.
+pg-open-hint = Enter the database that contains the log.
+pg-host = Server
+pg-port = Port
+pg-database = Database
+pg-user = User
+pg-password = Password
+pg-tls = Encryption
+pg-tls-verify = Encrypted, server certificate verified
+pg-tls-encrypt = Encrypted, certificate not verified
+pg-tls-off = Not encrypted (the password and the log can be intercepted)
+pg-check = Check connection
+pg-create = Create log
+pg-open = Open log
+pg-busy = Connecting to the server…
+pg-connecting = Connecting to { $log }…
+pg-missing-host = Enter the server address.
+pg-bad-port = The port is a number from 1 to 65535.
+pg-missing-database = Enter the database name.
+pg-missing-user = Enter the user.
+pg-state-empty = The connection works. The database is empty: you can create a log in it.
+pg-state-log = The connection works. The database contains an OxiLog log: you can open it.
+pg-password-unreadable = The saved password for the log { $log } cannot be read. Open the log from PostgreSQL and enter the password again.

@@ -5,7 +5,7 @@ use common::*;
 use oxilog_core::{Error, Log, Logbook};
 
 async fn z_profilem(multi_op: bool) -> Logbook {
-    let mut lb = Logbook::new(Log::create_in_memory().await.unwrap(), multi_op);
+    let mut lb = Logbook::new(new_log().await, multi_op);
     let p = profile(&lb, "Domyślny", &[("station_call", "SP9XYZ")]).await;
     lb.set_active_profile(p.id).await.unwrap();
     lb

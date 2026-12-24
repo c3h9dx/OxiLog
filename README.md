@@ -183,6 +183,10 @@ Pod emisjami na tej samej karcie jest tabela granic pasm od 160 m do 2 m. Każde
 - Zmiana działa po wpisaniu poprawnych wartości. Czerwona ramka pokazuje błędne pole; do czasu poprawki obowiązują poprzednie granice.
 - Granice nie zmieniają pasma QSO, zapisu, importu ani eksportu: QSO na 7225 kHz nadal zapisuje się na 40 m. Pasma spoza tabeli nie mają granic.
 
+## Log na serwerze PostgreSQL
+
+Log może być w pliku albo w bazie PostgreSQL, z której korzysta kilka komputerów. Założenie bazy, szyfrowanie, praca kilku komputerów i kopia zapasowa: [docs/postgresql.md](docs/postgresql.md).
+
 ## Pomoc i lista zmian
 
 **Pomoc → Pomoc** pokazuje treść `docs/README.md`, a **Pomoc → Lista zmian** treść `CHANGELOG.md`. Oba dokumenty są wbudowane w program przy kompilacji, więc działają bez internetu i bez otwartego logu, ale zmianę w pliku widać dopiero po ponownym zbudowaniu programu.
@@ -202,6 +206,7 @@ Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrze�
   - DX Cluster (źródło `cluster`): łączenie, połączenie, rozłączenie przez operatora (INFO); utrata połączenia, nieudane łączenie i brak znaku do logowania (WARN);
   - radio (`rig`, z opisem `rigctld host:port` albo `Hamlib <producent> <model> (<numer>) <urządzenie>`): włączenie i wyłączenie sterowania, połączenie, załadowanie biblioteki Hamlib i wyłączenie pamięci podręcznej `rigctld` (INFO); utrata, nieudane łączenie, brak biblioteki Hamlib przy połączeniu bezpośrednim, odrzucone `\set_cache 0` i odrzucone nadawanie CW (WARN);
   - WSJT-X (`wsjtx`): nasłuch na porcie i wyłączenie (INFO), nieudane otwarcie portu (ERROR z przyczyną).
+- Log na serwerze (źródło `PostgreSQL`): połączenie, rozłączenie i odzyskanie połączenia (INFO), jego utrata z przyczyną, raz na przerwę (WARN), i wynik sprawdzenia połączenia (DEBUG).
 - Spoty (źródło `app`): każdy spot przekazany serwerowi DX Cluster (INFO) i każdy, którego nie udało się przekazać (ERROR), ze znakiem, częstotliwością i nazwą serwera.
 - LoTW (źródło `services`): stan TQSL przy pierwszym sprawdzeniu w sesji i przy każdej zmianie (INFO z wersją, sposobem użycia i liczbą lokalizacji albo ERROR z przyczyną, gdy TQSL nie da się użyć), liczba podpisanych QSO dla każdej lokalizacji (INFO), brakujący zestaw danych stacji z liczbą QSO i każde inne QSO odrzucone przed podpisem (WARN); na Windows kod wyjścia `tqsl` z jego znaczeniem.
 - VUCC: lokator QSO, którego nie ma w potwierdzeniu LoTW (WARN, źródło `services`), i nieudany odczyt danych do dyplomu (ERROR, źródło `app`).
@@ -717,6 +722,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 Te same polecenia wykonuje CI (`.github/workflows/ci.yml`).
+
+Testy logu PostgreSQL potrzebują serwera i bez niego są pomijane. Zmienna `OXILOG_TEST_POSTGRES` wskazuje bazę, a testy scenariuszy rdzenia działają wtedy na niej zamiast w pamięci:
+
+```bash
+OXILOG_TEST_POSTGRES='postgres://użytkownik:hasło@serwer:5432/baza?tls=off' cargo test --workspace
+```
+
+Konto musi móc tworzyć schematy w tej bazie. Każdy test ma własny schemat `oxilog_test_…` i usuwa go na końcu; po przerwanych testach może zostać kilka do ręcznego usunięcia. Przy serwerze z szyfrowaniem podaj `tls=encrypt`. CI robi to na Linuksie.
 
 ### Eksport Cabrillo
 

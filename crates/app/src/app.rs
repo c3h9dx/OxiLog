@@ -31,6 +31,8 @@ use crate::windows::{Workspace, clamp_rect};
 pub(crate) mod contest_app;
 #[path = "spot_app.rs"]
 pub(crate) mod spot_app;
+#[path = "pg_app.rs"]
+pub(crate) mod pg_app;
 #[path = "sync_app.rs"]
 pub(crate) mod sync_app;
 #[path = "main_dialogs.rs"]
@@ -202,6 +204,8 @@ pub enum Message {
     BigCty(crate::online::Cached<crate::cty::BigCty>),
     /// Lista ekspedycji z ADXO: kopia lokalna albo nowe pobranie (add-dxpedition-window D2).
     Dxpeditions(crate::online::Cached<Vec<crate::dxpedition::Expedition>>),
+    /// Okno połączenia z logiem PostgreSQL.
+    Postgres(pg_app::Action),
     /// Zapis ustawień po opóźnieniu (D5).
     SaveNow,
     /// Kliknięcie adresu w oknie O programie albo w dokumencie: otwarcie w przeglądarce systemu.
@@ -227,6 +231,8 @@ pub enum Message {
     StartCreate,
     StartOpen,
     StartOpenLast,
+    /// Ostatnie połączenie z PostgreSQL z ekranu startowego.
+    StartOpenPostgres,
     /// Plik wybrany w oknie zapisu nowego logu (`None`: anulowano).
     CreateLogAt(Option<PathBuf>),
     /// Plik wybrany w oknie otwierania logu (`None`: anulowano).
@@ -558,7 +564,9 @@ pub struct App {
     /// Okno z fokusem klawiatury; puste, gdy aktywny jest inny program.
     focused: Option<window::Id>,
     /// Okna dialogowe okna głównego otwarte przy ostatnim sprawdzeniu (raise-main-dialogs D1).
-    dialogs_seen: [bool; 12],
+    dialogs_seen: [bool; MainDialog::ALL.len()],
+    /// Okno połączenia z logiem PostgreSQL.
+    pub pg_window: Option<pg_app::PgWindow>,
     /// Osobne okno z oknem dialogowym i zmierzone wysokości treści (add-dialog-window D1, D3).
     pub(crate) dialog_window: Option<main_dialogs::DialogWindow>,
     dialog_heights: BTreeMap<MainDialog, f32>,
@@ -827,7 +835,8 @@ impl App {
             contest_mode: OperatingMode::Run,
             run_place: None,
             focused: None,
-            dialogs_seen: [false; 12],
+            dialogs_seen: [false; MainDialog::ALL.len()],
+            pg_window: None,
             dialog_window: None,
             dialog_heights: BTreeMap::new(),
             raise_dialog: false,
@@ -905,6 +914,10 @@ impl App {
     }
 
     fn open_at_start(&mut self, arg: Option<PathBuf>) {
+        if arg.is_none() && self.settings.last_backend == oxilog_core::Backend::Postgres && self.settings.postgres.is_some() {
+            let _ = self.open_last_postgres(false);
+            return;
+        }
         let path = match (arg, self.settings.last_log.clone()) {
             (Some(path), _) => path,
             (None, Some(last)) if last.is_file() => last,
@@ -1137,6 +1150,7 @@ impl App {
             Message::DialogMeasured(kind, size) => return self.dialog_measured(kind, size),
             Message::Cabrillo(action) => return self.cabrillo_action(action),
             Message::Sync(action) => return self.sync_action(action),
+            Message::Postgres(action) => return self.pg_action(action),
             Message::Cmd(cmd) => {
                 self.menu_bar_open = None;
                 return self.run(cmd);
@@ -1144,6 +1158,9 @@ impl App {
             Message::MenuBar(i) => self.menu_bar_open = i,
             Message::StartBackend(b) => self.core.start.backend = Some(b),
             Message::StartCreate => {
+                if self.core.start.backend == Some(oxilog_core::Backend::Postgres) {
+                    return self.pg_action(pg_app::Action::Open(true));
+                }
                 if self.core.start.backend.is_some() {
                     let dialog = log_dialog().set_file_name("log.oxilog").save_file();
                     return Task::perform(async move { dialog.await.map(|h| h.path().to_owned()) }, Message::CreateLogAt);
@@ -1160,6 +1177,7 @@ impl App {
                     self.open_log(path);
                 }
             }
+            Message::StartOpenPostgres => return self.open_last_postgres(true),
             Message::StartOpenLast => {
                 if let Some(last) = self.settings.last_log.clone() {
                     self.open_log(last);
@@ -1825,7 +1843,7 @@ impl App {
             }
             Message::AdifExportChoose => {
                 let Some(log) = &self.core.log else { return Task::none() };
-                let name = crate::adif_app::default_file_name(log.info.path.as_deref(), &oxilog_core::time::now_utc(), "", "adi");
+                let name = crate::adif_app::default_file_name(&log.info.location, &oxilog_core::time::now_utc(), "", "adi");
                 let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi"]).set_file_name(name);
                 return main_dialogs::file_over(self.dialog_host(), dialog, true).map(Message::AdifExportFile);
             }
@@ -1854,7 +1872,7 @@ impl App {
             }
             Message::SotaExportChoose => {
                 let Some(log) = &self.core.log else { return Task::none() };
-                let name = crate::sota_app::file_name(log.info.path.as_deref(), &oxilog_core::time::now_utc());
+                let name = crate::sota_app::file_name(&log.info.location, &oxilog_core::time::now_utc());
                 let dialog = rfd::AsyncFileDialog::new().add_filter("CSV", &["csv"]).set_file_name(name);
                 return main_dialogs::file_over(self.dialog_host(), dialog, true).map(Message::SotaExportFile);
             }
@@ -2098,6 +2116,7 @@ impl App {
                 self.core.start.backend = None;
             }
             Command::OpenLog => return pick_log_file(),
+            Command::OpenPostgres => return self.pg_action(pg_app::Action::Open(false)),
             Command::ReturnToRun => return self.return_to_run(),
             Command::ToggleRun => return self.handle(Message::ToggleRun),
             Command::LogInfo => {
@@ -2721,7 +2740,7 @@ impl App {
                 // Fokus mógł zostać w polu pod oknem: Esc zamyka okno, a nie czyści New QSO.
                 keyboard::Key::Named(Named::Escape)
                     if id == self.main_id
-                        && matches!(self.top_main_dialog(), Some(MainDialog::Problems | MainDialog::Spot)) =>
+                        && matches!(self.top_main_dialog(), Some(MainDialog::Problems | MainDialog::Spot | MainDialog::Postgres)) =>
                 {
                     return self.close_top_dialog();
                 }
@@ -3578,6 +3597,9 @@ impl App {
     /// Koniec programu: zamknięcie okna głównego albo polecenie Zakończ.
     fn quit(&mut self) -> Task<Message> {
         self.stop_sharing();
+        if let Some(log) = &self.core.log {
+            pg_app::log_closed(&log.info.location);
+        }
         crate::applog::info("app", "Closing OxiLog");
         self.commit_rig_poll();
         self.leave_qrg();
@@ -3808,8 +3830,12 @@ impl App {
         {
             log.entry.default_reports();
         }
+        for outcome in std::mem::take(&mut fx.postgres) {
+            self.pg_outcome(outcome);
+        }
         if fx.opened {
             self.settings.last_log = self.core.last_log.clone();
+            self.settings.last_backend = self.core.log.as_ref().map(|l| l.info.backend).unwrap_or_default();
             self.scroll = [0.0; 4];
         }
         if fx.close_edit {
@@ -4263,6 +4289,10 @@ mod problems_tests;
 #[cfg(test)]
 #[path = "window_background_tests.rs"]
 mod window_background_tests;
+
+#[cfg(test)]
+#[path = "pg_app_tests.rs"]
+mod pg_app_tests;
 
 #[cfg(test)]
 #[path = "main_dialogs_tests.rs"]

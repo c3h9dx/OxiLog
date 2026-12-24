@@ -221,6 +221,16 @@ pub fn core_error(err: &Error) -> String {
         Error::SyncProfilesDiffer(p) => {
             tr!("error-sync-profiles-differ", names = p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))
         }
+        Error::ConnectionLost(d) => tr!("error-connection-lost", detail = d.as_str()),
+        Error::SaveUnknown => tr("error-save-unknown"),
+        Error::LoginRejected(d) => tr!("error-login-rejected", detail = d.as_str()),
+        Error::NoDatabase(d) => tr!("error-no-database", detail = d.as_str()),
+        Error::Tls(d) => tr!("error-tls", detail = d.as_str()),
+        Error::NoPermission(d) => tr!("error-no-permission", detail = d.as_str()),
+        Error::DatabaseBusy => tr("error-database-busy"),
+        Error::LogInDatabase => tr("error-log-in-database"),
+        Error::EmptyDatabase => tr("error-empty-database"),
+        Error::ForeignDatabase => tr("error-foreign-database"),
         Error::Io(e) => tr!("error-io", detail = e.to_string()),
         Error::Db(e) => tr!("error-db", detail = e.to_string()),
     }

@@ -161,7 +161,11 @@ async fn rekord_niepoprawny() {
 #[tokio::test]
 async fn rownoczesny_odbior_tego_samego_rekordu() {
     let tmp = TempLog::new();
-    let log = Log::create_sqlite(&tmp.0).await.unwrap();
+    // Plik, a nie pamięć: tylko on ma kilka połączeń.
+    let log = match postgres::empty().await {
+        Some(c) => Log::create_postgres(&c).await.unwrap(),
+        None => Log::create_sqlite(&tmp.0).await.unwrap(),
+    };
     let a = Logbook::new(log.clone(), false);
     let b = Logbook::new(log, false);
     let adif = wsjtx_adif("JA1ABC", "123445", "");

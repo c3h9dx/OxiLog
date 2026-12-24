@@ -1,7 +1,7 @@
 //! Uzgadnianie dwóch logów (add-log-sync-import): terenowego (slave) z głównym (master).
 //!
 //! Reguły są czystymi funkcjami na migawkach logów, bez bazy i sieci. Zapis w jednej
-//! transakcji robi [`crate::store::SqliteStore`].
+//! transakcji robi [`crate::store::Store`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

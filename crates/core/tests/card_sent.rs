@@ -295,16 +295,12 @@ async fn oznaczanie_kart_jako_wyslanych() {
 /// Błąd przy drugim QSO: także pierwsze zostaje w kolejce.
 #[tokio::test]
 async fn blad_oznaczania_nie_zmienia_zadnej_karty() {
-    let file = TempLog::new();
-    let lb = Logbook::new(oxilog_core::Log::create_sqlite(&file.0).await.unwrap(), false);
+    let log = new_log().await;
+    let lb = Logbook::new(log.clone(), false);
     let records = vec![w_kolejce("DL1ABC", "2026-12-01T10:00:00Z", None), w_kolejce("DL2ABC", "2026-12-01T10:01:00Z", None)];
     let ids: Vec<_> = records.iter().map(|r| r.id).collect();
     lb.import_qsos(records, None).await.unwrap();
-    let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", file.0.display())).await.unwrap();
-    sqlx::query("CREATE TRIGGER fail BEFORE UPDATE ON qso WHEN OLD.call = 'DL2ABC' BEGIN SELECT RAISE(ABORT, 'test'); END")
-        .execute(&pool)
-        .await
-        .unwrap();
+    fail_on(&log, "UPDATE", "DL2ABC").await;
     assert!(lb.mark_cards_sent(&ids, "20261224").await.is_err());
     assert_eq!(lb.queued_cards().await.unwrap().len(), 2);
 }

@@ -59,6 +59,8 @@ pub enum LoginEdit {
 pub enum Command {
     NewLog,
     OpenLog,
+    /// Log → Otwórz log z PostgreSQL… (add-postgres-backend D10).
+    OpenPostgres,
     LogInfo,
     /// Uzupełnienie kraju DXCC w QSO bez kraju (add-dxcc 2.2).
     RecalcDxcc,
@@ -105,9 +107,10 @@ pub enum Command {
 
 impl Command {
     /// Pozycje menu Log, w kolejności.
-    pub const LOG_MENU: [(Command, &'static str); 8] = [
+    pub const LOG_MENU: [(Command, &'static str); 9] = [
         (Command::NewLog, "menu-new-log"),
         (Command::OpenLog, "menu-open-log"),
+        (Command::OpenPostgres, "menu-open-postgres"),
         (Command::LogInfo, "menu-log-info"),
         (Command::RecalcDxcc, "menu-recalc-dxcc"),
         (Command::ImportAdif, "menu-import-adif"),
@@ -159,6 +162,9 @@ pub enum Kind {
     CabrilloRows(Uuid),
     Open,
     Close,
+    /// Otwarcie albo utworzenie logu PostgreSQL z tym połączeniem.
+    PgOpen(Box<crate::app::pg_app::PgConnection>),
+    PgCheck(Box<crate::app::pg_app::PgConnection>),
     Load,
     LoadProfiles,
     RestoreProfile,
@@ -1289,6 +1295,8 @@ pub struct Effects {
     pub show_profiles_tab: bool,
     pub close_edit: bool,
     pub opened: bool,
+    /// Wyniki okna połączenia z PostgreSQL.
+    pub postgres: Vec<crate::app::pg_app::Outcome>,
     pub profile_changes: BTreeMap<Uuid, Option<Uuid>>,
     pub contest_rows: Option<(Uuid, Vec<oxilog_core::contest::ContestQso>)>,
     pub contest_profile_created: Option<Uuid>,
@@ -1367,7 +1375,7 @@ impl Core {
     }
 
     pub fn log_change_pending(&self) -> bool {
-        self.pending.values().any(|kind| matches!(kind, Kind::Open | Kind::Close))
+        self.pending.values().any(|kind| matches!(kind, Kind::Open | Kind::Close | Kind::PgOpen(_)))
     }
 
     pub fn operator_choice_pending(&self) -> bool {
@@ -1457,16 +1465,42 @@ impl Core {
                 }
             }
             Reply::Opened { info, session } => {
-                self.last_log = info.path.clone();
+                if let Some(old) = &self.log {
+                    crate::app::pg_app::log_closed(&old.info.location);
+                }
+                crate::app::pg_app::log_opened(&info.location);
+                if let Some(file) = info.location.file() {
+                    self.last_log = Some(file.into());
+                }
+                if let Some(Kind::PgOpen(c)) = kind {
+                    fx.postgres.push(crate::app::pg_app::Outcome::Opened(c));
+                }
                 self.start.reason = None;
-                let path = info.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                let path = info.location.to_string();
                 self.info(tr!("msg-log-opened", path = path));
                 self.log = Some(OpenLog::new(info, session));
                 fx.opened = true;
                 self.reload();
             }
+            Reply::PostgresProbed(state) => {
+                if let Some(Kind::PgCheck(c)) = kind {
+                    fx.postgres.push(crate::app::pg_app::Outcome::Checked(c, Ok(state)));
+                }
+            }
+            Reply::Connection(event) => {
+                let Some(log) = &self.log else { return };
+                crate::app::pg_app::log_event(&log.info.location, &event);
+                if event == oxilog_core::store::ConnectionEvent::Restored {
+                    // Odczyty z czasu przerwy mogły się nie udać. Profile tylko, gdy ich nie ma,
+                    // bo ich odczyt odświeża edytor profilu.
+                    let profiles = log.profiles.is_empty();
+                    self.sync_changed(true, profiles);
+                }
+            }
             Reply::Closed => {
-                self.log = None;
+                if let Some(old) = self.log.take() {
+                    crate::app::pg_app::log_closed(&old.info.location);
+                }
                 self.info(tr!("msg-log-closed"));
             }
             Reply::Profiles(p) => {
@@ -1792,6 +1826,13 @@ impl Core {
             edit.error = Some(crate::i18n::core_error(&err));
             return;
         }
+        if let Some(Kind::PgCheck(c)) = kind {
+            fx.postgres.push(crate::app::pg_app::Outcome::Checked(c, Err(crate::i18n::core_error(&err))));
+            return;
+        }
+        if matches!(kind, Some(Kind::PgOpen(_))) {
+            fx.postgres.push(crate::app::pg_app::Outcome::Failed(crate::i18n::core_error(&err)));
+        }
         if matches!(kind, Some(Kind::ContestProfileCreated | Kind::ContestProfileSelected)) {
             fx.contest_error = true;
         }
@@ -1930,7 +1971,7 @@ mod tests {
     fn odczyt_vucc() {
         use oxilog_core::vucc::VuccRow;
         let id = Uuid::now_v7();
-        let info = LogInfo { log_id: id, backend: Backend::Sqlite, created_at: String::new(), path: None };
+        let info = LogInfo { log_id: id, backend: Backend::Sqlite, created_at: String::new(), location: oxilog_core::LogLocation::Memory };
         let mut core = Core::new(oxilog_core::Service::start(|| {}).unwrap());
         let mut fx = Effects::default();
         let rows = || {
@@ -1963,7 +2004,7 @@ mod tests {
     #[test]
     fn operator_highlight_follows_visible_options() {
         let mut log = OpenLog::new(
-            LogInfo { log_id: Uuid::nil(), backend: Backend::Sqlite, created_at: String::new(), path: None },
+            LogInfo { log_id: Uuid::nil(), backend: Backend::Sqlite, created_at: String::new(), location: oxilog_core::LogLocation::Memory },
             Session::start(false),
         );
         log.session.request_operator_change();

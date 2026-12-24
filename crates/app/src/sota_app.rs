@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use oxilog_core::LogLocation;
 use oxilog_core::sota::SotaExport;
 
 use crate::adif_app::ExportScope;
@@ -20,8 +21,8 @@ pub struct SotaDialog {
 }
 
 /// Domyślna nazwa pliku: `<log>-sota-RRRR-MM-DD.csv`.
-pub fn file_name(log_path: Option<&Path>, today_utc: &str) -> String {
-    crate::adif_app::default_file_name(log_path, today_utc, "-sota", "csv")
+pub fn file_name(log: &LogLocation, today_utc: &str) -> String {
+    crate::adif_app::default_file_name(log, today_utc, "-sota", "csv")
 }
 
 /// Wpisy Dziennika i tekst paska stanu (z flagą ostrzeżenia) po zapisie pliku.
@@ -53,8 +54,8 @@ mod tests {
 
     #[test]
     fn domyslna_nazwa_pliku() {
-        assert_eq!(file_name(Some(Path::new("/x/Wyprawy.oxilog")), "2026-12-21T08:00:00Z"), "Wyprawy-sota-2026-12-21.csv");
-        assert_eq!(file_name(None, "2026-12-21T08:00:00Z"), "log-sota-2026-12-21.csv");
+        assert_eq!(file_name(&LogLocation::File("/x/Wyprawy.oxilog".into()), "2026-12-21T08:00:00Z"), "Wyprawy-sota-2026-12-21.csv");
+        assert_eq!(file_name(&LogLocation::Memory, "2026-12-21T08:00:00Z"), "log-sota-2026-12-21.csv");
     }
 
     #[test]

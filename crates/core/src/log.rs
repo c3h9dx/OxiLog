@@ -9,15 +9,17 @@ use crate::db::{connect_sqlite_file, connect_sqlite_memory};
 use crate::error::{Error, Result};
 use crate::migrate::{current_version, migrate};
 use crate::model::new_id;
-use crate::store::SqliteStore;
+use crate::pg::{self, PgConfig};
+use crate::store::{PgStore, SqliteStore, Store};
 use crate::time::now_utc;
 
 /// Backend logu, wybierany przy tworzeniu i stały przez cały czas życia logu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Backend {
     /// Log samodzielny w pliku SQLite.
+    #[default]
     Sqlite,
-    /// Log rozproszony w PostgreSQL (planowany w kolejnej zmianie).
+    /// Log w bazie PostgreSQL na serwerze.
     Postgres,
 }
 
@@ -46,14 +48,64 @@ pub struct LogInfo {
     pub log_id: Uuid,
     pub backend: Backend,
     pub created_at: String,
-    /// Plik logu; `None` dla logu w pamięci (testy).
-    pub path: Option<PathBuf>,
+    pub location: LogLocation,
+}
+
+/// Miejsce logu (add-postgres-backend D4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogLocation {
+    File(PathBuf),
+    /// Baza na serwerze; bez hasła.
+    Postgres { host: String, port: u16, database: String, user: String },
+    /// Log w pamięci (testy).
+    Memory,
+}
+
+impl LogLocation {
+    /// Plik logu; `None`, gdy log nie jest w pliku.
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            LogLocation::File(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// Krótka nazwa logu: nazwa pliku albo bazy; pusta dla logu w pamięci.
+    pub fn name(&self) -> String {
+        match self {
+            LogLocation::File(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            LogLocation::Postgres { database, .. } => database.clone(),
+            LogLocation::Memory => String::new(),
+        }
+    }
+
+    /// Początek nazwy plików eksportu: nazwa pliku bez rozszerzenia albo nazwa bazy.
+    pub fn stem(&self) -> Option<String> {
+        match self {
+            LogLocation::File(path) => path.file_stem().map(|s| s.to_string_lossy().into_owned()),
+            // Nazwa bazy może mieć znaki, których nie przyjmie system plików.
+            LogLocation::Postgres { database, .. } => {
+                Some(database.replace(|c: char| c.is_control() || "/\\:*?\"<>|".contains(c), "_"))
+            }
+            LogLocation::Memory => None,
+        }
+    }
+}
+
+impl std::fmt::Display for LogLocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LogLocation::File(path) => path.display().fmt(f),
+            LogLocation::Postgres { host, port, database, .. } => write!(f, "{database} ({host}:{port})"),
+            LogLocation::Memory => Ok(()),
+        }
+    }
 }
 
 /// Otwarty log.
 #[derive(Debug, Clone)]
 pub struct Log {
-    store: SqliteStore,
+    store: Store,
     info: LogInfo,
 }
 
@@ -64,7 +116,7 @@ impl Log {
             return Err(Error::LogExists(path.to_owned()));
         }
         let pool = connect_sqlite_file(path, true).await?;
-        Self::init(pool, Some(path.to_owned())).await
+        Self::init(pool, LogLocation::File(path.to_owned())).await
     }
 
     /// Otwiera istniejący log SQLite, w razie potrzeby migrując jego schemat.
@@ -79,42 +131,65 @@ impl Log {
             return Err(Error::NotALog);
         }
         migrate(&pool).await?;
-        let info = read_info(&pool, Some(path.to_owned())).await?;
-        Ok(Log { store: SqliteStore::new(pool), info })
+        let info = read_info(&pool, LogLocation::File(path.to_owned())).await?;
+        Ok(Log { store: Store::Sqlite(SqliteStore::new(pool)), info })
+    }
+
+    /// Tworzy log w pustej bazie PostgreSQL i otwiera go (add-postgres-backend D4).
+    pub async fn create_postgres(config: &PgConfig) -> Result<Log> {
+        let (id, created_at) = (new_id(), now_utc());
+        pg::create(config, id, &created_at).await?;
+        Ok(Self::postgres(config, id, created_at))
+    }
+
+    /// Otwiera istniejący log PostgreSQL, w razie potrzeby migrując jego schemat.
+    pub async fn open_postgres(config: &PgConfig) -> Result<Log> {
+        let (id, created_at) = pg::open(config).await?;
+        Ok(Self::postgres(config, id, created_at))
+    }
+
+    fn postgres(config: &PgConfig, log_id: Uuid, created_at: String) -> Log {
+        let location = LogLocation::Postgres {
+            host: config.host.clone(),
+            port: config.port,
+            database: config.database.clone(),
+            user: config.user.clone(),
+        };
+        Log { store: Store::Postgres(PgStore::new(config.clone())), info: LogInfo { log_id, backend: Backend::Postgres, created_at, location } }
     }
 
     /// Nowy log w pamięci, do testów.
     pub async fn create_in_memory() -> Result<Log> {
-        Self::init(connect_sqlite_memory().await?, None).await
+        Self::init(connect_sqlite_memory().await?, LogLocation::Memory).await
     }
 
-    async fn init(pool: SqlitePool, path: Option<PathBuf>) -> Result<Log> {
+    async fn init(pool: SqlitePool, location: LogLocation) -> Result<Log> {
         migrate(&pool).await?;
-        let info = LogInfo { log_id: new_id(), backend: Backend::Sqlite, created_at: now_utc(), path };
+        let info = LogInfo { log_id: new_id(), backend: Backend::Sqlite, created_at: now_utc(), location };
         sqlx::query("INSERT INTO log_meta (id, log_id, backend, created_at) VALUES (1, ?, ?, ?)")
             .bind(info.log_id.to_string())
             .bind(info.backend.as_str())
             .bind(info.created_at.clone())
             .execute(&pool)
             .await?;
-        Ok(Log { store: SqliteStore::new(pool), info })
+        Ok(Log { store: Store::Sqlite(SqliteStore::new(pool)), info })
     }
 
     pub fn info(&self) -> &LogInfo {
         &self.info
     }
 
-    pub fn store(&self) -> &SqliteStore {
+    pub fn store(&self) -> &Store {
         &self.store
     }
 
     /// Zamyka połączenia z bazą.
     pub async fn close(self) {
-        self.store.pool().close().await;
+        self.store.close().await;
     }
 }
 
-async fn read_info(pool: &SqlitePool, path: Option<PathBuf>) -> Result<LogInfo> {
+async fn read_info(pool: &SqlitePool, location: LogLocation) -> Result<LogInfo> {
     let row = sqlx::query("SELECT log_id, backend, created_at FROM log_meta WHERE id = 1")
         .fetch_optional(pool)
         .await?
@@ -124,6 +199,6 @@ async fn read_info(pool: &SqlitePool, path: Option<PathBuf>) -> Result<LogInfo> 
         log_id: Uuid::parse_str(&id).map_err(|_| Error::Corrupt(format!("invalid log id {id}")))?,
         backend: Backend::parse(row.try_get("backend")?)?,
         created_at: row.try_get("created_at")?,
-        path,
+        location,
     })
 }

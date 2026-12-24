@@ -135,7 +135,7 @@ impl App {
                 return task;
             }
             Action::Save => {
-                let name = crate::adif_app::default_file_name(log.info.path.as_deref(), &oxilog_core::time::now_utc(), "-problems", "adi");
+                let name = crate::adif_app::default_file_name(&log.info.location, &oxilog_core::time::now_utc(), "-problems", "adi");
                 let Some(view) = log.problems_view.as_mut().filter(|v| !v.busy) else { return Task::none() };
                 view.busy = true;
                 let problems = view.problems.clone();

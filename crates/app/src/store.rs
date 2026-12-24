@@ -25,6 +25,7 @@ impl SecretFields for Settings {
         let mut out: Vec<(&'static str, &Secret)> =
             crate::services::ServiceId::ALL.iter().filter_map(|id| id.login(self).map(|l| (id.name(), &l.password))).collect();
         out.push(("Club Log", &self.services.clublog.token));
+        out.extend(self.postgres.as_ref().map(|c| ("PostgreSQL", &c.password)));
         out
     }
 }

@@ -176,6 +176,41 @@ pub enum Error {
     #[error("file error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// Brak połączenia z serwerem logu albo jego utrata (add-postgres-backend D6).
+    #[error("no connection to the database: {0}")]
+    ConnectionLost(String),
+
+    /// Połączenie utracone w trakcie zapisu nowego QSO i nieudane ponowienie: nie wiadomo,
+    /// czy QSO jest w logu (add-postgres-backend D7).
+    #[error("connection lost while saving; the QSO may have been saved")]
+    SaveUnknown,
+
+    #[error("the server rejected the user or password: {0}")]
+    LoginRejected(String),
+
+    #[error("database not found: {0}")]
+    NoDatabase(String),
+
+    /// Serwer nie szyfruje albo jego certyfikat jest niezaufany.
+    #[error("encrypted connection failed: {0}")]
+    Tls(String),
+
+    #[error("no permission in the database: {0}")]
+    NoPermission(String),
+
+    /// Inna kopia programu blokuje tabelę dłużej, niż wynosi limit; nic nie zostało zapisane.
+    #[error("the database is busy with another operation")]
+    DatabaseBusy,
+
+    #[error("the database already contains a log")]
+    LogInDatabase,
+
+    #[error("the database is empty")]
+    EmptyDatabase,
+
+    #[error("the database contains tables that are not an OxiLog log")]
+    ForeignDatabase,
+
     /// Błąd bazy danych.
     #[error("database error: {0}")]
     Db(#[from] sqlx::Error),

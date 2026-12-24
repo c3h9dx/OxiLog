@@ -69,5 +69,22 @@ jobs:
         run: cargo build --workspace --all-targets
       - name: Testy
         run: cargo test --workspace
+      # Drugi raz testy rdzenia, na logu PostgreSQL (add-postgres-backend D11). Usługi kontenerowe
+      # działają tylko na Linuksie; certyfikat jest własny, żeby sprawdzić tryby szyfrowania.
+      - name: Serwer PostgreSQL (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          openssl req -new -x509 -days 2 -nodes -subj /CN=localhost -out server.crt -keyout server.key
+          docker create --name pg -p 5432:5432 -e POSTGRES_USER=oxilog -e POSTGRES_PASSWORD=oxilog postgres:14-alpine \
+            sh -c 'chown postgres /server.* && chmod 600 /server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/server.crt -c ssl_key_file=/server.key'
+          docker cp server.crt pg:/server.crt
+          docker cp server.key pg:/server.key
+          docker start pg
+          timeout 60 sh -c 'until docker exec pg pg_isready -h 127.0.0.1 -U oxilog; do sleep 1; done'
+      - name: Testy rdzenia na PostgreSQL (Linux)
+        if: runner.os == 'Linux'
+        env:
+          OXILOG_TEST_POSTGRES: postgres://oxilog:oxilog@127.0.0.1:5432/oxilog?tls=encrypt
+        run: cargo test -p oxilog-core
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

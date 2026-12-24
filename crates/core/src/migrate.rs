@@ -23,6 +23,10 @@ pub struct Migration {
 pub const SQLITE_MIGRATIONS: &[Migration] =
     &[Migration { version: 8, name: "init", sql: include_str!("../migrations/sqlite/0001_init.sql") }];
 
+/// Migracje PostgreSQL, z tą samą numeracją (add-postgres-backend D3).
+pub const POSTGRES_MIGRATIONS: &[Migration] =
+    &[Migration { version: 8, name: "init", sql: include_str!("../migrations/postgres/0001_init.sql") }];
+
 /// Najnowsza wersja schematu znana programowi.
 pub fn known_version() -> i64 {
     SQLITE_MIGRATIONS.last().map_or(0, |m| m.version)

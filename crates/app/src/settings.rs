@@ -188,6 +188,10 @@ pub struct Settings {
     pub multi_op: bool,
     /// Ostatnio otwarty log.
     pub last_log: Option<PathBuf>,
+    /// Ostatnie udane połączenie z logiem PostgreSQL (add-postgres-backend D9).
+    pub postgres: Option<crate::app::pg_app::PgConnection>,
+    /// Czy ostatni log był z pliku, czy z bazy.
+    pub last_backend: oxilog_core::Backend,
     /// Ostatnio aktywny profil według identyfikatora logu.
     pub last_profiles: BTreeMap<uuid::Uuid, uuid::Uuid>,
     /// Układy okien trybu pracy Standard.
@@ -404,6 +408,8 @@ impl Default for Settings {
             station_name: String::new(),
             multi_op: false,
             last_log: None,
+            postgres: None,
+            last_backend: Default::default(),
             last_profiles: BTreeMap::new(),
             single_layout: Layout::default(),
             multi_layout: Layout::default(),

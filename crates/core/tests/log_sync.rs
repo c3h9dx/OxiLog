@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::*;
 use oxilog_core::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, QsoRecord, SentState, UploadStatus, new_id};
 use oxilog_core::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, QuestionKind, SyncOutcome, SyncReport};
-use oxilog_core::{Confirm, DeleteMode, Error, Log, Logbook, QsoProfile, Reply, Request, Service};
+use oxilog_core::{Confirm, DeleteMode, Error, Logbook, QsoProfile, Reply, Request, Service};
 
 const SOTA: &[(&str, &str)] = &[("station_call", "SP9XYZ/P"), ("my_grid", "KN09AB"), ("my_sota_ref", "SP/BZ-001")];
 
@@ -159,9 +159,8 @@ async fn profil_zmieniony_miedzy_pytaniem_a_zapisem() {
 
 #[tokio::test]
 async fn blad_zapisu_i_niespojne_dane_nie_zmieniaja_mastera() {
-    let log = Log::create_in_memory().await.unwrap();
-    let store = log.store().clone();
-    let master = Logbook::new(log, false);
+    let log = new_log().await;
+    let master = Logbook::new(log.clone(), false);
     add(&master, "SP1ABC", "09:00:00", None).await;
     let slave = logbook().await;
     let p = profile(&slave, "SOTA", SOTA).await;
@@ -169,10 +168,7 @@ async fn blad_zapisu_i_niespojne_dane_nie_zmieniaja_mastera() {
     add(&slave, "DL2ABC", "11:00:00", Some(&p)).await;
     let before = master.snapshot().await.unwrap();
 
-    sqlx::query("CREATE TRIGGER fail BEFORE INSERT ON qso WHEN NEW.call = 'DL2ABC' BEGIN SELECT RAISE(ABORT, 'test'); END")
-        .execute(store.pool())
-        .await
-        .unwrap();
+    fail_on(&log, "INSERT", "DL2ABC").await;
     let mut data = slave.snapshot().await.unwrap();
     assert!(matches!(master.sync_import(&data, &[]).await, Err(Error::Db(_))));
     assert_eq!(master.snapshot().await.unwrap(), before);

@@ -31,6 +31,12 @@ pub enum Request {
     CreateLog { path: PathBuf, multi_op: bool },
     /// Otwiera istniejący log (zamykając poprzedni).
     OpenLog { path: PathBuf, multi_op: bool },
+    /// Tworzy log w pustej bazie PostgreSQL i otwiera go; po błędzie zostaje poprzedni log.
+    CreatePostgres { config: Box<crate::pg::PgConfig>, multi_op: bool },
+    /// Otwiera log PostgreSQL; po błędzie zostaje poprzedni log.
+    OpenPostgres { config: Box<crate::pg::PgConfig>, multi_op: bool },
+    /// Sprawdza bazę PostgreSQL, bez zmian w niej i w otwartym logu.
+    ProbePostgres(Box<crate::pg::PgConfig>),
     CloseLog,
     ListProfiles,
     CreateProfile { name: String, station: StationValues },
@@ -112,6 +118,11 @@ pub enum Reply {
     /// Log otwarty; sesja zaczyna się od nowa.
     Opened { info: LogInfo, session: Session },
     Closed,
+    /// Wynik sprawdzenia bazy PostgreSQL.
+    PostgresProbed(crate::pg::PgState),
+    /// Utrata albo powrót połączenia z serwerem otwartego logu; przychodzi z numerem 0, przed
+    /// wynikiem polecenia, przy którym to zauważono.
+    Connection(crate::store::ConnectionEvent),
     Profiles(Vec<QsoProfile>),
     Profile(QsoProfile),
     /// Liczba QSO, których dotyczyła operacja.
@@ -181,6 +192,10 @@ impl Service {
                 let mut book: Option<Logbook> = None;
                 while let Some((id, req)) = cmd_rx.recv().await {
                     let reply = handle(&mut book, req).await;
+                    let events = book.as_ref().map(|b| b.take_connection_events()).unwrap_or_default();
+                    for event in events {
+                        let _ = out_tx.send((0, Ok(Reply::Connection(event))));
+                    }
                     if out_tx.send((id, reply)).is_err() {
                         break;
                     }
@@ -229,6 +244,9 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
     match req {
         R::CreateLog { path, multi_op } => open(book, Log::create_sqlite(&path).await?, multi_op).await,
         R::OpenLog { path, multi_op } => open(book, Log::open_sqlite(&path).await?, multi_op).await,
+        R::CreatePostgres { config, multi_op } => open(book, Log::create_postgres(&config).await?, multi_op).await,
+        R::OpenPostgres { config, multi_op } => open(book, Log::open_postgres(&config).await?, multi_op).await,
+        R::ProbePostgres(config) => Ok(Reply::PostgresProbed(crate::pg::probe(&config).await?)),
         R::CloseLog => {
             if let Some(b) = book.take() {
                 b.close().await;
@@ -331,7 +349,7 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                     }
                     Ok(Reply::ProfilesReceived(b.receive_profiles(&profiles, &approved).await?))
                 }
-                R::CreateLog { .. } | R::OpenLog { .. } | R::CloseLog => unreachable!("obsłużone wyżej"),
+                R::CreateLog { .. } | R::OpenLog { .. } | R::CreatePostgres { .. } | R::OpenPostgres { .. } | R::ProbePostgres(_) | R::CloseLog => unreachable!("obsłużone wyżej"),
             }
         }
     }

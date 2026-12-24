@@ -5,7 +5,7 @@ Ten dokument opisuje schemat bazy logu w **wersji 8**. Schemat jest kontraktem z
 Kolumny czytaj po nazwach, a nie po pozycji: ich kolejność nie jest częścią kontraktu.
 
 - Schemat SQLite: `crates/core/migrations/sqlite/0001_init.sql`
-- Migracje PostgreSQL (planowane): `crates/core/migrations/postgres/`, z tą samą numeracją
+- Schemat PostgreSQL: `crates/core/migrations/postgres/0001_init.sql`, z tą samą numeracją, w schemacie bazy `public` ([postgresql.md](postgresql.md))
 - Uzasadnienie decyzji: `openspec/changes/archive/2026-12-17-add-log-core/design.md` (D4, D5, D7, D8); kolejność kolumn i jeden plik: zmiana `reorder-qso-columns` (D1–D3)
 
 ## Konwencje typów
@@ -15,6 +15,9 @@ Kolumny czytaj po nazwach, a nie po pozycji: ich kolejność nie jest częścią
 | Identyfikator | `TEXT` | `uuid` | UUID v7 generowany przez aplikację, niezmienny przez cały czas życia rekordu |
 | Czas | `TEXT` `YYYY-MM-DDTHH:MM:SSZ` | `timestamptz` | zawsze UTC |
 | Częstotliwość | `INTEGER` | `bigint` | w hercach |
+| Numery łączności `stx`, `srx` | `INTEGER` | `bigint` | |
+| Moc | `REAL` | `double precision` | w watach |
+| Pozostałe liczby | `INTEGER` | `integer` | |
 | Wartość logiczna | `INTEGER` 0/1 | `boolean` | |
 | Znaki, lokatory, referencje | `TEXT` | `text` | wielkimi literami |
 

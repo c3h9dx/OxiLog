@@ -14,7 +14,7 @@ license = "GPL-3.0-only"
 [workspace.dependencies]
 oxilog-core = { path = "crates/core" }
 oxilog-tqsl = { path = "crates/tqsl" }
-sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "derive"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "postgres", "uuid", "tls-rustls-aws-lc-rs-native-roots", "runtime-tokio", "derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "macros", "time", "net", "io-util"] }
 uuid = { version = "1.29", features = ["v7", "serde"] }
 serde = { version = "1.0.230", features = ["derive"] }

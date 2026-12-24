@@ -6,6 +6,7 @@
 menu-log = Log
 menu-new-log = Nowy log…
 menu-open-log = Otwórz log…
+menu-open-postgres = Otwórz log z PostgreSQL…
 menu-log-info = Informacje o logu
 menu-close-log = Zamknij log
 menu-recalc-dxcc = Przelicz DXCC
@@ -149,7 +150,7 @@ value-none = — brak —
 ## Backendy logu
 
 backend-sqlite = SQLite (log samodzielny)
-backend-postgres = PostgreSQL (log rozproszony)
+backend-postgres = PostgreSQL (baza na serwerze)
 
 ## Ustawienia
 
@@ -207,7 +208,6 @@ settings-mode-multi = Osobne okna
 
 start-new-log = Nowy log
 start-choose-backend = Wybierz backend logu. Backendu nie można później zmienić.
-start-backend-later = Dostępny w kolejnej wersji programu.
 start-create-log = Utwórz log…
 start-existing-log = Istniejący log
 start-last-missing = Nie znaleziono ostatnio używanego logu: { $path }. Wybierz albo utwórz log.
@@ -221,6 +221,9 @@ file-filter = Log OxiLog (SQLite)
 log-info-title = Informacje o logu
 log-info-backend = Backend:
 log-info-file = Plik:
+log-info-server = Serwer:
+log-info-database = Baza:
+log-info-user = Użytkownik:
 log-info-created = Utworzony:
 log-info-id = Identyfikator:
 
@@ -525,6 +528,16 @@ error-operator-required = Przy włączonej opcji multi-op operator jest wymagany
 error-no-log-open = Żaden log nie jest otwarty.
 error-corrupt = Uszkodzone dane w logu: { $detail }
 error-io = Błąd pliku: { $detail }
+error-connection-lost = Brak połączenia z bazą logu: { $detail }
+error-save-unknown = Połączenie z bazą zostało utracone w trakcie zapisu. QSO mogło zostać zapisane: sprawdź log, zanim zapiszesz je ponownie.
+error-login-rejected = Serwer odrzucił użytkownika albo hasło: { $detail }
+error-no-database = Na serwerze nie ma takiej bazy: { $detail }
+error-tls = Nie udało się nawiązać szyfrowanego połączenia: { $detail }
+error-no-permission = Konto nie ma uprawnień do tego działania w bazie: { $detail }
+error-database-busy = Inna kopia programu wykonuje dłuższe działanie w bazie. Nic nie zostało zapisane; spróbuj za chwilę.
+error-log-in-database = Ta baza zawiera już log. Otwórz go zamiast tworzyć nowy.
+error-empty-database = Ta baza jest pusta. Utwórz w niej nowy log.
+error-foreign-database = Ta baza zawiera tabele innego programu. Użyj osobnej, pustej bazy.
 error-db = Błąd bazy danych: { $detail }
 
 ## Liczba łączności (licznik okna Log)
@@ -1053,3 +1066,31 @@ qsl-print-too-small = Naklejka musi mieć co najmniej 40 × 20 mm.
 qsl-print-too-wide = Naklejki nie mieszczą się na szerokość strony A4.
 qsl-print-too-high = Naklejki nie mieszczą się na wysokość strony A4.
 qsl-print-overlap = Naklejki nachodzą na siebie: krok jest mniejszy niż rozmiar naklejki.
+
+## Połączenie z logiem PostgreSQL
+
+pg-create-title = Nowy log w PostgreSQL
+pg-open-title = Log w PostgreSQL
+pg-create-hint = Log powstanie w pustej bazie. Bazę i konto zakłada administrator serwera.
+pg-open-hint = Podaj bazę, w której jest log.
+pg-host = Serwer
+pg-port = Port
+pg-database = Baza
+pg-user = Użytkownik
+pg-password = Hasło
+pg-tls = Szyfrowanie
+pg-tls-verify = Szyfrowane, sprawdzony certyfikat serwera
+pg-tls-encrypt = Szyfrowane, bez sprawdzenia certyfikatu
+pg-tls-off = Nieszyfrowane (hasło i log można podsłuchać)
+pg-check = Sprawdź połączenie
+pg-create = Utwórz log
+pg-open = Otwórz log
+pg-busy = Łączenie z serwerem…
+pg-connecting = Łączenie z { $log }…
+pg-missing-host = Podaj adres serwera.
+pg-bad-port = Port to liczba od 1 do 65535.
+pg-missing-database = Podaj nazwę bazy.
+pg-missing-user = Podaj użytkownika.
+pg-state-empty = Połączenie działa. Baza jest pusta: można w niej utworzyć log.
+pg-state-log = Połączenie działa. Baza zawiera log OxiLog: można go otworzyć.
+pg-password-unreadable = Nie można odczytać zapisanego hasła do logu { $log }. Otwórz log z PostgreSQL i wpisz hasło ponownie.

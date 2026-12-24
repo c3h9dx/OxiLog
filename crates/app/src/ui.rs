@@ -63,6 +63,8 @@ mod dxpedition_view;
 mod contest_view;
 #[path = "cabrillo_view.rs"]
 mod cabrillo_view;
+#[path = "pg_view.rs"]
+mod pg_view;
 #[path = "sync_view.rs"]
 pub(crate) mod sync_view;
 #[path = "qsl_print_view.rs"]
@@ -380,6 +382,16 @@ fn stacked<'a>(name: String, field: impl Into<El<'a>>) -> El<'a> {
     column![label(name), field.into()].spacing(2).into()
 }
 
+/// Gdzie jest log: wiersze Informacji o logu, bez hasła do bazy.
+pub(crate) fn log_place(location: &oxilog_core::LogLocation) -> Vec<(&'static str, String)> {
+    match location {
+        oxilog_core::LogLocation::Postgres { host, port, database, user } => {
+            vec![("log-info-server", format!("{host}:{port}")), ("log-info-database", database.clone()), ("log-info-user", user.clone())]
+        }
+        other => vec![("log-info-file", other.to_string())],
+    }
+}
+
 fn btn(s: impl Into<String>, msg: Option<Message>) -> button::Button<'static, Message> {
     button(text(s.into()).size(SIZE)).padding([4, 10]).on_press_maybe(msg).style(rounded(button::primary))
 }
@@ -596,6 +608,8 @@ impl App {
             MainDialog::Problems => tr!("problems-title"),
             MainDialog::SyncLogs => tr!("sync-logs-title"),
             MainDialog::SyncShare => tr!("sync-share-title"),
+            MainDialog::Postgres if self.pg_window.as_ref().is_some_and(|w| w.create) => tr!("pg-create-title"),
+            MainDialog::Postgres => tr!("pg-open-title"),
             MainDialog::ContestPicker if self.contest_picker.as_ref().is_some_and(|p| p.new_only) => tr!("contest-new-title"),
             MainDialog::ContestPicker => tr!("contest-select-title"),
             MainDialog::Operator => tr!("operator-title"),
@@ -616,6 +630,7 @@ impl App {
             MainDialog::Problems => log.and_then(|l| l.problems_view.as_ref()).map(|p| self.problems_dialog(p)),
             MainDialog::SyncLogs => self.sync.logs.as_ref().map(|w| self.sync_logs_dialog(w)),
             MainDialog::SyncShare => self.sync.share.as_ref().map(|s| self.sync_share_dialog(s)),
+            MainDialog::Postgres => self.pg_window.as_ref().map(|w| self.pg_dialog(w)),
             MainDialog::ContestPicker => self.contest_picker.as_ref().map(|picker| self.contest_picker_view(picker)),
             MainDialog::Operator => Some(self.operator_dialog()),
         };
@@ -852,23 +867,23 @@ impl App {
         if let Some(reason) = &start.reason {
             col = col.push(warn(reason.clone()));
         }
-        let postgres = tip(
-            text(format!("○ {}", backend_label(Backend::Postgres)))
-                .size(SIZE)
-                .style(|t: &Theme| text::Style { color: Some(Color { a: 0.4, ..t.palette().text }) }),
-            tr!("start-backend-later"),
-        );
         let new_log = column![
             strong(tr!("start-new-log")),
             label(tr!("start-choose-backend")),
             radio(backend_label(Backend::Sqlite), Backend::Sqlite, start.backend, Message::StartBackend).size(14).text_size(SIZE),
-            postgres,
+            radio(backend_label(Backend::Postgres), Backend::Postgres, start.backend, Message::StartBackend).size(14).text_size(SIZE),
             btn(tr!("start-create-log"), start.backend.map(|_| Message::StartCreate)),
         ]
         .spacing(6);
-        let mut existing = column![strong(tr!("start-existing-log")), btn(tr!("menu-open-log"), Some(Message::StartOpen))].spacing(6);
+        let mut existing = column![strong(tr!("start-existing-log")), btn(tr!("menu-open-log"), Some(Message::StartOpen))]
+            .push(btn(tr!("menu-open-postgres"), Some(Message::Cmd(crate::state::Command::OpenPostgres))))
+            .spacing(6);
         if let Some(last) = self.settings.last_log.as_ref().filter(|p| p.is_file()) {
             existing = existing.push(btn(tr!("start-open-last", path = last.display().to_string()), Some(Message::StartOpenLast)));
+        }
+        if let Some(last) = &self.settings.postgres {
+            let ready = !self.core.log_change_pending();
+            existing = existing.push(btn(tr!("start-open-last", path = last.title()), ready.then_some(Message::StartOpenPostgres)));
         }
         col.push(container(new_log).padding(10).width(Fill).style(container::bordered_box))
             .push(container(existing).padding(10).width(Fill).style(container::bordered_box))
@@ -1083,14 +1098,14 @@ impl App {
     fn log_info(&self) -> El<'_> {
         let Some(log) = &self.core.log else { return Space::new().into() };
         let line = |k: &str, v: String| row![container(label(tr!(k))).width(140), label(v)].spacing(8);
-        column![
-            line("log-info-backend", backend_label(log.info.backend)),
-            line("log-info-file", log.info.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
-            line("log-info-created", log.info.created_at.clone()),
-            line("log-info-id", log.info.log_id.to_string()),
-        ]
-        .spacing(8)
-        .into()
+        let mut body = column![line("log-info-backend", backend_label(log.info.backend))];
+        for (key, value) in log_place(&log.info.location) {
+            body = body.push(line(key, value));
+        }
+        body.push(line("log-info-created", log.info.created_at.clone()))
+            .push(line("log-info-id", log.info.log_id.to_string()))
+            .spacing(8)
+            .into()
     }
 
     // ---- Ustawienia -------------------------------------------------------------------------

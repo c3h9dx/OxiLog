@@ -83,6 +83,7 @@ async fn open(app: &mut App, kind: MainDialog) {
         MainDialog::Problems => send(app, Message::Problems(Action::Open(problems()))),
         MainDialog::SyncLogs => send(app, Message::Cmd(Command::NetworkLogs)),
         MainDialog::SyncShare => send(app, Message::Cmd(Command::ShareLog)),
+        MainDialog::Postgres => send(app, Message::Cmd(Command::OpenPostgres)),
         MainDialog::ContestPicker => send(app, Message::Cmd(Command::ToggleWorkMode)),
         MainDialog::Operator => {
             send(app, Message::Cmd(Command::ChangeOperator));

@@ -16,6 +16,7 @@ pub enum MainDialog {
     Problems,
     SyncLogs,
     SyncShare,
+    Postgres,
     ContestPicker,
     Operator,
 }
@@ -31,7 +32,7 @@ const SCREEN_HEIGHT: f32 = 800.0;
 const PROBLEMS_MIN: Size = Size::new(420.0, 200.0);
 
 impl MainDialog {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Spot,
         Self::LogInfo,
         Self::Report,
@@ -42,6 +43,7 @@ impl MainDialog {
         Self::Problems,
         Self::SyncLogs,
         Self::SyncShare,
+        Self::Postgres,
         Self::ContestPicker,
         Self::Operator,
     ];
@@ -50,7 +52,7 @@ impl MainDialog {
         match self {
             Self::Spot | Self::LogInfo | Self::Report | Self::SyncShare => 460.0,
             Self::AdifExport | Self::SotaExport => 420.0,
-            Self::AdifImport => 480.0,
+            Self::AdifImport | Self::Postgres => 480.0,
             Self::Cabrillo => 610.0,
             Self::Problems => 760.0,
             Self::SyncLogs | Self::ContestPicker => 560.0,
@@ -70,6 +72,7 @@ impl MainDialog {
             Self::Cabrillo => 524.0,
             Self::Problems => 560.0,
             Self::SyncShare => 280.0,
+            Self::Postgres => 380.0,
             Self::ContestPicker => 300.0,
         }
     }
@@ -114,6 +117,7 @@ impl App {
             MainDialog::Problems => open(|l| l.problems_view.is_some()),
             MainDialog::SyncLogs => self.sync.logs.is_some(),
             MainDialog::SyncShare => self.sync.share_window && self.sync.share.is_some(),
+            MainDialog::Postgres => self.pg_window.is_some(),
             MainDialog::ContestPicker => self.contest_picker.is_some(),
             MainDialog::Operator => self.operator_dialog_open(),
         }
@@ -155,6 +159,7 @@ impl App {
             MainDialog::Problems => (false, Message::Problems(crate::problems::Action::Close)),
             MainDialog::SyncLogs => (self.sync.logs.as_ref().is_some_and(|w| w.locked()), Message::Sync(sync_app::Action::Back)),
             MainDialog::SyncShare => (false, Message::Sync(sync_app::Action::ShareWindow(false))),
+            MainDialog::Postgres => (self.pg_window.as_ref().is_some_and(|w| w.busy), Message::Postgres(pg_app::Action::Close)),
             MainDialog::ContestPicker => (self.contest_picker.as_ref().is_some_and(|p| p.busy), Message::ContestCancel),
             MainDialog::Operator => return None,
         };

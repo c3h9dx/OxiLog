@@ -1,13 +1,35 @@
 //! Wspólne pomocnicze funkcje testów scenariuszy.
 #![allow(dead_code)]
 
+pub mod postgres;
+
 use std::path::PathBuf;
 
 use oxilog_core::{Log, Logbook, NewQso, Qso, QsoProfile, StationValues};
 
-/// Nowy log w pamięci z sesją bez multi-op.
+/// Nowy log: w pamięci, a ze zmienną `OXILOG_TEST_POSTGRES` na serwerze PostgreSQL.
+pub async fn new_log() -> Log {
+    match postgres::empty().await {
+        Some(c) => Log::create_postgres(&c).await.unwrap(),
+        None => Log::create_in_memory().await.unwrap(),
+    }
+}
+
+/// Nowy log z sesją bez multi-op.
 pub async fn logbook() -> Logbook {
-    Logbook::new(Log::create_in_memory().await.unwrap(), false)
+    Logbook::new(new_log().await, false)
+}
+
+/// Sprawia, że następny zapis QSO z tym znakiem (`event`: INSERT albo UPDATE) się nie uda.
+pub async fn fail_on(log: &Log, event: &str, call: &str) {
+    let sql = match log.store().sqlite() {
+        Some(_) => format!("CREATE TRIGGER fail BEFORE {event} ON qso WHEN NEW.call = '{call}' BEGIN SELECT RAISE(ABORT, 'test'); END"),
+        None => format!(
+            "CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test'; END $$;
+             CREATE TRIGGER fail BEFORE {event} ON qso FOR EACH ROW WHEN (NEW.call = '{call}') EXECUTE FUNCTION fail()"
+        ),
+    };
+    log.store().execute_raw(&sql).await.unwrap();
 }
 
 pub fn station(pairs: &[(&str, &str)]) -> StationValues {

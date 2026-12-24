@@ -18,7 +18,7 @@ use crate::contest::ContestNames;
 use crate::model::{CardEdit, CardSent, CardState, Confirmation, Confirmations, ContactedRefs, DxccFields, NewQso, Propagation, Qso, QsoEdit, ImportItem, QsoProfile, QsoRecord, QsoRow, SentChange, SentState, SentView, UploadEdit, UploadService, UploadStatus, new_id};
 use crate::session::Session;
 use crate::station_fields::{STATION_FIELDS, by_column};
-use crate::store::{OperatorRepository, ProfileRepository, QsoRepository};
+use crate::store::{LogRepository, OperatorRepository, ProfileRepository, QsoRepository};
 use crate::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, SyncOutcome};
 use crate::time::{is_utc, now_utc};
 use crate::values::{StationValues, Value};
@@ -448,6 +448,11 @@ impl Logbook {
         Self { log, session: Session::start(multi_op) }
     }
 
+    /// Utrata i powrót połączenia z serwerem od poprzedniego wywołania.
+    pub(crate) fn take_connection_events(&self) -> Vec<crate::store::ConnectionEvent> {
+        self.log.store().take_events()
+    }
+
     pub fn info(&self) -> &LogInfo {
         self.log.info()
     }
@@ -601,7 +606,13 @@ impl Logbook {
             adif_extra: None,
         };
         self.log.store().insert_qso(&record).await?;
-        self.qso(record.id).await
+        self.saved_qso(record.id).await
+    }
+
+    /// QSO tuż po zapisie. Połączenie utracone dopiero przy tym odczycie nie może wyglądać jak
+    /// nieudany zapis, bo użytkownik zapisałby QSO drugi raz (add-postgres-backend D7).
+    async fn saved_qso(&self, id: Uuid) -> Result<Qso> {
+        self.qso(id).await.map_err(|e| if let Error::ConnectionLost(_) = e { Error::SaveUnknown } else { e })
     }
 
     /// Zapis gotowego QSO z `LoggedADIF` WSJT-X (add-wsjt-x-udp D5, D6): dokładnie jeden
@@ -678,7 +689,7 @@ impl Logbook {
         if !self.log.store().insert_qso_if_new(&record).await? {
             return Ok(None);
         }
-        Ok(Some(crate::model::LoggedAdifSaved { qso: self.qso(record.id).await?, kept_profile }))
+        Ok(Some(crate::model::LoggedAdifSaved { qso: self.saved_qso(record.id).await?, kept_profile }))
     }
 
     /// Uzupełnia kraj DXCC w QSO, które go nie mają (add-dxcc D3), paczkami po 1000 QSO

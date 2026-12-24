@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use oxilog_core::ImportProfile;
+use oxilog_core::{ImportProfile, LogLocation};
 use oxilog_core::adif::{Adif, Duplicate, DuplicateOf, ImportSummary, Problem, Reject};
 use uuid::Uuid;
 
@@ -172,8 +172,8 @@ pub fn visible_ids(log: &OpenLog) -> Vec<Uuid> {
 
 /// Domyślna nazwa pliku eksportu: `<nazwa logu>-RRRR-MM-DD.adi`.
 /// Przyrostek (np. `-sota`) i rozszerzenie podaje rodzaj eksportu.
-pub fn default_file_name(log_path: Option<&Path>, today_utc: &str, suffix: &str, ext: &str) -> String {
-    let stem = log_path.and_then(Path::file_stem).map_or_else(|| "log".to_owned(), |s| s.to_string_lossy().into_owned());
+pub fn default_file_name(log: &LogLocation, today_utc: &str, suffix: &str, ext: &str) -> String {
+    let stem = log.stem().unwrap_or_else(|| "log".to_owned());
     format!("{stem}{suffix}-{}.{ext}", today_utc.get(..10).unwrap_or_default())
 }
 
@@ -189,8 +189,10 @@ mod tests {
 
     #[test]
     fn domyslna_nazwa_pliku() {
-        assert_eq!(default_file_name(Some(Path::new("/x/Moj log.oxilog")), "2026-12-19T10:00:00Z", "", "adi"), "Moj log-2026-12-19.adi");
-        assert_eq!(default_file_name(None, "2026-12-19T10:00:00Z", "", "adi"), "log-2026-12-19.adi");
+        assert_eq!(default_file_name(&LogLocation::File("/x/Moj log.oxilog".into()), "2026-12-19T10:00:00Z", "", "adi"), "Moj log-2026-12-19.adi");
+        assert_eq!(default_file_name(&LogLocation::Memory, "2026-12-19T10:00:00Z", "", "adi"), "log-2026-12-19.adi");
+        let postgres = LogLocation::Postgres { host: "db.local".into(), port: 5432, database: "sp9abc/dom".into(), user: "op1".into() };
+        assert_eq!(default_file_name(&postgres, "2026-12-19T10:00:00Z", "", "adi"), "sp9abc_dom-2026-12-19.adi");
     }
 
     /// Plik o `n` rekordach ze znakami `R1`, `R2`…
