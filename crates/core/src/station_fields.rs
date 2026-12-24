@@ -4,8 +4,8 @@
 //! a w QSO nadpisania, gdzie NULL oznacza „dziedzicz z profilu”. Lista steruje
 //! widokiem `qso_effective`, propagacją i obiema ścieżkami usuwania profilu.
 //! Nazwy pól w interfejsie są w tłumaczeniach aplikacji (klucze `field-<kolumna>`).
-//! Dodanie pola wymaga zmiany tutaj i nowej migracji. Testy zgodności pilnują,
-//! żeby migracje i ta lista się nie rozjechały.
+//! Dodanie pola wymaga zmiany tutaj i w schemacie (do pierwszego wydania w `0001_init.sql`,
+//! potem w nowej migracji). Testy zgodności pilnują, żeby schemat i ta lista się nie rozjechały.
 
 /// Typ wartości pola stacji w bazie (design.md, D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

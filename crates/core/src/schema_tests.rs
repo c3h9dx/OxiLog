@@ -8,16 +8,21 @@ use crate::db::{connect_sqlite_file, connect_sqlite_memory};
 use crate::migrate::migrate;
 use crate::station_fields::{FieldType, STATION_FIELDS};
 
-/// Kolumny tabeli albo widoku: nazwa → zadeklarowany typ.
-async fn columns(pool: &SqlitePool, table: &str) -> BTreeMap<String, String> {
-    sqlx::query("SELECT name, type FROM pragma_table_info(?)")
+/// Kolumny tabeli albo widoku w kolejności ze schematu: nazwa i zadeklarowany typ.
+async fn ordered_columns(pool: &SqlitePool, table: &str) -> Vec<(String, String)> {
+    sqlx::query("SELECT name, type FROM pragma_table_info(?) ORDER BY cid")
         .bind(table)
         .fetch_all(pool)
         .await
         .unwrap()
         .into_iter()
-        .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
+        .map(|r| (r.get(0), r.get(1)))
         .collect()
+}
+
+/// Kolumny tabeli albo widoku: nazwa → zadeklarowany typ.
+async fn columns(pool: &SqlitePool, table: &str) -> BTreeMap<String, String> {
+    ordered_columns(pool, table).await.into_iter().collect()
 }
 
 fn sql_type(t: FieldType) -> &'static str {
@@ -27,37 +32,65 @@ fn sql_type(t: FieldType) -> &'static str {
     }
 }
 
-/// Sprawdza, że kolumny obiektu to dokładnie `base` plus wszystkie pola stacji.
-fn assert_station_columns(name: &str, cols: &BTreeMap<String, String>, base: &[&str], check_types: bool) {
-    let mut expected: Vec<&str> = base.to_vec();
-    expected.extend(STATION_FIELDS.iter().map(|f| f.column));
-    expected.sort_unstable();
-    let actual: Vec<&str> = cols.keys().map(String::as_str).collect();
-    assert_eq!(actual, expected, "kolumny {name} nie zgadzają się z listą pól stacji");
-    if check_types {
+/// Kolumny `qso` i `qso_effective` w kolejności grup (reorder-qso-columns D1), bez `my_*`
+/// i `adif_extra`, które stoją za nimi.
+const QSO_BASE: &[&str] = &[
+    "id", "profile_id",
+    // Łączność
+    "call", "qso_time", "band", "freq_hz", "band_rx", "freq_rx", "mode", "rst_sent", "rst_rcvd", "tx_pwr", "prop_mode", "sat_name",
+    // Zawody
+    "contest_id", "stx", "stx_string", "srx", "srx_string",
+    // Korespondent
+    "name", "qth", "grid", "vucc_grids", "state", "cnty", "dxcc", "cont", "cqz", "ituz",
+    // Referencje korespondenta, notatka, pogoda kosmiczna
+    "sota_ref", "pota_ref", "wwff_ref", "iota", "comment", "sfi", "k_index", "a_index",
+    // Karta QSL, LoTW, eQSL, Club Log
+    "qsl_sent", "qslsdate", "qsl_sent_via", "qsl_via", "qsl_rcvd", "qslrdate",
+    "lotw_qsl_sent", "lotw_qslsdate", "lotw_qsl_rcvd", "lotw_qslrdate",
+    "eqsl_qsl_sent", "eqsl_qslsdate", "eqsl_qsl_rcvd", "eqsl_qslrdate",
+    "clublog_qso_upload_status", "clublog_qso_upload_date",
+    // Własna stacja
+    "operator", "station_call",
+];
+
+/// Kolejność kolumn: `base`, pola `my_*` w kolejności listy pól stacji, `last`. Pola stacji
+/// spoza `my_*` muszą być w `base`, więc test pilnuje też, że schemat ma wszystkie.
+fn expected_columns(base: &[&'static str], last: &[&'static str]) -> Vec<&'static str> {
+    let (my, other): (Vec<_>, Vec<_>) = STATION_FIELDS.iter().map(|f| f.column).partition(|c| c.starts_with("my_"));
+    assert!(other.iter().all(|c| base.contains(c)), "pola stacji poza `my_*`: {other:?}");
+    base.iter().copied().chain(my).chain(last.iter().copied()).collect()
+}
+
+/// reorder-qso-columns D1: grupy kolumn, `my_*` na końcu, za nimi tylko `adif_extra`; widok jak tabela.
+#[tokio::test]
+async fn kolejnosc_kolumn_i_pola_stacji() {
+    let pool = connect_sqlite_memory().await.unwrap();
+    migrate(&pool).await.unwrap();
+    let qso = expected_columns(QSO_BASE, &["adif_extra"]);
+    let profile = expected_columns(&["id", "name", "locked", "station_call", "contest_id"], &[]);
+    for (table, expected) in [("qso", &qso), ("qso_effective", &qso), ("qso_profile", &profile)] {
+        let actual = ordered_columns(&pool, table).await;
+        assert_eq!(actual.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), *expected, "kolumny {table}");
+    }
+    // Widok nie ma zadeklarowanych typów, więc typy sprawdzamy tylko w tabelach.
+    for table in ["qso", "qso_profile"] {
+        let cols = columns(&pool, table).await;
         for f in STATION_FIELDS {
-            assert_eq!(cols[f.column], sql_type(f.ty), "typ {name}.{}", f.column);
+            assert_eq!(cols[f.column], sql_type(f.ty), "typ {table}.{}", f.column);
         }
     }
 }
 
-const QSO_BASE: &[&str] = &[
-    "id", "profile_id", "call", "qso_time", "freq_hz", "band", "mode", "rst_sent", "rst_rcvd", "operator", "grid", "name", "qth", "comment", "tx_pwr", "sfi", "k_index", "a_index",
-    "sota_ref", "pota_ref", "wwff_ref", "iota", "dxcc", "cont", "cqz", "ituz", "lotw_qsl_rcvd",
-    "lotw_qslrdate", "eqsl_qsl_rcvd", "eqsl_qslrdate", "qsl_rcvd", "qslrdate", "stx_string", "srx_string", "stx", "srx", "state", "cnty", "adif_extra",
-    "lotw_qsl_sent", "lotw_qslsdate", "eqsl_qsl_sent", "eqsl_qslsdate", "clublog_qso_upload_status", "clublog_qso_upload_date",
-    "qsl_sent", "qslsdate", "qsl_sent_via", "qsl_via",
-    "prop_mode", "sat_name", "band_rx", "freq_rx", "vucc_grids",
-];
-
 #[tokio::test]
-async fn pola_stacji_w_schemacie_odpowiadaja_liscie() {
+async fn indeksy_qso() {
     let pool = connect_sqlite_memory().await.unwrap();
     migrate(&pool).await.unwrap();
-    assert_station_columns("qso_profile", &columns(&pool, "qso_profile").await, &["id", "name", "locked"], true);
-    assert_station_columns("qso", &columns(&pool, "qso").await, QSO_BASE, true);
-    // Widok nie ma zadeklarowanych typów, więc sprawdzamy tylko nazwy.
-    assert_station_columns("qso_effective", &columns(&pool, "qso_effective").await, QSO_BASE, false);
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'qso' AND sql IS NOT NULL ORDER BY name")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(names, ["qso_call", "qso_call_band_profile", "qso_cqz", "qso_dxcc_band", "qso_profile_call", "qso_profile_id", "qso_time"]);
 }
 
 #[tokio::test]
@@ -65,19 +98,19 @@ async fn widok_laczy_nadpisania_z_profilem() {
     let pool = connect_sqlite_memory().await.unwrap();
     migrate(&pool).await.unwrap();
     sqlx::raw_sql(
-        "INSERT INTO qso_profile (id, name, station_call, my_grid) VALUES ('p', 'Dom', 'SP9XYZ', 'KN09AB');
-         INSERT INTO qso (id, profile_id, call, qso_time, band, mode, my_grid)
-             VALUES ('q', 'p', 'DL1ABC', '2026-12-17T10:00:00Z', '20M', 'CW', 'KN09AC');",
+        "INSERT INTO qso_profile (id, name, station_call, contest_id, my_grid) VALUES ('p', 'Dom', 'SP9XYZ', 'SP-DX', 'KN09AB');
+         INSERT INTO qso (id, profile_id, call, qso_time, band, mode, my_grid, contest_id) VALUES
+             ('q1', 'p', 'DL1ABC', '2026-12-17T10:00:00Z', '20M', 'CW', 'KN09AC', NULL),
+             ('q2', 'p', 'DL1ABC', '2026-12-17T10:00:00Z', '20M', 'CW', NULL, 'CQ-WW-CW'),
+             ('q3', NULL, 'DL1ABC', '2026-12-17T10:00:00Z', '20M', 'CW', NULL, NULL);",
     )
     .execute(&pool)
     .await
     .unwrap();
-    let r = sqlx::query("SELECT station_call, my_grid FROM qso_effective WHERE id = 'q'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(r.get::<String, _>(0), "SP9XYZ");
-    assert_eq!(r.get::<String, _>(1), "KN09AC");
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT station_call, my_grid, contest_id FROM qso_effective ORDER BY id").fetch_all(&pool).await.unwrap();
+    let row = |call: &str, grid: &str, contest: &str| (Some(call.to_owned()), Some(grid.to_owned()), Some(contest.to_owned()));
+    assert_eq!(rows, [row("SP9XYZ", "KN09AC", "SP-DX"), row("SP9XYZ", "KN09AB", "CQ-WW-CW"), (None, None, None)]);
 }
 
 #[tokio::test]

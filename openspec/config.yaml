@@ -10,8 +10,9 @@ context: |
   nie obsługuje, oraz do niepoprawnych wartości z importu. Import zapisuje poprawne
   wartości w kolumnach, a eksport bierze je z kolumn.
   Do wydania pierwszej wersji programu nie ma wstecznej kompatybilności ani migracji
-  bazy. Zmiany schematu wprowadzaj w istniejących plikach crates/core/migrations/sqlite/
-  (tabele w 0001_init.sql, widok qso_effective tam, gdzie jest zdefiniowany), bez
+  bazy. Zmiany schematu wprowadzaj w pliku
+  crates/core/migrations/sqlite/0001_init.sql (tabele, indeksy i widok qso_effective;
+  nowa kolumna trafia do swojej grupy, a widok ma tę samą kolejność co tabela), bez
   nowych plików migracji i bez zmiany wersji schematu. Nie planuj przenoszenia
   istniejących danych: logi deweloperskie tworzy się od nowa. Migracje pojawią się
   dopiero po wydaniu pierwszej wersji.

@@ -1,10 +1,12 @@
 # Schemat bazy logu (kontrakt)
 
-Ten dokument opisuje schemat bazy logu w **wersji 4**. Schemat jest kontraktem z innymi projektami korzystającymi z tej samej bazy, na przykład z projektem WWW. Zmiana schematu wymaga nowej migracji i aktualizacji tego dokumentu.
+Ten dokument opisuje schemat bazy logu w **wersji 8**. Schemat jest kontraktem z innymi projektami korzystającymi z tej samej bazy, na przykład z projektem WWW. Do pierwszego wydania programu zmiany schematu wprowadza się w miejscu, bez nowej wersji; po wydaniu każda będzie wymagać migracji. Zmiana schematu wymaga też aktualizacji tego dokumentu.
 
-- Migracje SQLite: `crates/core/migrations/sqlite/`
+Kolumny czytaj po nazwach, a nie po pozycji: ich kolejność nie jest częścią kontraktu.
+
+- Schemat SQLite: `crates/core/migrations/sqlite/0001_init.sql`
 - Migracje PostgreSQL (planowane): `crates/core/migrations/postgres/`, z tą samą numeracją
-- Uzasadnienie decyzji: `openspec/changes/archive/2026-12-17-add-log-core/design.md` (D4, D5, D7, D8) i `openspec/changes/add-workspace/design.md` (D7, wersja 2); wersja 4: `openspec/changes/add-dxcc/design.md` (D3)
+- Uzasadnienie decyzji: `openspec/changes/archive/2026-12-17-add-log-core/design.md` (D4, D5, D7, D8); kolejność kolumn i jeden plik: zmiana `reorder-qso-columns` (D1–D3)
 
 ## Konwencje typów
 
@@ -32,16 +34,11 @@ Zasady migracji:
 
 ## Historia wersji
 
-| Wersja | Migracja | Zmiany |
+| Wersja | Plik | Zmiany |
 |---|---|---|
-| 1 | `0001_init.sql` | schemat początkowy |
-| 2 | `0002_grid.sql` | kolumna `qso.grid` (lokator korespondenta); widok `qso_effective` odtworzony z tą kolumną |
-| 3 | `0003_contacted_refs.sql` | kolumny `qso.sota_ref`, `qso.pota_ref`, `qso.wwff_ref`, `qso.iota` (referencje korespondenta); widok `qso_effective` odtworzony z tymi kolumnami |
-| 4 | `0004_dxcc_qsl.sql` | kolumny `qso.dxcc`, `cont`, `cqz`, `ituz` (kraj DXCC korespondenta) i `lotw_qsl_rcvd`, `lotw_qslrdate`, `eqsl_qsl_rcvd`, `eqsl_qslrdate`, `qsl_rcvd`, `qslrdate` (potwierdzenia); indeksy `qso_dxcc_band`, `qso_cqz`; widok `qso_effective` odtworzony |
-| 5 | `0005_exchange.sql` | pola wymiany `stx_string` i `srx_string`, indeks `qso_call_band_profile` oraz aktualizacja widoku `qso_effective` |
-| 6 | `0006_contest.sql` | numery wymiany `stx` i `srx`, region korespondenta `state`, hrabstwo korespondenta `cnty`, identyfikator zawodów `contest_id` oraz indeks `qso_profile_call` |
-| 7 | `0007_profile_contest_id.sql` | `qso_profile.contest_id` oraz dziedziczenie identyfikatora przez QSO. Wspólny identyfikator wszystkich QSO profilu przechodzi do profilu z zachowaniem wartości efektywnych |
-| 8 | `0008_adif_extra.sql` | kolumna `qso.adif_extra` (dodatkowe pola ADIF z importu); widok `qso_effective` odtworzony z tą kolumną |
+| 8 | `0001_init.sql` | pełny schemat. Wersje 1–7 istniały tylko w czasie prac przed pierwszym wydaniem; program nie otwiera takich logów |
+
+Logi utworzone w wersji 8 przed uporządkowaniem kolumn mają te same kolumny w innej kolejności.
 
 ## Metadane logu: `log_meta`
 
@@ -63,56 +60,73 @@ Zasady migracji:
 
 ## QSO: `qso`
 
+Kolumny są w grupach, w kolejności ze schematu. Widok `qso_effective` ma tę samą kolejność.
+
 | Kolumna | Typ (SQLite) | Opis |
 |---|---|---|
 | `id` | `TEXT` | UUID v7 |
 | `profile_id` | `TEXT` | Profil QSO; NULL po usunięciu profilu z zachowaniem QSO. Klucz obcy `ON DELETE RESTRICT` |
+| **Łączność** | | |
 | `call` | `TEXT` | znak korespondenta, wymagany |
 | `qso_time` | `TEXT` | czas QSO (UTC), wymagany |
-| `freq_hz` | `INTEGER` | częstotliwość w Hz |
 | `band` | `TEXT` | pasmo (np. `20M`); wymagane jest `freq_hz` albo `band` |
+| `freq_hz` | `INTEGER` | częstotliwość w Hz |
+| `band_rx` | `TEXT` | pasmo odbioru (ADIF `BAND_RX`), zapis jak `band`; NULL = to samo co nadawania albo nieznane |
+| `freq_rx` | `INTEGER` | częstotliwość odbioru w Hz (ADIF `FREQ_RX`); NULL = brak |
 | `mode` | `TEXT` | emisja, wymagana |
 | `rst_sent` | `TEXT` | RST nadany |
 | `rst_rcvd` | `TEXT` | RST odebrany |
-| `stx_string`, `srx_string` | `TEXT` | Wymiana nadana i odebrana. Od wersji 5 |
-| `stx`, `srx` | `INTEGER` | Dodatnie numery nadany i odebrany. Od wersji 6 |
-| `state` | `TEXT` | Region korespondenta. Od wersji 6 |
-| `cnty` | `TEXT` | hrabstwo korespondenta (ADIF `CNTY`), np. `CT,HARTFORD`, bez spacji na brzegach; NULL = brak. Od wersji 6 |
-| `operator` | `TEXT` | operator; NULL = brak operatora (ADIF: operatorem jest stacja) |
-| `grid` | `TEXT` | lokator korespondenta (ADIF `GRIDSQUARE`): Maidenhead, 2, 4, 6 albo 8 znaków, wielkimi literami; NULL = brak. Od wersji 2 |
+| `tx_pwr` | `REAL` | moc nadawania w watach (ADIF `TX_PWR`), liczba nieujemna; NULL = brak. Należy tylko do QSO: profil jej nie ma |
+| `prop_mode` | `TEXT` | propagacja (ADIF `PROP_MODE`): kod ze słownika ADIF 3.1.8 wielkimi literami, np. `SAT`, `ES`; NULL = brak |
+| `sat_name` | `TEXT` | nazwa satelity (ADIF `SAT_NAME`), np. `RS-44`, bez spacji na brzegach; NULL = brak |
+| **Zawody** | | |
+| `contest_id` | `TEXT` | identyfikator zawodów; pole stacji (niżej), dziedziczone z profilu |
+| `stx` | `INTEGER` | dodatni numer nadany |
+| `stx_string` | `TEXT` | wymiana nadana |
+| `srx` | `INTEGER` | dodatni numer odebrany |
+| `srx_string` | `TEXT` | wymiana odebrana |
+| **Korespondent** | | |
 | `name` | `TEXT` | imię korespondenta (ADIF `NAME`), bez spacji na brzegach; NULL = brak |
 | `qth` | `TEXT` | QTH korespondenta (ADIF `QTH`), bez spacji na brzegach; NULL = brak |
-| `comment` | `TEXT` | komentarz do QSO (ADIF `COMMENT`), jeden wiersz bez spacji na brzegach; NULL = brak |
-| `tx_pwr` | `REAL` | moc nadawania w watach (ADIF `TX_PWR`), liczba nieujemna; NULL = brak. Należy tylko do QSO: profil jej nie ma |
-| `prop_mode` | `TEXT` | propagacja (ADIF `PROP_MODE`): kod ze słownika ADIF 3.1.8 wielkimi literami, np. `SAT`, `ES`; NULL = brak. W wersji 8, jak cztery następne kolumny |
-| `sat_name` | `TEXT` | nazwa satelity (ADIF `SAT_NAME`), np. `RS-44`, bez spacji na brzegach; NULL = brak |
-| `band_rx` | `TEXT` | pasmo odbioru (ADIF `BAND_RX`), zapis jak `band`; NULL = to samo co nadawania albo nieznane |
-| `freq_rx` | `INTEGER` | częstotliwość odbioru w Hz (ADIF `FREQ_RX`); NULL = brak |
+| `grid` | `TEXT` | lokator korespondenta (ADIF `GRIDSQUARE`): Maidenhead, 2, 4, 6 albo 8 znaków, wielkimi literami; NULL = brak |
 | `vucc_grids` | `TEXT` | lokatory korespondenta na granicy pól (ADIF `VUCC_GRIDS`), np. `JO90,JO91`; NULL = brak |
+| `state` | `TEXT` | region korespondenta |
+| `cnty` | `TEXT` | hrabstwo korespondenta (ADIF `CNTY`), np. `CT,HARTFORD`, bez spacji na brzegach; NULL = brak |
+| `dxcc` | `INTEGER` | kraj DXCC korespondenta (ADIF `DXCC`), numer 1–999, np. 230 = Niemcy; 0 = stacja poza podmiotem DXCC, np. `/MM`; NULL = nieustalony. Nazwy kraju baza nie przechowuje: daje ją lista krajów, a pole ADIF `COUNTRY` jest pomijane w imporcie i eksporcie |
+| `cont` | `TEXT` | kontynent (ADIF `CONT`): `AF`, `AN`, `AS`, `EU`, `NA`, `OC`, `SA`; NULL = brak |
+| `cqz` | `INTEGER` | strefa CQ (ADIF `CQZ`), 1–40; NULL = brak |
+| `ituz` | `INTEGER` | strefa ITU (ADIF `ITUZ`), 1–90; NULL = brak |
+| **Referencje korespondenta** | | |
+| `sota_ref` | `TEXT` | referencja SOTA korespondenta (ADIF `SOTA_REF`), np. `OK/KR-001`; NULL = brak |
+| `pota_ref` | `TEXT` | referencje POTA korespondenta (ADIF `POTA_REF`), np. `SP-0001`, kilka po przecinku bez spacji; NULL = brak |
+| `wwff_ref` | `TEXT` | referencja WWFF korespondenta (ADIF `WWFF_REF`), np. `SPFF-0001`; NULL = brak |
+| `iota` | `TEXT` | referencja IOTA korespondenta (ADIF `IOTA`), np. `EU-024`; NULL = brak |
+| **Notatka** | | |
+| `comment` | `TEXT` | komentarz do QSO (ADIF `COMMENT`), jeden wiersz bez spacji na brzegach; NULL = brak |
+| **Pogoda kosmiczna** | | |
 | `sfi` | `INTEGER` | SFI w chwili QSO (ADIF `SFI`, 0–300); NULL = brak |
 | `k_index` | `INTEGER` | Indeks K w chwili QSO (ADIF `K_INDEX`, 0–9) |
 | `a_index` | `INTEGER` | Dobowy indeks A (ADIF `A_INDEX`, 0–400) |
-| `sota_ref` | `TEXT` | referencja SOTA korespondenta (ADIF `SOTA_REF`), np. `OK/KR-001`; NULL = brak. Od wersji 3 |
-| `pota_ref` | `TEXT` | referencje POTA korespondenta (ADIF `POTA_REF`), np. `SP-0001`, kilka po przecinku bez spacji; NULL = brak. Od wersji 3 |
-| `wwff_ref` | `TEXT` | referencja WWFF korespondenta (ADIF `WWFF_REF`), np. `SPFF-0001`; NULL = brak. Od wersji 3 |
-| `iota` | `TEXT` | referencja IOTA korespondenta (ADIF `IOTA`), np. `EU-024`; NULL = brak. Od wersji 3 |
-| `dxcc` | `INTEGER` | kraj DXCC korespondenta (ADIF `DXCC`), numer 1–999, np. 230 = Niemcy; 0 = stacja poza podmiotem DXCC, np. `/MM`; NULL = nieustalony. Nazwy kraju baza nie przechowuje: daje ją lista krajów, a pole ADIF `COUNTRY` jest pomijane w imporcie i eksporcie. Od wersji 4 |
-| `cont` | `TEXT` | kontynent (ADIF `CONT`): `AF`, `AN`, `AS`, `EU`, `NA`, `OC`, `SA`; NULL = brak. Od wersji 4 |
-| `cqz` | `INTEGER` | strefa CQ (ADIF `CQZ`), 1–40; NULL = brak. Od wersji 4 |
-| `ituz` | `INTEGER` | strefa ITU (ADIF `ITUZ`), 1–90; NULL = brak. Od wersji 4 |
-| `lotw_qsl_rcvd`, `lotw_qslrdate` | `TEXT` | potwierdzenie LoTW (ADIF `LOTW_QSL_RCVD`, `LOTW_QSLRDATE`): `Y` i data `YYYYMMDD`; NULL = nieotrzymane. Od wersji 4 |
-| `eqsl_qsl_rcvd`, `eqsl_qslrdate` | `TEXT` | potwierdzenie eQSL (ADIF `EQSL_QSL_RCVD`, `EQSL_QSLRDATE`), jak wyżej. Od wersji 4 |
-| `qsl_rcvd`, `qslrdate` | `TEXT` | otrzymana karta QSL (ADIF `QSL_RCVD`, `QSLRDATE`): `Y`, `N`, `R` albo `I`, nigdy NULL, domyślnie `N` (nieotrzymana); program zapisuje teraz tylko `Y` i `N`. Data `YYYYMMDD` tylko przy `Y`; NULL = brak. Od wersji 4 |
+| **Karta QSL** | | |
 | `qsl_sent`, `qslsdate` | `TEXT` | własna karta QSL (ADIF `QSL_SENT`, `QSLSDATE`): `N` niewysłana (domyślnie), `R` poproszono o kartę, `Q` w kolejce do druku, `Y` wysłana, `I` nie wysyłać; nigdy NULL. Data `YYYYMMDD` tylko przy `Y`; NULL = brak |
 | `qsl_sent_via` | `TEXT` | droga wysłania własnej karty (ADIF `QSL_SENT_VIA`): `B` biuro, `D` direct, `E` elektronicznie; NULL = brak |
 | `qsl_via` | `TEXT` | manager QSL korespondenta (ADIF `QSL_VIA`), dowolny tekst bez spacji na brzegach; NULL = brak |
-| `lotw_qsl_sent`, `lotw_qslsdate` | `TEXT` | stan wysłania do LoTW (ADIF `LOTW_QSL_SENT`, `LOTW_QSLSDATE`): litera ADIF `Y`, `N`, `R`, `Q` albo `I` i data `YYYYMMDD`; NULL = brak pola („do wysłania”). W wersji 8 (schemat przed 1.0.0 zmienia się w miejscu) |
-| `eqsl_qsl_sent`, `eqsl_qslsdate` | `TEXT` | stan wysłania do eQSL (ADIF `EQSL_QSL_SENT`, `EQSL_QSLSDATE`), jak wyżej |
+| `qsl_rcvd`, `qslrdate` | `TEXT` | otrzymana karta QSL (ADIF `QSL_RCVD`, `QSLRDATE`): `Y`, `N`, `R` albo `I`, nigdy NULL, domyślnie `N` (nieotrzymana); program zapisuje teraz tylko `Y` i `N`. Data `YYYYMMDD` tylko przy `Y`; NULL = brak |
+| **LoTW** | | |
+| `lotw_qsl_sent`, `lotw_qslsdate` | `TEXT` | stan wysłania do LoTW (ADIF `LOTW_QSL_SENT`, `LOTW_QSLSDATE`): litera ADIF `Y`, `N`, `R`, `Q` albo `I` i data `YYYYMMDD`; NULL = brak pola („do wysłania”) |
+| `lotw_qsl_rcvd`, `lotw_qslrdate` | `TEXT` | potwierdzenie LoTW (ADIF `LOTW_QSL_RCVD`, `LOTW_QSLRDATE`): `Y` i data `YYYYMMDD`; NULL = nieotrzymane |
+| **eQSL** | | |
+| `eqsl_qsl_sent`, `eqsl_qslsdate` | `TEXT` | stan wysłania do eQSL (ADIF `EQSL_QSL_SENT`, `EQSL_QSLSDATE`), jak w LoTW |
+| `eqsl_qsl_rcvd`, `eqsl_qslrdate` | `TEXT` | potwierdzenie eQSL (ADIF `EQSL_QSL_RCVD`, `EQSL_QSLRDATE`), jak w LoTW |
+| **Club Log** | | |
 | `clublog_qso_upload_status`, `clublog_qso_upload_date` | `TEXT` | stan wysłania do Club Log (ADIF `CLUBLOG_QSO_UPLOAD_STATUS`, `CLUBLOG_QSO_UPLOAD_DATE`): `Y`, `N` albo `M` (zmienione po wysłaniu) i data `YYYYMMDD`; NULL = brak pola („do wysłania”) |
-| `adif_extra` | `TEXT` | dodatkowe pola ADIF z importu, których program nie obsługuje albo których wartości nie przyjął (np. lokator `JO9`): fragment ADIF bez typów, z długościami w bajtach UTF-8, pola rozdzielone spacją, w kolejności z pliku, np. `<NAME:4>Hans <QTH:6>Berlin`. Program ich nie edytuje i dopisuje je przy eksporcie ADIF po polach z kolumn, z pominięciem pól, które zapisał już z kolumn. NULL = brak. Od wersji 8 |
-| pola stacji | (niżej) | **nadpisania**: NULL oznacza „dziedzicz z profilu” |
+| **Własna stacja** | | |
+| `operator` | `TEXT` | operator; NULL = brak operatora (ADIF: operatorem jest stacja) |
+| `station_call`, `my_*` | (niżej) | pola stacji, **nadpisania**: NULL oznacza „dziedzicz z profilu” |
+| **Dodatkowe pola ADIF** | | |
+| `adif_extra` | `TEXT` | dodatkowe pola ADIF z importu, których program nie obsługuje albo których wartości nie przyjął (np. lokator `JO9`): fragment ADIF bez typów, z długościami w bajtach UTF-8, pola rozdzielone spacją, w kolejności z pliku, np. `<NAME:4>Hans <QTH:6>Berlin`. Program ich nie edytuje i dopisuje je przy eksporcie ADIF po polach z kolumn, z pominięciem pól, które zapisał już z kolumn. NULL = brak |
 
-Indeksy: `qso_profile_id` (`profile_id`), `qso_time` (`qso_time`), `qso_call` (`call`), `qso_dxcc_band` (`dxcc`, `band`), `qso_cqz` (`cqz`).
+Indeksy: `qso_profile_id` (`profile_id`), `qso_time` (`qso_time`), `qso_call` (`call`), `qso_dxcc_band` (`dxcc`, `band`), `qso_cqz` (`cqz`), `qso_call_band_profile` (`call`, `band`, `profile_id`), `qso_profile_call` (`profile_id`, `call`).
 
 ## Znani operatorzy: `operator`
 
@@ -136,7 +150,7 @@ Te same kolumny występują w `qso_profile`, `qso` i `qso_effective`. Ich nazwy 
 | Kolumna | ADIF | SQLite | PostgreSQL | Znaczenie |
 |---|---|---|---|---|
 | `station_call` | `STATION_CALLSIGN` | `TEXT` | `text` | Znak stacji |
-| `contest_id` | `CONTEST_ID` | `TEXT` | `text` | Identyfikator zawodów. Dziedziczony z profilu od wersji 7 |
+| `contest_id` | `CONTEST_ID` | `TEXT` | `text` | Identyfikator zawodów. Dziedziczony z profilu |
 | `my_grid` | `MY_GRIDSQUARE` | `TEXT` | `text` | Lokator |
 | `my_vucc_grids` | `MY_VUCC_GRIDS` | `TEXT` | `text` | Lokatory graniczne, zapis jak `vucc_grids` |
 | `my_city` | `MY_CITY` | `TEXT` | `text` | QTH |
