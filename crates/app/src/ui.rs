@@ -344,7 +344,7 @@ fn locations_table(locations: &[crate::lotw::LotwLocation]) -> El<'static> {
         for (text, w) in cells.into_iter().zip(WIDTHS) {
             line = line.push(cell(text, w.into()));
         }
-        line.push(with_state.then(|| cell(state, STATE_W.into()))).push(container(certificate).width(CERTIFICATE_W))
+        line.push(with_state.then(|| cell(state, crate::table::font_width(STATE_W).into()))).push(container(certificate).width(CERTIFICATE_W))
     };
     let header = [tr!("field-call"), tr!("col-grid"), tr!("col-dxcc"), tr!("col-cq-zone"), tr!("col-itu-zone"), tr!("col-iota")];
     let header = line(tr!("settings-lotw-col-name"), header, tr!("settings-lotw-col-state"), strong(tr!("settings-lotw-col-certificate")), bold());
@@ -1418,7 +1418,7 @@ impl App {
             vscroll(list).id(PROFILE_LIST_ID).height(Fill),
         ]
         .spacing(8)
-        .width(PROFILE_LIST_W);
+        .width(crate::table::font_width(PROFILE_LIST_W));
         let fields = log.editor.as_ref().map_or_else(|| Space::new().into(), |ed| self.profile_fields(ed));
         row![list, rule::vertical(1), container(fields).width(Fill).height(Fill)].spacing(8).into()
     }

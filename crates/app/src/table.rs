@@ -87,9 +87,15 @@ fn column_widths(base: &[f32], fixed: &[Option<f32>], available: f32) -> Vec<f32
     fixed.iter().map(|f| f.or_else(|| free.next()).unwrap_or_default()).collect()
 }
 
+/// Szerokość `width` dobrana do kroju interfejsu, a na Linuksie większa: systemowy zamiennik
+/// (np. DejaVu Sans) jest tam o kilkanaście procent szerszy.
+pub fn font_width(width: f32) -> f32 {
+    if cfg!(target_os = "linux") { (width * 1.15).round() } else { width }
+}
+
 /// Podstawowa szerokość kolumny.
 fn base_width(column: Column) -> f32 {
-    match column {
+    font_width(match column {
         Column::Time => 175.0,
         Column::Call | Column::Operator => 90.0,
         Column::Freq | Column::Grid => 80.0,
@@ -103,18 +109,20 @@ fn base_width(column: Column) -> f32 {
         Column::Qth => 120.0,
         Column::VuccGrids | Column::Cnty => 140.0,
         Column::Comment => 200.0,
-        Column::LotwRcvd | Column::EqslRcvd | Column::CardRcvd => 90.0,
+        Column::LotwRcvd => 92.0,
+        Column::EqslRcvd | Column::CardRcvd => 90.0,
         Column::Sent(_) => 160.0,
         Column::Station(i) => match STATION_FIELDS[i].column {
             "my_grid" => 90.0,
             "my_cq_zone" | "my_itu_zone" => 90.0,
             "my_vucc_grids" => 140.0,
-            "contest_id" | "my_city" | "my_state" | "my_cnty" | "my_sig" | "my_sig_info" => 120.0,
+            "contest_id" | "my_city" | "my_state" | "my_cnty" | "my_sig" => 120.0,
+            "my_sig_info" => 124.0,
             _ => 100.0,
         },
         Column::Profile | Column::Stx | Column::Srx => 130.0,
         Column::StxText | Column::SrxText => 150.0,
-    }
+    })
 }
 
 pub fn bold() -> Font {
@@ -423,7 +431,7 @@ mod tests {
         let last = settings.visible_columns(QsoTable::Last, false);
         assert_eq!((log.len(), last.len()), (14, 6));
         let widths = |columns: &[Column]| columns.iter().map(|&c| base_width(c)).collect::<Vec<_>>();
-        assert_eq!(widths(&log), [175.0, 90.0, 80.0, 64.0, 64.0, 64.0, 64.0, 80.0, 100.0, 120.0, 90.0, 100.0, 90.0, 130.0]);
+        assert_eq!(widths(&log), [175.0, 90.0, 80.0, 64.0, 64.0, 64.0, 64.0, 80.0, 100.0, 120.0, 90.0, 100.0, 90.0, 130.0].map(font_width));
         for columns in [&Column::ALL[..], &log, &last, &[Column::Call]] {
             let base = widths(columns);
             let total: f32 = base.iter().sum();

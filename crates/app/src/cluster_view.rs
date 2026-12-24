@@ -337,7 +337,7 @@ impl App {
             vscroll(list).id(SERVER_LIST_ID).height(Fill),
         ]
         .spacing(8)
-        .width(PROFILE_LIST_W);
+        .width(crate::table::font_width(PROFILE_LIST_W));
         let fields: El<'_> = match self.cluster_edit.and_then(|id| c.server(id)) {
             Some(s) => self.server_fields(s),
             None => label(tr!("settings-cluster-empty")),

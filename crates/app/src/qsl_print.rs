@@ -123,7 +123,7 @@ pub struct Job {
 }
 
 /// Otwiera plik w domyślnym programie systemu.
-type Opener = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+pub type Opener = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
 /// Ostatni krok druku (D5).
 #[derive(Clone)]

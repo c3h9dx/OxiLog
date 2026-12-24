@@ -10,6 +10,7 @@ use super::column_menu_tests::{boot, send, sort};
 use super::integration::{app_in_test_contest_with, finish, until};
 use super::*;
 use crate::listview::Sort;
+use crate::table::font_width;
 
 const WIDE: Size = Size::new(2400.0, 600.0);
 const NARROW: Size = Size::new(900.0, 600.0);
@@ -151,10 +152,10 @@ async fn poszerzenie_kolumny() {
         let (mut app, path, _) = boot(mode).await;
         let mut ui = Ui::new(&mut app, QsoTable::Log, NARROW).await;
         let before = ui.edges(&app);
-        assert!(close(before[1] - before[0], 90.0), "{mode:?}: {before:?}");
+        assert!(close(before[1] - before[0], font_width(90.0)), "{mode:?}: {before:?}");
         ui.drag(&mut app, before[1], 60.0);
         let after = ui.edges(&app);
-        assert_eq!(width(&app, QsoTable::Log, Column::Call), Some(150.0));
+        assert_eq!(width(&app, QsoTable::Log, Column::Call), Some(font_width(90.0) + 60.0));
         assert_eq!(width(&app, QsoTable::Last, Column::Call), None);
         assert!(close(after[0], before[0]) && close(after[1], before[1] + 60.0) && close(after[2], before[2] + 60.0), "{before:?} {after:?}");
         assert_eq!(sort(&app), Sort::default(), "bez sortowania");
@@ -250,8 +251,8 @@ async fn przewinieta_tabela() {
     let edges = ui.edges(&app);
     let (n, last) = (edges.len(), *edges.last().unwrap());
     assert!(last > NARROW.width - 20.0, "{edges:?}");
-    // Przedostatnia krawędź to lokator stacji (90 px).
-    assert!(close(edges[n - 2] - edges[n - 3], 90.0), "{edges:?}");
+    // Przedostatnia krawędź to lokator stacji (podstawowo 90 px).
+    assert!(close(edges[n - 2] - edges[n - 3], font_width(90.0)), "{edges:?}");
     ui.press(&mut app, edges[n - 2]);
     let to = Point::new(edges[n - 2] - 30.0, ui.y);
     ui.move_to(&mut app, to);
@@ -259,7 +260,7 @@ async fn przewinieta_tabela() {
     assert!(now.iter().any(|e| close(*e, to.x)), "pod kursorem: {now:?}");
     assert!(close(now[n - 3], edges[n - 3]), "lewa strona stoi: {now:?}");
     ui.release(&mut app, to);
-    assert_eq!(width(&app, QsoTable::Log, app_column("my_grid")), Some(60.0));
+    assert_eq!(width(&app, QsoTable::Log, app_column("my_grid")), Some(font_width(90.0) - 30.0));
     drop(app);
     let _ = std::fs::remove_file(&path);
 }

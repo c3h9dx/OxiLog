@@ -16,7 +16,7 @@ use super::settings_tabs_tests::Found;
 use super::*;
 use crate::applog::Level;
 use crate::qsl_labels::{LabelFormat, Qr};
-use crate::qsl_print::{Action, Field, Printer, SOURCE, ViaFilter};
+use crate::qsl_print::{Action, Field, Opener, Printer, SOURCE, ViaFilter};
 
 const KIND: WindowKind = WindowKind::QslPrint;
 const BUREAU: Option<CardVia> = Some(CardVia::Bureau);
@@ -68,11 +68,17 @@ fn act(app: &mut App, action: Action) {
     send(app, Message::QslPrint(action));
 }
 
+/// Atrapa podglądu z `boot`. Poza macOS `Printer` ma tylko ten wariant.
+#[allow(irrefutable_let_patterns)]
+fn viewer(app: &App) -> Opener {
+    let Printer::Viewer(opener) = app.qsl.printer.clone() else { panic!("bez atrapy") };
+    opener
+}
+
 /// Wydruk: polecenie i wynik z atrapy, tak jak zrobiłaby to pętla iced.
 async fn print(app: &mut App, action: Action) {
     act(app, action);
-    let Printer::Viewer(opener) = app.qsl.printer.clone() else { panic!("bez atrapy") };
-    let message = app.qsl.opening(opener).await;
+    let message = app.qsl.opening(viewer(app)).await;
     send(app, message);
 }
 
@@ -368,8 +374,7 @@ async fn wydruk_i_oznaczenie() {
     let marked = log_count(Level::Info, SOURCE, &["QSL labels: marked as sent: qsos=24"]);
     act(&mut app, Action::Print);
     assert!(app.qsl.ask.is_none() && !enabled(&app, "qsl-print-print").await, "drugi druk dopiero po wyniku");
-    let Printer::Viewer(opener) = app.qsl.printer.clone() else { unreachable!() };
-    let message = app.qsl.opening(opener).await;
+    let message = app.qsl.opening(viewer(&app)).await;
     send(&mut app, message);
     assert_eq!(log_count(Level::Info, SOURCE, &["QSL labels: PDF opened: labels=18, qsos=24, pages=1"]), opened + 1);
     assert!(has(&app, "Czy oznaczyć wydrukowane karty jako wysłane? QSO: 24").await);
