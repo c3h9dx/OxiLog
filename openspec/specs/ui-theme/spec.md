@@ -7,10 +7,10 @@ Pozwala operatorowi wybrać jasny lub ciemny wygląd OxiLog niezależnie od moty
 ## Requirements
 
 ### Requirement: Wybór wyglądu z menu
-Menu Okno SHALL zawierać podmenu „Wygląd” z pozycjami System, Jasny i Ciemny, z zaznaczoną pozycją bieżącą. Wybór MUST działać od razu we wszystkich otwartych oknach i ramkach, w obu trybach okien. Pozycje MUST być dostępne także bez otwartego logu.
+Menu Okno SHALL zawierać podmenu „Wygląd” z zaznaczoną pozycją bieżącą: na macOS System, Jasny i Ciemny, a na Windows i Linuksie tylko Jasny i Ciemny. Wybór MUST działać od razu we wszystkich otwartych oknach i ramkach, w obu trybach okien. Pozycje MUST być dostępne także bez otwartego logu.
 
 #### Scenario: Ciemny wygląd przy jasnym systemie
-- **GIVEN** system w jasnym motywie i wybór System w OxiLog
+- **GIVEN** macOS, system w jasnym motywie i wybór System w OxiLog
 - **WHEN** użytkownik wybiera w menu Okno → Wygląd pozycję Ciemny
 - **THEN** wszystkie otwarte okna OxiLog od razu mają ciemny wygląd, a w menu zaznaczona jest pozycja Ciemny
 
@@ -19,11 +19,16 @@ Menu Okno SHALL zawierać podmenu „Wygląd” z pozycjami System, Jasny i Ciem
 - **WHEN** użytkownik wybiera wygląd Jasny
 - **THEN** każde z tych okien ma jasny wygląd bez ponownego otwierania
 
+#### Scenario: Menu na Windows i Linuksie
+- **GIVEN** program na Windows albo Linuksie
+- **WHEN** użytkownik otwiera menu Okno
+- **THEN** pozycje wyglądu to tylko Jasny i Ciemny
+
 ### Requirement: Wygląd systemowy
-Przy wyborze System program SHALL stosować motyw systemu i MUST podążać za jego zmianą w trakcie pracy. Przy wyborze Jasny lub Ciemny zmiana motywu systemu MUST NOT zmieniać wyglądu OxiLog.
+Wygląd System MUST być dostępny tylko na macOS. Przy wyborze System program SHALL stosować motyw systemu i MUST podążać za jego zmianą w trakcie pracy. Przy wyborze Jasny lub Ciemny zmiana motywu systemu MUST NOT zmieniać wyglądu OxiLog.
 
 #### Scenario: Zmiana motywu systemu
-- **GIVEN** wybór System i jasny motyw systemu
+- **GIVEN** macOS, wybór System i jasny motyw systemu
 - **WHEN** użytkownik przełącza system na ciemny motyw
 - **THEN** okna OxiLog przechodzą na ciemny wygląd
 
@@ -33,7 +38,7 @@ Przy wyborze System program SHALL stosować motyw systemu i MUST podążać za j
 - **THEN** okna OxiLog pozostają jasne
 
 ### Requirement: Zapamiętanie wyglądu
-Wybór wyglądu SHALL być ustawieniem tej kopii programu, zapisanym w lokalnym pliku ustawień. Gdy plik ustawień nie zawiera wyboru, program MUST przyjąć System.
+Wybór wyglądu SHALL być ustawieniem tej kopii programu, zapisanym w lokalnym pliku ustawień. Gdy plik ustawień nie zawiera wyboru, program MUST przyjąć System na macOS, a Jasny na Windows i Linuksie. Zapisany wybór System MUST na Windows i Linuksie działać jak Jasny.
 
 #### Scenario: Ponowne uruchomienie
 - **GIVEN** wybrany wygląd Ciemny
@@ -43,7 +48,12 @@ Wybór wyglądu SHALL być ustawieniem tej kopii programu, zapisanym w lokalnym 
 #### Scenario: Ustawienia z wcześniejszej wersji
 - **GIVEN** plik ustawień zapisany przez wersję bez wyboru wyglądu
 - **WHEN** program go wczytuje
-- **THEN** wygląd jest systemowy, a pozostałe ustawienia są zachowane
+- **THEN** wygląd jest systemowy na macOS, a jasny na Windows i Linuksie, i pozostałe ustawienia są zachowane
+
+#### Scenario: Zapisany System na Windows
+- **GIVEN** plik ustawień z wyborem System
+- **WHEN** program na Windows go wczytuje
+- **THEN** wygląd jest jasny, a w menu zaznaczona jest pozycja Jasny
 
 ### Requirement: Jednakowe tło okien w obu trybach
 Tło treści okna SHALL mieć w danym wyglądzie ten sam kolor w ramce trybu jednookienkowego i w osobnym oknie systemowym. Dotyczy to też New QSO w oknie głównym trybu wielookienkowego, okien, które są osobne w obu trybach, i okien dialogowych. Tło MUST wypełniać całe okno, razem z marginesami.
