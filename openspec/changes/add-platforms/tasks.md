@@ -9,8 +9,8 @@
 
 - [x] 2.1 Sprawdzić aplikację na Windows i Linux X11 według kryteriów z zadania 9.8 zmiany `add-log-core` (dawne 11.1). Wayland poza zakresem (D2). Weryfikacja: wynik każdego kryterium dla tych platform wpisany do `design.md` (Risks). Wynik: operator potwierdził wszystkie kryteria 2026-12-24.
 - [x] 2.3 Sprawdzić na Windows i Linuksie oba tryby okien: ramki dokowane (przeciąganie na krawędź, zmiana proporcji, zamknięcie i ponowne otwarcie) i osobne okna systemowe, pasek menu w oknie głównym ze skrótami (Ctrl+O, Ctrl+,), Ustawienia i Edycję QSO jako okna dialogowe oraz zapamiętanie układu ramek i okien (zmiana `switch-to-iced`). Weryfikacja: wynik każdego punktu wpisany do `design.md`. Wynik: operator potwierdził wszystkie punkty 2026-12-24.
-- [ ] 2.4 Ukryć okno konsoli w wersji release na Windows (D10) i poprawić `README.md`. Weryfikacja: program z artefaktu Build uruchamia się na Windows bez okna konsoli, otwarcie linku i PDF nie pokazuje konsoli, a Pomoc → Dziennik ma wpisy.
-- [ ] 2.5 Usunąć wygląd System na Windows i Linuksie, z domyślnym Jasnym (D11), i poprawić `README.md`. Weryfikacja: testy domyślnego wyglądu, zamiany zapisanego System i pozycji menu przechodzą w CI na trzech systemach; ręcznie na Windows i Linuksie menu ma tylko Jasny i Ciemny.
+- [x] 2.4 Ukryć okno konsoli w wersji release na Windows (D10) i poprawić `README.md`. Weryfikacja: program z artefaktu Build uruchamia się na Windows bez okna konsoli, otwarcie linku i PDF nie pokazuje konsoli, a Pomoc → Dziennik ma wpisy. Wynik: operator potwierdził 2026-12-24 na artefakcie `oxilog-0.1.0-68d17dc-windows-x64` (przebieg Build 51596173179).
+- [x] 2.5 Usunąć wygląd System na Windows i Linuksie, z domyślnym Jasnym (D11), i poprawić `README.md`. Weryfikacja: testy domyślnego wyglądu, zamiany zapisanego System i pozycji menu przechodzą w CI na trzech systemach; ręcznie na Windows i Linuksie menu ma tylko Jasny i Ciemny. Wynik: przebieg CI 51596173119 (commit `68d17dc`) zielony na trzech systemach, Windows i Linux potwierdził operator 2026-12-24 na artefaktach przebiegu Build 51596173179.
 
 ## 3. Testy integracyjne
 
