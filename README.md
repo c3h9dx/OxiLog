@@ -492,9 +492,15 @@ Okno Cluster (menu Okno → Cluster) pokazuje spoty z serwerów DX Cluster. Prog
 
 1. Ustawienia → Cluster: po lewej lista serwerów i przycisk **Dodaj serwer**, po prawej pola wybranego serwera, które działają od razu. Na początku na liście są serwer SOTA (`cluster.sota.org.uk:7300`) i węzeł DXSpider GB7DJK (`gb7djk.dxcluster.net:7300`). Serwery można dodawać, zmieniać i usuwać. Opcja „Łącz z tym serwerem przy starcie” jest osobna dla każdego serwera.
 2. **Znak logowania:** serwer wymaga znaku przy logowaniu. OxiLog wysyła znak logowania podany przy serwerze, a gdy pole jest puste, znak stacji aktywnego Profilu QSO. Bez żadnego z nich program się nie łączy. Znak to jedyna informacja, którą program wysyła serwerowi sam; serwer wybiera użytkownik.
-3. W oknie Cluster zaznacz serwer, żeby się połączyć, albo odznacz, żeby się rozłączyć. Po zerwaniu połączenia program sam łączy się ponownie (co 5 s, potem rzadziej, najwyżej co 60 s).
+3. W oknie Cluster zaznacz serwer, żeby się połączyć, albo odznacz, żeby się rozłączyć. Po zerwaniu połączenia program sam łączy się ponownie (co 5 s, potem rzadziej, najwyżej co 60 s). Ikonka obok nazwy pokazuje stan, a dymek nad nią podaje go słowami:
+   - pełna zielona kropka: połączony;
+   - pusty pomarańczowy okrąg: łączenie;
+   - czerwony trójkąt z „!”: brak połączenia, program je ponawia;
+   - bez ikonki: serwer wyłączony.
 
 Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z filtrem pasm (wszystkie, bieżące pasmo z New QSO albo wybrane). Kolumna Wiek pokazuje, ile minut temu stacja była zgłoszona, np. „5 min”, a przy spocie młodszym niż minuta „Teraz”. Referencje SOTA z komentarza (np. `OK/KR-001`) są w osobnej kolumnie, a kolumna Serwer mówi, z którego serwera przyszedł spot (spot z kilku serwerów ma ich nazwy po przecinku). Tabela wypełnia szerokość okna; w wąskim oknie przewija się w poziomie. Tekst, który nie mieści się w kolumnie, kończy się „…”; po poszerzeniu okna widać go w całości. Dwuklik albo Enter na spocie wpisuje znak, częstotliwość, pasmo, emisję i referencję SOTA do New QSO i przestraja połączone radio.
+
+**Czyszczenie spotów:** prawy przycisk myszy na spotach (poza nagłówkiem tabeli) otwiera menu z poleceniem „Wyczyść wszystkie spoty”. Usuwa ono z programu wszystkie spoty, ze wszystkich pasm i źródeł, także ukryte filtrem. Znikają więc również z Band Mapy, a okno DX-pedition traci oparte na nich wyróżnienia. Połączenia z serwerami, filtry i konsola zostają. Lista zapełnia się od nowa; ostatnie spoty można przywrócić poleceniem `sh/dx` w konsoli. Menu zamyka Esc albo kliknięcie obok niego.
 
 **Emisja spotu:** program bierze ją z komentarza (np. `CW`, `FT8`) albo z WSJT-X. Gdy jej tam nie ma, sprawdza typowe częstotliwości FT8 i FT4 (np. 7074 i 7047,5 kHz, do 3 kHz powyżej), a na końcu segment pasma z karty **Pasma i emisje** w Ustawieniach: CW, DIGI albo SSB. DIGI to nieznana emisja cyfrowa: wybranie takiego spotu nie zmienia emisji w New QSO ani w radiu. Stacja SSB na 7074–7077 kHz bez emisji w komentarzu zostanie uznana za FT8.
 
@@ -504,7 +510,7 @@ Tabela pokazuje spoty z ostatnich 60 minut (najwyżej 1000), od najnowszych, z f
 
 **Filtr emisji Band Mapy:** lista nad skalą wybiera, które spoty pokazuje Band Mapa: „Wszystkie emisje”, „CW”, „DIGI” (wszystkie cyfrowe) albo „PHONE” (SSB, USB, LSB, AM, FM i fonia cyfrowa). W trybie Contest wybór emisji w New QSO ustawia w filtrze jej grupę. Spot, którego emisji program nie zna, jest widoczny przy każdym wyborze. Wybór jest wspólny dla wszystkich pasm i zostaje po wyjściu z zawodów i po ponownym uruchomieniu. Okna Cluster nie zmienia.
 
-**Czyszczenie Band Mapy:** prawy przycisk myszy na skali Band Mapy otwiera menu z dwoma poleceniami. „Wyczyść starsze niż 15 min” usuwa ze skali bieżącego pasma spoty rysowane bledziej, także spoza widocznego zakresu, a „Wyczyść wszystkie pasma” usuwa wszystkie. Oba polecenia obejmują też spoty ukryte przez filtr emisji i granice pasma. W oknie Cluster spoty zostają. Wyczyszczona stacja wraca na skalę, gdy przyjdzie jej nowszy spot. Menu zamyka Esc albo kliknięcie obok niego.
+**Czyszczenie Band Mapy:** prawy przycisk myszy na skali Band Mapy otwiera menu z dwoma poleceniami. „Wyczyść starsze niż 15 min” usuwa ze skali bieżącego pasma spoty rysowane bledziej, także spoza widocznego zakresu, a „Wyczyść wszystkie pasma” usuwa wszystkie. Oba polecenia obejmują też spoty ukryte przez filtr emisji i granice pasma. W oknie Cluster spoty zostają. Wyczyszczona stacja wraca na skalę, gdy przyjdzie jej nowszy spot, a po wyczyszczeniu spotów w oknie Cluster także wtedy, gdy przyjdzie ten sam. Menu zamyka Esc albo kliknięcie obok niego.
 
 Konsola (przycisk „Konsola”) ma osobną historię dla każdego serwera. Wybór serwera przy polu poleceń przełącza historię i ustawia, dokąd idzie polecenie (np. `sh/dx 30`). Historia rozłączonego serwera zostaje do zamknięcia programu, ale polecenia można wysyłać tylko do połączonego.
 

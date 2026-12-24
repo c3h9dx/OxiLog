@@ -264,6 +264,11 @@ impl SpotList {
         changed
     }
 
+    /// Usuwa wszystkie spoty; licznik numerów i granice pasm zostają (add-cluster-clear-menu D1).
+    pub fn clear(&mut self) {
+        self.spots.clear();
+    }
+
     pub fn get(&self, id: u64) -> Option<&Spot> {
         self.spots.iter().find(|s| s.id == id)
     }
@@ -498,6 +503,25 @@ mod tests {
         assert_eq!(listed_mode("SSB", 14_025_000), Some("SSB"), "komentarz ma pierwszeństwo");
         assert_eq!(listed_mode("CQ", 432_200_000), None, "pasmo spoza tabeli");
         assert_eq!(listed_mode("CWT", 14_090_000), Some(DIGI), "tylko całe słowa");
+    }
+
+    /// add-cluster-clear-menu 1.1: nowe numery po czyszczeniu, te same granice, spot może wrócić.
+    #[test]
+    fn czyszczenie_listy() {
+        let now = at(NOW);
+        let mut l = SpotList::default();
+        let plan = BandPlan::with([("40M", [7_000_000, 7_040_000, 7_050_000, 7_300_000].into())]);
+        l.set_plan(plan.clone());
+        let known = Spot { freq_hz: 7_055_000, mode: None, ..spot("DL1ABC", now - 600) };
+        assert!(l.add(known.clone(), now) && l.add(spot("OK1XYZ", now - 60), now));
+        let last = l.spots().iter().map(|s| s.id).max().unwrap();
+
+        l.clear();
+        assert!(l.is_empty() && l.get(last).is_none());
+        assert_eq!(l.plan(), &plan);
+        assert!(l.add(known, now), "ten sam spot wraca");
+        assert_eq!((l.spots().len(), l.spots()[0].dx_call.as_str(), l.spots()[0].mode), (1, "DL1ABC", Some("SSB")));
+        assert!(l.spots()[0].id > last);
     }
 
     /// add-band-segments 2.1: zmiana granic działa na spoty z listy.

@@ -10,7 +10,7 @@ use oxilog_core::model::{Confirmation, SentView, UploadService};
 use oxilog_core::station_fields::STATION_FIELDS;
 
 use crate::app::{App, Message, TableId};
-use crate::column_menu::HeaderArea;
+use crate::column_menu::{ColumnMenu, RightClickArea};
 use crate::column_resize::ResizeHandles;
 use crate::fields::{format_khz, format_value};
 use crate::i18n::field_label;
@@ -259,7 +259,11 @@ fn cell<'a>(content: impl Into<Element<'a, Message>>, width: f32) -> Element<'a,
 pub fn table(app: &App, table: QsoTable) -> Element<'_, Message> {
     // Prawy przycisk łapiemy poza przewijaną częścią, żeby położenie kursora było położeniem
     // w oknie (add-qso-table-columns D4).
-    HeaderArea::new(responsive(move |size| table_in(app, table, size)), table, ROW_H).into()
+    RightClickArea::new(responsive(move |size| table_in(app, table, size)), move |click| {
+        Message::ColumnMenu(Some(ColumnMenu { table, at: click.in_window }))
+    })
+    .header(ROW_H)
+    .into()
 }
 
 fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {

@@ -372,6 +372,10 @@ pub enum Message {
     /// podanego w menu albo wszystkie.
     BandMapClearOld(&'static str),
     BandMapClearAll,
+    /// Menu podręczne tabeli spotów: otwarcie w miejscu względem tabeli albo zamknięcie.
+    ClusterMenu(Option<iced::Point>),
+    /// Usunięcie wszystkich spotów z programu (add-cluster-clear-menu D1).
+    ClusterClearSpots,
     SpotOpen(u64),
     StationName(String),
     // Profile QSO
@@ -547,6 +551,8 @@ pub struct App {
     pub bandmap_hidden: std::collections::HashSet<u64>,
     /// Otwarte menu podręczne Band Mapy.
     pub bandmap_menu: Option<crate::bandmap::MenuPlace>,
+    /// Otwarte menu podręczne tabeli spotów: miejsce kliknięcia względem tabeli.
+    pub cluster_menu: Option<iced::Point>,
     /// Otwarte menu kolumn tabeli QSO.
     pub column_menu: Option<crate::column_menu::ColumnMenu>,
     /// Trwające przeciąganie krawędzi kolumny; do ustawień trafia po puszczeniu przycisku.
@@ -803,6 +809,7 @@ impl App {
             bandmap_key: Default::default(),
             bandmap_hidden: Default::default(),
             bandmap_menu: None,
+            cluster_menu: None,
             column_menu: None,
             column_drag: None,
             rig_cmd: None,
@@ -1939,6 +1946,16 @@ impl App {
                 self.bandmap_menu = None;
                 self.bandmap_hidden.extend(self.spots.spots().iter().map(|s| s.id));
             }
+            Message::ClusterMenu(at) => self.cluster_menu = at,
+            Message::ClusterClearSpots => {
+                self.cluster_menu = None;
+                self.spots.clear();
+                // `refresh_spot_marks` opróżni przez to oznaczenia i `bandmap_hidden` (D2).
+                self.spots_changed = true;
+                self.spot_selected = None;
+                self.spot_armed = false;
+                self.scroll[TableId::Spots as usize] = 0.0;
+            }
             m @ (Message::Cluster(..)
             | Message::ClusterShowWsjtx(_)
             | Message::Wsjtx(_)
@@ -2148,6 +2165,7 @@ impl App {
         self.ws.switch(mode);
         self.panes = None;
         self.column_menu = None;
+        self.cluster_menu = None;
         self.column_drag = None;
     }
 
@@ -2672,6 +2690,14 @@ impl App {
                         && !(id == self.main_id && self.dialog_open()) =>
                 {
                     self.column_menu = None;
+                }
+                // I menu tabeli spotów (add-cluster-clear-menu D5).
+                keyboard::Key::Named(Named::Escape)
+                    if self.cluster_menu.is_some()
+                        && self.os_window(WindowKind::Cluster).unwrap_or(self.main_id) == id
+                        && !(id == self.main_id && self.dialog_open()) =>
+                {
+                    self.cluster_menu = None;
                 }
                 // Skok po stacjach Band Mapy, także z kursorem w polu (add-contest-bandmap-jump D4).
                 keyboard::Key::Named(named @ (Named::ArrowUp | Named::ArrowDown))
@@ -3688,6 +3714,9 @@ impl App {
         if fx.opened || self.core.log.is_none() || self.column_menu.is_some_and(|m| !self.ws.is_open(m.table.window())) {
             self.column_menu = None;
         }
+        if fx.opened || self.core.log.is_none() || !self.ws.is_open(WindowKind::Cluster) {
+            self.cluster_menu = None;
+        }
         // Przerwane przeciąganie nie zmienia szerokości (resize-qso-table-columns D5).
         let contest = self.core.log.as_ref().map(|log| log.contest_profile.is_some());
         if fx.opened || self.column_drag.as_ref().is_some_and(|d| !self.ws.is_open(d.table.window()) || contest != Some(d.contest)) {
@@ -4140,6 +4169,14 @@ mod cat_services_tabs_tests;
 #[cfg(test)]
 #[path = "cluster_radio_tabs_tests.rs"]
 mod cluster_radio_tabs_tests;
+
+#[cfg(test)]
+#[path = "cluster_menu_tests.rs"]
+mod cluster_menu_tests;
+
+#[cfg(test)]
+#[path = "cluster_status_tests.rs"]
+mod cluster_status_tests;
 
 #[cfg(test)]
 #[path = "cluster_table_tests.rs"]

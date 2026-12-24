@@ -311,10 +311,16 @@ fn mode_picker(app: &App) -> Element<'_, Message> {
 const MENU_W: f32 = 230.0;
 const MENU_ROW_H: f32 = 26.0;
 const MENU_PAD: f32 = 4.0;
-/// Dwa polecenia i margines ramki.
-const MENU_H: f32 = 2.0 * MENU_ROW_H + 2.0 * MENU_PAD;
 
-/// Miejsce otwartego menu podręcznego w oknie Band Map.
+/// Wysokość menu z `items` poleceniami i marginesem ramki.
+pub const fn menu_height(items: usize) -> f32 {
+    items as f32 * MENU_ROW_H + 2.0 * MENU_PAD
+}
+
+/// Wysokość menu Band Mapy.
+const MENU_H: f32 = menu_height(2);
+
+/// Miejsce otwartego menu podręcznego na skali Band Mapy albo nad tabelą spotów.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MenuPlace {
     pub x: f32,
@@ -323,36 +329,44 @@ pub struct MenuPlace {
 }
 
 /// Menu przy kursorze, a przy prawej i dolnej krawędzi przesunięte tak, żeby mieściło się
-/// w oknie (add-bandmap-clear-menu D4).
-pub fn menu_place(at: Point, bounds: Size) -> MenuPlace {
+/// w obszarze `bounds` (add-bandmap-clear-menu D4).
+pub fn menu_place(at: Point, bounds: Size, height: f32) -> MenuPlace {
     let width = MENU_W.min(bounds.width);
-    MenuPlace { x: at.x.min(bounds.width - width).max(0.0), y: at.y.min(bounds.height - MENU_H).max(0.0), width }
+    MenuPlace { x: at.x.min(bounds.width - width).max(0.0), y: at.y.min(bounds.height - height).max(0.0), width }
+}
+
+/// Polecenie menu podręcznego; bez komunikatu nieaktywne.
+pub fn menu_item<'a>(label: String, message: Option<Message>) -> Element<'a, Message> {
+    button(text(label).size(13).wrapping(text::Wrapping::None))
+        .width(Fill)
+        .height(MENU_ROW_H)
+        .padding([4, 10])
+        .clip(true)
+        .style(button::text)
+        .on_press_maybe(message)
+        .into()
+}
+
+/// Menu podręczne z poleceniami w miejscu `place`.
+pub fn menu_at<'a>(place: MenuPlace, items: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a, Message> {
+    let menu = container(column(items)).width(place.width).padding(MENU_PAD).style(crate::style::menu);
+    pin(opaque(menu)).x(place.x).y(place.y).into()
+}
+
+/// Warstwa pod menu: zamyka je kliknięciem i zasłania treść przed myszą.
+pub fn menu_catcher<'a>(close: Message) -> Element<'a, Message> {
+    opaque(mouse_area(Space::new().width(Fill).height(Fill)).on_press(close.clone()).on_right_press(close))
 }
 
 /// Skala z menu podręcznym nad nią. Stos jest także przy zamkniętym menu, żeby otwarcie nie
-/// przebudowywało płótna. Warstwa pod menu zamyka je kliknięciem i zasłania skalę przed myszą.
+/// przebudowywało płótna.
 fn with_menu<'a>(app: &App, scale: Element<'a, Message>, band: &'static str) -> Element<'a, Message> {
     let Some(place) = app.bandmap_menu else { return stack![scale, Space::new()].into() };
     let (spots, hidden) = (app.spots.spots(), &app.bandmap_hidden);
-    let item = |label: String, enabled: bool, msg: Message| {
-        button(text(label).size(13).wrapping(text::Wrapping::None))
-            .width(Fill)
-            .height(MENU_ROW_H)
-            .padding([4, 10])
-            .clip(true)
-            .style(button::text)
-            .on_press_maybe(enabled.then_some(msg))
-    };
-    let menu = container(column![
-        item(tr!("bandmap-clear-old", band = band), can_clear_old(spots, hidden, band, unix_now()), Message::BandMapClearOld(band)),
-        item(tr!("bandmap-clear-all"), shown_spots(spots, hidden).next().is_some(), Message::BandMapClearAll),
-    ])
-    .width(place.width)
-    .padding(MENU_PAD)
-    .style(crate::style::menu);
-    let close = Message::BandMapMenu(None);
-    let catcher = mouse_area(Space::new().width(Fill).height(Fill)).on_press(close.clone()).on_right_press(close);
-    stack![scale, opaque(catcher), pin(opaque(menu)).x(place.x).y(place.y)].into()
+    let old = can_clear_old(spots, hidden, band, unix_now()).then_some(Message::BandMapClearOld(band));
+    let all = shown_spots(spots, hidden).next().is_some().then_some(Message::BandMapClearAll);
+    let items = [menu_item(tr!("bandmap-clear-old", band = band), old), menu_item(tr!("bandmap-clear-all"), all)];
+    stack![scale, menu_catcher(Message::BandMapMenu(None)), menu_at(place, items)].into()
 }
 
 fn info(s: String) -> Element<'static, Message> {
@@ -492,7 +506,7 @@ impl canvas::Program<Message> for BandMapCanvas<'_> {
                 Some(canvas::Action::publish(msg).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
-                Some(canvas::Action::publish(Message::BandMapMenu(Some(menu_place(p, bounds.size())))).and_capture())
+                Some(canvas::Action::publish(Message::BandMapMenu(Some(menu_place(p, bounds.size(), MENU_H)))).and_capture())
             }
             _ => None,
         }
@@ -793,10 +807,10 @@ mod tests {
     #[test]
     fn miejsce_menu() {
         let bounds = Size::new(400.0, 500.0);
-        assert_eq!(menu_place(Point::new(50.0, 100.0), bounds), MenuPlace { x: 50.0, y: 100.0, width: MENU_W }, "przy kursorze");
-        let corner = menu_place(Point::new(399.0, 499.0), bounds);
+        assert_eq!(menu_place(Point::new(50.0, 100.0), bounds, MENU_H), MenuPlace { x: 50.0, y: 100.0, width: MENU_W }, "przy kursorze");
+        let corner = menu_place(Point::new(399.0, 499.0), bounds, MENU_H);
         assert_eq!((corner.x + corner.width, corner.y + MENU_H), (400.0, 500.0), "prawy dolny róg");
-        let narrow = menu_place(Point::new(90.0, 100.0), Size::new(120.0, 500.0));
+        let narrow = menu_place(Point::new(90.0, 100.0), Size::new(120.0, 500.0), MENU_H);
         assert_eq!(narrow, MenuPlace { x: 0.0, y: 100.0, width: 120.0 }, "okno węższe niż menu");
     }
 

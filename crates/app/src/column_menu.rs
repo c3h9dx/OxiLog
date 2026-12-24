@@ -132,21 +132,48 @@ impl App {
     }
 }
 
-/// Tabela, której górny pas `height` to nagłówek: prawy przycisk nad nim otwiera menu kolumn.
-/// `mouse_area` nie podaje położenia kliknięcia.
-pub struct HeaderArea<'a, Theme, Renderer> {
-    content: Element<'a, Message, Theme, Renderer>,
-    table: QsoTable,
-    height: f32,
+/// Miejsce naciśnięcia prawego przycisku.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RightClick {
+    /// Względem widżetu.
+    pub at: Point,
+    /// W oknie systemowym.
+    pub in_window: Point,
 }
 
-impl<'a, Theme, Renderer> HeaderArea<'a, Theme, Renderer> {
-    pub fn new(content: impl Into<Element<'a, Message, Theme, Renderer>>, table: QsoTable, height: f32) -> Self {
-        Self { content: content.into(), table, height }
+/// Część treści, w której działa prawy przycisk; wysokość to górny pas z nagłówkiem tabeli.
+enum Part {
+    All,
+    Header(f32),
+    Below(f32),
+}
+
+/// Treść z menu podręcznym: prawy przycisk nad nią, nad samym nagłówkiem tabeli albo pod nim wysyła komunikat z położeniem kursora, którego nie podaje `mouse_area`.
+pub struct RightClickArea<'a, Theme, Renderer> {
+    content: Element<'a, Message, Theme, Renderer>,
+    part: Part,
+    on_press: Box<dyn Fn(RightClick) -> Message + 'a>,
+}
+
+impl<'a, Theme, Renderer> RightClickArea<'a, Theme, Renderer> {
+    pub fn new(content: impl Into<Element<'a, Message, Theme, Renderer>>, on_press: impl Fn(RightClick) -> Message + 'a) -> Self {
+        Self { content: content.into(), part: Part::All, on_press: Box::new(on_press) }
+    }
+
+    /// Tylko górny pas tej wysokości.
+    pub fn header(mut self, height: f32) -> Self {
+        self.part = Part::Header(height);
+        self
+    }
+
+    /// Wszystko oprócz górnego pasa tej wysokości.
+    pub fn below(mut self, height: f32) -> Self {
+        self.part = Part::Below(height);
+        self
     }
 }
 
-impl<Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for HeaderArea<'_, Theme, Renderer> {
+impl<Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for RightClickArea<'_, Theme, Renderer> {
     fn tag(&self) -> tree::Tag {
         self.content.as_widget().tag()
     }
@@ -190,11 +217,16 @@ impl<Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for H
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let header = Rectangle { height: self.height, ..layout.bounds() };
+        let bounds = layout.bounds();
+        let area = match self.part {
+            Part::All => bounds,
+            Part::Header(height) => Rectangle { height, ..bounds },
+            Part::Below(height) => Rectangle { y: bounds.y + height, height: (bounds.height - height).max(0.0), ..bounds },
+        };
         if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)))
-            && let Some(at) = cursor.position().filter(|_| cursor.is_over(header))
+            && let Some(in_window) = cursor.position().filter(|_| cursor.is_over(area))
         {
-            shell.publish(Message::ColumnMenu(Some(ColumnMenu { table: self.table, at })));
+            shell.publish((self.on_press)(RightClick { at: Point::new(in_window.x - bounds.x, in_window.y - bounds.y), in_window }));
             shell.capture_event();
             return;
         }
@@ -237,8 +269,8 @@ impl<Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for H
     }
 }
 
-impl<'a, Theme: 'a, Renderer: renderer::Renderer + 'a> From<HeaderArea<'a, Theme, Renderer>> for Element<'a, Message, Theme, Renderer> {
-    fn from(area: HeaderArea<'a, Theme, Renderer>) -> Self {
+impl<'a, Theme: 'a, Renderer: renderer::Renderer + 'a> From<RightClickArea<'a, Theme, Renderer>> for Element<'a, Message, Theme, Renderer> {
+    fn from(area: RightClickArea<'a, Theme, Renderer>) -> Self {
         Element::new(area)
     }
 }

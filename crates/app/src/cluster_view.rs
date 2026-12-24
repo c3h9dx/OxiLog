@@ -2,12 +2,15 @@
 //! Podmoduł `ui`: korzysta z jego pomocniczych widżetów.
 
 use iced::widget::scrollable::{Direction, Scrollbar};
-use iced::widget::{Space, button, checkbox, column, container, mouse_area, pick_list, row, rule, scrollable, text, text_input};
-use iced::{Alignment, Fill, Size, Theme};
+use iced::widget::canvas::{Path, Stroke};
+use iced::widget::{Space, button, canvas, checkbox, column, container, mouse_area, pick_list, row, rule, scrollable, stack, text, text_input};
+use iced::{Alignment, Fill, Point, Rectangle, Renderer, Size, Theme, mouse};
 
-use super::{El, PROFILE_LIST_W, SIZE, btn, error, input, label, labelled, pick, strong, vscroll, weak};
+use super::{El, PROFILE_LIST_W, SIZE, btn, error, input, label, labelled, pick, strong, tip, vscroll, weak};
 use crate::app::{App, ClusterFilterChoice, Message, ServerField, TableId, unix_now};
+use crate::bandmap::{menu_at, menu_catcher, menu_height, menu_item, menu_place};
 use crate::cluster::{BandFilter, ClusterServer, ClusterSettings, ClusterStatus, FILTER_BANDS};
+use crate::column_menu::{RightClick, RightClickArea};
 use crate::dxcc_state::{Mark, SpotMarks};
 use crate::ellipsis::Ellipsis;
 use crate::fields::format_khz;
@@ -66,6 +69,51 @@ fn cell_color(theme: &Theme, look: SpotLook, column: usize, mark: Option<Mark>) 
     if look.dupe && column == CALL_COLUMN { Some(style::dupe_text(theme)) } else { mark.map(|m| style::spot_mark_text(theme, m)) }
 }
 
+/// Ikonka stanu włączonego serwera (add-cluster-status-icons D1): każdy stan ma inny kształt.
+pub(crate) struct StatusIcon(pub ClusterStatus);
+
+impl StatusIcon {
+    pub(crate) const SIZE: f32 = 12.0;
+
+    /// Stan słowami, do dymka.
+    pub(crate) fn hint(&self) -> String {
+        match self.0 {
+            ClusterStatus::Connecting => tr!("cluster-status-connecting"),
+            ClusterStatus::Connected => tr!("cluster-status-connected"),
+            ClusterStatus::Disconnected => tr!("cluster-status-disconnected"),
+        }
+    }
+}
+
+impl canvas::Program<Message> for StatusIcon {
+    type State = ();
+
+    fn draw(&self, (): &(), renderer: &Renderer, theme: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let color = style::cluster_status(theme, self.0);
+        let center = frame.center();
+        match self.0 {
+            ClusterStatus::Connected => frame.fill(&Path::circle(center, 4.5), color),
+            ClusterStatus::Connecting => frame.stroke(&Path::circle(center, 4.0), Stroke::default().with_color(color).with_width(1.6)),
+            ClusterStatus::Disconnected => {
+                let triangle = Path::new(|p| {
+                    p.move_to(Point::new(6.0, 0.8));
+                    p.line_to(Point::new(11.8, 11.2));
+                    p.line_to(Point::new(0.2, 11.2));
+                    p.close();
+                });
+                frame.fill(&triangle, color);
+                // Wykrzyknik w kolorze tła okna.
+                let background = theme.extended_palette().background.weakest.color;
+                let bar = Path::line(Point::new(6.0, 4.4), Point::new(6.0, 7.6));
+                frame.stroke(&bar, Stroke::default().with_color(background).with_width(1.4));
+                frame.fill(&Path::circle(Point::new(6.0, 9.4), 0.8), background);
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 impl App {
     pub(crate) fn spot_look(&self, spot: &oxilog_core::spot::Spot) -> SpotLook {
         match self.contest_spot(spot) {
@@ -78,23 +126,22 @@ impl App {
         }
     }
 
-    pub(super) fn cluster_window(&self) -> El<'_> {
+    /// Pasek serwerów: pole wyboru „połączony” i ikonka stanu (kilka serwerów naraz, D1).
+    pub(crate) fn cluster_servers(&self) -> El<'_> {
         let c = &self.settings.cluster;
-        // Każdy serwer: pole wyboru „połączony” i stan połączenia (kilka serwerów naraz, D1).
         let mut servers = row![].spacing(14).align_y(Alignment::Center);
         for s in &c.servers {
             let conn = self.clusters.get(&s.id);
-            let status = match conn.map(|c| c.status) {
-                None => tr!("cluster-status-off"),
-                Some(ClusterStatus::Connecting) => tr!("cluster-status-connecting"),
-                Some(ClusterStatus::Connected) => tr!("cluster-status-connected"),
-                Some(ClusterStatus::Disconnected) => tr!("cluster-status-disconnected"),
-            };
             let id = s.id;
+            // Miejsce na ikonkę jest też przy wyłączonym serwerze, żeby nazwy się nie przesuwały.
+            let icon: El<'_> = match conn {
+                Some(conn) => tip(canvas(StatusIcon(conn.status)).width(StatusIcon::SIZE).height(StatusIcon::SIZE), StatusIcon(conn.status).hint()),
+                None => Space::new().width(StatusIcon::SIZE).height(StatusIcon::SIZE).into(),
+            };
             servers = servers.push(
                 row![
                     checkbox(conn.is_some()).label(s.name.clone()).on_toggle(move |on| Message::ClusterToggle(id, on)).style(style::check).size(14).text_size(SIZE),
-                    weak(status),
+                    icon,
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -109,6 +156,11 @@ impl App {
                 checkbox(c.show_wsjtx).label("WSJT-X").on_toggle(Message::ClusterShowWsjtx).style(style::check).size(14).text_size(SIZE),
             );
         }
+        servers.into()
+    }
+
+    pub(super) fn cluster_window(&self) -> El<'_> {
+        let c = &self.settings.cluster;
         let choices = [
             pick(tr!("cluster-filter-all"), ClusterFilterChoice::All),
             pick(tr!("cluster-filter-current"), ClusterFilterChoice::Current),
@@ -122,7 +174,7 @@ impl App {
         let selected = choices.iter().find(|p| p.value == current).cloned();
         let console = if self.show_console { "▼" } else { "▶" };
         let bar = row![
-            scrollable(servers).direction(Direction::Horizontal(Scrollbar::new().width(4).scroller_width(4))).width(Fill),
+            scrollable(self.cluster_servers()).direction(Direction::Horizontal(Scrollbar::new().width(4).scroller_width(4))).width(Fill),
             pick_list(choices, selected, |p| Message::ClusterFilter(p.value)).style(style::pick).text_size(SIZE),
             button(text(format!("{console} {}", tr!("cluster-console"))).size(SIZE)).style(button::text).padding([2, 0]).on_press(Message::ClusterConsole),
         ]
@@ -168,9 +220,19 @@ impl App {
         col.into()
     }
 
+    /// Tabela spotów z menu podręcznym nad nią. Stos jest także przy zamkniętym menu, żeby
+    /// otwarcie nie kasowało przewinięcia (add-cluster-clear-menu D3).
     pub(crate) fn spot_table(&self) -> El<'_> {
         // Szerokości kolumn z dostępnej szerokości okna (D1).
-        iced::widget::responsive(move |size| self.spot_table_in(size)).into()
+        let table = iced::widget::responsive(move |size| self.spot_table_in(size));
+        let Some(at) = self.cluster_menu else { return stack![table, Space::new()].into() };
+        // Miejsce z bieżącego rozmiaru: tabela może zmaleć przy otwartym menu.
+        let menu = iced::widget::responsive(move |size| {
+            // Polecenie usuwa też spoty ukryte filtrem, więc decyduje cała lista (D4).
+            let clear = (!self.spots.is_empty()).then_some(Message::ClusterClearSpots);
+            menu_at(menu_place(at, size, menu_height(1)), [menu_item(tr!("cluster-clear-spots"), clear)])
+        });
+        stack![table, menu_catcher(Message::ClusterMenu(None)), menu].into()
     }
 
     /// Spoty w tabeli: w granicach pasma z karty Pasma i emisje, pasujące do filtra pasm i z widocznego źródła.
@@ -183,8 +245,9 @@ impl App {
     fn spot_table_in(&self, size: Size) -> El<'_> {
         let cluster = &self.settings.cluster;
         let spots = self.cluster_spots();
+        let menu = |click: RightClick| Message::ClusterMenu(Some(click.at));
         if spots.is_empty() {
-            return container(weak(tr!("cluster-empty"))).padding(6).height(Fill).into();
+            return RightClickArea::new(container(weak(tr!("cluster-empty"))).padding(6).width(Fill).height(Fill), menu).into();
         }
         let needed: f32 = WIDTHS.iter().sum();
         let Bars { gutter, available, viewport_height } = bars(size, needed, spots.len());
@@ -246,11 +309,12 @@ impl App {
             .width(total + gutter)
             .height(Fill)
             .on_scroll(|vp| Message::Scrolled(TableId::Spots, vp.absolute_offset().y));
-        scrollable(column![header, rule::horizontal(HEADER_RULE_H), rows].width(total + gutter).height(Fill))
+        let table = scrollable(column![header, rule::horizontal(HEADER_RULE_H), rows].width(total + gutter).height(Fill))
             .direction(horizontal_bar())
             .width(Fill)
-            .height(Fill)
-            .into()
+            .height(Fill);
+        // Nagłówek nie ma menu.
+        RightClickArea::new(table, menu).below(ROW_H + HEADER_RULE_H).into()
     }
 
     /// Karta Cluster: lista serwerów po lewej, pola wybranego po prawej, w układzie karty

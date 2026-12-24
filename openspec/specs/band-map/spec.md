@@ -165,7 +165,7 @@ Polecenie „Wyczyść wszystkie pasma” SHALL usuwać z Band Mapy wszystkie sp
 - **THEN** skala 20M nie ma spotów ani liczników pominiętych podpisów, a po przejściu na 40M skala też jest bez spotów
 
 ### Requirement: Zasięg i trwałość czyszczenia
-Czyszczenie SHALL dotyczyć tylko Band Mapy: okno Cluster i pozostałe okna MUST nadal korzystać ze wszystkich spotów. Wyczyszczona stacja MUST wrócić na skalę po otrzymaniu jej spotu nowszego niż wyczyszczony. Ten sam spot przysłany ponownie ani starszy spot tej stacji w tej samej emisji i paśmie MUST NOT przywracać jej na skalę.
+Czyszczenie z menu Band Mapy SHALL dotyczyć tylko jej: okno Cluster i pozostałe okna MUST nadal korzystać ze wszystkich spotów. Wyczyszczona stacja MUST wrócić na skalę po otrzymaniu jej spotu nowszego niż wyczyszczony. Ten sam spot przysłany ponownie ani starszy spot tej stacji w tej samej emisji i paśmie MUST NOT przywracać jej na skalę, dopóki operator nie wyczyści spotów w oknie Cluster.
 
 #### Scenario: Okno Cluster po czyszczeniu
 - **GIVEN** spot DL1ABC widoczny w oknie Cluster i na Band Mapie
@@ -186,6 +186,11 @@ Czyszczenie SHALL dotyczyć tylko Band Mapy: okno Cluster i pozostałe okna MUST
 - **GIVEN** wyczyszczony spot DL1ABC z 12:34 UTC na 14 031,0 kHz w CW
 - **WHEN** odpowiedź na `sh/dx` przynosi spot DL1ABC z 12:20 UTC na 14 025,0 kHz w CW
 - **THEN** skala nie pokazuje DL1ABC, a okno Cluster ma oba spoty
+
+#### Scenario: Czyszczenie spotów w oknie Cluster
+- **GIVEN** spot DL1ABC wyczyszczony z Band Mapy, a potem usunięty poleceniem „Wyczyść wszystkie spoty” w oknie Cluster
+- **WHEN** odpowiedź na `sh/dx` przynosi ten sam spot DL1ABC
+- **THEN** DL1ABC jest w oknie Cluster i na skali Band Mapy
 
 ### Requirement: Lista emisji Band Mapy
 Okno Band Map SHALL mieć nad skalą listę wyboru z dokładnie czterema pozycjami w tej kolejności: „Wszystkie emisje”, „CW”, „DIGI” i „PHONE”. Lista MUST być taka sama w trybie Standard i Contest oraz MUST NOT zależeć od karty Pasma i emisje w Ustawieniach ani od zawodów. Domyślnie MUST być wybrane „Wszystkie emisje”. Zapisany wybór spoza listy MUST oznaczać wszystkie emisje, bez utraty pozostałych ustawień.

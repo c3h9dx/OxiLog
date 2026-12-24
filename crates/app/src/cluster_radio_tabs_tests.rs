@@ -166,7 +166,7 @@ impl Ui {
     }
 
     /// Wiadomości widoku po zdarzeniu, czy zdarzenie zostało przechwycone i położenie listy przed nim.
-    fn event<M: Clone>(&mut self, view: Element<'_, M, Theme, iced::Renderer>, event: &Event, at: Option<Point>) -> (Vec<M>, bool, Option<Rectangle>) {
+    pub(super) fn event<M: Clone>(&mut self, view: Element<'_, M, Theme, iced::Renderer>, event: &Event, at: Option<Point>) -> (Vec<M>, bool, Option<Rectangle>) {
         let mut view = view;
         let tree = self.tree.get_or_insert_with(|| Tree::new(&view));
         tree.diff(&view);
@@ -187,6 +187,15 @@ impl Ui {
             captured = shell.is_event_captured();
         }
         (messages, captured, menu)
+    }
+
+    /// Operacja na widoku z zachowanym stanem widżetów.
+    pub(super) fn operate<M>(&mut self, view: Element<'_, M, Theme, iced::Renderer>, operation: &mut dyn iced::advanced::widget::Operation) {
+        let mut view = view;
+        let tree = self.tree.get_or_insert_with(|| Tree::new(&view));
+        tree.diff(&view);
+        let node = view.as_widget_mut().layout(tree, &self.renderer, &Limits::new(Size::ZERO, self.size));
+        view.as_widget_mut().operate(tree, Layout::new(&node), &self.renderer, operation);
     }
 
     /// Zdarzenie okna Ustawień: najpierw widżety, potem program, tak jak w działającym oknie.

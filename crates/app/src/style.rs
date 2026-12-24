@@ -116,6 +116,20 @@ pub fn spot_mark_text(theme: &Theme, mark: crate::dxcc_state::Mark) -> iced::Col
     }
 }
 
+/// Kolor ikonki stanu serwera w oknie Cluster (add-cluster-status-icons D2).
+pub fn cluster_status(theme: &Theme, status: crate::cluster::ClusterStatus) -> iced::Color {
+    use crate::cluster::ClusterStatus;
+
+    match (theme.extended_palette().is_dark, status) {
+        (false, ClusterStatus::Connected) => iced::color!(0x1a7f37),
+        (false, ClusterStatus::Connecting) => iced::color!(0xb35900),
+        (false, ClusterStatus::Disconnected) => iced::color!(0xc62828),
+        (true, ClusterStatus::Connected) => iced::color!(0x3fbf6f),
+        (true, ClusterStatus::Connecting) => iced::color!(0xffa040),
+        (true, ClusterStatus::Disconnected) => iced::color!(0xff6b6b),
+    }
+}
+
 /// Tło i tekst wiersza okna DX-pedition (add-dxpedition-window D6): zielone, gdy znak jest
 /// w spotach, a w pozostałych wierszach kolor główny, gdy ekspedycja trwa.
 pub fn expedition_row(theme: &Theme, active: bool, spotted: bool) -> Option<iced::theme::palette::Pair> {
@@ -186,6 +200,21 @@ mod tests {
                 assert!(contrast(grey, background) >= 3.0, "{theme}: {}", contrast(grey, background));
             }
             assert!(contrast(grey, palette.background.base.text) >= 1.6, "{theme}: {}", contrast(grey, palette.background.base.text));
+        }
+    }
+
+    /// add-cluster-status-icons 1.1: ikonki stanu serwera widoczne na tle okna.
+    #[test]
+    fn ikonki_stanu_serwera_na_tle_okna() {
+        use crate::cluster::ClusterStatus::{Connected, Connecting, Disconnected};
+        for theme in [Theme::Light, Theme::Dark] {
+            let palette = theme.extended_palette();
+            for status in [Connected, Connecting, Disconnected] {
+                for background in [palette.background.base.color, palette.background.weakest.color] {
+                    let contrast = contrast(cluster_status(&theme, status), background);
+                    assert!(contrast >= 3.0, "{theme}, {status:?}: {contrast}");
+                }
+            }
         }
     }
 
