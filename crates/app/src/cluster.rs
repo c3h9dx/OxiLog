@@ -7,12 +7,46 @@
 
 use std::time::Duration;
 
+use oxilog_core::cluster_json::JsonReader;
 use oxilog_core::spot::{Spot, SpotFormat, SpotSource, parse_line};
 use iced::futures::{SinkExt, Stream};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+
+/// Format spotów, o który program prosi po zalogowaniu (add-cluster-json D1). Ten, który
+/// przychodzi, mówi [`SpotFormat`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FormatChoice {
+    /// Zwykły tekst; od niego zaczyna się każde połączenie.
+    Dx,
+    #[default]
+    Cc11,
+    Json,
+}
+
+impl FormatChoice {
+    pub const ALL: [Self; 3] = [Self::Dx, Self::Cc11, Self::Json];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dx => "DX",
+            Self::Cc11 => "CC11",
+            Self::Json => "JSON",
+        }
+    }
+
+    /// Polecenie, które włącza format.
+    pub fn command(self) -> Option<&'static str> {
+        match self {
+            Self::Dx => None,
+            Self::Cc11 => Some("set/ve7cc"),
+            // Z numerem wersji: nowszy serwer nie włączy układu, którego program nie zna.
+            Self::Json => Some("SET JSON ON VERSION 1"),
+        }
+    }
+}
 
 /// Serwer z karty Cluster.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -28,12 +62,13 @@ pub struct ClusterServer {
     pub connect_on_start: bool,
     /// „Nie wysyłaj spotów”: serwer tylko do odbioru (add-cluster-spotting D2).
     pub no_spots: bool,
+    pub spot_format: FormatChoice,
     /// Polecenia po zalogowaniu, rozdzielone dosłownym `\n` (add-cluster-cc11 D2).
     pub login_commands: String,
 }
 
-/// Domyślne polecenia: format CC11 i pięć ostatnich spotów.
-pub const LOGIN_COMMANDS: &str = r"set/ve7cc\nsh/dx 5";
+/// Domyślne polecenia: pięć ostatnich spotów.
+pub const LOGIN_COMMANDS: &str = "sh/dx 5";
 
 impl ClusterServer {
     /// Niepuste polecenia po zalogowaniu, w kolejności, bez znaków sterujących.
@@ -51,7 +86,7 @@ impl ClusterServer {
 
 impl Default for ClusterServer {
     fn default() -> Self {
-        Self { id: 0, name: String::new(), host: String::new(), port: 7300, login: String::new(), connect_on_start: false, no_spots: false, login_commands: LOGIN_COMMANDS.into() }
+        Self { id: 0, name: String::new(), host: String::new(), port: 7300, login: String::new(), connect_on_start: false, no_spots: false, spot_format: FormatChoice::default(), login_commands: LOGIN_COMMANDS.into() }
     }
 }
 
@@ -523,6 +558,8 @@ enum End {
 async fn session(stream: TcpStream, target: &ClusterTarget, timing: Timing, cmds: &mut mpsc::UnboundedReceiver<ClusterCommand>, events: &mpsc::UnboundedSender<ClusterEvent>) -> End {
     let (mut r, mut w) = stream.into_split();
     let mut telnet = Telnet::default();
+    // Układ rekordów JSON serwer opisuje w każdym połączeniu od nowa.
+    let mut json = JsonReader::default();
     let mut logged_in = false;
     let login_deadline = tokio::time::Instant::now() + timing.login_wait;
     // Od wysłania znaku do zgłoszenia `AcceptsCommands`.
@@ -559,16 +596,22 @@ async fn session(stream: TcpStream, target: &ClusterTarget, timing: Timing, cmds
                 accepts = reply.as_mut().is_some_and(|r| r.feed(&lines, &telnet.pending()));
                 if !lines.is_empty() {
                     let t = now();
-                    let mut format = None;
-                    let spots = lines
-                        .iter()
-                        .filter_map(|l| parse_line(l, t))
-                        .map(|(spot, of)| {
-                            format = Some(of);
+                    let (mut shown, mut spots, mut format) = (Vec::new(), Vec::new(), None);
+                    for line in lines {
+                        let spot = if let Some(record) = json.read(&line) {
+                            shown.extend(record.lines);
+                            record.spot.map(|spot| (spot, SpotFormat::Json))
+                        } else {
+                            let spot = parse_line(&line, t);
+                            shown.push(line);
                             spot
-                        })
-                        .collect();
-                    if events.send(ClusterEvent::Received { lines, spots, format }).is_err() {
+                        };
+                        if let Some((spot, of)) = spot {
+                            spots.push(spot);
+                            format = Some(of);
+                        }
+                    }
+                    if events.send(ClusterEvent::Received { lines: shown, spots, format }).is_err() {
                         return End::Stop;
                     }
                 }
@@ -984,10 +1027,53 @@ mod tests {
         }
     }
 
+    /// JSON w sesji: przejście z tekstu w jednym odczycie, rekord w dwóch odczytach, układ od
+    /// serwera i tekst zamiast rekordów w konsoli.
+    #[tokio::test]
+    async fn spoty_json() {
+        async fn received(c: &mut Client) -> (Vec<String>, Vec<Spot>, Option<SpotFormat>) {
+            loop {
+                if let ClusterEvent::Received { lines, spots, format } = c.events.recv().await.unwrap() {
+                    return (lines, spots, format);
+                }
+            }
+        }
+        let calls = |spots: &[Spot]| spots.iter().map(|s| s.dx_call.clone()).collect::<Vec<_>>();
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut c, _r, mut w) = logged_in(&srv).await;
+        w.write_all(b"\r\n").await.unwrap();
+        received(&mut c).await;
+        let spot = r#"["s",1,"1700000000000000000",14025.00,null,"20m","CW",null,18,"CQ",[],[],"RBN",null,false,false,null,null,["W1AW"],["K1ABC"]]"#;
+        let shown = "DX de K1ABC:  14025.0  W1AW  CW 18 dB CQ  2213Z";
+        w.write_all(format!("DX de SP5ABC: 14025.0 DL1ABC CW 1234Z\r\nJSON ON 1\r\n[\"hello\",1,{{}}]\n{spot}\n[\"text\",\"OK\"]\n").as_bytes()).await.unwrap();
+        let (lines, spots, format) = received(&mut c).await;
+        assert_eq!(lines, ["DX de SP5ABC: 14025.0 DL1ABC CW 1234Z", "JSON ON 1", shown, "OK"]);
+        assert_eq!((calls(&spots), format), (vec!["DL1ABC".to_owned(), "W1AW".into()], Some(SpotFormat::Json)));
+
+        let (head, tail) = spot.split_at(40);
+        w.write_all(format!("{}\n", r#"["text","cz. 1"]"#).as_bytes()).await.unwrap();
+        w.write_all(head.as_bytes()).await.unwrap();
+        w.flush().await.unwrap();
+        assert_eq!(received(&mut c).await.0, ["cz. 1"]);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        w.write_all(format!("{tail}\n").as_bytes()).await.unwrap();
+        assert_eq!(calls(&received(&mut c).await.1), ["W1AW"]);
+
+        // Układ ze zgłaszającym i DX zamienionymi miejscami obowiązuje do końca połączenia.
+        let swapped = r#"["schema","s",3,["type","id","time","freq","obsFreq","band","mode","modeProv","report","comment","cwSpeeds","events","source","node","human","beacon","conf","confPct","de","dx"]]"#;
+        w.write_all(format!("{swapped}\n{spot}\n").as_bytes()).await.unwrap();
+        assert_eq!(calls(&received(&mut c).await.1), ["K1ABC"]);
+        drop((_r, w));
+        let (sock, _) = srv.accept().await.unwrap();
+        let (_r, mut w) = sock.into_split();
+        w.write_all(format!("{spot}\n").as_bytes()).await.unwrap();
+        assert_eq!(calls(&received(&mut c).await.1), ["W1AW"], "nowe połączenie zaczyna od układu domyślnego");
+    }
+
     #[test]
     fn podzial_polecen() {
         let of = |text: &str| ClusterServer { login_commands: text.into(), ..Default::default() }.commands();
-        assert_eq!(ClusterServer::default().commands(), ["set/ve7cc", "sh/dx 5"]);
+        assert_eq!(ClusterServer::default().commands(), ["sh/dx 5"]);
         assert_eq!(of(" a b \\n\\n \\nc\r\nd\u{7}\\t"), ["a b", "c", r"d\t"], "dosłowny i prawdziwy koniec linii, puste części");
         assert!(of("").is_empty() && of(r"\n \n").is_empty());
     }
@@ -996,13 +1082,14 @@ mod tests {
     #[test]
     fn polecenia_w_ustawieniach() {
         let old: ClusterSettings = ron::from_str(r#"(servers:[(id:1,name:"A",host:"a.example.org",port:7300)])"#).unwrap();
-        assert_eq!(old.servers[0].login_commands, LOGIN_COMMANDS);
+        assert_eq!((old.servers[0].login_commands.as_str(), old.servers[0].spot_format), ("sh/dx 5", FormatChoice::Cc11));
         assert!(ClusterSettings::default().servers.iter().all(|s| s.login_commands == LOGIN_COMMANDS));
-        for text in ["", LOGIN_COMMANDS] {
+        for (text, format) in ["", LOGIN_COMMANDS, r"set/ve7cc\nsh/dx 5"].into_iter().zip(FormatChoice::ALL) {
             let mut c = ClusterSettings::default();
             c.servers[0].login_commands = text.into();
+            c.servers[0].spot_format = format;
             let saved: ClusterSettings = ron::from_str(&ron::to_string(&c).unwrap()).unwrap();
-            assert_eq!(saved.servers[0].login_commands, text);
+            assert_eq!((saved.servers[0].login_commands.as_str(), saved.servers[0].spot_format), (text, format));
         }
     }
 
@@ -1036,7 +1123,7 @@ mod tests {
     fn widocznosc_zrodel() {
         let mut c = ClusterSettings::default();
         let spot = |sources: Vec<SpotSource>| Spot {
-            mode_from_freq: false,
+            mode_source: Default::default(),
             outside: false,
             id: 0, time: 0, dx_call: "JA1ABC".into(), freq_hz: 14_075_250, band: Some("20M"), mode: Some("FT8"),
             spotter: "SP9XYZ".into(), comment: String::new(), sota_ref: None, info: Default::default(), sources,

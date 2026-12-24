@@ -123,6 +123,21 @@ pub(super) async fn look(app: &App, size: Size, scroll_by: Option<(&'static str,
     (found, messages)
 }
 
+/// Wiadomości z kliknięcia punktu okna Ustawień (widżety `radio` nie zgłaszają swojego tekstu).
+pub(super) async fn click_at(app: &App, size: Size, at: Point) -> Vec<Message> {
+    let renderer = <iced::Renderer as Headless>::new(crate::table::UI_FONT, 13.into(), Some("tiny-skia")).await.unwrap();
+    let mut view = app.view(settings_window(app).0);
+    let mut tree = Tree::new(&view);
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+    let mut messages = Vec::new();
+    for event in [mouse::Event::ButtonPressed(mouse::Button::Left), mouse::Event::ButtonReleased(mouse::Button::Left)] {
+        let mut shell = Shell::new(&mut messages);
+        let area = Rectangle::with_size(size);
+        view.as_widget_mut().update(&mut tree, &Event::Mouse(event), Layout::new(&node), mouse::Cursor::Available(at), &renderer, &mut clipboard::Null, &mut shell, &area);
+    }
+    messages
+}
+
 /// Kliknięcie tekstu w oknie Ustawień w domyślnym rozmiarze.
 pub(super) async fn click(app: &mut App, text: &str) {
     let (_, messages) = look(app, settings_window(app).1, None, Some(text)).await;

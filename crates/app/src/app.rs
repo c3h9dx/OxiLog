@@ -348,6 +348,7 @@ pub enum Message {
     ClusterOnStart(bool),
     /// Opcja „Nie wysyłaj spotów” (add-cluster-spotting D2).
     ClusterNoSpots(bool),
+    ClusterFormat(crate::cluster::FormatChoice),
     /// Serwer wybrany do edycji na karcie Cluster.
     ClusterEdit(u32),
     ClusterAdd,
@@ -2021,6 +2022,7 @@ impl App {
             | Message::SpotOpen(_)
             | Message::ClusterOnStart(_)
             | Message::ClusterNoSpots(_)
+            | Message::ClusterFormat(_)
             | Message::ClusterEdit(_)
             | Message::ClusterAdd
             | Message::ClusterRemove
@@ -3008,14 +3010,18 @@ impl App {
             ClusterEvent::AcceptsCommands => {
                 let Some(server) = self.settings.cluster.server(id) else { return };
                 let Some(tx) = &conn.cmd else { return };
-                let commands = server.commands();
-                if commands.is_empty() {
-                    return;
+                let (name, commands) = (conn.log_name(Some(server)), server.commands());
+                let format = server.spot_format;
+                if format.command().is_some() {
+                    crate::applog::info("cluster", format!("Requested {} spots from cluster {name}", format.name()));
                 }
-                // Sama liczba: w poleceniach może być hasło (add-cluster-cc11 D6).
-                let (count, noun) = (commands.len(), if commands.len() == 1 { "command" } else { "commands" });
-                crate::applog::info("cluster", format!("Sent {count} login {noun} to cluster {}", conn.log_name(Some(server))));
-                for command in commands {
+                if !commands.is_empty() {
+                    // Sama liczba: w poleceniach może być hasło (add-cluster-cc11 D6).
+                    let (count, noun) = (commands.len(), if commands.len() == 1 { "command" } else { "commands" });
+                    crate::applog::info("cluster", format!("Sent {count} login {noun} to cluster {name}"));
+                }
+                // Najpierw format, żeby odpowiedzi na polecenia przyszły już w nim.
+                for command in format.command().map(str::to_owned).into_iter().chain(commands) {
                     self.console.push(id, format!("> {command}"));
                     let _ = tx.send(crate::cluster::ClusterCommand::Send(command));
                 }
@@ -3028,6 +3034,7 @@ impl App {
                     let name = match format {
                         oxilog_core::spot::SpotFormat::Text => "plain text",
                         oxilog_core::spot::SpotFormat::Cc11 => "CC11",
+                        oxilog_core::spot::SpotFormat::Json => "JSON",
                     };
                     let server = conn.log_name(self.settings.cluster.server(id));
                     crate::applog::debug("cluster", format!("Spot format of cluster {server}: {name}"));
@@ -3358,6 +3365,12 @@ impl App {
             Message::ClusterNoSpots(v) => {
                 if let Some(s) = self.cluster_edit.and_then(|id| self.settings.cluster.server_mut(id)) {
                     s.no_spots = v;
+                }
+            }
+            // Nie zmienia celu połączenia: działa od następnego (add-cluster-json D1).
+            Message::ClusterFormat(v) => {
+                if let Some(s) = self.cluster_edit.and_then(|id| self.settings.cluster.server_mut(id)) {
+                    s.spot_format = v;
                 }
             }
             Message::ClusterField(f, v) => {
@@ -4288,6 +4301,10 @@ mod cluster_menu_tests;
 mod cluster_status_tests;
 
 #[cfg(test)]
+#[path = "cluster_json_tests.rs"]
+mod cluster_json_tests;
+
+#[cfg(test)]
 #[path = "cluster_cc11_tests.rs"]
 mod cluster_cc11_tests;
 
@@ -4923,7 +4940,7 @@ mod integration {
 
         // Cluster: łączenie, jeden wpis przy kolejnych nieudanych próbach, połączenie, utrata, rozłączenie.
         let name = format!("Klaster {tag}");
-        app.settings.cluster.servers.push(ClusterServer { id: 77, name: name.clone(), host: "127.0.0.1".into(), port, login: "SP9ABC".into(), connect_on_start: false, no_spots: false, login_commands: String::new() });
+        app.settings.cluster.servers.push(ClusterServer { id: 77, name: name.clone(), host: "127.0.0.1".into(), port, login: "SP9ABC".into(), connect_on_start: false, spot_format: Default::default(), no_spots: false, login_commands: String::new() });
         app.cluster_connect(77);
         let server = format!("{name} (127.0.0.1:{port})");
         let status = |app: &mut App, s: ClusterStatus| drop(app.handle(Message::Cluster(77, ClusterEvent::Status(s))));
@@ -4950,7 +4967,7 @@ mod integration {
         assert_eq!(log_count(Info, "cluster", &[&tag, "SP9ABC"]), 0, "login nie trafia do wpisów");
         // Brak znaku do logowania.
         let bez = format!("Bez znaku {tag}");
-        app.settings.cluster.servers.push(ClusterServer { id: 78, name: bez.clone(), host: "127.0.0.1".into(), port, login: String::new(), connect_on_start: false, no_spots: false, login_commands: String::new() });
+        app.settings.cluster.servers.push(ClusterServer { id: 78, name: bez.clone(), host: "127.0.0.1".into(), port, login: String::new(), connect_on_start: false, spot_format: Default::default(), no_spots: false, login_commands: String::new() });
         app.cluster_connect(78);
         assert_eq!(log_count(Warn, "cluster", &[&bez, "brak znaku do logowania"]), 1);
 
@@ -6348,7 +6365,7 @@ mod integration {
 
         let now = unix_now();
         let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "JA1ABC".into(), freq_hz: 14_025_000, band: Some("20M"),
-            mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, info: Default::default(), sources: Vec::new(), mode_from_freq: false, outside: false };
+            mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, info: Default::default(), sources: Vec::new(), mode_source: Default::default(), outside: false };
         assert!(app.spots.add(spot.clone(), now));
         assert!(app.spots.add(oxilog_core::spot::Spot { band: Some("40M"), freq_hz: 7_025_000, ..spot }, now));
         app.spots_changed = true;
@@ -7288,7 +7305,7 @@ mod integration {
     fn band_spot(call: &str, freq_hz: i64, age_min: i64) -> oxilog_core::spot::Spot {
         oxilog_core::spot::Spot { id: 0, time: unix_now() - age_min * 60, dx_call: call.into(), freq_hz,
             band: oxilog_core::band::band_for_freq(freq_hz), mode: Some("CW"), spotter: "SP9AAA".into(),
-            comment: String::new(), sota_ref: None, info: Default::default(), sources: Vec::new(), mode_from_freq: false, outside: false }
+            comment: String::new(), sota_ref: None, info: Default::default(), sources: Vec::new(), mode_source: Default::default(), outside: false }
     }
 
     /// Znaki na skali pasma w całej jego szerokości.
@@ -8388,7 +8405,7 @@ mod integration {
             app.settings.cluster.band_filter = crate::cluster::BandFilter::Selected(["20M".to_owned()].into());
             let now = unix_now();
             let spot = oxilog_core::spot::Spot { id: 0, time: now, dx_call: "VP8TAA".into(), freq_hz: 7_225_000, band: Some("40M"),
-                mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, info: Default::default(), sources: Vec::new(), mode_from_freq: false, outside: false };
+                mode: Some("CW"), spotter: String::new(), comment: String::new(), sota_ref: None, info: Default::default(), sources: Vec::new(), mode_source: Default::default(), outside: false };
             assert!(app.spots.add(spot, now) && app.spots.spots()[0].outside);
             assert_eq!(marks(&app, now), [(true, true)]);
             drop(app.view(window));

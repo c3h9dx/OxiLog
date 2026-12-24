@@ -283,7 +283,7 @@ fn prefiks_na_spocie() {
             dx_call: call.into(),
             band: Some("20M"),
             mode: Some("CW"),
-            mode_from_freq: false,
+            mode_source: Default::default(),
             outside: false,
             freq_hz: 14_025_000,
             spotter: String::new(),

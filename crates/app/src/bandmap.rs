@@ -606,7 +606,7 @@ mod tests {
             freq_hz,
             band: oxilog_core::band::band_for_freq(freq_hz),
             mode,
-            mode_from_freq: false,
+            mode_source: Default::default(),
             outside: false,
             spotter: "SP9AAA".into(),
             comment: String::new(),

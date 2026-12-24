@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use iced::widget::{Space, column, container, text, tooltip};
 use oxilog_core::geo::{LatLon, grid_center};
-use oxilog_core::spot::{Spot, StationInfo};
+use oxilog_core::spot::{ModeSource, PathClass, Spot, SpotExtra, StationInfo};
 
 use super::El;
 use super::cluster_view::age;
@@ -41,10 +41,16 @@ impl App {
     pub(crate) fn spot_hint(&self, spot: &Spot, me: Option<LatLon>, now: i64) -> Vec<String> {
         let mut head = vec![spot.dx_call.clone(), format!("{} kHz", crate::fields::spot_khz(spot.freq_hz))];
         head.extend(spot.band.map(str::to_owned));
-        head.extend(spot.mode.map(|mode| if spot.mode_from_freq { tr!("spot-hint-mode-from-freq", mode = mode) } else { mode.to_owned() }));
+        head.extend(spot.mode.map(|mode| match spot.mode_source {
+            ModeSource::Freq => tr!("spot-hint-mode-from-freq", mode = mode),
+            ModeSource::Recent => tr!("spot-hint-mode-recent", mode = mode),
+            ModeSource::Reported => tr!("spot-hint-mode-reported", mode = mode),
+            ModeSource::Stated | ModeSource::Unknown => mode.to_owned(),
+        }));
         let time = oxilog_core::time::format_utc(spot.time);
         let mut lines = vec![head.join("   "), format!("{} {} UTC ({})", &time[..10], &time[11..16], age(now, spot.time))];
         lines.extend(spot.sota_ref.as_ref().map(|r| format!("SOTA: {r}")));
+        lines.extend(extra_lines(&spot.info.extra));
 
         let (dx, center) = self.station_facts(&spot.dx_call, &spot.info.dx);
         if !dx.is_empty() {
@@ -82,7 +88,7 @@ impl App {
         let (country, cont, cqz, ituz) = match (&known, list) {
             (Some(i), _) => (Some(i.name.clone()), Some(i.cont.clone()), Some(i.cqz), Some(i.ituz)),
             (None, Some(_)) => (None, None, None, None),
-            (None, None) => (info.country.clone(), None, info.cqz, info.ituz),
+            (None, None) => (info.country.clone(), info.cont.clone(), info.cqz, info.ituz),
         };
         let mut facts: Vec<String> = country.into_iter().chain(cont).collect();
         facts.extend(cqz.map(|z| format!("CQ {z}")));
@@ -111,4 +117,50 @@ impl App {
         .flatten()
         .collect()
     }
+}
+
+/// Dane dostępne tylko w formacie JSON (add-cluster-json D5).
+fn extra_lines(e: &SpotExtra) -> Vec<String> {
+    let by = e.human.map(|human| if human { tr!("spot-hint-human") } else { tr!("spot-hint-skimmer") });
+    let by = match (by, &e.source) {
+        (Some(by), Some(source)) => Some(format!("{by} ({source})")),
+        (by, source) => by.or(source.clone()),
+    };
+    let origin: Vec<String> = by.into_iter().chain(e.beacon.then(|| tr!("spot-hint-beacon"))).collect();
+    let signal: Vec<String> = e.report_text().into_iter().chain(e.cw_speeds.iter().cloned()).collect();
+    let confidence = e.confidence.and_then(|c| {
+        Some(match c {
+            '?' => tr!("spot-hint-conf-weak"),
+            'S' => tr!("spot-hint-conf-some"),
+            'P' => tr!("spot-hint-conf-good"),
+            'V' => tr!("spot-hint-conf-strong"),
+            'C' => tr!("spot-hint-conf-corrected"),
+            'B' => tr!("spot-hint-conf-rejected"),
+            _ => return None,
+        })
+    });
+    let confidence = match (confidence, e.confidence_pct) {
+        (Some(text), Some(pct)) => Some(format!("{text} ({pct}%)")),
+        (text, pct) => text.or(pct.map(|p| format!("{p}%"))),
+    };
+    let path = e.path.map(|p| match p {
+        PathClass::High => tr!("spot-hint-path-high"),
+        PathClass::Medium => tr!("spot-hint-path-medium"),
+        PathClass::Low => tr!("spot-hint-path-low"),
+        PathClass::Unlikely => tr!("spot-hint-path-unlikely"),
+        PathClass::Closed => tr!("spot-hint-path-closed"),
+    });
+    let listed = |items: Vec<String>| (!items.is_empty()).then(|| items.join(", "));
+    [
+        listed(origin).map(|v| tr!("spot-hint-origin", value = v)),
+        listed(signal).map(|v| tr!("spot-hint-report", value = v)),
+        confidence.map(|v| tr!("spot-hint-confidence", value = v)),
+        path.map(|v| tr!("spot-hint-path", value = v)),
+        listed(e.events.clone()).map(|v| tr!("spot-hint-events", value = v)),
+        e.observed_hz.map(|hz| tr!("spot-hint-observed", freq = crate::fields::exact_khz(hz))),
+        e.club_rank.map(|r| if r.world { tr!("spot-hint-club-world", rank = r.rank.to_string()) } else { tr!("spot-hint-club-band", rank = r.rank.to_string()) }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }

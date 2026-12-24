@@ -87,6 +87,12 @@ pub fn spot_khz(hz: i64) -> String {
     display_khz(hz, crate::i18n::lang()).chars().filter(|c| !matches!(c, '\u{a0}')).collect()
 }
 
+/// Częstotliwość z dokładnością do 1 Hz („14116,125”).
+pub fn exact_khz(hz: i64) -> String {
+    let point = if crate::i18n::lang() == crate::i18n::Lang::Pl { ',' } else { '.' };
+    format!("{}{point}{:03}", hz / 1000, hz % 1000)
+}
+
 /// Częstotliwość do pokazania w interfejsie: kHz z jedną cyfrą po przecinku, tysiące
 /// oddzielone spacją, przecinek dziesiętny po polsku („14 025,0”), kropka po angielsku.
 pub fn display_khz(hz: i64, lang: crate::i18n::Lang) -> String {

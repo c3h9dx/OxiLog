@@ -444,7 +444,7 @@ pub fn decode_spot(d: &Decode, status: Option<&Status>, instance: &str, now: i64
         freq_hz,
         band: band_for_freq(freq_hz),
         mode: decode_mode(&d.mode, &status.mode),
-        mode_from_freq: false,
+        mode_source: Default::default(),
         outside: false,
         spotter: spotter.to_ascii_uppercase(),
         sota_ref: find_sota(&comment),

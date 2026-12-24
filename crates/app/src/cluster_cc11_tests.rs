@@ -22,7 +22,7 @@ use crate::i18n::set_lang;
 const TABLE: Size = Size::new(900.0, 400.0);
 
 /// Program z serwerami 1 i 2; pierwszy ma niepowtarzalną nazwę, po której widać jego wpisy.
-async fn app_with_servers() -> (App, PathBuf, String) {
+pub(super) async fn app_with_servers() -> (App, PathBuf, String) {
     set_lang(Lang::Pl);
     let (mut app, path, _) = boot(WindowMode::Multi).await;
     let name = format!("Węzeł {}", Uuid::now_v7().simple());
@@ -33,17 +33,17 @@ async fn app_with_servers() -> (App, PathBuf, String) {
     (app, path, name)
 }
 
-fn done(app: App, path: PathBuf) {
+pub(super) fn done(app: App, path: PathBuf) {
     drop(app);
     let _ = std::fs::remove_file(path);
 }
 
-fn event(app: &mut App, id: u32, ev: ClusterEvent) {
+pub(super) fn event(app: &mut App, id: u32, ev: ClusterEvent) {
     send(app, Message::Cluster(id, ev));
 }
 
 /// Nowe połączenie, w którym serwer przyjął znak i odpowiedział.
-fn connect(app: &mut App, id: u32) -> UnboundedReceiver<ClusterCommand> {
+pub(super) fn connect(app: &mut App, id: u32) -> UnboundedReceiver<ClusterCommand> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     if !app.clusters.contains_key(&id) {
         send(app, Message::ClusterToggle(id, true));
@@ -53,7 +53,7 @@ fn connect(app: &mut App, id: u32) -> UnboundedReceiver<ClusterCommand> {
     rx
 }
 
-fn reconnect(app: &mut App, id: u32) {
+pub(super) fn reconnect(app: &mut App, id: u32) {
     event(app, id, ClusterEvent::Status(ClusterStatus::Connected));
     event(app, id, ClusterEvent::LoggedIn);
     event(app, id, ClusterEvent::AcceptsCommands);
@@ -65,7 +65,7 @@ fn receive(app: &mut App, id: u32, line: &str) {
     event(app, id, ClusterEvent::Received { lines: vec![line.into()], spots, format });
 }
 
-fn sent(rx: &mut UnboundedReceiver<ClusterCommand>) -> Vec<String> {
+pub(super) fn sent(rx: &mut UnboundedReceiver<ClusterCommand>) -> Vec<String> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .map(|c| match c {
             ClusterCommand::Send(text) => text,
@@ -74,7 +74,7 @@ fn sent(rx: &mut UnboundedReceiver<ClusterCommand>) -> Vec<String> {
         .collect()
 }
 
-fn journal(name: &str, part: &str) -> Vec<(Level, String)> {
+pub(super) fn journal(name: &str, part: &str) -> Vec<(Level, String)> {
     crate::applog::with(|l| l.shown(Level::Debug).filter(|e| e.text.contains(name) && e.text.contains(part)).map(|e| (e.level, e.text.clone())).collect())
 }
 
@@ -92,17 +92,17 @@ fn when() -> When {
     When { cc11: format!("{}-{month}-{}^{hour}", &t[8..10], &t[..4]), hour, shown: format!("{} {} UTC (2 min)", &t[..10], &t[11..16]) }
 }
 
-fn cty() -> Option<Arc<CtyList>> {
+pub(super) fn cty() -> Option<Arc<CtyList>> {
     Some(Arc::new(CtyList::parse(include_str!("../../core/testdata/cty.csv")).unwrap()))
 }
 
-fn set_cty(app: &mut App, list: Option<Arc<CtyList>>) {
+pub(super) fn set_cty(app: &mut App, list: Option<Arc<CtyList>>) {
     app.cty = list.clone();
     app.big_cty = list;
 }
 
 /// Dymek spotu ze znakiem `call` dla stacji z KN09.
-fn hint(app: &App, call: &str) -> Vec<String> {
+pub(super) fn hint(app: &App, call: &str) -> Vec<String> {
     let spot = app.spots.spots().iter().find(|s| s.dx_call == call).unwrap();
     app.spot_hint(spot, grid_center("KN09"), unix_now())
 }
@@ -113,21 +113,24 @@ fn hint(app: &App, call: &str) -> Vec<String> {
 #[tokio::test]
 async fn polecenia_po_zalogowaniu() {
     let (mut app, path, name) = app_with_servers().await;
+    app.settings.cluster.servers[0].login_commands = r"sh/dx 5\nsh/wwv".into();
     let mut rx = connect(&mut app, 1);
-    assert_eq!(sent(&mut rx), ["set/ve7cc", "sh/dx 5"]);
+    let all = ["set/ve7cc", "sh/dx 5", "sh/wwv"];
+    assert_eq!(sent(&mut rx), all);
     let console: Vec<&str> = app.console.shown().collect();
-    assert!(console.ends_with(&["> set/ve7cc", "> sh/dx 5"]), "{console:?}");
+    assert!(console.ends_with(&["> set/ve7cc", "> sh/dx 5", "> sh/wwv"]), "{console:?}");
     let entry = (Level::Info, format!("Sent 2 login commands to cluster {name} (dx.example.org:7300)"));
     assert_eq!(journal(&name, "login command"), std::slice::from_ref(&entry));
-    assert!(journal(&name, "ve7cc").is_empty(), "bez treści poleceń");
+    assert_eq!(journal(&name, "Requested"), [(Level::Info, format!("Requested CC11 spots from cluster {name} (dx.example.org:7300)"))]);
+    assert!(journal(&name, "sh/").is_empty(), "bez treści poleceń");
 
     event(&mut app, 1, ClusterEvent::Status(ClusterStatus::Disconnected));
     reconnect(&mut app, 1);
-    assert_eq!(sent(&mut rx), ["set/ve7cc", "sh/dx 5"], "po ponownym połączeniu");
+    assert_eq!(sent(&mut rx), all, "po ponownym połączeniu");
 
     // Zmiana pola nie zrywa połączenia i działa od następnego.
     send(&mut app, Message::ClusterEdit(1));
-    for (text, expected) in [("sh/dx 9", vec!["sh/dx 9"]), ("", vec![])] {
+    for (text, expected) in [("sh/dx 9", vec!["set/ve7cc", "sh/dx 9"]), ("", vec!["set/ve7cc"])] {
         send(&mut app, Message::ClusterField(ServerField::Commands, text.into()));
         assert_eq!(app.clusters[&1].status, ClusterStatus::Connected);
         assert!(app.clusters[&1].logged_in && sent(&mut rx).is_empty());

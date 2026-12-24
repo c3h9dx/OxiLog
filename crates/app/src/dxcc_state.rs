@@ -335,7 +335,7 @@ mod tests {
             freq_hz,
             band: oxilog_core::band::band_for_freq(freq_hz),
             mode: oxilog_core::spot::mode_from_comment(comment).or_else(|| oxilog_core::segments::BandPlan::default().mode(freq_hz)),
-            mode_from_freq: false,
+            mode_source: Default::default(),
             outside: false,
             spotter: "SP1AAA".into(),
             comment: comment.into(),

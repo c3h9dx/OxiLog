@@ -3,7 +3,7 @@
 
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::canvas::{Path, Stroke};
-use iced::widget::{Space, button, canvas, checkbox, column, container, mouse_area, pick_list, row, rule, scrollable, stack, text, text_input};
+use iced::widget::{Space, button, canvas, checkbox, column, container, mouse_area, pick_list, radio, row, rule, scrollable, stack, text, text_input};
 use iced::{Alignment, Fill, Point, Rectangle, Renderer, Size, Theme, mouse};
 
 use oxilog_core::spot::SpotFormat;
@@ -11,7 +11,7 @@ use oxilog_core::spot::SpotFormat;
 use super::{El, PROFILE_LIST_W, SIZE, btn, error, input, label, labelled, pick, strong, tip, vscroll, weak};
 use crate::app::{App, ClusterFilterChoice, Message, ServerField, TableId, unix_now};
 use crate::bandmap::{menu_at, menu_catcher, menu_height, menu_item, menu_place, text_width};
-use crate::cluster::{BandFilter, ClusterServer, ClusterSettings, ClusterStatus, FILTER_BANDS};
+use crate::cluster::{BandFilter, ClusterServer, ClusterSettings, ClusterStatus, FILTER_BANDS, FormatChoice};
 use crate::column_menu::{RightClick, RightClickArea};
 use crate::dxcc_state::{Mark, SpotMarks};
 use crate::ellipsis::Ellipsis;
@@ -187,6 +187,7 @@ impl App {
         let format = match conn.format {
             Some(SpotFormat::Text) => tr!("cluster-format-text"),
             Some(SpotFormat::Cc11) => tr!("cluster-format-cc11"),
+            Some(SpotFormat::Json) => tr!("cluster-format-json"),
             None => tr!("cluster-format-unknown"),
         };
         let target = self.spot_server().is_some_and(|s| s.id == id);
@@ -409,6 +410,10 @@ impl App {
         fields = fields
             .push(line(tr!("settings-cluster-login"), input(&tr!("settings-cluster-login-hint"), &s.login, 120.0, edit(ServerField::Login))))
             .push(weak(tr!("settings-cluster-note")))
+            .push(row![container(label(tr!("settings-cluster-format"))).width(LABEL_W)].extend(FormatChoice::ALL.map(|f| {
+                radio(f.name(), f, Some(s.spot_format), Message::ClusterFormat).size(14).text_size(SIZE).into()
+            })).spacing(12).align_y(Alignment::Center))
+            .push(weak(tr!("settings-cluster-format-note")))
             .push(column![label(tr!("settings-cluster-commands")), input("", &s.login_commands, 0.0, edit(ServerField::Commands)).width(Fill)].spacing(2))
             .push(weak(tr!("settings-cluster-commands-note")))
             .push(checkbox(s.connect_on_start).label(tr!("settings-cluster-on-start")).on_toggle(Message::ClusterOnStart).style(style::check).size(14).text_size(SIZE))

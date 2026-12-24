@@ -17,12 +17,11 @@ pub struct Spot {
     pub dx_call: String,
     pub freq_hz: i64,
     pub band: Option<&'static str>,
-    /// Emisja; [`DIGI`] to nieznana emisja cyfrowa. Poza listą tylko podana wprost: w komentarzu
-    /// albo przez WSJT-X. Brakującą ustala [`SpotList`] z częstotliwości.
+    /// Emisja; [`DIGI`] to nieznana emisja cyfrowa. Poza listą tylko podana: w komentarzu, przez
+    /// serwer albo przez WSJT-X. Brakującą ustala [`SpotList`] z częstotliwości.
     pub mode: Option<&'static str>,
-    /// Emisja pochodzi z częstotliwości, więc zmienia się razem z granicami pasm
-    /// (add-band-segments D4). Ustawia [`SpotList`].
-    pub mode_from_freq: bool,
+    /// Skąd znana jest emisja.
+    pub mode_source: ModeSource,
     /// Częstotliwość poza granicami pasma z karty QRG: spot jest ukryty. Ustawia [`SpotList`].
     pub outside: bool,
     /// Zgłaszający, bez przyrostków `-#` i `-@`.
@@ -37,6 +36,23 @@ pub struct Spot {
     pub sources: Vec<SpotSource>,
 }
 
+/// Pochodzenie emisji, od najpewniejszego (add-cluster-json D3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ModeSource {
+    /// Komentarz spotu albo WSJT-X.
+    #[default]
+    Stated,
+    /// Źródło spotu, np. automat.
+    Reported,
+    /// Niedawne spoty tej stacji.
+    Recent,
+    /// Emisja od serwera, który nie podał, skąd ją zna.
+    Unknown,
+    /// Częstotliwość: emisja zmienia się razem z granicami pasm (add-band-segments D4).
+    /// Ustawia [`SpotList`].
+    Freq,
+}
+
 /// Dane stacji DX i zgłaszającego podane przez serwer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpotInfo {
@@ -44,6 +60,79 @@ pub struct SpotInfo {
     pub de: StationInfo,
     /// Węzeł, na którym spot powstał.
     pub node: Option<String>,
+    /// Dane dostępne tylko w formacie JSON.
+    pub extra: SpotExtra,
+}
+
+/// Dane spotu z formatu JSON GoClustera (add-cluster-json D5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpotExtra {
+    /// Czy zgłosił człowiek; `false`: automat.
+    pub human: Option<bool>,
+    /// Skąd serwer ma spot, np. `RBN`.
+    pub source: Option<String>,
+    pub beacon: bool,
+    pub report: Option<i64>,
+    /// Prędkości CW z jednostką, np. `24 WPM`.
+    pub cw_speeds: Vec<String>,
+    /// Pewność znaku: `?`, `S`, `P`, `V`, `C` albo `B`.
+    pub confidence: Option<char>,
+    pub confidence_pct: Option<u8>,
+    /// Ocena propagacji między operatorem a stacją DX.
+    pub path: Option<PathClass>,
+    /// Programy, np. `POTA`.
+    pub events: Vec<String>,
+    /// Częstotliwość zmierzona, gdy różni się od podanej.
+    pub observed_hz: Option<i64>,
+    pub club_rank: Option<ClubRank>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathClass {
+    High,
+    Medium,
+    Low,
+    Unlikely,
+    Closed,
+}
+
+/// Miejsce na liście poszukiwanych Club Log: ogółem albo na paśmie i w emisji spotu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClubRank {
+    pub rank: u32,
+    pub world: bool,
+}
+
+impl SpotExtra {
+    /// Raport z jednostką; decybele podają tylko automaty, a inny raport może być RST.
+    pub fn report_text(&self) -> Option<String> {
+        let report = self.report?;
+        let db = matches!(self.source.as_deref(), Some("RBN" | "FT8" | "FT4" | "PSKREPORTER"));
+        Some(if db { format!("{report} dB") } else { report.to_string() })
+    }
+
+    fn merge(&mut self, new: Self) -> bool {
+        let list = |known: &mut Vec<String>, new: Vec<String>| {
+            let changed = known.is_empty() && !new.is_empty();
+            if changed {
+                *known = new;
+            }
+            changed
+        };
+        let beacon = new.beacon && !self.beacon;
+        self.beacon |= new.beacon;
+        beacon
+            | fill(&mut self.human, new.human)
+            | fill(&mut self.source, new.source)
+            | fill(&mut self.report, new.report)
+            | list(&mut self.cw_speeds, new.cw_speeds)
+            | fill(&mut self.confidence, new.confidence)
+            | fill(&mut self.confidence_pct, new.confidence_pct)
+            | fill(&mut self.path, new.path)
+            | list(&mut self.events, new.events)
+            | fill(&mut self.observed_hz, new.observed_hz)
+            | fill(&mut self.club_rank, new.club_rank)
+    }
 }
 
 /// Dane jednej stacji od serwera. Numerów krajów nie ma, bo DXSpider i GoCluster numerują je
@@ -53,6 +142,8 @@ pub struct StationInfo {
     pub grid: Option<Grid>,
     pub state: Option<String>,
     pub country: Option<String>,
+    /// Kontynent, np. `EU`; tylko w formacie JSON.
+    pub cont: Option<String>,
     pub cqz: Option<u8>,
     pub ituz: Option<u8>,
 }
@@ -66,7 +157,7 @@ pub struct Grid {
 
 impl Grid {
     /// Lokator od czterech znaków: krótszy tekst to w spotach stan, np. `CA`.
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         let text = s.to_ascii_uppercase();
         (text.len() >= 4 && crate::logbook::is_maidenhead(&text)).then(|| Self { text, approx: s.starts_with(|c: char| c.is_ascii_lowercase()) })
     }
@@ -91,6 +182,7 @@ impl StationInfo {
         fill(&mut self.grid, new.grid)
             | fill(&mut self.state, new.state)
             | fill(&mut self.country, new.country)
+            | fill(&mut self.cont, new.cont)
             | fill(&mut self.cqz, new.cqz)
             | fill(&mut self.ituz, new.ituz)
     }
@@ -102,6 +194,8 @@ pub enum SpotFormat {
     /// `DX de …` albo odpowiedź `sh/dx`.
     Text,
     Cc11,
+    /// Rekord GoClustera (`crate::cluster_json`).
+    Json,
 }
 
 /// Skąd przyszedł spot.
@@ -121,7 +215,7 @@ impl Spot {
     }
 
     fn apply_plan(&mut self, plan: &BandPlan) {
-        if self.mode_from_freq {
+        if self.mode_source == ModeSource::Freq {
             self.mode = plan.mode(self.freq_hz);
         }
         self.outside = plan.is_outside(self.freq_hz);
@@ -177,15 +271,16 @@ fn parse_cc11(rest: &str) -> Option<Spot> {
         grid: more.get(texts + 4).and_then(|g| Grid::parse(g)),
         state: text(texts).map(|s| s.to_uppercase()),
         country: text(texts + 2),
+        cont: None,
         cqz: zone(cqz, 40),
         ituz: zone(ituz, 90),
     };
-    spot.info = SpotInfo { dx: station(3, 4, 7), de: station(5, 6, 8), node: text(2) };
+    spot.info = SpotInfo { dx: station(3, 4, 7), de: station(5, 6, 8), node: text(2), extra: SpotExtra::default() };
     Some(spot)
 }
 
 /// Zgłaszający bez numeru sesji: GoCluster podaje `VE7XYZ-12`, a DXSpider sam `VE7XYZ`.
-fn without_ssid(spotter: &str) -> &str {
+pub(crate) fn without_ssid(spotter: &str) -> &str {
     let spotter = without_mark(spotter);
     match spotter.rsplit_once('-') {
         Some((call, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => call,
@@ -232,7 +327,7 @@ fn parse_show_dx(line: &str) -> Option<Spot> {
     build(time, words[0], words[1], &words[4..words.len() - 1].join(" "), spotter)
 }
 
-fn build(time: i64, khz: &str, call: &str, comment: &str, spotter: &str) -> Option<Spot> {
+pub(crate) fn build(time: i64, khz: &str, call: &str, comment: &str, spotter: &str) -> Option<Spot> {
     let freq_hz = khz_to_hz(khz)?;
     let dx_call = callsign(call)?;
     let spotter = without_mark(spotter.trim());
@@ -249,7 +344,7 @@ fn build(time: i64, khz: &str, call: &str, comment: &str, spotter: &str) -> Opti
         freq_hz,
         band: band_for_freq(freq_hz),
         mode: mode_from_comment(&comment),
-        mode_from_freq: false,
+        mode_source: ModeSource::Stated,
         outside: false,
         spotter,
         sota_ref: find_sota(&comment),
@@ -396,19 +491,26 @@ impl SpotList {
         if let Some(known) = self.spots.iter_mut().find(|s| s.is_duplicate(&spot)) {
             // Ten sam spot z innego serwera: dopisanie źródła (D2) i brakujących danych
             // (add-cluster-cc11 D7).
+            let before = (known.mode, known.mode_source, known.sota_ref.clone());
             if spot.comment.len() > known.comment.len() && spot.comment.starts_with(&known.comment) {
-                let before = (known.mode, known.sota_ref.take());
                 known.comment = spot.comment;
                 known.sota_ref = spot.sota_ref;
-                known.mode_from_freq = spot.mode.is_none();
-                known.mode = spot.mode;
-                known.apply_plan(&self.plan);
-                if before != (known.mode, known.sota_ref.clone()) {
-                    self.updated.push(known.id);
+                // Emisja ze skróconego komentarza już się nie liczy, a od serwera zostaje.
+                if known.mode_source == ModeSource::Stated {
+                    known.mode_source = ModeSource::Freq;
                 }
                 changed = true;
             }
-            changed |= known.info.dx.merge(spot.info.dx) | known.info.de.merge(spot.info.de) | fill(&mut known.info.node, spot.info.node);
+            // Pewniejsze źródło emisji wygrywa niezależnie od kolejności (add-cluster-json D4).
+            if spot.mode.is_some() && spot.mode_source < known.mode_source {
+                (known.mode, known.mode_source) = (spot.mode, spot.mode_source);
+            }
+            known.apply_plan(&self.plan);
+            if before != (known.mode, known.mode_source, known.sota_ref.clone()) {
+                self.updated.push(known.id);
+                changed = true;
+            }
+            changed |= known.info.dx.merge(spot.info.dx) | known.info.de.merge(spot.info.de) | fill(&mut known.info.node, spot.info.node) | known.info.extra.merge(spot.info.extra);
             for src in spot.sources {
                 if !known.sources.contains(&src) {
                     known.sources.push(src);
@@ -419,7 +521,9 @@ impl SpotList {
             // Odpowiedź `sh/dx` przychodzi od najnowszych, więc miejsce wynika z czasu, nie z kolejności.
             self.next_id += 1;
             spot.id = self.next_id;
-            spot.mode_from_freq = spot.mode.is_none();
+            if spot.mode.is_none() {
+                spot.mode_source = ModeSource::Freq;
+            }
             spot.apply_plan(&self.plan);
             let at = self.spots.partition_point(|s| s.time > spot.time);
             self.spots.insert(at, spot);
@@ -581,11 +685,12 @@ mod tests {
         assert_eq!((s.dx_call.as_str(), s.freq_hz, s.band, s.spotter.as_str()), ("OK1ABC/P", 14_062_000, Some("20M"), "SP9ABC"));
         assert_eq!(format_utc(s.time), "2026-12-18T12:34:00Z");
         assert_eq!((s.mode, s.sota_ref.as_deref(), s.comment.as_str()), (Some("CW"), Some("OK/KR-001"), "CW SOTA OK/KR-001 POTA OK-0012"));
-        let station = |country: &str, ituz, cqz, grid| StationInfo { grid, state: None, country: Some(country.into()), cqz: Some(cqz), ituz: Some(ituz) };
+        let station = |country: &str, ituz, cqz, grid| StationInfo { grid, state: None, country: Some(country.into()), cont: None, cqz: Some(cqz), ituz: Some(ituz) };
         assert_eq!(s.info, SpotInfo {
             dx: station("Czech Republic", 28, 15, grid("JN89", false)),
             de: station("Poland", 29, 16, grid("KN09", false)),
             node: Some("W1NODE".into()),
+            extra: SpotExtra::default(),
         });
 
         let go = "CC11^14000.0^K1ABC^ 1-Jan-2027^0000Z^CW hello^VE7XYZ-12^291^1^N2WQ-2^8^5^2^3^MA^BC^United States^Canada^FN42^cn89";
@@ -652,7 +757,7 @@ mod tests {
             assert!(l.add(from(lines[1], 2), now));
             let [s] = l.spots() else { panic!("{:?}", l.spots()) };
             assert_eq!((s.comment.as_str(), s.sota_ref.as_deref()), ("QRP portable up 5 SOTA OK/KR-001", Some("OK/KR-001")));
-            assert_eq!((s.mode, s.mode_from_freq), (Some("CW"), true), "emisja nadal z częstotliwości");
+            assert_eq!((s.mode, s.mode_source), (Some("CW"), ModeSource::Freq), "emisja nadal z częstotliwości");
             assert_eq!((&s.info.dx.grid, &s.info.de.grid), (&grid("JN89", false), &grid("KN09", false)), "dokładny zastępuje wyliczony");
             assert_eq!((s.info.node.as_deref(), s.info.dx.country.as_deref()), (Some("W1NODE"), Some("Czech Republic")));
             assert_eq!(s.sources, [SpotSource::Server(1), SpotSource::Server(2)]);
@@ -673,7 +778,7 @@ mod tests {
             l.add(from(&line(second), 2), now);
             (l.spots()[0].comment.clone(), l.spots()[0].mode)
         };
-        assert_eq!(merged("tnx", "CW up 1"), ("tnx".into(), Some("SSB")), "inny komentarz nie zastępuje");
+        assert_eq!(merged("tnx", "CW up 1"), ("tnx".into(), Some("CW")), "inny komentarz nie zastępuje, a podana emisja tak");
         assert_eq!(merged("", "FT8 -10"), ("FT8 -10".into(), Some("FT8")));
         assert_eq!(merged("tnx AM", "tnx AMATEUR"), ("tnx AMATEUR".into(), Some("SSB")), "ucięte słowo nie jest emisją");
     }
@@ -697,7 +802,7 @@ mod tests {
             freq_hz: 14_025_000,
             band: Some("20M"),
             mode: None,
-            mode_from_freq: false,
+            mode_source: ModeSource::Stated,
             outside: false,
             spotter: "SP9XYZ".into(),
             comment: String::new(),

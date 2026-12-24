@@ -6,6 +6,7 @@
 pub mod adif;
 pub mod band;
 pub mod cabrillo;
+pub mod cluster_json;
 pub mod contest;
 pub mod dxcc;
 pub mod entry_messages;

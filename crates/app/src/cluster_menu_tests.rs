@@ -136,7 +136,7 @@ pub(super) fn esc() -> Event {
 fn spot(call: &str, freq_hz: i64, age_min: i64) -> Spot {
     Spot { id: 0, time: unix_now() - age_min * 60, dx_call: call.into(), freq_hz, band: oxilog_core::band::band_for_freq(freq_hz),
         mode: Some("CW"), spotter: "SP1ABC".into(), comment: String::new(), sota_ref: None, info: Default::default(), sources: vec![SpotSource::Server(901)],
-        mode_from_freq: false, outside: false }
+        mode_source: Default::default(), outside: false }
 }
 
 /// Program z otwartym oknem Cluster, połączonym serwerem 901 i podanymi spotami.
