@@ -26,6 +26,11 @@ mod menu_macos;
 mod menubar;
 mod online;
 mod problems;
+mod qsl_labels;
+mod qsl_pdf;
+#[cfg(target_os = "macos")]
+mod qsl_panel_macos;
+mod qsl_print;
 mod rig;
 mod run_keys;
 mod secret;
@@ -60,5 +65,9 @@ fn main() -> iced::Result {
         .theme(app::App::theme)
         .subscription(app::App::subscription)
         .default_font(table::UI_FONT)
+        // Czcionki naklejki QSL, żeby podgląd był taki jak wydruk (add-qsl-label-qr-code D5).
+        .font(qsl_pdf::BOLD)
+        .font(qsl_pdf::SANS)
+        .font(qsl_pdf::MONO)
         .run()
 }

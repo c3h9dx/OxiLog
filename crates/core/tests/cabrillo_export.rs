@@ -316,6 +316,23 @@ async fn zgloszenia_pga() {
     }
 }
 
+/// accept-dxcc-zero D2: DXCC 0 daje ten sam wynik co brak DXCC, także z krajem ze znaku.
+#[tokio::test]
+async fn dxcc_zero_jak_brak_kraju() {
+    let d = definitions().definitions.remove("spdxcontest").unwrap();
+    let (p, q, e) = sample(&d).await;
+    let cty = cty();
+    let result = |dxcc: Option<u16>, list: Option<&oxilog_core::dxcc::CtyList>| {
+        let mut q = q.clone();
+        q.dxcc.dxcc = dxcc;
+        oxilog_core::cabrillo::render(&d, &p, &e, &[q], list)
+    };
+    assert!(result(Some(0), None).unwrap_err().contains("DXCC"));
+    assert_eq!(result(Some(0), None), result(None, None));
+    assert!(result(Some(0), Some(&cty)).is_ok());
+    assert_eq!(result(Some(0), Some(&cty)), result(None, Some(&cty)));
+}
+
 /// add-pga-contests 3.1: oznaczenia emisji, wersja formatu i grupa z odstępem bez `joined`.
 #[tokio::test]
 async fn wersja_emisje_i_grupa_z_odstepem() {

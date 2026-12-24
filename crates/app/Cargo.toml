@@ -39,8 +39,15 @@ mdns-sd.workspace = true
 gethostname.workspace = true
 if-addrs.workspace = true
 quick-xml = { version = "0.42.0", features = ["serialize"] }
+# Arkusz naklejek QSL jako PDF i szerokość tekstu na naklejce (add-qsl-label-printing D3).
+krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
+ttf-parser = "0.25"
+# Kod QR na naklejce, bez funkcji obrazów (add-qsl-label-qr-code).
+qrcode = { version = "0.14", default-features = false }
 
 [dev-dependencies]
+# Odczyt kodu QR z obrazu naklejki (add-qsl-label-qr-code).
+rqrr = { version = "0.10", default-features = false }
 # Czas wirtualny w teście kolejnych odstępów łączenia z radiem (add-hamlib-direct 2.1).
 tokio = { workspace = true, features = ["test-util"] }
 fluent-syntax.workspace = true
@@ -61,10 +68,12 @@ winresource = "0.1"
 muda.workspace = true
 # Już w drzewie zależności przez winit; ikona Docka bez pakietu .app (add-app-icon D3).
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage", "NSEvent", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage", "NSEvent", "NSView", "NSWindow", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel", "block2"] }
 # Już w drzewie zależności; blok monitora zdarzeń Alt+Q i Alt+U (add-contest-bandmap-jump D7).
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSGeometry", "NSString"] }
+# Systemowe okno drukowania naklejek QSL z podglądem (add-qsl-label-printing D5).
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
 
 # Pakowanie na macOS: `cargo packager --release -p oxilog-app` (design.md, D9). Windows i Linux
 # mają osobne pliki: packager-windows.toml i packager-linux.toml (add-platforms 3.1).

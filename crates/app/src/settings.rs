@@ -58,6 +58,8 @@ pub enum WindowKind {
     /// Okna dokumentów (add-help-documents D2), zawsze osobne okna systemowe.
     Help,
     Changelog,
+    /// Okno „Drukuj karty QSL” (add-qsl-label-printing D1), zawsze osobne okno systemowe.
+    QslPrint,
 }
 
 /// Układ okien jednego trybu (D3).
@@ -215,6 +217,8 @@ pub struct Settings {
     pub sync_address: String,
     /// Kolumny tabel QSO (add-qso-table-columns D3). Do odczytu służy [`Settings::visible_columns`].
     pub columns: QsoColumns,
+    /// Arkusz naklejek QSL i przesunięcie wydruku (add-qsl-label-printing D4).
+    pub labels: crate::qsl_labels::LabelSettings,
 }
 
 /// Wybrane kolumny okien Log i Last QSO według [`Column::name`]. Teksty, bo nieznany wariant
@@ -411,6 +415,7 @@ impl Default for Settings {
             services: ServicesSettings::default(),
             sync_address: String::new(),
             columns: QsoColumns::default(),
+            labels: crate::qsl_labels::LabelSettings::default(),
         }
     }
 }

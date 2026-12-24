@@ -126,6 +126,11 @@ pub trait QsoRepository {
     /// Stan „wysłane” z datą `YYYYMMDD` w podanych QSO, w jednej transakcji; usuwa z pól
     /// dodatkowych niepoprawne wartości pól stanu i daty tego serwisu. Zwraca liczbę zmienionych QSO.
     fn mark_uploaded(&self, service: UploadService, ids: &[Uuid], date: &str) -> impl Future<Output = Result<u64>> + Send;
+    /// QSO z kartą „w kolejce do druku”, od najstarszego (add-qsl-label-printing D1).
+    fn queued_cards(&self) -> impl Future<Output = Result<Vec<Qso>>> + Send;
+    /// Karta „wysłana” z datą w tych z podanych QSO, które nadal są w kolejce; wszystkie albo
+    /// żadna (add-qsl-label-printing D6). Zwraca liczbę oznaczonych.
+    fn mark_cards_sent(&self, ids: &[Uuid], date: &str) -> impl Future<Output = Result<u64>> + Send;
     /// Data ostatniego udanego pobrania potwierdzeń z serwisu.
     fn last_download(&self, service: &str) -> impl Future<Output = Result<Option<String>>> + Send;
 }
@@ -351,6 +356,14 @@ fn record(q: Qso, adif_extra: Option<String>) -> QsoRecord {
         tx_pwr, solar, prop, refs, dxcc, overrides: station,
     };
     QsoRecord { id, profile_id, qso_time, operator, qso, qsl, upload, card_sent, adif_extra }
+}
+
+/// Pola dodatkowe QSO bez pól `names`, w zapisie kolumny `adif_extra`.
+async fn extra_without(tx: &mut sqlx::SqliteConnection, id: Uuid, names: &[&str]) -> Result<Option<String>> {
+    let old: Option<String> = sqlx::query_scalar("SELECT adif_extra FROM qso WHERE id = ?").bind(id.to_string()).fetch_optional(tx).await?.flatten();
+    let fields = old.as_deref().map(crate::adif::decode_fields).unwrap_or_default();
+    let kept: Vec<crate::adif::Field> = fields.into_iter().filter(|f| !names.contains(&f.name.as_str())).collect();
+    Ok(crate::adif::encode_fields(&kept))
 }
 
 /// Zapytanie o QSO: wartości efektywne z `qso_effective` i flagi nadpisań z `qso`.
@@ -715,7 +728,8 @@ impl SqliteStore {
                 call: row.try_get("call")?,
                 band: row.try_get("band")?,
                 mode: row.try_get("mode")?,
-                dxcc: u16_of("dxcc")?,
+                // DXCC 0 to w zawodach brak kraju (accept-dxcc-zero D2).
+                dxcc: u16_of("dxcc")?.filter(|n| *n != 0),
                 cont: row.try_get("cont")?,
                 cqz: u8_of("cqz")?,
                 ituz: u8_of("ituz")?,
@@ -961,18 +975,32 @@ impl QsoRepository for SqliteStore {
         let mut tx = self.pool.begin().await?;
         let mut n = 0;
         for id in ids {
-            let old: Option<String> =
-                sqlx::query_scalar("SELECT adif_extra FROM qso WHERE id = ?").bind(id.to_string()).fetch_optional(&mut *tx).await?.flatten();
-            let kept: Vec<crate::adif::Field> = old
-                .as_deref()
-                .map(crate::adif::decode_fields)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|f| f.name != status_field && f.name != date_field)
-                .collect();
+            let kept = extra_without(&mut tx, *id, &[status_field, date_field]).await?;
             n += sqlx::query(AssertSqlSafe(sql.clone()))
                 .bind(date)
-                .bind(crate::adif::encode_fields(&kept))
+                .bind(kept)
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        }
+        tx.commit().await?;
+        Ok(n)
+    }
+
+    async fn queued_cards(&self) -> Result<Vec<Qso>> {
+        let sql = qso_select("WHERE e.qsl_sent = 'Q' ORDER BY e.qso_time, e.id");
+        sqlx::query(AssertSqlSafe(sql)).fetch_all(&self.pool).await?.iter().map(read_qso).collect()
+    }
+
+    async fn mark_cards_sent(&self, ids: &[Uuid], date: &str) -> Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        let mut n = 0;
+        for id in ids {
+            let kept = extra_without(&mut tx, *id, &["QSL_SENT", "QSLSDATE"]).await?;
+            n += sqlx::query("UPDATE qso SET qsl_sent = 'Y', qslsdate = ?, adif_extra = ? WHERE id = ? AND qsl_sent = 'Q'")
+                .bind(date)
+                .bind(kept)
                 .bind(id.to_string())
                 .execute(&mut *tx)
                 .await?

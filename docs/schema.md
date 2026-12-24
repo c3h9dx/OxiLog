@@ -96,7 +96,7 @@ Zasady migracji:
 | `pota_ref` | `TEXT` | referencje POTA korespondenta (ADIF `POTA_REF`), np. `SP-0001`, kilka po przecinku bez spacji; NULL = brak. Od wersji 3 |
 | `wwff_ref` | `TEXT` | referencja WWFF korespondenta (ADIF `WWFF_REF`), np. `SPFF-0001`; NULL = brak. Od wersji 3 |
 | `iota` | `TEXT` | referencja IOTA korespondenta (ADIF `IOTA`), np. `EU-024`; NULL = brak. Od wersji 3 |
-| `dxcc` | `INTEGER` | kraj DXCC korespondenta (ADIF `DXCC`), numer 1–999, np. 230 = Niemcy; NULL = nieustalony. Nazwy kraju baza nie przechowuje: daje ją lista krajów, a pole ADIF `COUNTRY` jest pomijane w imporcie i eksporcie. Od wersji 4 |
+| `dxcc` | `INTEGER` | kraj DXCC korespondenta (ADIF `DXCC`), numer 1–999, np. 230 = Niemcy; 0 = stacja poza podmiotem DXCC, np. `/MM`; NULL = nieustalony. Nazwy kraju baza nie przechowuje: daje ją lista krajów, a pole ADIF `COUNTRY` jest pomijane w imporcie i eksporcie. Od wersji 4 |
 | `cont` | `TEXT` | kontynent (ADIF `CONT`): `AF`, `AN`, `AS`, `EU`, `NA`, `OC`, `SA`; NULL = brak. Od wersji 4 |
 | `cqz` | `INTEGER` | strefa CQ (ADIF `CQZ`), 1–40; NULL = brak. Od wersji 4 |
 | `ituz` | `INTEGER` | strefa ITU (ADIF `ITUZ`), 1–90; NULL = brak. Od wersji 4 |
@@ -181,6 +181,6 @@ Te reguły nie są wymuszane przez bazę (poza kluczem obcym). Projekty, które 
   - `pota_ref`: jedna albo kilka referencji `^[A-Z0-9]{1,4}-[0-9]{4,5}$` rozdzielonych przecinkiem bez spacji;
   - `wwff_ref`: `^[A-Z0-9]{1,4}FF-[0-9]{4}$`;
   - `iota`: `^(AF|AN|AS|EU|NA|OC|SA)-[0-9]{3}$`.
-- Kraj DXCC zapisany w QSO nie zmienia się po aktualizacji listy krajów; przeliczenie uzupełnia tylko QSO z `dxcc` NULL.
+- Kraj DXCC zapisany w QSO nie zmienia się po aktualizacji listy krajów; przeliczenie uzupełnia tylko QSO z `dxcc` NULL, więc 0 zostaje.
 - Potwierdzenie otrzymane ma `*_rcvd = 'Y'` i datę `YYYYMMDD`; nieotrzymane ma obie kolumny NULL (inne programy mogą zapisać `N`, które też znaczy „nieotrzymane”).
 - Edycja zapisanego QSO nie zmienia `operator` ani `profile_id`.

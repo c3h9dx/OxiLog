@@ -45,6 +45,7 @@ impl WindowKind {
             WindowKind::About => "menu-about",
             WindowKind::Help => "window-help",
             WindowKind::Changelog => "window-changelog",
+            WindowKind::QslPrint => "window-qsl-print",
         }
     }
 
@@ -65,9 +66,10 @@ impl WindowKind {
     }
 
     /// Okno zawsze osobne, także w trybie jednookienkowym (Dziennik, add-app-log D6;
-    /// Dyplomy, add-awards D6; Pomoc i Lista zmian, add-help-documents D2).
+    /// Dyplomy, add-awards D6; Pomoc i Lista zmian, add-help-documents D2; Drukuj karty QSL,
+    /// add-qsl-label-printing D1).
     pub fn own_window(self) -> bool {
-        matches!(self, WindowKind::AppLog | WindowKind::Awards | WindowKind::AwardContacts | WindowKind::About | WindowKind::Help | WindowKind::Changelog)
+        matches!(self, WindowKind::AppLog | WindowKind::Awards | WindowKind::AwardContacts | WindowKind::About | WindowKind::Help | WindowKind::Changelog | WindowKind::QslPrint)
     }
 
     /// Rozmiar okna, gdy nie ma zapisanego prostokąta.
@@ -87,6 +89,7 @@ impl WindowKind {
             WindowKind::AppLog => vec2(720.0, 420.0),
             WindowKind::Awards => vec2(1240.0, 640.0),
             WindowKind::About => vec2(500.0, 400.0),
+            WindowKind::QslPrint => vec2(1020.0, 760.0),
             WindowKind::Help | WindowKind::Changelog => vec2(760.0, 640.0),
         }
     }

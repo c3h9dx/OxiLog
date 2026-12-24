@@ -267,7 +267,7 @@ fn row(
         .or_else(|| cty?.lookup(call).map(|info| info.dxcc));
     let other_country = q
         .dxcc
-        .dxcc
+        .country()
         .or_else(|| cty?.lookup(&q.call).map(|info| info.dxcc));
     if def.needs_country() && country.is_none() {
         return Err("MY_DXCC".into());

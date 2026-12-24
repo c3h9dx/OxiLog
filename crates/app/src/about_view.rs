@@ -19,8 +19,8 @@ pub(crate) fn is_web_url(url: &str) -> bool {
     starts("http://") || starts("https://")
 }
 
-/// Polecenie systemu otwierające adres w domyślnej przeglądarce.
-pub(crate) fn browser_command(url: &str) -> std::process::Command {
+/// Polecenie systemu otwierające adres w domyślnej przeglądarce albo plik w domyślnym programie.
+pub(crate) fn browser_command(target: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[])
     } else if cfg!(windows) {
@@ -29,7 +29,7 @@ pub(crate) fn browser_command(url: &str) -> std::process::Command {
         ("xdg-open", &[])
     };
     let mut cmd = std::process::Command::new(program);
-    cmd.args(args).arg(url);
+    cmd.args(args).arg(target);
     cmd
 }
 

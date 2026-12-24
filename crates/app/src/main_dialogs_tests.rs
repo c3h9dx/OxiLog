@@ -72,7 +72,6 @@ async fn open(app: &mut App, kind: MainDialog) {
             log(app).show_report("Raport".into(), (1..=15).map(|i| format!("wiersz {i}")).collect(), vec![]);
             send(app, Message::Wake);
         }
-        MainDialog::ImportQsl => send(app, Message::Cmd(Command::ImportConfirmations)),
         MainDialog::AdifImport => read_file(app),
         MainDialog::AdifExport => send(app, Message::Cmd(Command::ExportAdif)),
         MainDialog::SotaExport => send(app, Message::Cmd(Command::ExportSota)),
@@ -214,19 +213,6 @@ async fn zmiana_trybu_okien() {
     assert!(app.dialog_window.is_none() && app.settling);
     send(&mut app, Message::Settled);
     assert_eq!(shown(&app), Some(MainDialog::AdifExport));
-    finish(app, path);
-}
-
-/// „Import potwierdzeń” czeka na wybór pliku: na macOS okno zamknięte wcześniej wraca na ekran (D8).
-#[tokio::test]
-async fn import_potwierdzen_czeka_na_plik() {
-    use oxilog_core::qsl::QslSource;
-    let (mut app, path) = multi().await;
-    open(&mut app, MainDialog::ImportQsl).await;
-    send(&mut app, Message::ImportQsl(Some(QslSource::Eqsl)));
-    assert_eq!(shown(&app), Some(MainDialog::ImportQsl));
-    send(&mut app, Message::QslFile(QslSource::Eqsl, None));
-    assert_eq!(shown(&app), None);
     finish(app, path);
 }
 

@@ -71,6 +71,10 @@ pub enum Request {
     PendingUploads { key: String, service: crate::model::UploadService, station_call: Option<String> },
     /// Stan „wysłane” z datą `YYYYMMDD` w podanych QSO.
     MarkUploaded { service: crate::model::UploadService, ids: Vec<Uuid>, date: String },
+    /// QSO z kartą „w kolejce do druku” (add-qsl-label-printing D1).
+    QueuedCards,
+    /// Karta „wysłana” z datą `YYYYMMDD` w podanych QSO, które nadal są w kolejce.
+    MarkCardsSent { ids: Vec<Uuid>, date: String },
     /// Data ostatniego udanego pobrania potwierdzeń z serwisu `key`.
     LastDownload { key: String },
     /// Potwierdzenia pobrane z serwisu `key` z datą pobrania `at` (`YYYYMMDD`).
@@ -140,6 +144,8 @@ pub enum Reply {
     LoggedAdif(Option<crate::model::LoggedAdifSaved>),
     /// QSO do wysłania do serwisu `key`.
     PendingUploads { key: String, pending: crate::logbook::PendingUploads },
+    /// Karty „w kolejce do druku”, od najstarszego QSO.
+    QueuedCards(Vec<Qso>),
     /// Data ostatniego pobrania potwierdzeń z serwisu `key`.
     LastDownload { key: String, last: Option<String> },
     /// Raport potwierdzeń pobranych z serwisu `key`.
@@ -288,6 +294,8 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                     Ok(Reply::PendingUploads { pending: b.pending_uploads(service, station_call.as_deref()).await?, key })
                 }
                 R::MarkUploaded { service, ids, date } => Ok(Reply::Count(b.mark_uploaded(service, &ids, &date).await?)),
+                R::QueuedCards => Ok(Reply::QueuedCards(b.queued_cards().await?)),
+                R::MarkCardsSent { ids, date } => Ok(Reply::Count(b.mark_cards_sent(&ids, &date).await?)),
                 R::LastDownload { key } => Ok(Reply::LastDownload { last: b.last_download(&key).await?, key }),
                 R::ApplyDownload { key, source, data, at, cty } => {
                     Ok(Reply::Downloaded { report: b.import_downloaded_confirmations(source, &key, &data, &at, cty.as_deref()).await?, key })

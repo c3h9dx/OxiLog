@@ -1,6 +1,6 @@
 # eQSL: wysyłka QSO i pobieranie potwierdzeń
 
-OxiLog współpracuje z eQSL.cc (https://www.eqsl.cc/) dwoma poleceniami z menu **Log → Serwisy**:
+OxiLog współpracuje z eQSL.cc (https://www.eqsl.cc/) dwoma poleceniami z menu **QSL**:
 
 - **Wyślij oczekujące do eQSL** wysyła QSO, dla których eQSL ma wystawić karty;
 - **Pobierz potwierdzenia z eQSL** pobiera karty otrzymane w skrzynce odbiorczej eQSL i oznacza potwierdzone QSO.
@@ -131,7 +131,7 @@ Nie są wysyłane:
    - `RcvdSince` to dzień ostatniego udanego pobrania (`RRRRMMDD`). Przy pierwszym pobraniu go nie ma, więc eQSL zwraca całą skrzynkę.
    - eQSL przyjmuje dane logowania do skrzynki tylko w adresie. Zapytanie idzie wyłącznie po HTTPS, a we wpisach Dziennika hasło jest zastąpione `***`.
 2. eQSL odpowiada stroną `Your ADIF log file has been built` z linkiem do pliku `.adi` w katalogu `downloadedfiles` i program od razu pobiera ten plik. eQSL usuwa go po kilku godzinach.
-3. Plik przechodzi przez ten sam import co **Log → Importuj potwierdzenia…** z rodzajem eQSL. Rekord pasuje do QSO z tym samym znakiem, pasmem i grupą emisji, z czasem różnym najwyżej o 30 minut. Data potwierdzenia pochodzi z pola `EQSL_QSLRDATE` pliku eQSL.
+3. Plik przechodzi przez ten sam import co **QSL → Importuj potwierdzenia eQSL z ADIF…**. Rekord pasuje do QSO z tym samym znakiem, pasmem i grupą emisji, z czasem różnym najwyżej o 30 minut. Data potwierdzenia pochodzi z pola `EQSL_QSLRDATE` pliku eQSL.
 4. Raport podaje liczbę rekordów, potwierdzonych QSO, już wcześniej potwierdzonych i rekordów bez pasującego QSO. Program zapisuje datę pobrania.
 
 `RcvdSince` to dzień, więc karty z dnia ostatniego pobrania wrócą przy następnym. Raport liczy je jako już potwierdzone.

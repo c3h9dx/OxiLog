@@ -1,6 +1,6 @@
 # Club Log: wysyłka QSO
 
-OxiLog wysyła QSO do Club Log (https://clublog.org/) przez REST API Club Log, poleceniem **Log → Serwisy → Wyślij oczekujące do Club Log**. Wysyłka działa tylko ręcznie, nigdy sama po zapisie QSO.
+OxiLog wysyła QSO do Club Log (https://clublog.org/) przez REST API Club Log, poleceniem **Synchronizacja → Wyślij oczekujące do Club Log**. Wysyłka działa tylko ręcznie, nigdy sama po zapisie QSO.
 
 ## Konto
 

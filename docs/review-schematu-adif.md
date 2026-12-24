@@ -39,7 +39,7 @@ Szczegóły każdego pola są w CSV. Zestawienie obejmuje tylko to, co robi prog
 | Pole lub grupa | ADIF 3.1.8 | OxiLog i skutki dla review |
 |---|---|---|
 | `STX`, `SRX` | Liczby całkowite od 0 | Kolumny i walidacja zapisu wymagają liczby dodatniej. Import może zachować 0 jako wartość dodatkową. Można dopuścić edycję zera przy zachowaniu dodatniej numeracji zawodów. |
-| `DXCC`, `MY_DXCC` | Kod `0` oznacza stację poza podmiotem DXCC | Typowany import `DXCC` wymaga 1–999. `MY_DXCC` korzysta z osobnego, ogólnego parsera liczby całkowitej. Ujednolicenie powinno rozróżniać jawne 0 od braku danych. |
+| `DXCC`, `MY_DXCC` | Kod `0` oznacza stację poza podmiotem DXCC | Import i Edycja QSO przyjmują `DXCC` 0–999; NULL oznacza nieustalony kraj, a 0 nie liczy się jako kraj w dyplomach i zawodach. `MY_DXCC` korzysta z osobnego, ogólnego parsera liczby całkowitej. |
 | `POTA_REF`, `MY_POTA_REF` | Lista może zawierać referencję z lokalizacją, np. `VE-5082@CA-AB` | Walidator `POTA_REF` przyjmuje referencje bez sufiksu `@…`. Wartość odrzucona może wrócić z `adif_extra`. `MY_POTA_REF` jest obsługiwane przez ogólny parser tekstu pól stacji. |
 | `MODE`, `SUBMODE` | Odrębne wartości, podemisja zależna od emisji | Import zapisuje w `mode` niepuste `SUBMODE`, a bez niego `MODE`; USB, LSB i ogólne SSB zostają bez zmian. Eksport zamienia `mode` na parę `MODE`/`SUBMODE` jedną funkcją (`band::adif_mode`): USB → `SSB` + `USB`, FT4 → `MFSK` + `FT4`, ogólne SSB bez `SUBMODE`. Wstęga nie jest wnioskowana z pasma. |
 | Pola `*_QSL_RCVD`, `QSL_RCVD` i daty | Standard przewiduje więcej stanów niż Y oraz odrębne reguły dat | Zapis typowany używa Y lub NULL, a w `QSL_RCVD` Y lub N (`QSL_RCVD` N z importu jest przyjęte). Pozostałe wartości i daty bez zaliczonego potwierdzenia mogą być zachowane w `adif_extra`. Jeżeli mają służyć do filtrów, potrzebny jest model stanów. |
@@ -50,7 +50,7 @@ Szczegóły każdego pola są w CSV. Zestawienie obejmuje tylko to, co robi prog
 ## Optymalizacja do rozważenia
 
 1. **Zachować dziedziczenie profilu i nadpisania.** Powtórzenie nazw 22 kolumn w obu tabelach realizuje dwie funkcje. W profilu leży wartość domyślna, w QSO ewentualne nadpisanie. `qso_effective` daje spójny odczyt. Przeniesienie nadpisań do osobnej tabeli warto rozważyć po pomiarze rozmiaru bazy i kosztu zapytań.
-2. **Najpierw zweryfikować zgodność formatów.** Dodać próby importu i ponownego eksportu dla kodu DXCC 0, serialu 0, POTA z lokalizacją i podemisji SSB. Dedykowane kolumny warto dodawać dla danych, które OxiLog pokazuje, edytuje, filtruje albo wykorzystuje do obliczeń.
+2. **Najpierw zweryfikować zgodność formatów.** Dodać próby importu i ponownego eksportu dla serialu 0, POTA z lokalizacją i podemisji SSB. Dedykowane kolumny warto dodawać dla danych, które OxiLog pokazuje, edytuje, filtruje albo wykorzystuje do obliczeń.
 3. **Zmierzyć indeksy z nakładającymi się prefiksami.** `qso_profile_id(profile_id)` jest prefiksem `qso_profile_call(profile_id, call)`, a `qso_call(call)` jest prefiksem `qso_call_band_profile(call, band, profile_id)`. Węższy indeks może być tańszy dla części odczytów, a każdy indeks kosztuje zapis. Przed usunięciem porównać `EXPLAIN QUERY PLAN` i czasy filtrowania profilu, Last QSO, wykrywania duplikatów i importu.
 4. **Zachować jeden czas UTC i częstotliwość w całkowitych Hz.** Obecna reprezentacja nadaje się do sortowania czasu i porównywania częstotliwości. Pole końca QSO lub częstotliwość RX oznaczają odrębne dane i mogą dostać własne kolumny, gdy funkcja ich potrzebuje.
 5. **Zmierzyć zawartość `adif_extra` na reprezentatywnej kopii logu.** Częstość tagów i rozmiar danych dodatkowych pomogą zdecydować, które pola mają uzasadnienie jako osobne kolumny. Jeżeli celem jest wierna wymiana niestandardowych danych, osobną decyzją jest sposób przechowywania wskaźników typu i deklaracji nagłówka.
@@ -100,7 +100,7 @@ Przegląd obejmuje strukturę i kod mapowania. Pomiary wydajności i analiza zaw
 | `pota_ref` | TEXT | tak | `POTA_REF` | Lista po przecinku. Walidator nie przyjmuje zapisu @lokalizacja. |
 | `wwff_ref` | TEXT | tak | `WWFF_REF` |  |
 | `iota` | TEXT | tak | `IOTA` |  |
-| `dxcc` | INTEGER | tak | `DXCC` | Import typowany ogranicza do 1–999. `COUNTRY` nie ma kolumny i jest pomijane. |
+| `dxcc` | INTEGER | tak | `DXCC` | Import typowany ogranicza do 0–999; 0 to stacja poza podmiotem DXCC. `COUNTRY` nie ma kolumny i jest pomijane. |
 | `cont` | TEXT | tak | `CONT` |  |
 | `cqz` | INTEGER | tak | `CQZ` |  |
 | `ituz` | INTEGER | tak | `ITUZ` |  |

@@ -231,3 +231,82 @@ async fn stan_poprawiony_po_imporcie() {
     assert_eq!(extra(&lb, &q).await, ["NOTES=tnx"]);
     assert!(from_qso(&q).iter().all(|f| !f.name.starts_with("QSL")));
 }
+
+// ---- Kolejka i oznaczanie po druku (add-qsl-label-printing 3.1) ----
+
+fn w_kolejce(call: &str, time: &str, extra: Option<&str>) -> QsoRecord {
+    QsoRecord {
+        id: uuid::Uuid::now_v7(),
+        profile_id: None,
+        qso_time: time.into(),
+        operator: None,
+        qso: qso(call),
+        qsl: Default::default(),
+        upload: Default::default(),
+        card_sent: card(CardState::Queued, None, Some(CardVia::Bureau), Some("DL9XYZ")),
+        adif_extra: extra.map(Into::into),
+    }
+}
+
+/// Tylko karty w kolejce, od najstarszego QSO, ze znakiem i lokatorem z profilu albo z QSO.
+#[tokio::test]
+async fn kolejka_z_efektywnymi_danymi_stacji() {
+    let lb = logbook().await;
+    let p = profile(&lb, "Dom", &[("station_call", "SP9XYZ"), ("my_grid", "JO90")]).await;
+    let mut later = QsoRecord { profile_id: Some(p.id), ..w_kolejce("DL1ABC", "2026-12-02T10:00:00Z", None) };
+    later.qso.overrides = station(&[("station_call", "SP9XYZ/P"), ("my_grid", "KN09AB")]);
+    let earlier = QsoRecord { profile_id: Some(p.id), ..w_kolejce("DL1ABC", "2026-12-01T10:00:00Z", None) };
+    let mut other = Vec::new();
+    for state in CardState::ALL.into_iter().filter(|s| *s != CardState::Queued) {
+        other.push(QsoRecord { card_sent: card(state, None, None, None), ..w_kolejce("OK1XYZ", "2026-12-03T10:00:00Z", None) });
+    }
+    lb.import_qsos([vec![later, earlier], other].concat(), None).await.unwrap();
+    let cards = lb.queued_cards().await.unwrap();
+    let seen: Vec<_> = cards.iter().map(|q| (q.qso_time.as_str(), q.station.text("station_call"), q.station.text("my_grid"))).collect();
+    assert_eq!(
+        seen,
+        [("2026-12-01T10:00:00Z", Some("SP9XYZ"), Some("JO90")), ("2026-12-02T10:00:00Z", Some("SP9XYZ/P"), Some("KN09AB"))]
+    );
+}
+
+/// Data trafia do kart w kolejce, a karta zmieniona w międzyczasie i jej pola dodatkowe zostają.
+#[tokio::test]
+async fn oznaczanie_kart_jako_wyslanych() {
+    let lb = logbook().await;
+    let bad = "<QSL_SENT:3>Bad <QSLSDATE:3>zle <NOTES:4>Hans";
+    let queued = w_kolejce("DL1ABC", "2026-12-01T10:00:00Z", Some(bad));
+    let ignored = QsoRecord { card_sent: card(CardState::Ignored, None, None, None), ..w_kolejce("DL2ABC", "2026-12-01T10:01:00Z", Some(bad)) };
+    let untouched = w_kolejce("DL3ABC", "2026-12-01T10:02:00Z", None);
+    let ids = [queued.id, ignored.id, untouched.id];
+    lb.import_qsos(vec![queued, ignored, untouched], None).await.unwrap();
+
+    assert!(lb.mark_cards_sent(&ids[..1], "2026-12-24").await.is_err(), "zła data");
+    assert_eq!(lb.queued_cards().await.unwrap().len(), 2);
+
+    let printed = [ids[0], ids[1], uuid::Uuid::now_v7()];
+    assert_eq!(lb.mark_cards_sent(&printed, "20261224").await.unwrap(), 1);
+    let a = lb.qso(ids[0]).await.unwrap();
+    assert_eq!(a.card_sent, card(CardState::Sent, Some("20261224"), Some(CardVia::Bureau), Some("DL9XYZ")), "droga i manager bez zmian");
+    assert_eq!(extra(&lb, &a).await, ["NOTES=Hans"]);
+    let b = lb.qso(ids[1]).await.unwrap();
+    assert_eq!(b.card_sent.state, CardState::Ignored);
+    assert_eq!(extra(&lb, &b).await.len(), 3);
+    assert_eq!(lb.qso(ids[2]).await.unwrap().card_sent.state, CardState::Queued, "spoza wydruku");
+}
+
+/// Błąd przy drugim QSO: także pierwsze zostaje w kolejce.
+#[tokio::test]
+async fn blad_oznaczania_nie_zmienia_zadnej_karty() {
+    let file = TempLog::new();
+    let lb = Logbook::new(oxilog_core::Log::create_sqlite(&file.0).await.unwrap(), false);
+    let records = vec![w_kolejce("DL1ABC", "2026-12-01T10:00:00Z", None), w_kolejce("DL2ABC", "2026-12-01T10:01:00Z", None)];
+    let ids: Vec<_> = records.iter().map(|r| r.id).collect();
+    lb.import_qsos(records, None).await.unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", file.0.display())).await.unwrap();
+    sqlx::query("CREATE TRIGGER fail BEFORE UPDATE ON qso WHEN OLD.call = 'DL2ABC' BEGIN SELECT RAISE(ABORT, 'test'); END")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(lb.mark_cards_sent(&ids, "20261224").await.is_err());
+    assert_eq!(lb.queued_cards().await.unwrap().len(), 2);
+}

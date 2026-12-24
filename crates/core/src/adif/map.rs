@@ -236,7 +236,7 @@ pub fn to_qso(record: &[Field]) -> Result<ImportedQso, Reject> {
             }
             "OPERATOR" => operator = Some(up()),
             "DXCC" => {
-                q.dxcc.dxcc = int_in(v, 1, 999).map(|n| n as u16);
+                q.dxcc.dxcc = int_in(v, 0, 999).map(|n| n as u16);
                 keep(q.dxcc.dxcc.is_some());
             }
             "CONT" => {

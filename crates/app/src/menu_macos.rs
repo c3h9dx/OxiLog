@@ -2,12 +2,12 @@
 //! zamiast kontekstu egui menu budzi pętlę iced funkcją `wake`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::services::MenuCommand;
+use crate::services::{MenuCommand, ServiceId};
 use crate::state::Command;
 use crate::settings::{ThemePref, WindowKind, WindowMode};
 
@@ -41,7 +41,7 @@ pub struct MenuState {
     /// Okno Dziennik otwarte (add-app-log).
     pub app_log: bool,
     pub theme: ThemePref,
-    /// Polecenia podmenu Log → Serwisy (add-online-services D8).
+    /// Polecenia serwisów w menu QSL i Synchronizacja, zawsze w kolejności `ServiceId::MENU`.
     pub services: Vec<MenuCommand>,
 }
 
@@ -62,10 +62,8 @@ pub struct NativeMenu {
     awards: MenuItem,
     /// Pozycje podmenu Wygląd (add-theme-switch).
     themes: Vec<(CheckMenuItem, ThemePref)>,
-    /// Podmenu Log → Serwisy, przebudowywane, gdy zmieni się lista poleceń.
-    services: Submenu,
-    service_items: Vec<MenuItem>,
-    service_commands: Arc<Mutex<HashMap<MenuId, Command>>>,
+    /// Pozycje serwisów w kolejności `MenuState::services` (move-lotw-eqsl-to-qsl-menu D4).
+    services: Vec<MenuItem>,
     last: Option<MenuState>,
 }
 
@@ -102,8 +100,9 @@ impl NativeMenu {
         for (item, theme) in &self.themes {
             item.set_checked(*theme == state.theme);
         }
-        if self.last.as_ref().is_none_or(|last| last.services != state.services) {
-            self.rebuild_services(&state.services);
+        for (item, c) in self.services.iter().zip(&state.services) {
+            item.set_text(&c.label);
+            item.set_enabled(c.enabled);
         }
         self.last = Some(state);
     }
@@ -114,31 +113,11 @@ impl NativeMenu {
     pub fn update(&mut self, state: MenuState) {
         self.sync(state);
     }
-
-    /// Pozycje podmenu Serwisy od nowa; bez włączonych serwisów jedna niedostępna pozycja.
-    fn rebuild_services(&mut self, commands: &[MenuCommand]) {
-        for item in self.service_items.drain(..) {
-            let _ = self.services.remove(&item);
-        }
-        let mut map = self.service_commands.lock().unwrap_or_else(|e| e.into_inner());
-        map.clear();
-        if commands.is_empty() {
-            let item = MenuItem::new(tr!("menu-services-none"), false, None);
-            let _ = self.services.append(&item);
-            self.service_items.push(item);
-        }
-        for c in commands {
-            let item = MenuItem::new(&c.label, c.enabled, None);
-            map.insert(item.id().clone(), c.command);
-            let _ = self.services.append(&item);
-            self.service_items.push(item);
-        }
-    }
 }
 
 /// Kolejność menu systemowego (reorganize-help-contest-menus): klucze tytułów, „OxiLog” to
 /// menu aplikacji.
-pub const ORDER: [&str; 8] = ["OxiLog", "menu-log", "menu-sync", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-help"];
+pub const ORDER: [&str; 9] = ["OxiLog", "menu-log", "menu-sync", "menu-operator", "menu-contest", "menu-awards", "menu-qsl", "menu-window", "menu-help"];
 
 fn accel(code: Code) -> Option<Accelerator> {
     Some(Accelerator::new(Modifiers::META, code))
@@ -159,6 +138,8 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let settings = plain("menu-settings-mac", Command::Settings, accel(Code::Comma));
     let log_items: Vec<(MenuItem, Command)> =
         Command::LOG_MENU.iter().map(|(cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
+    let print_cards = plain(Command::PRINT_CARDS.1, Command::PRINT_CARDS.0, None);
+    let imports: Vec<(MenuItem, Command)> = Command::QSL_GROUPS.iter().map(|(_, cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
     let network_logs = plain("menu-network-logs", Command::NetworkLogs, None);
     let entry_layout = plain("menu-entry-layout", Command::ToggleWorkMode, accel(Code::KeyL));
     let change_operator = plain("menu-change-operator", Command::ChangeOperator, accel(Code::KeyO));
@@ -229,20 +210,39 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         ],
     )
     .ok()?;
-    let services = Submenu::new(tr!("menu-services"), true);
-    labels.push((Item::Sub(services.clone()), "menu-services"));
-    let mut log_refs: Vec<&dyn muda::IsMenuItem> = log_items.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
-    // Log → Serwisy przed „Zamknij log” (add-online-services D8).
-    let close = log_refs.len() - 1;
-    log_refs.insert(close, &services);
+    // Pozycje serwisów są stałe; nazwy i dostępność ustawia `sync`, bo nazwa zawiera serwis.
+    let service_items: Vec<(ServiceId, MenuItem)> = ServiceId::MENU
+        .iter()
+        .flat_map(|id| id.menu_items().iter().map(move |(cmd, key)| (*id, *cmd, *key)))
+        .map(|(id, cmd, key)| {
+            let item = MenuItem::new(tr!(key, service = id.name()), false, None);
+            commands.insert(item.id().clone(), cmd);
+            (id, item)
+        })
+        .collect();
+    let items_of = |id: ServiceId| service_items.iter().filter(move |(s, _)| *s == id).map(|(_, i)| i as &dyn muda::IsMenuItem);
+    let log_refs: Vec<&dyn muda::IsMenuItem> = log_items.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
     let log = Submenu::with_items(tr!("menu-log"), true, &log_refs).ok()?;
     // Contest: przełącznik trybu (Cmd+L) i eksport Cabrillo (reorganize-help-contest-menus).
     let contest = Submenu::with_items(tr!("menu-contest"), true, &[&entry_layout, &PredefinedMenuItem::separator(), &cabrillo]).ok()?;
     labels.push((Item::Sub(contest.clone()), "menu-contest"));
-    let sync = Submenu::with_items(tr!("menu-sync"), true, &[&share, &network_logs]).ok()?;
+    // Pod kreską Club Log (move-lotw-eqsl-to-qsl-menu D5).
+    let sync_line = PredefinedMenuItem::separator();
+    let mut sync_refs: Vec<&dyn muda::IsMenuItem> = vec![&share, &network_logs, &sync_line];
+    sync_refs.extend(items_of(ServiceId::ClubLog));
+    let sync = Submenu::with_items(tr!("menu-sync"), true, &sync_refs).ok()?;
     labels.push((Item::Sub(sync.clone()), "menu-sync"));
     let operator = Submenu::with_items(tr!("menu-operator"), true, &[&change_operator]).ok()?;
     let awards_menu = Submenu::with_items(tr!("menu-awards"), true, &[&awards, &sota]).ok()?;
+    // Druk kart, potem grupy LoTW i eQSL oddzielone kreskami (move-lotw-eqsl-to-qsl-menu).
+    let qsl_lines = Command::QSL_GROUPS.map(|_| PredefinedMenuItem::separator());
+    let mut qsl_refs: Vec<&dyn muda::IsMenuItem> = vec![&print_cards];
+    for (((id, _, _), (import, _)), line) in Command::QSL_GROUPS.iter().zip(&imports).zip(&qsl_lines) {
+        qsl_refs.push(line);
+        qsl_refs.extend(items_of(*id));
+        qsl_refs.push(import);
+    }
+    let qsl = Submenu::with_items(tr!("menu-qsl"), true, &qsl_refs).ok()?;
     let mut window_refs: Vec<&dyn muda::IsMenuItem> =
         windows.iter().map(|(i, _)| i as &dyn muda::IsMenuItem).collect();
     let sep = PredefinedMenuItem::separator();
@@ -256,6 +256,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     labels.push((Item::Sub(log.clone()), "menu-log"));
     labels.push((Item::Sub(operator.clone()), "menu-operator"));
     labels.push((Item::Sub(awards_menu.clone()), "menu-awards"));
+    labels.push((Item::Sub(qsl.clone()), "menu-qsl"));
     labels.push((Item::Sub(window.clone()), "menu-window"));
 
     let menu = Menu::new();
@@ -267,6 +268,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
             "menu-operator" => &operator,
             "menu-contest" => &contest,
             "menu-awards" => &awards_menu,
+            "menu-qsl" => &qsl,
             "menu-window" => &window,
             "menu-help" => &help,
             _ => unreachable!("menu spoza ORDER"),
@@ -277,13 +279,11 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     window.set_as_windows_menu_for_nsapp();
     help.set_as_help_menu_for_nsapp();
 
-    let service_commands: Arc<Mutex<HashMap<MenuId, Command>>> = Arc::default();
-    let shared = service_commands.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         let cmd = if event.id == separate_id {
             Some(Command::ToggleMode)
         } else {
-            commands.get(&event.id).copied().or_else(|| shared.lock().ok().and_then(|m| m.get(&event.id).copied()))
+            commands.get(&event.id).copied()
         };
         if let Some(cmd) = cmd
             && tx.send(cmd).is_ok()
@@ -293,6 +293,8 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     })));
 
     let mut needs_log = log_items;
+    needs_log.push((print_cards, Command::PRINT_CARDS.0));
+    needs_log.extend(imports);
     needs_log.push((cabrillo, Command::ExportCabrillo));
     needs_log.push((sota, Command::ExportSota));
     needs_log.push((network_logs, Command::NetworkLogs));
@@ -308,9 +310,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
         share,
         awards,
         themes,
-        services,
-        service_items: Vec::new(),
-        service_commands,
+        services: service_items.into_iter().map(|(_, item)| item).collect(),
         last: None,
     })
 }
@@ -319,9 +319,9 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
 mod tests {
     #[test]
     fn kolejnosc_menu_systemowego() {
-        assert_eq!(super::ORDER, ["OxiLog", "menu-log", "menu-sync", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-help"]);
+        assert_eq!(super::ORDER, ["OxiLog", "menu-log", "menu-sync", "menu-operator", "menu-contest", "menu-awards", "menu-qsl", "menu-window", "menu-help"]);
         let pl = crate::i18n::Localizer::new(crate::i18n::Lang::Pl);
         let names: Vec<String> = super::ORDER[1..].iter().map(|k| pl.format(k, None)).collect();
-        assert_eq!(names, ["Log", "Synchronizacja", "Operator", "Contest", "Dyplomy", "Okno", "Pomoc"]);
+        assert_eq!(names, ["Log", "Synchronizacja", "Operator", "Contest", "Dyplomy", "QSL", "Okno", "Pomoc"]);
     }
 }

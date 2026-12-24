@@ -1,0 +1,22 @@
+# Spike: okno drukowania macOS podpięte do okna iced (add-qsl-label-printing, zadanie 1.1).
+# Osobny workspace, więc nie wpływa na budowanie OxiLoga.
+[workspace]
+
+[package]
+name = "qsl-print-window"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+iced = { version = "0.14.0", features = ["tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSView", "NSWindow", "NSPanel", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSGeometry", "NSString", "NSURL"] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
+
+[profile.dev]
+debug = false
+incremental = false

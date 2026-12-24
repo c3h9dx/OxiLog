@@ -114,3 +114,32 @@ async fn numer_nadany_z_calej_sesji() {
     assert_eq!(state.summary.qsos, 0);
     assert_eq!(state.next_serial(), Some(8));
 }
+
+/// accept-dxcc-zero, „Korespondent z DXCC 0 w zawodach”: QSO bez mnożnika kraju, także „spoza
+/// Polski”, z mnożnikiem strefy; `SameCountry` nie łączy dwóch stacji z zerem.
+#[tokio::test]
+async fn dxcc_zero_to_nie_kraj() {
+    use oxilog_core::contest::{MultKind, Multiplier, Scope, When};
+    use oxilog_core::contest::{Cond, PointRule};
+    let (cty, mut def) = (cty(), sp_dx());
+    let mult = |other, kind| Multiplier { when: When::Any, other, kind, except: Vec::new(), per: Scope::Once };
+    def.opponents.clear();
+    // Wymiana niezależna od kraju: inaczej QSO bez kraju odpada przed oceną mnożników.
+    def.exchange.truncate(1);
+    def.exchange[0].when = When::Any;
+    def.multipliers = vec![mult(When::Any, MultKind::Dxcc), mult(When::NotDxcc(vec![269]), MultKind::Dxcc), mult(When::Any, MultKind::CqZone)];
+    def.scoring = vec![PointRule { when: vec![Cond::SameCountry], points: 5 }, PointRule { when: Vec::new(), points: 1 }];
+    let mut lb = logbook().await;
+    let station = oxilog_core::StationValues::new()
+        .with("station_call", "SP3ABC/MM").unwrap()
+        .with("contest_id", "SPDXContest").unwrap()
+        .with("my_dxcc", 0_i64).unwrap();
+    let p = lb.create_profile("Test", station).await.unwrap();
+    lb.set_active_profile(p.id).await.unwrap();
+    let dxcc = DxccFields { dxcc: Some(0), cqz: Some(14), ..Default::default() };
+    lb.save_qso(NewQso { dxcc, ..contact(&cty, "SP9ABC/MM", Some("B")) }).await.unwrap();
+    let s = summary(&lb, p.id, &def, &cty).await;
+    assert_eq!((s.qsos, s.points), (1, Some(0)), "SameCountry nierozstrzygnięte");
+    let mults: Vec<_> = s.multipliers.iter().map(|m| (m.kind.clone(), m.value.as_str())).collect();
+    assert_eq!(mults, [(MultKind::CqZone, "14")]);
+}

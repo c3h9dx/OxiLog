@@ -78,6 +78,9 @@ fn os_window_min(k: WindowKind) -> Size {
     if k == WindowKind::Map {
         let m = crate::map::MAP_MIN;
         Size::new(OS_WINDOW_MIN.width.max(m.width + 2.0 * OS_WINDOW_PAD), OS_WINDOW_MIN.height.max(m.height + 2.0 * OS_WINDOW_PAD))
+    } else if k == WindowKind::QslPrint {
+        // Podgląd naklejki, pola własnego formatu i rysunek arkusza bez przewijania.
+        Size::new(960.0, 680.0)
     } else {
         OS_WINDOW_MIN
     }
@@ -430,8 +433,9 @@ pub enum Message {
     AppLogLevel(crate::applog::Level),
     /// Zdarzenia okna Dyplomy (add-awards).
     Awards(crate::ui::awards_view::AwardsMsg),
+    /// Okno „Drukuj karty QSL” (add-qsl-label-printing).
+    QslPrint(crate::qsl_print::Action),
     /// Wybór rodzaju importu potwierdzeń: plik, potem import (`None`: rezygnacja).
-    ImportQsl(Option<oxilog_core::qsl::QslSource>),
     /// Plik wybrany do importu potwierdzeń (`None`: rezygnacja w oknie wyboru).
     QslFile(oxilog_core::qsl::QslSource, Option<std::path::PathBuf>),
     /// Plik wybrany do importu ADIF (`None`: rezygnacja w oknie wyboru).
@@ -501,6 +505,8 @@ pub struct App {
     pub(crate) app_log_level: crate::applog::Level,
     /// Stan widoku okna Dyplomy (add-awards D6).
     pub(crate) awards_view: crate::ui::awards_view::AwardsView,
+    /// Stan okna „Drukuj karty QSL” (add-qsl-label-printing).
+    pub(crate) qsl: crate::qsl_print::QslPrint,
     saved: Option<Settings>,
     save_pending: bool,
     pub ws: Workspace,
@@ -538,7 +544,7 @@ pub struct App {
     /// Okno z fokusem klawiatury; puste, gdy aktywny jest inny program.
     focused: Option<window::Id>,
     /// Okna dialogowe okna głównego otwarte przy ostatnim sprawdzeniu (raise-main-dialogs D1).
-    dialogs_seen: [bool; 12],
+    dialogs_seen: [bool; 11],
     /// Osobne okno z oknem dialogowym i zmierzone wysokości treści (add-dialog-window D1, D3).
     pub(crate) dialog_window: Option<main_dialogs::DialogWindow>,
     dialog_heights: BTreeMap<MainDialog, f32>,
@@ -802,7 +808,7 @@ impl App {
             contest_mode: OperatingMode::Run,
             run_place: None,
             focused: None,
-            dialogs_seen: [false; 12],
+            dialogs_seen: [false; 11],
             dialog_window: None,
             dialog_heights: BTreeMap::new(),
             raise_dialog: false,
@@ -862,6 +868,7 @@ impl App {
             cluster_autostart_done: false,
             services: crate::services::Runtime::default(),
             callbook: crate::callbook::Runtime::default(),
+            qsl: Default::default(),
             tqsl: None,
             tqsl_env: crate::lotw::TqslEnv::default(),
             tqsl_logged: Vec::new(),
@@ -1084,7 +1091,7 @@ impl App {
             Message::OpenUrl(url) => {
                 if !crate::ui::is_web_url(&url) {
                     crate::applog::warn("app", format!("Link {url} not opened: only http and https links are supported"));
-                } else if let Err(e) = crate::ui::browser_command(&url).spawn() {
+                } else if let Err(e) = crate::ui::browser_command(url.as_ref()).spawn() {
                     self.core.error(tr!("about-open-failed", url = url.as_ref(), error = e.to_string()));
                 }
             }
@@ -1736,23 +1743,7 @@ impl App {
                     return self.handle(Message::OpChoose(Some(call)));
                 }
             }
-            Message::ImportQsl(source) => {
-                let Some(log) = &mut self.core.log else { return Task::none() };
-                let Some(source) = source else {
-                    log.import_dialog = false;
-                    return Task::none();
-                };
-                // Okno wyboru pliku asynchronicznie: synchroniczne okno w obsłudze kliknięcia
-                // uruchamia na macOS zagnieżdżoną pętlę zdarzeń, na której winit przerywa program.
-                // Okno dialogowe zamyka dopiero `QslFile`: po wyborze pliku `rfd` pokazuje na macOS
-                // okno, które było aktywne, więc zamknięte wcześniej wróciłoby na ekran (D8).
-                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]);
-                return main_dialogs::file_over(self.dialog_host(), dialog, false).map(move |path| Message::QslFile(source, path));
-            }
             Message::QslFile(source, path) => {
-                if let Some(log) = &mut self.core.log {
-                    log.import_dialog = false;
-                }
                 let Some(path) = path else { return Task::none() };
                 match std::fs::read(&path) {
                     Ok(data) => {
@@ -1872,6 +1863,7 @@ impl App {
                 }
             }
             Message::Problems(action) => return self.problems_action(action),
+            Message::QslPrint(action) => return self.qsl_print_action(action),
             Message::AdifTick => {}
             Message::ContestMultsToggle => self.contest_mults_open = !self.contest_mults_open,
             Message::AppLogLevel(level) => self.app_log_level = level,
@@ -2080,11 +2072,11 @@ impl App {
                 }
                 None => self.core.error(tr!("dxcc-unavailable")),
             },
-            Command::ImportConfirmations => {
-                self.raise_dialog = true;
-                if let Some(log) = &mut self.core.log {
-                    log.import_dialog = true;
-                }
+            Command::ImportConfirmations(source) => {
+                // Okno wyboru pliku asynchronicznie: synchroniczne okno w obsłudze kliknięcia
+                // uruchamia na macOS zagnieżdżoną pętlę zdarzeń, na której winit przerywa program.
+                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]);
+                return main_dialogs::file_over(self.dialog_host(), dialog, false).map(move |path| Message::QslFile(source, path));
             }
             Command::ServiceUpload(id) => self.service_upload(id),
             Command::ServiceDownload(id) => self.service_download(id),
@@ -3490,6 +3482,7 @@ impl App {
         self.commit_rig_poll();
         self.leave_qrg();
         self.save_if_changed();
+        self.qsl.file.remove();
         iced::exit()
     }
 
@@ -3576,7 +3569,7 @@ impl App {
         Some(account)
     }
 
-    /// Log → Serwisy → Wyślij oczekujące: najpierw wybór QSO w rdzeniu (spec „Wysyłka
+    /// Polecenie „Wyślij oczekujące”: najpierw wybór QSO w rdzeniu (spec „Wysyłka
     /// oczekujących QSO”); bez protokołu wysyłki polecenie nic nie robi.
     fn service_upload(&mut self, id: crate::services::ServiceId) {
         if self.account(id).upload.is_none() {
@@ -3590,7 +3583,7 @@ impl App {
         );
     }
 
-    /// Log → Serwisy → Pobierz potwierdzenia: najpierw data ostatniego pobrania z logu.
+    /// Polecenie „Pobierz potwierdzenia”: najpierw data ostatniego pobrania z logu.
     fn service_download(&mut self, id: crate::services::ServiceId) {
         if self.account(id).confirmations.is_none() || self.service_start(id).is_none() {
             return;
@@ -3679,7 +3672,7 @@ impl App {
         }
     }
 
-    /// Polecenia podmenu Log → Serwisy dla bieżącego stanu (menu w oknie i menu macOS).
+    /// Polecenia serwisów w menu QSL i Synchronizacja dla bieżącego stanu (menu w oknie i menu macOS).
     pub(crate) fn service_menu(&self) -> Vec<crate::services::MenuCommand> {
         crate::services::menu_commands(&crate::services::accounts(&self.settings, self.tqsl.as_deref()), &self.services, self.core.log.is_some())
     }
@@ -3726,6 +3719,10 @@ impl App {
         if fx.opened || self.core.log.is_none() {
             self.ws.close(WindowKind::AwardContacts);
         }
+        if let Some(result) = fx.cards_marked.take() {
+            self.cards_marked(result);
+        }
+        self.sync_qsl_print(fx.opened);
         self.refresh_spot_marks(fx.dxcc_changed || fx.opened);
         if self.bandmap_menu.is_some() && !self.band_map_has_scale() {
             self.bandmap_menu = None;
@@ -4202,6 +4199,10 @@ mod cluster_status_tests;
 mod cluster_table_tests;
 
 #[cfg(test)]
+#[path = "qsl_print_tests.rs"]
+mod qsl_print_tests;
+
+#[cfg(test)]
 #[path = "card_sent_tests.rs"]
 mod card_sent_tests;
 
@@ -4301,7 +4302,6 @@ mod integration {
         let start = log_count(Info, "services", &["Serwis testowy", "3 QSO"]);
         let _ = app.run(Command::ServiceUpload(ServiceId::Test));
         assert_eq!(app.services.state(ServiceId::Test, &fake_config()), ServiceState::Busy);
-        assert!(app.service_menu().iter().all(|c| !c.enabled), "działanie w toku blokuje polecenia");
         until(&mut app, |app| app.services.uploading.contains_key(&ServiceId::Test)).await;
         assert_eq!(*fake.uploaded.lock().unwrap(), [vec![ids[0], ids[1], ids[2]]], "bez innego znaku stacji i bez „nie wysyłać”");
         assert!(log_count(Info, "services", &["Serwis testowy", "3 QSO"]) > start);
@@ -4614,29 +4614,61 @@ mod integration {
         book.close().await;
     }
 
-    /// Spec „Polecenia serwisów w menu Log” (7.3): bez logu polecenia niedostępne, bez
-    /// włączonych serwisów jedna niedostępna pozycja, z logiem dostępne.
+    /// Spec „Polecenia serwisów w menu” (move-lotw-eqsl-to-qsl-menu): wszystkie scenariusze.
     #[tokio::test]
     async fn polecenia_serwisow_w_menu() {
-        use crate::services::{ServiceId, test_service};
-        let (app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
-        let log_menu = |app: &App| crate::menubar::entries(app, "menu-log");
-        let none = log_menu(&app);
-        assert!(none.iter().any(|e| e.label.contains("Brak włączonych serwisów") && !e.enabled));
-        assert!(app.service_menu().is_empty());
-        test_service::install("SP9ABC");
-        let commands = app.service_menu();
-        assert_eq!(commands.iter().map(|c| c.command).collect::<Vec<_>>(), [Command::ServiceUpload(ServiceId::Test), Command::ServiceDownload(ServiceId::Test)]);
-        assert!(commands.iter().all(|c| !c.enabled), "scenariusz „Brak otwartego logu”");
-        assert!(commands[0].label.contains("Wyślij oczekujące do Serwis testowy"), "{}", commands[0].label);
-        let entries = log_menu(&app);
-        let services: Vec<_> = entries.iter().filter(|e| e.label.starts_with("Serwisy: ")).collect();
-        assert_eq!(services.len(), 2);
-        assert!(matches!(entries.last().unwrap().command, Command::CloseLog), "Serwisy przed „Zamknij log”");
+        use crate::services::{ServiceId, ServiceState};
+        use crate::state::{ClubLogEdit, LoginEdit};
+        use Command::{ServiceDownload as Down, ServiceUpload as Up};
+        use ServiceId::{ClubLog, Eqsl, Lotw};
+        const ALL: [Command; 5] = [Up(Lotw), Down(Lotw), Up(Eqsl), Down(Eqsl), Up(ClubLog)];
+        // Polecenia widoczne w obu menu paska i te z nich, które są dostępne.
+        let shown = |app: &App| -> (Vec<Command>, Vec<Command>) {
+            let service = |menu: &str| crate::menubar::entries(app, menu).into_iter().filter(|e| matches!(e.command, Up(_) | Down(_))).collect::<Vec<_>>();
+            let all: Vec<_> = service("menu-qsl").into_iter().chain(service("menu-sync")).chain(service("menu-log")).collect();
+            (all.iter().map(|e| e.command).collect(), all.iter().filter(|e| e.enabled).map(|e| e.command).collect())
+        };
+        let login = |id: ServiceId, enabled: bool| {
+            [LoginEdit::Enabled(enabled), LoginEdit::Login("sp9abc".into()), LoginEdit::Password(crate::secret::Secret::new("tajne"))]
+                .map(|e| Message::ServiceLogin(id, e))
+        };
+        let token = [ClubLogEdit::Enabled(true), ClubLogEdit::Token(crate::secret::Secret::new("cl_token"))].map(Message::ClubLogEdit);
+
+        // „Brak otwartego logu”.
+        let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
+        for m in login(Lotw, true).into_iter().chain(login(Eqsl, true)).chain(token) {
+            let _task = app.handle(m);
+        }
+        assert_eq!(shown(&app), (ALL.to_vec(), vec![]));
+        drop(app);
 
         let (path, _) = log_for_services(&[], None).await;
-        let app = boot_services(&path, 0).await;
-        assert!(app.service_menu().iter().all(|c| c.enabled));
+        let mut app = boot_services(&path, 0).await;
+        assert_eq!(shown(&app), (ALL.to_vec(), vec![]), "wyłączone serwisy są widoczne");
+        // „Wyłączony serwis” i „Włączenie serwisu”.
+        for m in login(Eqsl, false) {
+            let _task = app.handle(m);
+        }
+        assert!(shown(&app).1.is_empty(), "same dane logowania nie wystarczą");
+        let _task = app.handle(Message::ServiceLogin(Eqsl, LoginEdit::Enabled(true)));
+        assert_eq!(shown(&app), (ALL.to_vec(), vec![Up(Eqsl), Down(Eqsl)]));
+        // „LoTW bez TQSL”.
+        app.tqsl = None;
+        for m in login(Lotw, true) {
+            let _task = app.handle(m);
+        }
+        assert_eq!(shown(&app).1, [Down(Lotw), Up(Eqsl), Down(Eqsl)]);
+        // „Działanie w toku”.
+        app.services.set(Eqsl, ServiceState::Busy);
+        assert_eq!(shown(&app).1, [Down(Lotw)]);
+        // „Club Log w menu Synchronizacja” i „Menu Log bez serwisów”.
+        let sync = crate::menubar::entries(&app, "menu-sync");
+        let items: Vec<_> = sync.iter().map(|e| (e.separated, e.label.trim(), e.enabled)).collect();
+        assert_eq!(items, [(false, "Udostępnij log", true), (false, "Logi w sieci…", true), (true, "Wyślij oczekujące do Club Log", false)]);
+        let log_menu: Vec<_> = crate::menubar::entries(&app, "menu-log").iter().map(|e| e.command).collect();
+        assert_eq!(log_menu, Command::LOG_MENU.map(|(cmd, _)| cmd));
+        drop(app);
+        let _ = std::fs::remove_file(&path);
     }
 
     pub(super) async fn log_with_profile(name: &str) -> (PathBuf, Uuid, Uuid) {
@@ -6555,7 +6587,7 @@ mod integration {
         assert!(lines.iter().any(|t| t.contains("HamQTH: service enabled")), "{lines:?}");
         assert!(lines.iter().any(|t| t.contains("HamQTH: service disabled")), "{lines:?}");
         assert!(lines.iter().all(|t| !t.contains("tajne-hamqth") && !t.contains("nowe")), "{lines:?}");
-        assert!(app.service_menu().is_empty(), "callbooki nie mają poleceń w menu Log");
+        assert!(app.service_menu().iter().all(|c| !c.service.is_callbook()), "callbooki nie mają poleceń w menu");
     }
 
     /// reorganize-help-contest-menus 1.1: kolejność menu paska, przełącznik trybu w menu
@@ -6564,12 +6596,12 @@ mod integration {
     #[tokio::test]
     async fn menu_contest_i_pomoc() {
         let titles: Vec<&str> = crate::menubar::MENUS.iter().map(|m| m.title).collect();
-        assert_eq!(titles, ["menu-log", "menu-sync", "menu-operator", "menu-contest", "menu-awards", "menu-window", "menu-settings", "menu-help"]);
+        assert_eq!(titles, ["menu-log", "menu-sync", "menu-operator", "menu-contest", "menu-awards", "menu-qsl", "menu-window", "menu-settings", "menu-help"]);
         let en = crate::i18n::Localizer::new(Lang::En);
         let names: Vec<String> = titles.iter().map(|t| en.format(t, None)).collect();
-        assert_eq!(names, ["Log", "Sync", "Operator", "Contest", "Awards", "Window", "Settings", "Help"]);
+        assert_eq!(names, ["Log", "Sync", "Operator", "Contest", "Awards", "QSL", "Window", "Settings", "Help"]);
         let pl = crate::i18n::Localizer::new(Lang::Pl);
-        assert_eq!(pl.format("menu-contest", None), "Contest", "ta sama nazwa po polsku");
+        assert_eq!([pl.format("menu-contest", None), pl.format("menu-qsl", None)], ["Contest", "QSL"], "te same nazwy po polsku");
 
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
         let has = |app: &App, menu: &str, cmd: Command| crate::menubar::entries(app, menu).into_iter().find(|e| e.command == cmd);
@@ -7684,7 +7716,7 @@ mod integration {
         assert_eq!(app.main_dialog_focus().units(), 0, "nowe okno samo jest na wierzchu");
         let _task = app.sync_dialog_window();
         assert!(app.dialog_window.is_some());
-        for command in [Command::LogInfo, Command::ImportConfirmations, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo, Command::NetworkLogs] {
+        for command in [Command::LogInfo, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo, Command::NetworkLogs] {
             let _task = app.run(command);
             assert_eq!(app.main_dialog_focus().units(), RAISE, "{command:?}");
             assert_eq!(app.main_dialog_focus().units(), 0, "{command:?}: następne komunikaty");
@@ -7695,7 +7727,7 @@ mod integration {
             log.sota_export.as_mut().unwrap().scope = crate::adif_app::ExportScope::Visible;
         }
         let token = app.core.log.as_ref().unwrap().cabrillo.as_ref().unwrap().token;
-        for command in [Command::LogInfo, Command::ImportConfirmations, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo, Command::NetworkLogs] {
+        for command in [Command::LogInfo, Command::ExportAdif, Command::ExportSota, Command::ExportCabrillo, Command::NetworkLogs] {
             let _task = app.run(command);
             assert_eq!(app.main_dialog_focus().units(), RAISE, "{command:?}: ponownie");
         }
@@ -9890,18 +9922,15 @@ mod integration {
             let _task = app.handle(Message::TqslProbed(Arc::new(p)));
         };
         let status = |app: &App| app.tqsl.as_ref().unwrap().status();
-        // Polecenie wysyłki wymaga TQSL; pobieranie potwierdzeń działa bez niego.
-        let lotw_menu = |app: &App| app.service_menu().into_iter().filter(|c| c.command == Command::ServiceUpload(ServiceId::Lotw)).count();
 
-        // Brak TQSL w systemie: komunikat i brak polecenia wysyłki.
+        // Brak TQSL w systemie: komunikat i niedostępna wysyłka (dostępność: `polecenia_serwisow_w_menu`).
         app.tqsl_env = fake_env(Some("/gdzie-indziej".into()), sample_data());
         let _task = app.handle(Message::ServiceLogin(ServiceId::Lotw, LoginEdit::Enabled(true)));
         probe(&mut app);
         assert_eq!(status(&app), LotwStatus::NoTqsl);
         assert!(status(&app).describe().unwrap().contains("TQSL"));
         assert!(app.account(ServiceId::Lotw).upload.is_none());
-        assert_eq!(lotw_menu(&app), 0);
-        assert!(app.service_menu().iter().any(|c| c.command == Command::ServiceDownload(ServiceId::Lotw)), "pobieranie bez TQSL");
+        assert!(app.account(ServiceId::Lotw).confirmations.is_some(), "pobieranie bez TQSL");
         let tqsl_lines = || -> Vec<String> {
             crate::applog::with(|l| l.shown(crate::applog::Level::Debug).map(|e| e.line()).filter(|t| t.contains("LoTW: ") && t.contains("TQSL")).collect())
         };
@@ -9921,7 +9950,6 @@ mod integration {
         assert_eq!(list, [("Dom", "SP9ABC", true), ("Działka", "SP9ABC/P", true), ("Bez certyfikatu", "SP9ZZZ", false), ("Wyspa", "SP9ABC", true)]);
         assert_eq!(app.account(ServiceId::Lotw).station_call, None);
         assert!(app.account(ServiceId::Lotw).upload.is_some());
-        assert_eq!(lotw_menu(&app), 1);
 
         // TQSL w nietypowym katalogu: zmiana pola sprawdza TQSL od nowa, bez restartu.
         let custom = PathBuf::from("D:/Radio/TrustedQSL");
@@ -9946,7 +9974,7 @@ mod integration {
         probe(&mut app);
         assert_eq!(status(&app), LotwStatus::NotInDir);
         assert_eq!(status(&app).describe().unwrap(), tr!("lotw-tqsl-not-in-dir"));
-        assert_eq!(lotw_menu(&app), 0);
+        assert!(app.account(ServiceId::Lotw).upload.is_none());
 
         // TQSL bez lokalizacji: certyfikat jest, `station_data` nie ma.
         std::fs::create_dir_all(data.join("certs")).unwrap();
@@ -10037,8 +10065,8 @@ mod integration {
         let fake = crate::lotw::upload_tests::install(vec![Ok(crate::lotw::upload_tests::sample("upload-accepted.html"))]);
         let (mut app, _task) = App::boot_with(settings, Some(path.clone()));
         until(&mut app, |app| app.core.log.as_ref().is_some_and(|log| log.rows.len() == 2)).await;
-        let upload_menu = |app: &App| app.service_menu().into_iter().find(|c| c.command == Command::ServiceUpload(ServiceId::Lotw));
-        assert!(upload_menu(&app).is_none(), "bez sprawdzonego TQSL nie ma wysyłki");
+        let upload_menu = |app: &App| app.service_menu().into_iter().find(|c| c.command == Command::ServiceUpload(ServiceId::Lotw)).unwrap().enabled;
+        assert!(!upload_menu(&app), "bez sprawdzonego TQSL nie ma wysyłki");
 
         // Lokalizacja z samym znakiem: pasuje do QSO profilu „Dom” (tylko znak stacji SP9ABC).
         let data = sample_data();
@@ -10046,7 +10074,7 @@ mod integration {
         app.tqsl_env = fake_env(None, data);
         let probe = (app.tqsl_job())();
         let _ = app.handle(Message::TqslProbed(Arc::new(probe)));
-        assert!(upload_menu(&app).unwrap().enabled);
+        assert!(upload_menu(&app));
 
         let _ = app.run(Command::ServiceUpload(ServiceId::Lotw));
         until(&mut app, |app| app.services.uploading.contains_key(&ServiceId::Lotw)).await;

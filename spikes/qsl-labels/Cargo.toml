@@ -1,0 +1,21 @@
+# Spike: arkusz naklejek QSL jako PDF w skali 1:1, drukowany z podglądu systemowego.
+# Osobny workspace, więc nie wpływa na budowanie OxiLoga.
+[workspace]
+
+[package]
+name = "qsl-labels"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
+# Szerokość tekstu przed rysowaniem.
+ttf-parser = "0.25"
+
+# Systemowe okno drukowania z podglądem; te same wersje objc2 co w OxiLogu.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSGeometry", "NSString"] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }

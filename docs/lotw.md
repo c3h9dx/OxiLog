@@ -138,11 +138,11 @@ OxiLog używa więc pól do dopasowania rekordu do QSO (`CALL`, `BAND`, `MODE`, 
 
 - **Wpis WARN:** każde zastąpienie niepustej wartości `DXCC`, `CQZ` albo `ITUZ` inną ma wpis w Dzienniku i na konsoli, np. `LoTW: J61SY 2026-11-10 22:15 UTC: DXCC 96 -> 97`. Wpisanie wartości w puste pole i ta sama wartość nie dają wpisu.
 - **Inny lokator w LoTW:** lokator QSO się nie zmienia. W kategoriach VUCC (pasma od 6M do 1MM i łączności satelitarne) Dziennik dostaje wpis WARN, np. `LoTW: DL1ABC 2026-11-10 22:15 UTC: grid JO91 in the log, JO90 in LoTW`. Porównywane są pierwsze cztery znaki. Potwierdzenie bez lokatora i QSO na KF nie dają wpisu. Ponowny import tego samego potwierdzenia powtarza wpis, dopóki lokatory się różnią.
-- **Kontynent:** po zmianie DXCC jest ustawiany z listy krajów. Dla kraju spoza listy (np. skreślonego) i bez wczytanej listy jest pusty.
+- **Kontynent:** po zmianie DXCC jest ustawiany z listy krajów. Dla kraju spoza listy (np. skreślonego), dla `DXCC` 0 (korespondent poza podmiotem DXCC) i bez wczytanej listy jest pusty.
 - **Nazwa kraju:** `COUNTRY` jest pomijane; nazwę pokazuje Edycja QSO według numeru DXCC.
 - **Niepoprawna wartość**, np. strefa CQ 55, jest pomijana.
 - **Stany wysłania** do LoTW, eQSL i Club Log się nie zmieniają.
-- **Starsze potwierdzenia:** pobieranie jest przyrostowe, więc dane dostają tylko QSO z potwierdzeniami pobranymi od wprowadzenia tej funkcji. Wcześniejsze można uzupełnić, importując plik z raportem LoTW, który zawiera dane korespondenta (Log → Importuj potwierdzenia…).
+- **Starsze potwierdzenia:** pobieranie jest przyrostowe, więc dane dostają tylko QSO z potwierdzeniami pobranymi od wprowadzenia tej funkcji. Wcześniejsze można uzupełnić, importując plik z raportem LoTW, który zawiera dane korespondenta (QSL → Importuj potwierdzenia LoTW z ADIF…).
 
 Raport pobrania i importu podaje liczbę QSO ze zmienionymi danymi korespondenta. Potwierdzenia eQSL tych pól nie zmieniają.
 

@@ -2,6 +2,7 @@
 //! polecenia są w menu systemowym (`menu_macos`).
 
 use crate::app::App;
+use crate::services::ServiceId;
 use crate::settings::{ThemePref, WindowKind, WindowMode};
 use crate::state::Command;
 
@@ -10,12 +11,13 @@ pub struct Menu {
 }
 
 /// Menu paska, w kolejności (reorganize-help-contest-menus).
-pub const MENUS: [Menu; 8] = [
+pub const MENUS: [Menu; 9] = [
     Menu { title: "menu-log" },
     Menu { title: "menu-sync" },
     Menu { title: "menu-operator" },
     Menu { title: "menu-contest" },
     Menu { title: "menu-awards" },
+    Menu { title: "menu-qsl" },
     Menu { title: "menu-window" },
     Menu { title: "menu-settings" },
     Menu { title: "menu-help" },
@@ -26,11 +28,13 @@ pub struct Entry {
     pub label: String,
     pub shortcut: Option<String>,
     pub enabled: bool,
+    /// Kreska przed pozycją (move-lotw-eqsl-to-qsl-menu D3).
+    pub separated: bool,
     pub command: Command,
 }
 
 fn entry(label: String, command: Command, enabled: bool) -> Entry {
-    Entry { label, shortcut: None, enabled, command }
+    Entry { label, shortcut: None, enabled, separated: false, command }
 }
 
 /// Pozycje menu o kluczu tytułu `menu` (z [`MENUS`]) dla bieżącego stanu programu. Menu
@@ -39,27 +43,19 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
     let has_log = app.core.log.is_some();
     match menu {
         "menu-log" => {
-            let mut out: Vec<Entry> =
-                Command::LOG_MENU.iter().map(|(cmd, key)| entry(tr!(key), *cmd, has_log || !cmd.needs_log())).collect();
-            // Log → Serwisy (add-online-services D8): pasek nie ma podmenu, więc pozycje mają
-            // nazwę grupy; przed „Zamknij log”.
-            let group = tr!("menu-services");
-            let mut services: Vec<Entry> =
-                app.service_menu().into_iter().map(|c| entry(format!("{group}: {}", c.label), c.command, c.enabled)).collect();
-            if services.is_empty() {
-                services.push(entry(format!("{group}: {}", tr!("menu-services-none")), Command::Settings, false));
-            }
-            let close = out.len() - 1;
-            out.splice(close..close, services);
-            out
+            Command::LOG_MENU.iter().map(|(cmd, key)| entry(tr!(key), *cmd, has_log || !cmd.needs_log())).collect()
         }
-        // Synchronizacja logów w sieci lokalnej (add-log-sync-network).
+        // Synchronizacja logów w sieci lokalnej (add-log-sync-network), a pod kreską Club Log.
         "menu-sync" => {
             let mark = if app.sync.share.is_some() { "✓" } else { "\u{2003}" };
-            vec![
+            let mut out = vec![
                 entry(format!("{mark} {}", tr!("menu-share-log")), Command::ShareLog, has_log),
                 entry(format!("\u{2003} {}", tr!("menu-network-logs")), Command::NetworkLogs, has_log),
-            ]
+            ];
+            let club_log = app.service_menu().into_iter().filter(|c| c.service == ServiceId::ClubLog);
+            out.extend(club_log.map(|c| entry(format!("\u{2003} {}", c.label), c.command, c.enabled)));
+            out[2].separated = true;
+            out
         }
         "menu-operator" => vec![Entry { shortcut: Some("Ctrl+O".into()), ..entry(tr!("menu-change-operator"), Command::ChangeOperator, has_log) }],
         // Contest: przełącznik trybu (Ctrl+L) i eksport Cabrillo, oba przy otwartym logu.
@@ -73,6 +69,19 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
             entry(tr!(WindowKind::Awards.title_key()), Command::ShowWindow(WindowKind::Awards), has_log),
             entry(tr!("menu-export-sota"), Command::ExportSota, has_log),
         ],
+        // Druk kart, potem grupy LoTW i eQSL oddzielone kreskami (move-lotw-eqsl-to-qsl-menu).
+        "menu-qsl" => {
+            let (print, key) = Command::PRINT_CARDS;
+            let mut out = vec![entry(tr!(key), print, has_log)];
+            let services = app.service_menu();
+            for (service, import, key) in Command::QSL_GROUPS {
+                let first = out.len();
+                out.extend(services.iter().filter(|c| c.service == service).map(|c| entry(c.label.clone(), c.command, c.enabled)));
+                out.push(entry(tr!(key), import, has_log));
+                out[first].separated = true;
+            }
+            out
+        }
         "menu-window" => {
             let mode = app.ws.mode();
             let mut out: Vec<Entry> = WindowKind::MENU

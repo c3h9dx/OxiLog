@@ -156,11 +156,12 @@ fn minutes(t: i64) -> String {
 /// Dane korespondenta z rekordu; niepoprawna wartość jest pomijana (D1).
 fn record_details(r: &[crate::adif::Field]) -> ContactDetails {
     let text = |name: &str| get(r, name).map(str::trim).filter(|v| !v.is_empty());
-    let int = |name: &str, max: i64| text(name).and_then(|v| int_in(v, 1, max));
+    let int = |name: &str, min: i64, max: i64| text(name).and_then(|v| int_in(v, min, max));
     ContactDetails {
-        dxcc: int("DXCC", 999).map(|n| n as u16),
-        cqz: int("CQZ", 40).map(|n| n as u8),
-        ituz: int("ITUZ", 90).map(|n| n as u8),
+        // 0: korespondent zadeklarował w certyfikacie pracę poza podmiotem (accept-dxcc-zero D4).
+        dxcc: int("DXCC", 0, 999).map(|n| n as u16),
+        cqz: int("CQZ", 1, 40).map(|n| n as u8),
+        ituz: int("ITUZ", 1, 90).map(|n| n as u8),
         grid: text("GRIDSQUARE").map(str::to_uppercase).filter(|g| crate::logbook::is_maidenhead(g)),
         state: text("STATE").map(str::to_owned),
         cnty: text("CNTY").map(str::to_owned),
@@ -499,7 +500,7 @@ mod tests {
     #[test]
     fn niepoprawne_i_te_same_wartosci_bez_zmian() {
         let q = j61sy(ContactDetails { dxcc: Some(97), cqz: Some(5), ituz: Some(11), ..Default::default() });
-        let bad = [("DXCC", "0"), ("CQZ", "55"), ("ITUZ", "x"), ("GRIDSQUARE", "ZZ99"), ("IOTA", "NA46"), ("STATE", " ")];
+        let bad = [("DXCC", "1000"), ("CQZ", "55"), ("ITUZ", "x"), ("GRIDSQUARE", "ZZ99"), ("IOTA", "NA46"), ("STATE", " ")];
         for fields in [&bad[..], &[("DXCC", "097"), ("CQZ", "05"), ("ITUZ", "11")]] {
             let p = details(QslSource::Lotw, &q, fields, Some(&cty()));
             assert_eq!((p.details.len(), p.report.details_changed, p.report.overwritten.len()), (0, Some(0), 0), "{fields:?}");

@@ -202,10 +202,10 @@ pub struct DxccRecalc {
 
 const CONTINENTS: [&str; 7] = ["AF", "AN", "AS", "EU", "NA", "OC", "SA"];
 
-/// Kraj DXCC i strefy w dozwolonych zakresach (DXCC 1–999, CQ 1–40, ITU 1–90).
+/// Kraj DXCC i strefy w dozwolonych zakresach (DXCC 0–999, CQ 1–40, ITU 1–90).
 fn validate_dxcc(d: &DxccFields) -> Result<DxccFields> {
     let range = |ok: bool, field: &'static str| if ok { Ok(()) } else { Err(Error::Validation { field, kind: Invalid::OutOfRange }) };
-    range(d.dxcc.is_none_or(|v| (1..=999).contains(&v)), field::DXCC)?;
+    range(d.dxcc.is_none_or(|v| (0..=999).contains(&v)), field::DXCC)?;
     range(d.cqz.is_none_or(|v| (1..=40).contains(&v)), field::CQZ)?;
     range(d.ituz.is_none_or(|v| (1..=90).contains(&v)), field::ITUZ)?;
     let cont = optional(d.cont.as_deref(), true);
@@ -755,6 +755,20 @@ impl Logbook {
             return Err(Error::Validation { field: service.columns().1, kind: Invalid::NotADate });
         }
         self.log.store().mark_uploaded(service, ids, date).await
+    }
+
+    /// QSO z kartą „w kolejce do druku”, z efektywnymi danymi stacji (add-qsl-label-printing D1).
+    pub async fn queued_cards(&self) -> Result<Vec<Qso>> {
+        self.log.store().queued_cards().await
+    }
+
+    /// Oznacza karty jako wysłane z datą `YYYYMMDD`: tylko te, które nadal są w kolejce,
+    /// w jednej transakcji (add-qsl-label-printing D6). Zwraca ich liczbę.
+    pub async fn mark_cards_sent(&self, ids: &[Uuid], date: &str) -> Result<u64> {
+        if !crate::time::is_adif_date(date) {
+            return Err(Error::Validation { field: "qslsdate", kind: Invalid::NotADate });
+        }
+        self.log.store().mark_cards_sent(ids, date).await
     }
 
     /// Wstawia gotowe QSO w jednej transakcji: wszystkie albo żadne (add-adif-exchange D4).

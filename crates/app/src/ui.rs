@@ -28,6 +28,9 @@ type El<'a> = Element<'a, Message>;
 /// Margines treści okna dialogowego.
 pub(crate) const DIALOG_PAD: f32 = 16.0;
 
+/// Szerokość rozwiniętego menu: najdłuższa nazwa polecenia mieści się w jednym wierszu.
+const MENU_WIDTH: f32 = 290.0;
+
 /// Odstęp zawartości od prawej krawędzi przewijanego obszaru: miejsce na pływający pasek.
 const SCROLLBAR_GAP: f32 = 12.0;
 
@@ -58,6 +61,8 @@ mod contest_view;
 mod cabrillo_view;
 #[path = "sync_view.rs"]
 pub(crate) mod sync_view;
+#[path = "qsl_print_view.rs"]
+mod qsl_print_view;
 #[path = "awards_view.rs"]
 pub(crate) mod awards_view;
 
@@ -534,7 +539,7 @@ impl App {
         let title = self.dialog_title(kind);
         let header: El<'_> = match kind {
             MainDialog::Operator => text(title).size(17).font(bold()).into(),
-            MainDialog::ImportQsl | MainDialog::Cabrillo | MainDialog::ContestPicker => strong(title),
+            MainDialog::Cabrillo | MainDialog::ContestPicker => strong(title),
             _ => {
                 let close = button(text("×")).style(button::text).on_press_maybe(self.dialog_close(kind));
                 row![strong(title), Space::new().width(Fill), close].into()
@@ -579,7 +584,6 @@ impl App {
         match kind {
             MainDialog::LogInfo => tr!("log-info-title"),
             MainDialog::Report => self.core.log.as_ref().and_then(|l| l.report.as_ref()).map(|r| r.title.clone()).unwrap_or_default(),
-            MainDialog::ImportQsl => tr!("import-qsl-title"),
             MainDialog::AdifImport => tr!("adif-import-title"),
             MainDialog::AdifExport => tr!("adif-export-title"),
             MainDialog::SotaExport => tr!("sota-export-title"),
@@ -598,7 +602,6 @@ impl App {
         let body = match kind {
             MainDialog::LogInfo => Some(self.log_info()),
             MainDialog::Report => log.and_then(|l| l.report.as_ref()).map(|r| self.report(r)),
-            MainDialog::ImportQsl => Some(self.import_dialog()),
             MainDialog::AdifImport => log.and_then(|l| l.adif_import.as_ref()).map(|i| self.adif_import_dialog(i)),
             MainDialog::AdifExport => log.and_then(|l| l.adif_export.as_ref()).map(|e| self.adif_export_dialog(e)),
             MainDialog::SotaExport => log.and_then(|l| l.sota_export.as_ref()).map(|d| self.sota_export_dialog(d)),
@@ -733,14 +736,16 @@ impl App {
     fn menu_dropdown<'a>(&'a self, base: El<'a>) -> El<'a> {
         let Some(i) = self.menu_bar_open else { return stack![base, Space::new()].into() };
         let entries = crate::menubar::entries(self, crate::menubar::MENUS[i].title);
-        let list = column(entries.into_iter().map(|e| {
+        let list = column(entries.into_iter().flat_map(|e| {
+            let line = e.separated.then(|| container(rule::horizontal(1)).width(MENU_WIDTH).padding([4, 10]).into());
             let label = row![text(e.label).size(SIZE).width(Fill), weak(e.shortcut.unwrap_or_default())].spacing(16);
-            button(label)
-                .width(260)
+            let item = button(label)
+                .width(MENU_WIDTH)
                 .padding([4, 10])
                 .style(button::text)
                 .on_press_maybe(e.enabled.then_some(Message::Cmd(e.command)))
-                .into()
+                .into();
+            line.into_iter().chain([item])
         }));
         let menu = container(list).padding(4).style(style::menu);
         let x = crate::menubar::offset(i);
@@ -768,6 +773,7 @@ impl App {
             WindowKind::About => about_view::view(),
             WindowKind::Help => document_view::help(),
             WindowKind::Changelog => document_view::changelog(),
+            WindowKind::QslPrint => self.qsl_print_window(),
         }
     }
 
@@ -859,23 +865,6 @@ impl App {
             .push(container(existing).padding(10).width(Fill).style(container::bordered_box))
             .max_width(640)
             .into()
-    }
-
-    /// Wybór rodzaju importu potwierdzeń (add-dxcc D5); potem wybór pliku.
-    fn import_dialog(&self) -> El<'_> {
-        use oxilog_core::qsl::QslSource;
-        column![
-            label(tr!("import-qsl-hint")),
-            row![
-                btn(tr!("import-qsl-lotw"), Some(Message::ImportQsl(Some(QslSource::Lotw)))),
-                btn(tr!("import-qsl-eqsl"), Some(Message::ImportQsl(Some(QslSource::Eqsl)))),
-                Space::new().width(Fill),
-                btn(tr!("edit-cancel"), Some(Message::ImportQsl(None))),
-            ]
-            .spacing(8),
-        ]
-        .spacing(10)
-        .into()
     }
 
     /// Okno „Import ADIF” (add-adif-exchange D5): plik, liczba rekordów, Profil QSO, postęp, raport.
@@ -1915,6 +1904,7 @@ impl App {
                 line = line.push(weak(match entity {
                     crate::state::DxccEntity::Name(name) => name.to_owned(),
                     crate::state::DxccEntity::NotOnList => tr!("edit-dxcc-not-on-list"),
+                    crate::state::DxccEntity::Outside => tr!("edit-dxcc-outside"),
                 }));
             }
             form = form.push(line);

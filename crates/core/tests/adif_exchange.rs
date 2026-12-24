@@ -436,6 +436,25 @@ async fn pogoda_kosmiczna_w_imporcie_eksporcie_i_edycji() {
     assert_eq!(q.solar, SolarIndices { sfi: Some(145), k_index: Some(3), a_index: Some(12) }, "Edycja QSO zachowuje wartości");
 }
 
+/// accept-dxcc-zero, „DXCC 0 w ADIF”: zero w kolumnie i raz w eksporcie, brak pola zostaje brakiem,
+/// a niepoprawna wartość polem dodatkowym.
+#[tokio::test]
+async fn dxcc_zero_w_imporcie_i_eksporcie() {
+    let (lb, p) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let rec = |call: &str, extra: &str| format!("<CALL:{}>{call}<QSO_DATE:8>20240501<TIME_ON:4>1830<BAND:3>20m<MODE:2>CW{extra}<EOR>\n", call.len());
+    let text = [rec("SV1KMK/MM", "<DXCC:1>0<CONT:2>??"), rec("DL1ABC", ""), rec("DL2ABC", "<DXCC:4>1000")].concat();
+    let r = import(&lb, &p, &text).await;
+    assert_eq!(r.extra_fields.into_iter().collect::<Vec<_>>(), vec![("CONT".into(), 1), ("DXCC".into(), 1)]);
+    let qsos = lb.qsos().await.unwrap();
+    let adif = export(&lb, None).await;
+    for (call, dxcc, exported) in [("SV1KMK/MM", Some(0), vec!["0"]), ("DL1ABC", None, vec![]), ("DL2ABC", None, vec!["1000"])] {
+        let q = qsos.iter().find(|q| q.call == call).unwrap();
+        assert_eq!((q.dxcc.dxcc, q.dxcc.cont.as_deref()), (dxcc, None), "{call}");
+        let r = adif.records.iter().find(|r| get(r, "CALL") == Some(call)).unwrap();
+        assert_eq!(r.iter().filter(|f| f.name == "DXCC").map(|f| f.value.as_str()).collect::<Vec<_>>(), exported, "{call}");
+    }
+}
+
 // ---- COUNTRY (remove-qso-country 1.3) ----
 
 /// Rekordy z `COUNTRY`: z numerem DXCC, bez niego i z numerem kraju skreślonego (81).

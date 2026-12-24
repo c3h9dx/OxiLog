@@ -38,6 +38,8 @@ pub struct ContactedRefs {
 /// [`crate::dxcc::CtyList::name`] z numeru.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DxccFields {
+    /// `None`: nie wiadomo; 0: stacja poza podmiotem DXCC. Gdy liczy się kraj, używaj
+    /// [`DxccFields::country`] (accept-dxcc-zero D2).
     pub dxcc: Option<u16>,
     pub cont: Option<String>,
     pub cqz: Option<u8>,
@@ -48,6 +50,11 @@ impl DxccFields {
     /// Pola z wyniku wyszukiwania kraju ze znaku.
     pub fn from_info(i: &crate::dxcc::DxccInfo) -> Self {
         Self { dxcc: Some(i.dxcc), cont: Some(i.cont.clone()), cqz: Some(i.cqz), ituz: Some(i.ituz) }
+    }
+
+    /// Numer kraju: bez 0, które oznacza stację poza podmiotem DXCC.
+    pub fn country(&self) -> Option<u16> {
+        self.dxcc.filter(|n| *n != 0)
     }
 }
 

@@ -156,7 +156,7 @@ Ten sam warunek występuje w `opponents`, `exchange` i `multipliers`, a w `scori
 | `Dxcc([269])` | krajów z listy |
 | `NotDxcc([291, 1])` | krajów spoza listy |
 
-Liczby to numery krajów DXCC, np. 269 Polska, 291 USA, 1 Kanada, 230 Niemcy. Nieznany kraj nie spełnia ani `Dxcc`, ani `NotDxcc`.
+Liczby to numery krajów DXCC, np. 269 Polska, 291 USA, 1 Kanada, 230 Niemcy. Nieznany kraj i DXCC 0 (stacja poza podmiotem DXCC) nie spełniają ani `Dxcc`, ani `NotDxcc`.
 
 Kraj własnej stacji pochodzi z `MY_DXCC` profilu, a gdy go brak, ze znaku stacji według listy CTY.
 
@@ -347,7 +347,7 @@ multipliers: [
 - Stacjom spoza Belgii liczą się prefiksy, ale tylko belgijskie.
 - Z krajów liczą się im tylko te z listy, tutaj Niemcy, Francja i Hiszpania.
 
-QSO, które nie spełnia `other` albo ma wartość z `except`, nadal dostaje punkty według `scoring`. Stacja bez kraju DXCC, np. `/MM`, nie spełnia ani `Dxcc`, ani `NotDxcc`.
+QSO, które nie spełnia `other` albo ma wartość z `except`, nadal dostaje punkty według `scoring`. Stacja bez kraju DXCC albo z DXCC 0, np. `/MM`, nie spełnia ani `Dxcc`, ani `NotDxcc`.
 
 **`Prefix`** to początek znaku do ostatniej cyfry:
 

@@ -72,7 +72,7 @@ async fn poprawka_strefy_w_edycji() {
     for (dxcc, field) in [
         (DxccFields { cqz: Some(41), ..e.dxcc.clone() }, "cqz"),
         (DxccFields { ituz: Some(0), ..e.dxcc.clone() }, "ituz"),
-        (DxccFields { dxcc: Some(0), ..e.dxcc.clone() }, "dxcc"),
+        (DxccFields { dxcc: Some(1000), ..e.dxcc.clone() }, "dxcc"),
         (DxccFields { cont: Some("XX".into()), ..e.dxcc.clone() }, "cont"),
     ] {
         let err = lb.edit_qso(q.id, QsoEdit { dxcc, ..e.to_edit() }).await.unwrap_err();
@@ -134,6 +134,46 @@ async fn przeliczenie_z_pelnym_znakiem_i_stacja_morska() {
     assert_eq!((d.dxcc, d.cont.as_deref(), d.cqz, d.ituz), (Some(291), Some("NA"), Some(4), Some(7)));
     assert_eq!(lb.qso(maritime.id).await.unwrap().dxcc.dxcc, None);
     assert_eq!(lb.qso(kept.id).await.unwrap().dxcc, alaska, "przypisany kraj bez zmian");
+}
+
+// ---- DXCC 0 (accept-dxcc-zero) ----
+
+/// „Wpisanie zera” i „QSO z DXCC 0”: zero zapisane w Edycji QSO zostaje po przeliczeniu.
+#[tokio::test]
+async fn zero_z_edycji_zostaje_po_przeliczeniu() {
+    let lb = z_profilem().await;
+    let zero = save(&lb, "EA5HRT/P").await;
+    let empty = save(&lb, "EA5ABC").await;
+    let dxcc = DxccFields { dxcc: Some(0), ..Default::default() };
+    lb.edit_qso(zero.id, QsoEdit { dxcc: dxcc.clone(), ..zero.to_edit() }).await.unwrap();
+    let r = lb.recalc_dxcc(&cty()).await.unwrap();
+    assert_eq!(r, oxilog_core::DxccRecalc { filled: 1, unassigned: 0 });
+    assert_eq!(lb.qso(zero.id).await.unwrap().dxcc, dxcc);
+    assert_eq!(lb.qso(empty.id).await.unwrap().dxcc.dxcc, Some(281));
+}
+
+/// Wymaganie „DXCC 0 w potwierdzeniach LoTW”: zero zastępuje kraj i odwrotnie, a rekord bez
+/// `DXCC` niczego nie zmienia. Nadpisania trafiają do Dziennika jako WARN.
+#[tokio::test]
+async fn zero_w_potwierdzeniach_lotw() {
+    let lb = z_profilem().await;
+    let some = |n: u16, cont: Option<&str>| DxccFields { dxcc: Some(n), cont: cont.map(str::to_owned), ..Default::default() };
+    for (call, before, field, after, overwritten) in [
+        ("SP9ABC/MM", some(269, Some("EU")), "<DXCC:1>0", some(0, None), Some((269, 0))),
+        ("SP8ABC/MM", DxccFields::default(), "<DXCC:1>0", some(0, None), None),
+        ("EA5HRT/P", some(0, None), "<DXCC:3>281", some(281, Some("EU")), Some((0, 281))),
+        ("DL1ABC", some(230, Some("EU")), "", some(230, Some("EU")), None),
+        ("DL2ABC", some(230, Some("EU")), "<DXCC:4>1000", some(230, Some("EU")), None),
+    ] {
+        let q = qso_o(&lb, call, "2026-02-15T09:14:00Z", "20M", "CW").await;
+        lb.edit_qso(q.id, QsoEdit { dxcc: before, ..q.to_edit() }).await.unwrap();
+        let f = format!("<eoh><CALL:{}>{call}<BAND:3>20M<MODE:2>CW<QSO_DATE:8>20260215<TIME_ON:4>0914<QSL_RCVD:1>Y{field}<EOR>", call.len());
+        let r = lb.import_confirmations(QslSource::Lotw, f.as_bytes(), Some(&cty())).await.unwrap();
+        assert_eq!(r.confirmed, 1, "{call}");
+        let q = lb.qso(q.id).await.unwrap();
+        assert_eq!((q.qsl.lotw.rcvd, q.dxcc), (true, after), "{call}");
+        assert_eq!(r.overwritten.iter().map(|o| (o.field, o.old, o.new)).collect::<Vec<_>>(), overwritten.map(|(a, b)| ("DXCC", a, b)).into_iter().collect::<Vec<_>>(), "{call}");
+    }
 }
 
 // ---- Import potwierdzeń (2.4) ----

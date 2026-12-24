@@ -8,7 +8,6 @@ use super::*;
 pub enum MainDialog {
     LogInfo,
     Report,
-    ImportQsl,
     AdifImport,
     AdifExport,
     SotaExport,
@@ -31,10 +30,9 @@ const SCREEN_HEIGHT: f32 = 800.0;
 const PROBLEMS_MIN: Size = Size::new(420.0, 200.0);
 
 impl MainDialog {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 11] = [
         Self::LogInfo,
         Self::Report,
-        Self::ImportQsl,
         Self::AdifImport,
         Self::AdifExport,
         Self::SotaExport,
@@ -49,7 +47,7 @@ impl MainDialog {
     pub fn width(self) -> f32 {
         match self {
             Self::LogInfo | Self::Report | Self::SyncShare => 460.0,
-            Self::ImportQsl | Self::AdifExport | Self::SotaExport => 420.0,
+            Self::AdifExport | Self::SotaExport => 420.0,
             Self::AdifImport => 480.0,
             Self::Cabrillo => 610.0,
             Self::Problems => 760.0,
@@ -63,7 +61,6 @@ impl MainDialog {
         match self {
             Self::LogInfo => 150.0,
             Self::Report | Self::Operator => 180.0,
-            Self::ImportQsl => 110.0,
             Self::AdifImport => 90.0,
             Self::AdifExport => 120.0,
             Self::SotaExport | Self::SyncLogs => 160.0,
@@ -106,7 +103,6 @@ impl App {
         match kind {
             MainDialog::LogInfo => open(|l| l.show_info),
             MainDialog::Report => open(|l| l.report.is_some()),
-            MainDialog::ImportQsl => open(|l| l.import_dialog),
             MainDialog::AdifImport => open(|l| l.adif_import.is_some()),
             MainDialog::AdifExport => open(|l| l.adif_export.is_some()),
             MainDialog::SotaExport => open(|l| l.sota_export.is_some()),
@@ -147,7 +143,6 @@ impl App {
         let (busy, close) = match kind {
             MainDialog::LogInfo => (false, Message::LogInfoClose),
             MainDialog::Report => (false, Message::ReportClose),
-            MainDialog::ImportQsl => (false, Message::ImportQsl(None)),
             MainDialog::AdifImport => (log.and_then(|l| l.adif_import.as_ref()).is_some_and(|i| i.busy()), Message::AdifImportClose),
             MainDialog::AdifExport => (log.and_then(|l| l.adif_export.as_ref()).is_some_and(|e| e.running.is_some()), Message::AdifExportClose),
             MainDialog::SotaExport => (log.and_then(|l| l.sota_export.as_ref()).is_some_and(|d| d.running), Message::SotaExportClose),

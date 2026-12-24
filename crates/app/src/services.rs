@@ -500,27 +500,33 @@ impl Runtime {
     }
 }
 
-/// Polecenie podmenu Log → Serwisy.
+const UPLOAD_KEY: &str = "menu-service-upload";
+const DOWNLOAD_KEY: &str = "menu-service-download";
+
+/// Polecenie serwisu w menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuCommand {
+    pub service: ServiceId,
     pub label: String,
     pub command: Command,
     pub enabled: bool,
 }
 
-/// Polecenia włączonych serwisów: dostępne przy otwartym logu i gdy nie trwa inne działanie
-/// tego samego serwisu (spec „Polecenia serwisów w menu Log”).
+/// Polecenia serwisów w menu: zawsze te same i w tej samej kolejności, także przy wyłączonym
+/// serwisie; stan programu zmienia tylko dostępność (spec „Polecenia serwisów w menu”).
 pub fn menu_commands(accounts: &[(ServiceId, Account)], runtime: &Runtime, has_log: bool) -> Vec<MenuCommand> {
     let mut out = Vec::new();
-    for (id, account) in accounts.iter().filter(|(_, a)| a.config.enabled) {
-        // Brak danych logowania też blokuje polecenie (spec club-log „Brak klucza API”).
-        let enabled = has_log && account.config.has_credentials && runtime.state(*id, &account.config) != ServiceState::Busy;
-        let name = id.name();
-        if account.upload.is_some() {
-            out.push(MenuCommand { label: tr!("menu-service-upload", service = name), command: Command::ServiceUpload(*id), enabled });
-        }
-        if account.confirmations.is_some() {
-            out.push(MenuCommand { label: tr!("menu-service-download", service = name), command: Command::ServiceDownload(*id), enabled });
+    for service in ServiceId::MENU {
+        let account = accounts.iter().find(|(id, _)| *id == service).map(|(_, a)| a);
+        // Brak danych logowania też blokuje polecenie (spec club-log „Brak tokenu”).
+        let ready = has_log
+            && account.is_some_and(|a| a.config.enabled && a.config.has_credentials && runtime.state(service, &a.config) != ServiceState::Busy);
+        for (command, key) in service.menu_items() {
+            let possible = account.is_some_and(|a| match command {
+                Command::ServiceDownload(_) => a.confirmations.is_some(),
+                _ => a.upload.is_some(),
+            });
+            out.push(MenuCommand { service, label: tr!(key, service = service.name()), command: *command, enabled: ready && possible });
         }
     }
     out
@@ -545,7 +551,7 @@ pub enum ServiceId {
 }
 
 impl ServiceId {
-    /// Wszystkie serwisy w kolejności menu.
+    /// Wszystkie serwisy.
     pub const ALL: &'static [ServiceId] = &[
         ServiceId::Qrz,
         ServiceId::HamQth,
@@ -555,6 +561,23 @@ impl ServiceId {
         #[cfg(test)]
         ServiceId::Test,
     ];
+
+    /// Serwisy z poleceniami w menu: LoTW i eQSL w menu QSL, Club Log w menu Synchronizacja.
+    pub const MENU: [ServiceId; 3] = [ServiceId::Lotw, ServiceId::Eqsl, ServiceId::ClubLog];
+
+    /// Polecenia serwisu w menu z kluczami nazw.
+    pub fn menu_items(self) -> &'static [(Command, &'static str)] {
+        match self {
+            ServiceId::Lotw => {
+                &[(Command::ServiceUpload(ServiceId::Lotw), UPLOAD_KEY), (Command::ServiceDownload(ServiceId::Lotw), DOWNLOAD_KEY)]
+            }
+            ServiceId::Eqsl => {
+                &[(Command::ServiceUpload(ServiceId::Eqsl), UPLOAD_KEY), (Command::ServiceDownload(ServiceId::Eqsl), DOWNLOAD_KEY)]
+            }
+            ServiceId::ClubLog => &[(Command::ServiceUpload(ServiceId::ClubLog), UPLOAD_KEY)],
+            _ => &[],
+        }
+    }
 
     /// Nazwa serwisu dla operatora (wpisy Dziennika, menu, raporty).
     pub fn name(self) -> &'static str {
@@ -673,7 +696,7 @@ impl ServiceId {
     }
 }
 
-/// Konta wszystkich serwisów z ustawień, w kolejności menu.
+/// Konta wszystkich serwisów z ustawień.
 pub fn accounts(settings: &crate::settings::Settings, tqsl: Option<&crate::lotw::TqslProbe>) -> Vec<(ServiceId, Account)> {
     ServiceId::ALL.iter().map(|id| (*id, id.account_with(settings, tqsl))).collect()
 }
@@ -749,6 +772,15 @@ pub mod test_service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// accept-dxcc-zero D4: zastąpienie kraju zerem i zera krajem ma wpis WARN.
+    #[test]
+    fn wpisy_o_dxcc_zero_z_lotw() {
+        let o = |call: &str, old, new| oxilog_core::qsl::Overwrite { call: call.into(), time: "2026-02-15 09:14".into(), field: "DXCC", old, new };
+        let r = ImportReport { overwritten: vec![o("SP9ABC/MM", 269, 0), o("EA5HRT/P", 0, 281)], ..Default::default() };
+        let expected = ["LoTW: SP9ABC/MM 2026-02-15 09:14 UTC: DXCC 269 -> 0", "LoTW: EA5HRT/P 2026-02-15 09:14 UTC: DXCC 0 -> 281"];
+        assert_eq!(confirmation_warnings(&r), expected.map(|t| LogEntry::new(Level::Warn, t.to_owned())));
+    }
 
     /// english-app-log 1.1 (design D3): przyczyna do Dziennika po angielsku przy polskim
     /// interfejsie, bez danych logowania.

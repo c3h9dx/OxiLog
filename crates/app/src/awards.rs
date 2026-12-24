@@ -203,7 +203,8 @@ impl ClosedAward {
     /// Wspólna reguła zestawienia i okna Łączności dyplomu (add-award-contacts-window D2).
     pub fn key(self, dxcc: Option<u16>, cqz: Option<u8>, cont: Option<&str>, state: Option<&str>) -> Option<Key> {
         match self {
-            ClosedAward::Dxcc => dxcc.map(Key::Num),
+            // 0: stacja poza podmiotem DXCC (accept-dxcc-zero D3).
+            ClosedAward::Dxcc => dxcc.filter(|n| *n != 0).map(Key::Num),
             ClosedAward::Waz => cqz.filter(|z| (1..=40).contains(z)).map(|z| Key::Num(u16::from(z))),
             ClosedAward::Wac => {
                 let c = cont?.trim();
@@ -688,6 +689,15 @@ mod tests {
         assert_eq!(s.closed(DX).count(None, Group::Cw, true, &cur), 0);
         assert_eq!(s.closed(DX).count(None, Group::Phone, false, &cur), 0);
         assert_eq!(s.closed(DX).count(None, Group::Mix, false, &cur), 1);
+    }
+
+    /// accept-dxcc-zero, „Jedyne QSO z DXCC 0”: nie liczy się w DXCC ani nie dodaje kolumny pasma.
+    #[test]
+    fn dxcc_zero_poza_dyplomem_dxcc() {
+        let s = AwardsState::from_rows(&[WorkedRow { cqz: Some(14), ..w(0, "2M", "CW", true, false) }]);
+        assert_eq!(*s.closed(DX), ClosedList::default());
+        assert!(!s.closed_columns(DX).contains(&"2M".to_owned()));
+        assert!(s.closed(ClosedAward::Waz).worked(Key::Num(14)));
     }
 
     #[test]

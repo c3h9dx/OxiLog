@@ -62,8 +62,8 @@ pub enum Command {
     LogInfo,
     /// Uzupełnienie kraju DXCC w QSO bez kraju (add-dxcc 2.2).
     RecalcDxcc,
-    /// Import potwierdzeń LoTW/eQSL z pliku ADIF (add-dxcc 2.4).
-    ImportConfirmations,
+    /// Import potwierdzeń LoTW albo eQSL z pliku ADIF: od razu wybór pliku (add-dxcc 2.4).
+    ImportConfirmations(oxilog_core::qsl::QslSource),
     /// Import pliku ADIF do otwartego logu (add-adif-exchange D5).
     ImportAdif,
     /// Eksport logu albo QSO widocznych w oknie Log do pliku ADIF.
@@ -89,9 +89,9 @@ pub enum Command {
     ToggleRun,
     /// Wygląd interfejsu z menu Okno (add-theme-switch).
     SetTheme(crate::settings::ThemePref),
-    /// Log → Serwisy: wysyłka oczekujących QSO (add-online-services D8).
+    /// Wysyłka oczekujących QSO: menu QSL, a dla Club Log menu Synchronizacja.
     ServiceUpload(crate::services::ServiceId),
-    /// Log → Serwisy: pobranie potwierdzeń.
+    /// Menu QSL: pobranie potwierdzeń z serwisu.
     ServiceDownload(crate::services::ServiceId),
     /// OxiLog → Zakończ na macOS. Systemowa pozycja menu kończy proces z pominięciem programu,
     /// więc bez wpisów w Dzienniku (add-band-segments D11).
@@ -101,15 +101,24 @@ pub enum Command {
 
 impl Command {
     /// Pozycje menu Log, w kolejności.
-    pub const LOG_MENU: [(Command, &'static str); 8] = [
+    pub const LOG_MENU: [(Command, &'static str); 7] = [
         (Command::NewLog, "menu-new-log"),
         (Command::OpenLog, "menu-open-log"),
         (Command::LogInfo, "menu-log-info"),
         (Command::RecalcDxcc, "menu-recalc-dxcc"),
-        (Command::ImportConfirmations, "menu-import-qsl"),
         (Command::ImportAdif, "menu-import-adif"),
         (Command::ExportAdif, "menu-export-adif"),
         (Command::CloseLog, "menu-close-log"),
+    ];
+
+    /// Pierwsza pozycja menu QSL (add-qsl-label-printing D7).
+    pub const PRINT_CARDS: (Command, &'static str) = (Command::ShowWindow(WindowKind::QslPrint), "menu-print-cards");
+
+    /// Grupy serwisów w menu QSL, w kolejności, z importem z pliku na końcu grupy
+    /// (move-lotw-eqsl-to-qsl-menu).
+    pub const QSL_GROUPS: [(crate::services::ServiceId, Command, &'static str); 2] = [
+        (crate::services::ServiceId::Lotw, Command::ImportConfirmations(oxilog_core::qsl::QslSource::Lotw), "menu-import-lotw"),
+        (crate::services::ServiceId::Eqsl, Command::ImportConfirmations(oxilog_core::qsl::QslSource::Eqsl), "menu-import-eqsl"),
     ];
 
     /// Polecenie wymaga otwartego logu.
@@ -117,7 +126,7 @@ impl Command {
         match self {
             Command::LogInfo
             | Command::RecalcDxcc
-            | Command::ImportConfirmations
+            | Command::ImportConfirmations(_)
             | Command::ImportAdif
             | Command::ExportCabrillo
             | Command::ExportSota
@@ -173,6 +182,10 @@ pub enum Kind {
     Service(crate::services::ServiceId),
     /// Odczyt danych VUCC logu o tym identyfikatorze (add-vucc-award D7).
     Vucc(Uuid),
+    /// Karty w kolejce do druku logu o tym identyfikatorze (add-qsl-label-printing D1).
+    QueuedCards(Uuid),
+    /// Oznaczenie wydrukowanych kart jako wysłanych.
+    CardsMarked,
     /// Synchronizacja logów: wynik i błąd obsługuje `App` (add-log-sync-network).
     Sync(crate::app::sync_app::Job),
 }
@@ -292,6 +305,8 @@ pub struct QslField {
 pub enum DxccEntity<'a> {
     Name(&'a str),
     NotOnList,
+    /// Numer 0: stacja poza podmiotem DXCC (accept-dxcc-zero D5).
+    Outside,
 }
 
 /// Kraj DXCC w formularzu Edycji QSO; liczby jako tekst, sprawdzane przy zapisie.
@@ -316,8 +331,12 @@ impl DxccForm {
 
     /// Kraj wpisanego numeru według listy krajów (remove-qso-country D3). `None`, gdy numer jest
     /// pusty albo niepoprawny lub gdy nie ma listy; numer spoza listy to np. kraj skreślony.
+    /// Zero nie wymaga listy.
     pub fn entity<'a>(&self, list: Option<&'a oxilog_core::dxcc::CtyList>) -> Option<DxccEntity<'a>> {
-        let dxcc = self.dxcc.trim().parse::<u16>().ok().filter(|n| (1..=999).contains(n))?;
+        let dxcc = self.dxcc.trim().parse::<u16>().ok().filter(|n| (0..=999).contains(n))?;
+        if dxcc == 0 {
+            return Some(DxccEntity::Outside);
+        }
         Some(list?.name(dxcc).map_or(DxccEntity::NotOnList, DxccEntity::Name))
     }
 
@@ -936,6 +955,10 @@ pub struct OpenLog {
     /// Lista okna Łączności dyplomu (add-award-contacts-window D5).
     pub award: QsoList,
     pub views_dirty: bool,
+    /// Karty w kolejce do druku; `None` przed pierwszym odczytem (add-qsl-label-printing D1).
+    pub cards: Option<Vec<crate::qsl_labels::Group>>,
+    /// QSO zmieniły się od ostatniego odczytu kart.
+    pub cards_stale: bool,
     pub operators: Vec<String>,
     pub selected: Option<Uuid>,
     pub edit: Option<EditQso>,
@@ -955,8 +978,6 @@ pub struct OpenLog {
     pub report: Option<crate::problems::Report>,
     /// Okno „Problematyczne wpisy” nad podsumowaniem importu.
     pub problems_view: Option<crate::problems::ProblemsView>,
-    /// Okno wyboru rodzaju importu potwierdzeń.
-    pub import_dialog: bool,
     /// Okno „Import ADIF” (add-adif-exchange D5).
     pub adif_import: Option<crate::adif_app::AdifImport>,
     /// Okno „Eksport ADIF”.
@@ -1020,6 +1041,8 @@ impl OpenLog {
             last: (String::new(), Vec::new()),
             award: QsoList::default(),
             views_dirty: true,
+            cards: None,
+            cards_stale: true,
             operators: Vec::new(),
             selected: None,
             edit: None,
@@ -1035,7 +1058,6 @@ impl OpenLog {
             show_info: false,
             report: None,
             problems_view: None,
-            import_dialog: false,
             adif_import: None,
             adif_export: None,
             sota_export: None,
@@ -1138,6 +1160,7 @@ impl OpenLog {
             Some(slot) => *slot = row,
             None => self.rows.push(row),
         }
+        self.cards_stale = true;
         self.rows_changed();
     }
 
@@ -1250,6 +1273,8 @@ pub struct Effects {
     pub service: Vec<crate::services::ServiceEvent>,
     /// Wyniki poleceń synchronizacji logów (add-log-sync-network).
     pub sync: Vec<(crate::app::sync_app::Job, Result<Reply, Error>)>,
+    /// Wynik oznaczenia kart: liczba QSO albo błąd dla Dziennika i dla okna (add-qsl-label-printing D6).
+    pub cards_marked: Option<Result<u64, (String, String)>>,
 }
 
 /// Wiersze raportu potwierdzeń: import z pliku i pobranie z serwisu (ten sam raport).
@@ -1432,6 +1457,7 @@ impl Core {
             Reply::Rows(rows) => {
                 if let Some(log) = &mut self.log {
                     log.rows = rows;
+                    log.cards_stale = true;
                     log.rows_changed();
                 }
             }
@@ -1483,6 +1509,13 @@ impl Core {
                 self.confirmations_applied(&r);
                 if let Some(log) = &mut self.log {
                     log.show_report(tr!("report-qsl-title"), qsl_report_lines(&r), qsl_problems(&r));
+                }
+            }
+            Reply::QueuedCards(cards) => {
+                if let (Some(Kind::QueuedCards(log_id)), Some(log)) = (kind, &mut self.log)
+                    && log.info.log_id == log_id
+                {
+                    log.cards = Some(crate::qsl_labels::groups(&cards));
                 }
             }
             Reply::PendingUploads { key, pending } => {
@@ -1613,6 +1646,7 @@ impl Core {
             Reply::QsoDeleted(id) => {
                 if let Some(log) = &mut self.log {
                     log.rows.retain(|row| row.id != id);
+                    log.cards_stale = true;
                     log.rows_changed();
                     if log.selected == Some(id) {
                         log.selected = None;
@@ -1640,6 +1674,12 @@ impl Core {
                 self.on_reply(kind, Reply::Count(e.affected), fx)
             }
             Reply::Count(n) => match kind {
+                Some(Kind::CardsMarked) => {
+                    fx.cards_marked = Some(Ok(n));
+                    if let Some(log) = &mut self.log {
+                        log.cards_stale = true;
+                    }
+                }
                 Some(Kind::DeleteCount(id)) => {
                     if let Some(d) = self.log.as_mut().and_then(|l| l.delete.as_mut()).filter(|d| d.id == id) {
                         d.qso_count = Some(n);
@@ -1724,6 +1764,10 @@ impl Core {
         }
         if matches!(kind, Some(Kind::ContestProfileCreated | Kind::ContestProfileSelected)) {
             fx.contest_error = true;
+        }
+        if matches!(kind, Some(Kind::CardsMarked)) {
+            fx.cards_marked = Some(Err((err.to_string(), crate::i18n::core_error(&err))));
+            return;
         }
         if let Some(Kind::Service(id)) = kind {
             fx.service.push(crate::services::ServiceEvent::Failed(id, crate::i18n::core_error(&err)));
@@ -1830,12 +1874,17 @@ mod tests {
         assert_eq!(entity(" 291 "), Some(DxccEntity::Name("United States")));
         assert_eq!(entity("24"), Some(DxccEntity::Name("Bouvet")));
         assert_eq!(entity("81"), Some(DxccEntity::NotOnList));
-        for bad in ["", "0", "1000", "DL"] {
+        for bad in ["", "1000", "DL"] {
             assert_eq!(entity(bad), None, "{bad:?}");
         }
         for dxcc in ["230", "81"] {
             assert_eq!(DxccForm { dxcc: dxcc.into(), ..Default::default() }.entity(None), None, "bez listy krajów");
         }
+        // accept-dxcc-zero, „Numer 0”: opis także bez listy krajów; zero trafia do zapisu.
+        let zero = DxccForm { dxcc: "0".into(), ..Default::default() };
+        assert_eq!((zero.entity(None), zero.entity(Some(&cty))), (Some(DxccEntity::Outside), Some(DxccEntity::Outside)));
+        assert_eq!(zero.to_fields().unwrap().dxcc, Some(0));
+        assert_eq!(DxccForm::from_fields(&zero.to_fields().unwrap()).dxcc, "0");
         // Numer spoza listy nie blokuje zapisu.
         assert_eq!(DxccForm { dxcc: "81".into(), ..Default::default() }.to_fields().unwrap().dxcc, Some(81));
     }
