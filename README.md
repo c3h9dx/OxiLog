@@ -152,7 +152,7 @@ Ustawienia programu, w tym język, tryb i układ okien, ostatni log oraz ostatni
 
 Przy pierwszym uruchomieniu, gdy tego pliku nie ma, program przejmuje ustawienia z wcześniejszej wersji (`app.ron` w tym samym katalogu, na Windows w `data\app.ron`). Nie przejmuje układu podokien trybu jednookienkowego, bo ten tryb ma teraz ramki. Pliku `app.ron` nie zmienia.
 
-Wygląd wybierasz w menu **Okno → Wygląd** (na Windows i Linuksie pozycje **Wygląd: …** w menu Okno). **Systemowy** (domyślny) podąża za jasnym lub ciemnym motywem systemu, także po jego zmianie w trakcie pracy. **Jasny** i **Ciemny** działają niezależnie od systemu. Zmiana obejmuje od razu wszystkie okna, a wybór jest zapisywany w `settings.ron` (`theme: Dark`). Natywne menu macOS i systemowe okna wyboru pliku zostają w motywie systemu.
+Wygląd wybierasz w menu **Okno → Wygląd** (na Windows i Linuksie pozycje **Wygląd: …** w menu Okno). **Jasny** i **Ciemny** działają niezależnie od systemu. Na macOS jest też **Systemowy** (domyślny), który podąża za jasnym lub ciemnym motywem systemu, także po jego zmianie w trakcie pracy. Na Windows i Linuksie domyślny jest **Jasny**. Zmiana obejmuje od razu wszystkie okna, a wybór jest zapisywany w `settings.ron` (`theme: Dark`). Natywne menu macOS i systemowe okna wyboru pliku zostają w motywie systemu.
 
 Przy otwarciu logu program przywraca ostatnio używany w nim Profil QSO. Zapamiętuje go w ustawieniach tej kopii programu. Log otwierany pierwszy raz oraz log, z którego usunięto zapamiętany profil, otwiera się bez aktywnego profilu. W trybie multi-op nadal trzeba wybrać operatora.
 
@@ -193,7 +193,7 @@ Pod emisjami na tej samej karcie jest tabela granic pasm od 160 m do 2 m. Każde
 
 Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrzeżenia (WARN), informacje (INFO) i, po uruchomieniu z `--debug`, komunikaty diagnostyczne (DEBUG), np. wyniki sprawdzania znaków w callbookach. Odczyty stanu radia nie mają wpisów. Każdy komunikat z paska stanu trafia też do dziennika, a pasek nadal pokazuje ostatni komunikat.
 
-- Każdy wpis jest wypisywany na konsolę (standardowe wyjście błędów), np. `2026-12-19T12:34:56Z WARN  wsjtx: …`.
+- Każdy wpis jest wypisywany na konsolę (standardowe wyjście błędów), np. `2026-12-19T12:34:56Z WARN  wsjtx: …`. Zbudowany program (release) na Windows nie otwiera okna konsoli, więc wpisy są tam widoczne w oknie Dziennik.
 - **Pomoc → Dziennik** otwiera okno dziennika. Zawsze jest to osobne okno systemowe, także w trybie jednookienkowym, i działa bez otwartego logu. Lista **Pokaż od poziomu** ukrywa wpisy poniżej wybranego poziomu, np. WARN pokazuje WARN i ERROR.
 - Pobieranie danych z internetu (CTY, Big CTY, indeksy K i A, SFI) ma wpisy ze źródłem `online`: INFO przy każdej próbie i po aktualizacji, WARN po błędzie (z przyczyną i czasem następnej próby) albo nieudanym zapisie kopii. Przy starcie każdy zbiór dostaje jeden wpis o wczytanej kopii, jej braku albo uszkodzeniu. Szczegóły w sekcji „Dane z internetu”.
 - Połączenia mają wpisy przy zmianie stanu, nie przy każdej próbie:
@@ -573,7 +573,7 @@ OxiLog obsługuje schematy 1–3 protokołu WSJT-X (WSJT-X 2.x i 3.x; sprawdzone
 
 ## Dostępność
 
-Wersja na iced nie obsługuje jeszcze czytników ekranu (VoiceOver, NVDA, Orca). Obsługa wróci, gdy będzie ją miała biblioteka iced.
+OxiLog nie obsługuje czytników ekranu (VoiceOver, NVDA, Orca).
 
 ## Pakowanie
 
@@ -637,7 +637,7 @@ Paczkę można przenieść do katalogu Aplikacje.
 
 **Windows**
 
-Rozpakuj oba archiwa i uruchom `oxilog.exe`. Biblioteki DLL muszą zostać w tym samym katalogu co program. SmartScreen pokaże ostrzeżenie o nieznanym wydawcy: wybierz „Więcej informacji”, potem „Uruchom mimo to”. Obok okna programu otwiera się okno konsoli z wpisami Dziennika.
+Rozpakuj oba archiwa i uruchom `oxilog.exe`. Biblioteki DLL muszą zostać w tym samym katalogu co program. SmartScreen pokaże ostrzeżenie o nieznanym wydawcy: wybierz „Więcej informacji”, potem „Uruchom mimo to”. Wpisy programu pokazuje Pomoc → Dziennik; okno konsoli się nie otwiera.
 
 **Linux**
 

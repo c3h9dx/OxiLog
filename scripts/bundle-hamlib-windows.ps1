@@ -3,7 +3,7 @@
 # Pobiera oficjalne wydanie hamlib-w64 z GitHuba, sprawdza sumę SHA-256 i kopiuje do
 # target\hamlib-bundle:
 #   libhamlib-4.dll i DLL, które ona importuje (całe drzewo zależności z katalogu bin),
-#   LICENSES\  licencje Hamlib (D7).
+#   LICENSES\  licencje Hamlib i libusb (D7).
 #
 # Importy DLL czyta sam skrypt z tabeli importów PE, bez dumpbin i objdump. Gdy zestaw DLL
 # różni się od listy $Expected albo DLL importuje bibliotekę spoza wydania i spoza listy
@@ -106,6 +106,14 @@ try {
     foreach ($name in $got) { Copy-Item (Join-Path $bin $name) $OutDir }
     Copy-Item (Join-Path $release "COPYING.LIB.txt") (Join-Path $licenses "hamlib-COPYING.LIB.txt")
     Copy-Item (Join-Path $release "LICENSE.txt") (Join-Path $licenses "hamlib-LICENSE.txt")
+    # Nota libusb: ta sama licencja co Hamlib (LGPL 2.1), pełny tekst w pliku obok.
+    Set-Content -Path (Join-Path $licenses "libusb-LICENSE.txt") -Encoding ascii -Value @(
+        "libusb-1.0.dll is the libusb library: https://github.com/libusb/libusb",
+        "",
+        "libusb is free software, licensed under the GNU Lesser General Public License,",
+        "version 2.1 or (at your option) any later version. The full license text is in",
+        "hamlib-COPYING.LIB.txt in this directory."
+    )
     Write-Host "Gotowe: $OutDir (Hamlib $Version)"
     Get-ChildItem -Recurse -File $OutDir | ForEach-Object { Write-Host ("  {0} {1}" -f $_.Length, $_.FullName.Substring($OutDir.Length)) }
 }

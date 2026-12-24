@@ -6393,7 +6393,7 @@ mod integration {
         use crate::settings::ThemePref;
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
         let other = window::Id::unique();
-        assert_eq!(app.theme(app.main_id), None);
+        assert_eq!(app.theme(app.main_id), ThemePref::default().theme());
         for (pref, expected) in [(ThemePref::Dark, Some(iced::Theme::Dark)), (ThemePref::Light, Some(iced::Theme::Light)), (ThemePref::System, None)] {
             // Polecenie działa także bez otwartego logu.
             assert!(app.core.log.is_none());
@@ -6412,11 +6412,12 @@ mod integration {
         let (mut app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
         app.settings.theme = ThemePref::Dark;
         let items: Vec<_> = crate::menubar::entries(&app, "menu-window").into_iter().filter(|e| matches!(e.command, Command::SetTheme(_))).collect();
-        assert_eq!(items.len(), 3);
+        // „Systemowy” tylko na macOS (add-platforms D11).
+        assert_eq!(items.len(), if cfg!(target_os = "macos") { 3 } else { 2 });
         assert!(app.core.log.is_none() && items.iter().all(|e| e.enabled));
         let checked: Vec<_> = items.iter().filter(|e| e.label.starts_with('✓')).map(|e| e.command).collect();
         assert!(matches!(checked.as_slice(), [Command::SetTheme(ThemePref::Dark)]));
-        assert!(items[0].label.contains(&tr!("menu-theme-system")) && items[0].label.contains(&tr!("menu-theme")));
+        assert!(items[0].label.contains(&tr!(ThemePref::default().menu_key())) && items[0].label.contains(&tr!("menu-theme")));
     }
 
     #[tokio::test]

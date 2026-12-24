@@ -79,14 +79,20 @@ pub struct Layout {
 /// Wygląd interfejsu (add-theme-switch): motyw systemu albo wymuszony jasny lub ciemny.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemePref {
-    #[default]
+    /// Tylko na macOS (add-platforms D11).
+    #[cfg_attr(target_os = "macos", default)]
     System,
+    #[cfg_attr(not(target_os = "macos"), default)]
     Light,
     Dark,
 }
 
 impl ThemePref {
+    /// Pozycje menu na tym systemie.
+    #[cfg(target_os = "macos")]
     pub const ALL: [ThemePref; 3] = [ThemePref::System, ThemePref::Light, ThemePref::Dark];
+    #[cfg(not(target_os = "macos"))]
+    pub const ALL: [ThemePref; 2] = [ThemePref::Light, ThemePref::Dark];
 
     /// Motyw okien; `None` zostawia motyw systemu (iced śledzi też jego zmiany).
     pub fn theme(self) -> Option<iced::Theme> {
@@ -410,7 +416,7 @@ impl Default for Settings {
             band_limits: BTreeMap::new(),
             internet: true,
             dxcc: DxccSettings::default(),
-            theme: ThemePref::System,
+            theme: ThemePref::default(),
             wsjtx: crate::wsjtx::WsjtxSettings::default(),
             services: ServicesSettings::default(),
             sync_address: String::new(),
@@ -528,6 +534,10 @@ impl Settings {
         self.version = SETTINGS_VERSION;
         self.cw_wpm = self.cw_wpm.clamp(10, 50);
         self.lang.get_or_insert(system_lang);
+        // Plik z macOS albo z wcześniejszej wersji może mieć wygląd, którego tu nie ma.
+        if !ThemePref::ALL.contains(&self.theme) {
+            self.theme = ThemePref::default();
+        }
         if validate_station_name(&self.station_name).is_err() {
             self.station_name.clear();
         }
@@ -612,9 +622,12 @@ mod tests {
     }
 
     #[test]
-    fn wyglad_domyslnie_systemowy_i_zapamietany() {
+    fn wyglad_domyslny_i_zapamietany() {
         let old: Settings = ron::from_str("(multi_op:true,cw_wpm:30)").unwrap();
-        assert_eq!(old.theme, ThemePref::System);
+        let default = if cfg!(target_os = "macos") { ThemePref::System } else { ThemePref::Light };
+        assert_eq!(old.theme, default);
+        let system: Settings = ron::from_str("(theme:System)").unwrap();
+        assert_eq!(system.upgraded(Lang::Pl).theme, default);
         assert!(old.multi_op);
         assert_eq!(old.cw_wpm, 30);
         for theme in ThemePref::ALL {

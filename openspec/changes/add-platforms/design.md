@@ -8,7 +8,6 @@
 - **Pakowanie:** `cargo-packager` buduje dziś `.app` (`crates/app/Cargo.toml`).
 - **Kod tylko dla macOS:** natywne menu (`menu_macos.rs`, `muda`). Na Windows i Linuksie program ma pasek menu rysowany przez iced w oknie głównym (`menubar.rs`, zmiana `switch-to-iced`, D8). Na macOS ten pasek włącza zmienna `OXILOG_MENU_BAR=1`.
 - **Interfejs:** iced 0.14 na winit i wgpu (zmiana `switch-to-iced`). Tryb jednookienkowy ma ramki dokowane obok siebie, Ustawienia i Edycja QSO są w nim oknami dialogowymi.
-- **Dostępność:** iced nie obsługuje jeszcze czytników ekranu. Zmiana `switch-to-iced` odłożyła dostępność na później, więc sprawdzenie czytnikami jest wstrzymane (D3).
 
 ## Goals / Non-Goals
 
@@ -22,8 +21,9 @@
 
 - Podpisywanie paczek i notaryzacja (osobna decyzja przy pierwszym wydaniu).
 - Paczki inne niż `.msi` i AppImage (np. `.deb`, Flatpak).
-- Instalator `.msi` w artefaktach przebiegu `build.yml`: Windows dostaje archiwum `.zip` (D7). `.msi` buduje się lokalnie (zadanie 3.1).
+- Instalator `.msi` w artefaktach przebiegu `build.yml`: Windows dostaje archiwum `.zip` (D7). `.msi` buduje się lokalnie (zmiana `build-packages`).
 - Wydania (GitHub Releases), budowanie z tagów i ręczne uruchamianie przebiegu.
+- Obsługa i sprawdzanie czytników ekranu (D3).
 - macOS na procesorach Intel (x86_64) i paczka universal, Windows i Linux na ARM.
 
 ## Decisions
@@ -32,13 +32,13 @@
 
 Najpierw uruchamiamy CI na macOS, potem dodajemy Windows i Linux do macierzy. Budowanie i testy na każdym systemie wyłapują błędy kompilacji zależne od platformy, zanim zaczniemy ręczne sprawdzanie na sprzęcie.
 
-### D2. Linux: X11 i Wayland osobno
+### D2. Linux: sprawdzamy tylko X11
 
-winit obsługuje oba systemy okien, ale zachowanie okien systemowych (położenie, wiele viewportów) różni się na Wayland: kompozytor może nie pozwalać programowi ustawić położenia okna. Wynik kryterium „zapamiętanie położenia okien” zapisujemy dla każdego z nich osobno. Ograniczenie Waylanda opisujemy jako ryzyko, nie jako błąd programu.
+Decyzja użytkownika z 2026-12-24: Waylanda nie sprawdzamy w tej zmianie. winit go obsługuje, ale kompozytor może nie pozwalać programowi ustawić położenia okna, więc działanie na Waylandzie pozostaje niepotwierdzone.
 
-### D3. Czytniki ekranu: wstrzymane
+### D3. Czytniki ekranu: poza zakresem
 
-Sprawdzenie NVDA (Windows, UI Automation) i Orca (Linux, AT-SPI) czeka, aż iced dostanie obsługę dostępności. Do tego czasu zadanie 2.2 pozostaje otwarte i nie blokuje pozostałych zadań tej zmiany.
+Decyzja użytkownika z 2026-12-24: obsługi czytników ekranu nie planujemy, więc zadanie 2.2 zostało usunięte, a numery pozostałych zadań się nie zmieniły.
 
 ### D4. Linux: biblioteki systemowe
 
@@ -90,15 +90,23 @@ Paczki i pliki nie są podpisane certyfikatem wydawcy (podpis i notaryzacja to N
 
 Budowanie w GitHub Actions nie zmienia działania programu, więc ta część zmiany nie dodaje wpisów w Dzienniku ani specyfikacji. Poprawki kodu, jeśli budowanie na Windows albo Linuksie ich wymaga (błędy kompilacji, ostrzeżenia Clippy), realizują istniejące wymagania i muszą zachować istniejące wpisy w Dzienniku.
 
+### D10. Windows: wersja release bez okna konsoli
+
+Decyzja użytkownika: `main.rs` ma `windows_subsystem = "windows"` w wersji release, więc obok okna programu nie otwiera się konsola. Wpisy Dziennika są w oknie Dziennik, a program nadal wypisuje je na standardowe wyjście błędów. Wersja debug zachowuje konsolę. Polecenia uruchamiane przez program nie otwierają własnych konsol: `rundll32` jest programem okienkowym, a TQSL dostaje `CREATE_NO_WINDOW`.
+
+### D11. Wygląd System tylko na macOS
+
+Decyzja użytkownika z 2026-12-24: na Windows i Linuksie menu ma tylko wygląd Jasny i Ciemny, a domyślny jest Jasny. Ustawienie System z pliku `settings.ron` program zamienia tam przy starcie na Jasny.
+
+Powód: na Windows przejście na System zostawiało poprzedni motyw. iced 0.14 zakłada wtedy, że poprzedni motyw jest motywem systemu, i czeka na powiadomienie o różnicy, a winit na Windows go nie wysyła. Odrzucone: własne śledzenie motywu systemu w programie.
+
 ## Risks / Trade-offs
 
 - **[Założenia tylko dla macOS w UI]** Na przykład skróty z ⌘ albo menu „Okno” istniejące tylko w `muda`. → Przy sprawdzaniu Windows i Linuksa poprawki trafiają do tej zmiany; wspólna lista poleceń menu z `add-workspace` (D8) ogranicza rozjazd.
 - **[Pierwsze budowanie na Windows i Linuksie]** Kod nie był jeszcze kompilowany na tych systemach. → Błędy kompilacji poprawiamy w zadaniu 4.1; to te same poprawki, których wymaga CI z zadania 1.2.
 - **[Ubuntu 22.04 zniknie z runnerów GitHub]** → Wtedy przechodzimy na najstarszy dostępny obraz i poprawiamy w `README.md` minimalną wersję glibc.
-- **[Okno konsoli na Windows]** Plik programu nie ma `windows_subsystem = "windows"`, więc obok okna programu otwiera się konsola z wpisami Dziennika. → Na razie akceptowane (konsola pokazuje Dziennik); decyzja w pytaniu otwartym poniżej.
+- **[Wersja release na Windows bez konsoli]** Błąd, który zamyka program przed otwarciem okna Dziennik, nie jest nigdzie widoczny. → Do diagnozy służy wersja debug, która nadal ma konsolę.
 - **[Limit miejsca na artefakty]** Każde wysłanie na `dev` dodaje trzy artefakty (kilkadziesiąt MB). → Domyślny czas przechowywania usuwa stare; w razie potrzeby można ustawić krótszy w ustawieniach repozytorium.
 - **[Brak dostępu do sprzętu]** Windows i Linux sprawdza użytkownik na własnym sprzęcie albo w maszynie wirtualnej. → Kryteria zapisane w zadaniach tak, żeby dało się je przejść bez znajomości kodu.
-
-## Open Questions
-
-- Czy wersja release na Windows ma ukrywać okno konsoli (`#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`)? Wpisy Dziennika są wtedy tylko w oknie Dziennik. Do rozstrzygnięcia przy zadaniu 2.1.
+- **[Wyniki zadania 2.1]** Operator potwierdził 2026-12-24 na Windows i Linuksie X11 wszystkie kryteria: wpis QSO z samej klawiatury, okno operatora (zmiana operatora w teście z zadania 3.2), polskie znaki w polach oraz zapis i odtworzenie położenia i rozmiaru głównego okna. Wayland niesprawdzony (D2).
+- **[Wyniki zadania 2.3]** Operator potwierdził 2026-12-24 na Windows i Linuksie X11 działanie każdego punktu: ramki dokowane (przeciąganie na krawędź, zmiana proporcji, zamknięcie i ponowne otwarcie), osobne okna systemowe, pasek menu ze skrótami `Ctrl+O` i `Ctrl+,`, Ustawienia i Edycja QSO jako okna dialogowe oraz zapamiętanie układu ramek i okien.

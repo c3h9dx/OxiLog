@@ -1,5 +1,8 @@
 //! Aplikacja desktopowa logu krótkofalarskiego (iced; design.md D1 zmiany `switch-to-iced`).
 
+// Wersja release na Windows nie otwiera okna konsoli; wpisy są w oknie Dziennik (add-platforms D10).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[macro_use]
 mod i18n;
 mod adif_app;

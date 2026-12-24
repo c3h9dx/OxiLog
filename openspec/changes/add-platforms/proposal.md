@@ -8,12 +8,13 @@ Program powstaje najpierw na macOS (decyzja w zmianie `add-log-core`, `design.md
 
 - Uruchomienie CI na GitHubie: istniejący przebieg na macOS (`.github/workflows/ci.yml`), a potem macierz Windows, macOS i Linux.
 - Budowanie programu na macOS (Apple Silicon), Windows i Linuksie po każdym wysłaniu kodu na gałąź `dev` (nowy przebieg `.github/workflows/build.yml`). Wynik trafia do artefaktów przebiegu, skąd można go pobrać ze strony GitHub Actions: paczka `OxiLog.app` na macOS, AppImage na Linuksie i archiwum `.zip` z `oxilog.exe` na Windows (zmiana decyzji użytkownika z `add-hamlib-platforms`). Paczki nie są podpisane certyfikatem wydawcy.
-- Sprawdzenie programu na Windows, Linux X11 i Linux Wayland według kryteriów pracy z oknem z `add-log-core` (zadanie 9.8) oraz obu trybów okien z `add-workspace`.
-- Sprawdzenie czytnikiem NVDA na Windows (interfejs UI Automation) i Orca na Linuksie: wstrzymane do czasu obsługi dostępności w iced (zmiana `switch-to-iced`).
-- Paczki `.msi` (Windows) i AppImage (Linux).
+- Sprawdzenie programu na Windows i Linux X11 (bez Waylanda) według kryteriów pracy z oknem z `add-log-core` (zadanie 9.8) oraz obu trybów okien z `add-workspace`.
+- Konfiguracja paczek `.msi` (Windows) i AppImage (Linux); ich końcowe sprawdzenie jest w zmianie `build-packages`.
 - Powtórzenie testów integracyjnych z paczek na Windows i Linuksie.
 
-Zmiana nie dodaje nowych zachowań programu, więc nie ma specyfikacji. Wymagania dotyczące wszystkich systemów są już w specyfikacjach zmian funkcjonalnych.
+- Wygląd „System” tylko na macOS; na Windows i Linuksie zostają Jasny (domyślny) i Ciemny.
+
+Pozostałe wymagania dotyczące wszystkich systemów są już w specyfikacjach zmian funkcjonalnych.
 
 ## Capabilities
 
@@ -23,7 +24,9 @@ Brak.
 
 ### Modified Capabilities
 
-Brak. Poprawki znalezione na Windows i Linuksie realizują istniejące wymagania.
+- `ui-theme`: wygląd System tylko na macOS, na Windows i Linuksie domyślny Jasny.
+
+Inne poprawki znalezione na Windows i Linuksie realizują istniejące wymagania.
 
 ## Impact
 
