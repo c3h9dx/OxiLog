@@ -143,6 +143,14 @@ Dymek spotu SHALL podawać przy emisji, że pochodzi z niedawnych spotów, od ź
 - **WHEN** operator zatrzymuje kursor na jego wierszu
 - **THEN** dymek podaje CW z dopiskiem o niedawnych spotach
 
+### Requirement: Emisja spotu z kilku serwerów
+Gdy ten sam spot przychodzi ponownie, emisja ustalona z częstotliwości SHALL ustąpić emisji podanej w powtórzeniu. Emisja podana MUST NOT zmienić się na emisję z częstotliwości. Kolejność nadejścia MUST NOT zmieniać wyniku.
+
+#### Scenario: Emisja z drugiego serwera
+- **GIVEN** spot DL1ABC na 14 050,0 kHz w zwykłym tekście z komentarzem „tnx” i emisją CW z częstotliwości
+- **WHEN** drugi serwer przysyła ten sam spot w JSON z emisją RTTY z niedawnych spotów
+- **THEN** wiersz ma emisję RTTY i odpowiadające jej oznaczenie, tak samo jak przy odwrotnej kolejności
+
 ## MODIFIED Requirements
 
 ### Requirement: Emisja spotu
@@ -244,6 +252,11 @@ Dymek nad nazwą połączonego serwera w oknie Cluster SHALL podawać format spo
 - **WHEN** połączony serwer przysyła spot JSON, a operator wskazuje jego nazwę kursorem
 - **THEN** dymek podaje JSON
 
+#### Scenario: Serwer bez CC11
+- **GIVEN** serwer, który na `set/ve7cc` odpowiada błędem i przysyła spoty `DX de`
+- **WHEN** operator wskazuje jego nazwę kursorem
+- **THEN** dymek podaje zwykły tekst
+
 #### Scenario: Serwer bez wybranego formatu
 - **GIVEN** serwer z wybranym JSON, który odpowiada na polecenie błędem i przysyła spoty `DX de`
 - **WHEN** operator wskazuje jego nazwę kursorem
@@ -276,7 +289,7 @@ Dymek spotu SHALL podawać kraj, kontynent oraz strefy CQ i ITU stacji DX i zgł
 - **THEN** dymek podaje ten lokator z „≈”
 
 ### Requirement: Łączenie danych spotu z kilku serwerów
-Gdy ten sam spot przychodzi ponownie, program SHALL uzupełnić w istniejącym wierszu brakujące dane, także dostępne tylko w JSON. Komentarz MUST zastąpić dłuższym, gdy dotychczasowy jest jego początkiem, i ustalić z niego emisję, referencję SOTA oraz oznaczenia wiersza. Inny komentarz MUST NOT zastąpić dotychczasowego. Emisja z częstotliwości MUST ustąpić emisji podanej w powtórzeniu, a emisja podana MUST NOT zmienić się na emisję z częstotliwości. Kolejność nadejścia MUST NOT zmieniać wyniku uzupełnienia.
+Gdy ten sam spot przychodzi ponownie, program SHALL uzupełnić w istniejącym wierszu brakujące dane, także dostępne tylko w JSON. Komentarz MUST zastąpić dłuższym, gdy dotychczasowy jest jego początkiem, i ustalić z niego emisję, referencję SOTA oraz oznaczenia wiersza. Inny komentarz MUST NOT zastąpić dotychczasowego. Kolejność nadejścia MUST NOT zmieniać wyniku uzupełnienia.
 
 #### Scenario: Najpierw zwykły tekst, potem CC11
 - **GIVEN** spot OK1ABC/P w zwykłym tekście z komentarzem „QRP portable up 5 SOTA OK/KR-0”, bez referencji SOTA w tabeli
@@ -287,8 +300,3 @@ Gdy ten sam spot przychodzi ponownie, program SHALL uzupełnić w istniejącym w
 - **GIVEN** spot OK1ABC/P w CC11 z pełnym komentarzem i lokatorem JN89
 - **WHEN** drugi serwer przysyła ten sam spot w zwykłym tekście ze skróconym komentarzem
 - **THEN** wiersz zachowuje pełny komentarz i lokator, a dymek podaje nazwy obu serwerów
-
-#### Scenario: Emisja z drugiego serwera
-- **GIVEN** spot DL1ABC na 14 050,0 kHz w zwykłym tekście z komentarzem „tnx” i emisją CW z częstotliwości
-- **WHEN** drugi serwer przysyła ten sam spot w JSON z emisją RTTY z niedawnych spotów
-- **THEN** wiersz ma emisję RTTY i odpowiadające jej oznaczenie, tak samo jak przy odwrotnej kolejności
