@@ -19,7 +19,7 @@ Na macOS zamiast Ctrl jest Cmd, a zamiast Alt jest Option.
 | Skrót | Działanie |
 |---|---|
 | Enter | W New QSO: zapisuje QSO. |
-| Esc | W New QSO: czyści pola łączności. |
+| Esc | W New QSO: czyści pola łączności. Ręczny czas QSO zostaje. |
 
 ## Tryb Contest
 

@@ -13,16 +13,20 @@ use uuid::Uuid;
 use crate::contest::ContestNames;
 use crate::error::{Error, Result};
 use crate::model::{CardSent, CardState, CardVia, Confirmation, Confirmations, ContactedRefs, DxccFields, ImportItem, ImportWrite, NewQso, Propagation, QslRcvd, Qso, QsoEdit, QsoProfile, QsoRecord, QsoRow, SentState, SolarIndices, UploadService, UploadStatus, WorkedRow};
-use crate::qsl::{ContactDetails, DetailsUpdate, MatchRow, QslSource};
+use crate::qsl::{CardChange, CardRow, ContactDetails, DetailsUpdate, MatchRow, QslSource};
 use crate::station_fields::{FieldType, STATION_FIELDS};
 use crate::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, SyncOutcome};
 use crate::values::{StationValues, Value};
 use crate::vucc::VuccRow;
 
+mod copy;
 mod postgres;
+mod shared;
 mod sqlite;
 
-pub use postgres::{ConnectionEvent, PgStore};
+pub use copy::{PendingQso, PendingState};
+pub use postgres::ConnectionEvent;
+pub use shared::{OfflineReason, SharedStore, StoreEvent, local_copy_path};
 pub use sqlite::SqliteStore;
 
 /// Klucz duplikatu QSO: znak, pasmo, emisja i czas UTC.
@@ -134,6 +138,16 @@ pub trait QsoRepository {
     /// Karta „wysłana” z datą w tych z podanych QSO, które nadal są w kolejce; wszystkie albo
     /// żadna (add-qsl-label-printing D6). Zwraca liczbę oznaczonych.
     fn mark_cards_sent(&self, ids: &[Uuid], date: &str) -> impl Future<Output = Result<u64>> + Send;
+    /// QSO z efektywnym znakiem stacji `station` do dopasowania próśb o karty
+    /// (add-clublog-oqrs-bureau D3).
+    fn card_rows(&self, station: &str) -> impl Future<Output = Result<Vec<CardRow>>> + Send;
+    /// Karty poproszone przez biuro, w jednej transakcji: „w kolejce do druku” i pusta droga na
+    /// „biuro”. Karta w międzyczasie wysłana albo oznaczona „nie wysyłać” zostaje. Zwraca
+    /// identyfikatory zmienionych QSO.
+    fn queue_cards(&self, changes: &[CardChange]) -> impl Future<Output = Result<Vec<Uuid>>> + Send;
+    /// Karty od korespondentów zamówione przez operatora, w jednej transakcji: tylko
+    /// nieotrzymane stają się zamówione (add-clublog-oqrs D4). Zwraca zmienione QSO.
+    fn order_cards(&self, ids: &[Uuid]) -> impl Future<Output = Result<Vec<Uuid>>> + Send;
     /// Data ostatniego udanego pobrania potwierdzeń z serwisu.
     fn last_download(&self, service: &str) -> impl Future<Output = Result<Option<String>>> + Send;
 }
@@ -173,7 +187,7 @@ pub(crate) type ExportRow<'a> = &'a mut dyn FnMut(Qso, Option<String>) -> Result
 #[derive(Debug, Clone)]
 pub enum Store {
     Sqlite(SqliteStore),
-    Postgres(PgStore),
+    Postgres(SharedStore),
 }
 
 /// Wywołuje to samo na repozytorium wybranej bazy.
@@ -208,13 +222,29 @@ impl Store {
         let sql = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()));
         match self {
             Store::Sqlite(s) => sql.execute(s.pool()).await.map(|_| ())?,
-            Store::Postgres(s) => sql.execute(&s.pool()).await.map(|_| ())?,
+            Store::Postgres(s) => sql.execute(&s.server().pool()).await.map(|_| ())?,
         }
         Ok(())
     }
 
-    /// Zmiany stanu połączenia z serwerem od poprzedniego wywołania; plik nie ma żadnych.
-    pub fn take_events(&self) -> Vec<ConnectionEvent> {
+    /// Log PostgreSQL, gdy nie jest w pliku.
+    pub fn shared(&self) -> Option<&SharedStore> {
+        match self {
+            Store::Sqlite(_) => None,
+            Store::Postgres(s) => Some(s),
+        }
+    }
+
+    /// Następne zdarzenie w logu PostgreSQL; plik nie ma żadnych.
+    pub(crate) async fn next_event(&self) -> StoreEvent {
+        match self {
+            Store::Sqlite(_) => std::future::pending().await,
+            Store::Postgres(s) => s.next_event().await,
+        }
+    }
+
+    /// Zdarzenia, które już przyszły; plik nie ma żadnych.
+    pub fn take_events(&self) -> Vec<StoreEvent> {
         match self {
             Store::Sqlite(_) => Vec::new(),
             Store::Postgres(s) => s.take_events(),
@@ -363,6 +393,18 @@ impl QsoRepository for Store {
 
     async fn mark_cards_sent(&self, ids: &[Uuid], date: &str) -> Result<u64> {
         on_store!(self, s => s.mark_cards_sent(ids, date))
+    }
+
+    async fn card_rows(&self, station: &str) -> Result<Vec<CardRow>> {
+        on_store!(self, s => s.card_rows(station))
+    }
+
+    async fn queue_cards(&self, changes: &[CardChange]) -> Result<Vec<Uuid>> {
+        on_store!(self, s => s.queue_cards(changes))
+    }
+
+    async fn order_cards(&self, ids: &[Uuid]) -> Result<Vec<Uuid>> {
+        on_store!(self, s => s.order_cards(ids))
     }
 
     async fn last_download(&self, service: &str) -> Result<Option<String>> {
@@ -792,6 +834,21 @@ fn read_match(row: &impl Columns) -> Result<Option<MatchRow>> {
         },
         band_rx: row.col("band_rx")?,
         freq_rx: row.col("freq_rx")?,
+    }))
+}
+
+const CARD_ROWS: &str = "SELECT id, call, qso_time, band, freq_hz, mode, dxcc, cqz, ituz, grid, state, cnty, iota, prop_mode, sat_name,
+    vucc_grids, band_rx, freq_rx, qsl_rcvd AS rcvd, qsl_sent, qsl_sent_via FROM qso_effective WHERE UPPER(TRIM(station_call)) = ";
+
+fn read_card_row(row: &impl Columns) -> Result<Option<CardRow>> {
+    let Some(qso) = read_match(row)? else { return Ok(None) };
+    let code = |column: &str| -> Result<Option<char>> { Ok(row.col::<Option<String>>(column)?.and_then(|v| v.chars().next())) };
+    let via = code("qsl_sent_via")?;
+    Ok(Some(CardRow {
+        qso,
+        rcvd: code("rcvd")?.and_then(QslRcvd::from_code).unwrap_or_default(),
+        state: code("qsl_sent")?.and_then(CardState::from_code).unwrap_or_default(),
+        via: CardVia::ALL.into_iter().find(|v| Some(v.code()) == via),
     }))
 }
 

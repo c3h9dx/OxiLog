@@ -3,16 +3,12 @@
 
 mod common;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{Duration, Instant};
-
-use common::postgres::{connect, empty, sql};
+use common::postgres::{connect, copies, empty, sql};
 use common::*;
-use oxilog_core::{Backend, Error, ImportProfile, Log, LogLocation, Logbook, PgConfig, PgState, PgTls, QsoEdit, pg, sync::SyncOutcome};
+use oxilog_core::{Backend, Error, ImportProfile, Log, LogLocation, Logbook, PgConfig, PgState, PgTls, pg, sync::SyncOutcome};
 use sqlx::{AssertSqlSafe, Row};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 
 /// Baza testu albo koniec testu z komunikatem.
 macro_rules! database {
@@ -50,6 +46,8 @@ async fn session(log: Log) -> Logbook {
 #[test]
 fn schemat_taki_sam_jak_w_sqlite() {
     let lines = |sql: &str| -> Vec<String> {
+        // Powiadomienia o zmianach są tylko w PostgreSQL (add-postgres-sync D1).
+        let sql = sql.split("-- Powiadomienia o zmianach").next().unwrap();
         let start = sql.find("CREATE TABLE").unwrap();
         let (before, rest) = match sql.find("CREATE FUNCTION").or_else(|| sql.find("CREATE TRIGGER")) {
             Some(i) => (&sql[start..i], &sql[i..]),
@@ -76,7 +74,7 @@ fn schemat_taki_sam_jak_w_sqlite() {
 #[tokio::test]
 async fn ograniczenia_i_niezmienny_backend() {
     let c = database!();
-    Log::create_postgres(&c).await.unwrap();
+    Log::create_postgres(&c, &copies()).await.unwrap();
     let mut conn = connect(&c).await;
     let mut run = async |q: &str| sqlx::raw_sql(AssertSqlSafe(q.to_owned())).execute(&mut conn).await.map_err(|e| e.to_string());
     let err = run("UPDATE log_meta SET backend = 'sqlite'").await.unwrap_err();
@@ -98,10 +96,10 @@ async fn utworzenie_sprawdzenie_i_otwarcie_logu() {
     let c = database!();
     assert_eq!(pg::probe(&c).await.unwrap(), PgState::Empty);
     assert_eq!(tables(&c).await, 0, "sprawdzenie niczego nie zmienia");
-    assert!(matches!(Log::open_postgres(&c).await, Err(Error::EmptyDatabase)));
+    assert!(matches!(Log::open_postgres(&c, &copies(), None).await, Err(Error::EmptyDatabase)));
     assert_eq!(tables(&c).await, 0);
 
-    let mut lb = Logbook::new(Log::create_postgres(&c).await.unwrap(), false);
+    let mut lb = Logbook::new(Log::create_postgres(&c, &copies()).await.unwrap(), false);
     let info = lb.info().clone();
     assert_eq!(info.backend, Backend::Postgres);
     assert!(matches!(&info.location, LogLocation::Postgres { host, database, .. } if *host == c.host && *database == c.database));
@@ -113,9 +111,9 @@ async fn utworzenie_sprawdzenie_i_otwarcie_logu() {
     lb.close().await;
 
     // Tworzenie w bazie z logiem nie zmienia logu.
-    assert!(matches!(Log::create_postgres(&c).await, Err(Error::LogInDatabase)));
+    assert!(matches!(Log::create_postgres(&c, &copies()).await, Err(Error::LogInDatabase)));
     assert_eq!(pg::probe(&c).await.unwrap(), PgState::Log);
-    let lb = Logbook::new(Log::open_postgres(&c).await.unwrap(), false);
+    let lb = Logbook::new(Log::open_postgres(&c, &copies(), None).await.unwrap(), false);
     assert_eq!(lb.info(), &info);
     assert_eq!(lb.qsos().await.unwrap(), before);
     lb.close().await;
@@ -123,7 +121,7 @@ async fn utworzenie_sprawdzenie_i_otwarcie_logu() {
     sql(&c, "UPDATE schema_meta SET version = 999").await;
     let known = oxilog_core::migrate::known_version();
     assert_eq!(pg::probe(&c).await.unwrap(), PgState::TooNew { found: 999, known });
-    assert!(matches!(Log::open_postgres(&c).await, Err(Error::SchemaTooNew { found: 999, .. })));
+    assert!(matches!(Log::open_postgres(&c, &copies(), None).await, Err(Error::SchemaTooNew { found: 999, .. })));
 }
 
 #[tokio::test]
@@ -131,15 +129,16 @@ async fn obca_baza() {
     let c = database!();
     sql(&c, "CREATE TABLE cudza (id INTEGER)").await;
     assert_eq!(pg::probe(&c).await.unwrap(), PgState::Foreign);
-    assert!(matches!(Log::create_postgres(&c).await, Err(Error::ForeignDatabase)));
-    assert!(matches!(Log::open_postgres(&c).await, Err(Error::ForeignDatabase)));
+    assert!(matches!(Log::create_postgres(&c, &copies()).await, Err(Error::ForeignDatabase)));
+    assert!(matches!(Log::open_postgres(&c, &copies(), None).await, Err(Error::ForeignDatabase)));
     assert_eq!(tables(&c).await, 1);
 }
 
 #[tokio::test]
 async fn dwie_kopie_tworza_log_jednoczesnie() {
     let c = database!();
-    let (a, b) = tokio::join!(Log::create_postgres(&c), Log::create_postgres(&c));
+    let (first, second) = (copies(), copies());
+    let (a, b) = tokio::join!(Log::create_postgres(&c, &first), Log::create_postgres(&c, &second));
     let (ok, err): (Vec<_>, Vec<_>) = [a, b].into_iter().partition(Result::is_ok);
     assert_eq!(ok.len(), 1);
     assert!(matches!(err[0], Err(Error::LogInDatabase)), "{err:?}");
@@ -158,7 +157,7 @@ async fn ten_sam_plik_adif_i_synchronizacja() {
     let c = database!();
     let adif = oxilog_core::adif::parse(ADIF.as_bytes()).unwrap();
     let mut results = Vec::new();
-    for log in [Log::create_in_memory().await.unwrap(), Log::create_postgres(&c).await.unwrap()] {
+    for log in [Log::create_in_memory().await.unwrap(), Log::create_postgres(&c, &copies()).await.unwrap()] {
         let master = Logbook::new(log, false);
         assert_eq!(master.import_adif(&adif, ImportProfile::Auto, None).await.unwrap().imported, 3);
         assert_eq!(master.import_adif(&adif, ImportProfile::Auto, None).await.unwrap().duplicates.len(), 3);
@@ -187,8 +186,8 @@ async fn ten_sam_plik_adif_i_synchronizacja() {
 #[tokio::test]
 async fn rownoczesne_importy_nie_powielaja_profili() {
     let c = database!();
-    let a = Logbook::new(Log::create_postgres(&c).await.unwrap(), false);
-    let b = Logbook::new(Log::open_postgres(&c).await.unwrap(), false);
+    let a = Logbook::new(Log::create_postgres(&c, &copies()).await.unwrap(), false);
+    let b = Logbook::new(Log::open_postgres(&c, &copies(), None).await.unwrap(), false);
     let parse = |t: &str| oxilog_core::adif::parse(t.as_bytes()).unwrap();
     let (first, second) = (parse(ADIF), parse(&ADIF.replace("20261201", "20261210")));
     let (x, y) = tokio::join!(a.import_adif(&first, ImportProfile::Auto, None), b.import_adif(&second, ImportProfile::Auto, None));
@@ -199,163 +198,17 @@ async fn rownoczesne_importy_nie_powielaja_profili() {
 #[tokio::test]
 async fn dwie_kopie_na_jednym_logu() {
     let c = database!();
-    let a = session(Log::create_postgres(&c).await.unwrap()).await;
-    let b = session(Log::open_postgres(&c).await.unwrap()).await;
+    let a = session(Log::create_postgres(&c, &copies()).await.unwrap()).await;
+    let b = session(Log::open_postgres(&c, &copies(), None).await.unwrap()).await;
     let (x, y) = tokio::join!(a.save_qso(qso("DL1ABC")), b.save_qso(qso("DL2ABC")));
     let ids = [x.unwrap().id, y.unwrap().id];
     b.close().await;
-    let b = session(Log::open_postgres(&c).await.unwrap()).await;
+    let b = session(Log::open_postgres(&c, &copies(), None).await.unwrap()).await;
     let seen: Vec<_> = b.qsos().await.unwrap().iter().map(|q| q.id).collect();
     assert!(seen.len() == 2 && ids.iter().all(|id| seen.contains(id)));
 }
 
 // ---- Połączenie i błędy (4.1–4.3) ----
-
-const PASS: u8 = 0;
-/// Nic nie przechodzi, połączenia zostają otwarte.
-const HANG: u8 = 1;
-/// Nowe połączenia są od razu zamykane, a trwające zrywane.
-const CUT: u8 = 2;
-/// Pierwsza odpowiedź na zatwierdzony zapis QSO ginie razem z połączeniem, potem [`PASS`].
-const LOSE_REPLY: u8 = 3;
-/// Jak wyżej, potem [`CUT`].
-const LOSE_REPLY_AND_CUT: u8 = 4;
-
-/// Pośrednictwo TCP między programem a serwerem.
-struct Proxy {
-    config: PgConfig,
-    mode: Arc<AtomicU8>,
-}
-
-impl Proxy {
-    async fn new(c: &PgConfig) -> Proxy {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mode = Arc::new(AtomicU8::new(PASS));
-        let mut config = c.clone();
-        config.host = "127.0.0.1".into();
-        config.port = listener.local_addr().unwrap().port();
-        // Bez TLS pośrednictwo widzi, które polecenie przechodzi.
-        config.tls = PgTls::Off;
-        let (target, m) = ((c.host.clone(), c.port), Arc::clone(&mode));
-        tokio::spawn(async move {
-            while let Ok((client, _)) = listener.accept().await {
-                if m.load(Ordering::SeqCst) != CUT {
-                    tokio::spawn(relay(client, target.clone(), Arc::clone(&m)));
-                }
-            }
-        });
-        Proxy { config, mode }
-    }
-
-    fn set(&self, mode: u8) {
-        self.mode.store(mode, Ordering::SeqCst);
-    }
-}
-
-async fn relay(mut client: TcpStream, target: (String, u16), mode: Arc<AtomicU8>) {
-    let mut server = TcpStream::connect(target).await.unwrap();
-    let (mut from_client, mut from_server) = (vec![0; 65536], vec![0; 65536]);
-    let mut insert_sent = false;
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
-    loop {
-        let m = mode.load(Ordering::SeqCst);
-        if m == CUT {
-            return;
-        }
-        if m == HANG {
-            tick.tick().await;
-            continue;
-        }
-        tokio::select! {
-            _ = tick.tick() => {}
-            n = client.read(&mut from_client) => {
-                let n = n.unwrap_or(0);
-                if n == 0 || server.write_all(&from_client[..n]).await.is_err() { return; }
-            }
-            n = server.read(&mut from_server) => {
-                let n = n.unwrap_or(0);
-                if n == 0 { return; }
-                // Znacznik wykonanego polecenia: `INSERT 0 1`.
-                insert_sent |= from_server[..n].windows(11).any(|w| w == b"INSERT 0 1\0");
-                if insert_sent && m >= LOSE_REPLY {
-                    // Serwer zdążył zatwierdzić zapis, zanim połączenie zniknie.
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    mode.store(if m == LOSE_REPLY { PASS } else { CUT }, Ordering::SeqCst);
-                    return;
-                }
-                if client.write_all(&from_server[..n]).await.is_err() { return; }
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn zerwane_polaczenie_i_powrot_sieci() {
-    let c = database!();
-    Log::create_postgres(&c).await.unwrap();
-    let proxy = Proxy::new(&c).await;
-    let log = Log::open_postgres(&proxy.config).await.unwrap();
-    let lb = session(log.clone()).await;
-    let q = save(&lb, "DL1ABC").await;
-    assert_eq!(log.store().take_events(), []);
-
-    proxy.set(CUT);
-    let edit = || QsoEdit { name: Some("Hans".into()), ..q.to_edit() };
-    for _ in 0..2 {
-        assert!(matches!(lb.edit_qso(q.id, edit()).await, Err(Error::ConnectionLost(_))));
-    }
-    // Nic nie wyszło z programu, więc wynik zapisu jest pewny.
-    let r = lb.save_qso(qso("DL2ABC")).await;
-    assert!(matches!(r, Err(Error::ConnectionLost(_))), "{r:?}");
-    let events = log.store().take_events();
-    assert!(matches!(&events[..], [oxilog_core::store::ConnectionEvent::Lost(_)]), "jeden wpis na przerwę: {events:?}");
-
-    proxy.set(PASS);
-    assert_eq!(lb.edit_qso(q.id, edit()).await.unwrap().name.as_deref(), Some("Hans"));
-    assert_eq!(log.store().take_events(), [oxilog_core::store::ConnectionEvent::Restored]);
-    assert_eq!(lb.qsos().await.unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn serwer_przestaje_odpowiadac() {
-    let c = database!();
-    Log::create_postgres(&c).await.unwrap();
-    let proxy = Proxy::new(&c).await;
-    let lb = session(Log::open_postgres(&proxy.config).await.unwrap()).await;
-    let q = save(&lb, "DL1ABC").await;
-    proxy.set(HANG);
-    let start = Instant::now();
-    assert!(lb.save_qso(qso("DL2ABC")).await.is_err());
-    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
-    let start = Instant::now();
-    assert!(matches!(lb.delete_qso(q.id).await, Err(Error::ConnectionLost(_))));
-    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
-    let start = Instant::now();
-    assert!(matches!(pg::probe(&proxy.config).await, Err(Error::ConnectionLost(_))));
-    assert!(start.elapsed() < Duration::from_millis(5500), "{:?}", start.elapsed());
-    proxy.set(PASS);
-    assert_eq!(save(&lb, "DL3ABC").await.call, "DL3ABC");
-}
-
-#[tokio::test]
-async fn zgubiona_odpowiedz_nie_tworzy_drugiego_qso() {
-    let c = database!();
-    Log::create_postgres(&c).await.unwrap();
-    let proxy = Proxy::new(&c).await;
-    let lb = session(Log::open_postgres(&proxy.config).await.unwrap()).await;
-    lb.qsos().await.unwrap();
-    proxy.set(LOSE_REPLY);
-    let q = lb.save_qso(qso("DL1ABC")).await.unwrap();
-    assert_eq!(proxy.mode.load(Ordering::SeqCst), PASS, "odpowiedź zginęła");
-    assert_eq!(lb.qsos().await.unwrap().iter().map(|q| q.id).collect::<Vec<_>>(), [q.id]);
-
-    proxy.set(LOSE_REPLY_AND_CUT);
-    let r = lb.save_qso(qso("DL2ABC")).await;
-    assert!(matches!(r, Err(Error::SaveUnknown)), "{r:?}");
-    proxy.set(PASS);
-    let calls: Vec<String> = lb.qsos().await.unwrap().into_iter().map(|q| q.call).collect();
-    assert_eq!(calls, ["DL1ABC", "DL2ABC"], "komunikat słusznie ostrzega: QSO jest w logu");
-}
 
 #[tokio::test]
 async fn odrzucone_logowanie_i_brak_bazy() {
@@ -376,9 +229,9 @@ async fn odrzucone_logowanie_i_brak_bazy() {
 #[tokio::test]
 async fn konto_tylko_do_odczytu() {
     let c = database!();
-    Log::create_postgres(&c).await.unwrap();
+    Log::create_postgres(&c, &copies()).await.unwrap();
     sql(&c, "REVOKE INSERT, UPDATE, DELETE ON qso FROM CURRENT_USER").await;
-    let lb = session(Log::open_postgres(&c).await.unwrap()).await;
+    let lb = session(Log::open_postgres(&c, &copies(), None).await.unwrap()).await;
     let r = lb.save_qso(qso("DL1ABC")).await;
     assert!(matches!(r, Err(Error::NoPermission(_))), "{r:?}");
     assert!(lb.qsos().await.unwrap().is_empty(), "log działa dalej");

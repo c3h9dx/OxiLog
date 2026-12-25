@@ -269,6 +269,17 @@ pub fn sent_label(v: oxilog_core::model::SentView) -> String {
     })
 }
 
+/// Stan karty QSL od korespondenta (add-clublog-oqrs D5).
+pub fn card_rcvd_label(s: oxilog_core::model::QslRcvd) -> String {
+    use oxilog_core::model::QslRcvd;
+    tr!(match s {
+        QslRcvd::No => "card-rcvd-no",
+        QslRcvd::Requested => "card-rcvd-requested",
+        QslRcvd::Yes => "card-rcvd-yes",
+        QslRcvd::Ignored => "card-rcvd-ignored",
+    })
+}
+
 pub fn card_state_label(s: oxilog_core::model::CardState) -> String {
     use oxilog_core::model::CardState;
     tr!(match s {
@@ -296,6 +307,11 @@ fn label(s: impl Into<String>) -> El<'static> {
 
 fn strong(s: impl Into<String>) -> El<'static> {
     text(s.into()).size(SIZE).font(bold()).into()
+}
+
+/// Pole tekstowe, które przy `locked` tylko pokazuje wartość.
+fn input_unless<'a>(locked: bool, placeholder: &str, value: &str, width: f32, on_input: impl Fn(String) -> Message + 'a) -> text_input::TextInput<'a, Message> {
+    text_input(placeholder, value).on_input_maybe((!locked).then_some(on_input)).width(width).size(SIZE).padding(4).style(style::field)
 }
 
 fn weak(s: impl Into<String>) -> El<'static> {
@@ -469,6 +485,22 @@ fn station_field_line<'a>(column: &'static str, value: &str, on_input: impl Fn(S
         field = field.on_submit(m);
     }
     row![container(label(field_label(column))).width(STATION_LABEL_WIDTH), field].spacing(4).align_y(Alignment::Center).into()
+}
+
+/// Tryb offline i QSO, których nie ma na serwerze, na pasku stanu (add-postgres-sync D8).
+pub(crate) fn buffer_status(log: &crate::state::OpenLog) -> Vec<String> {
+    let (waiting, rejected) = log.buffer_counts();
+    let mut out = Vec::new();
+    if log.offline {
+        out.push(if log.reconnecting { tr!("status-connecting") } else { tr!("status-offline") });
+    }
+    if waiting > 0 {
+        out.push(tr!("status-waiting", count = waiting));
+    }
+    if rejected > 0 {
+        out.push(tr!("status-rejected", count = rejected));
+    }
+    out
 }
 
 impl App {
@@ -807,6 +839,12 @@ impl App {
         if let Some(log) = &self.core.log {
             items.push(label(tr!("status-backend", backend = backend_label(log.info.backend))));
             items.push(sep());
+            let buffer = buffer_status(log);
+            if !buffer.is_empty() {
+                let hint = if log.offline { tr!("status-offline-hint") } else { tr!("status-rejected-hint") };
+                items.push(tip(mouse_area(warn(buffer.join(" · "))).on_press(Message::Reconnect), hint));
+                items.push(sep());
+            }
             let profile = log.active_profile().map_or_else(|| tr!("value-none"), |p| p.name.clone());
             items.push(label(tr!("status-profile", profile = profile)));
             items.push(sep());
@@ -1491,7 +1529,7 @@ impl App {
             list = list.push(row![choose, open].spacing(4).align_y(Alignment::Center));
         }
         let list = column![
-            btn(tr!("profiles-new"), Some(Message::NewProfile)).width(Fill),
+            btn(tr!("profiles-new"), (!self.offline()).then_some(Message::NewProfile)).width(Fill),
             vscroll(list).id(PROFILE_LIST_ID).height(Fill),
         ]
         .spacing(8)
@@ -1547,9 +1585,10 @@ impl App {
 
     /// Pola pokazanego profilu i przyciski pod nimi, widoczne bez przewijania.
     fn profile_fields<'a>(&'a self, ed: &'a crate::state::ProfileEditor) -> El<'a> {
+        let offline = self.offline();
         let line = |name: String, value: &str, on_input: Box<dyn Fn(String) -> Message>| {
             let mut field = text_input("", value).width(Fill).size(SIZE).padding(4).style(style::field);
-            if !ed.locked {
+            if !ed.locked && !offline {
                 field = field.on_input(on_input);
             }
             row![container(label(name)).width(STATION_LABEL_WIDTH), field].spacing(6).align_y(Alignment::Center)
@@ -1568,24 +1607,48 @@ impl App {
         if ed.locked {
             col = col.push(warn(tr!("profile-editor-locked")));
         }
+        if offline {
+            col = col.push(warn(tr!("profile-editor-offline")));
+        }
         col = col.push(vscroll(fields).id(PROFILE_FIELDS_ID).height(Fill));
         if let Some(err) = &ed.error {
             col = col.push(error(err.clone()));
         }
-        let mut buttons = row![btn(tr!("button-save"), (!ed.locked).then_some(Message::EdSave))].spacing(6);
+        let mut buttons = row![btn(tr!("button-save"), (!ed.locked && !offline).then_some(Message::EdSave))].spacing(6);
         if ed.id.is_some() {
             // Blokada i przywracanie działają na zapisanym profilu (D6).
-            let saved = !ed.changed();
+            let saved = !ed.changed() && !offline;
             let lock_text = if ed.locked { tr!("profile-unlock") } else { tr!("profile-lock") };
             buttons = buttons
                 .push(btn(lock_text, saved.then_some(Message::EdLock)))
                 .push(btn(tr!("profile-restore"), (saved && !ed.locked).then_some(Message::EdRestore)))
-                .push(btn(tr!("profile-delete"), (!ed.locked).then_some(Message::EdDelete)));
+                .push(btn(tr!("profile-delete"), (!ed.locked && !offline).then_some(Message::EdDelete)));
         }
         col.push(rule::horizontal(1)).push(buttons.wrap()).into()
     }
 
     // ---- Wpis QSO -----------------------------------------------------------------------------
+
+    /// Wybór czasu QSO w układzie Standard (add-manual-qso-time D5).
+    fn entry_time_row<'a>(&self, e: &'a crate::state::Entry) -> El<'a> {
+        use crate::state::TimeField;
+        let now = checkbox(e.manual_time.is_none()).label(tr!("entry-time-now")).on_toggle(Message::EntryTimeNow).style(style::check).size(14).text_size(SIZE);
+        let mut line = row![now].spacing(10).align_y(Alignment::Center);
+        match &e.manual_time {
+            None => {
+                let now = oxilog_core::time::now_utc();
+                line = line.push(label(format!("{} {} UTC", &now[..10], &now[11..19])));
+            }
+            Some(manual) => {
+                for (field, value, width) in [(TimeField::Date, &manual.date, 90.0), (TimeField::Time, &manual.time, 70.0)] {
+                    let input = input("", value, width, move |s| Message::Entry(EntryField::QsoTime(field), s)).on_submit(Message::EntrySubmit);
+                    line = line.push(if manual.bad == Some(field) { input.style(style::field_error) } else { input });
+                }
+                line = line.push(label("UTC".to_owned())).push(warn(tr!("entry-manual-time")));
+            }
+        }
+        line.wrap().into()
+    }
 
     fn entry_panel(&self) -> El<'_> {
         let Some(log) = &self.core.log else { return Space::new().into() };
@@ -1790,6 +1853,7 @@ impl App {
         let arrow = if e.show_station { "▼" } else { "▶" };
         let mut col = column![
             profile_row,
+            self.entry_time_row(e),
             line1,
             line2,
             line_name,
@@ -1899,6 +1963,8 @@ impl App {
                 None => label(tr!("edit-loading")),
             };
         };
+        let block = self.core.log.as_ref().and_then(|l| l.edit_block(edit.id));
+        let locked = block.is_some();
         let mut form = column![].spacing(4);
         for (name, value, f) in [
             (field_label(oxilog_core::field::CALL), &edit.call, EditField::Call),
@@ -1920,7 +1986,7 @@ impl App {
             (field_label(oxilog_core::field::COMMENT), &edit.comment, EditField::Comment),
         ] {
             form = form.push(
-                row![container(label(name)).width(150), input("", value, 200.0, move |s| Message::Edit(f, s))]
+                row![container(label(name)).width(150), input_unless(locked, "", value, 200.0, move |s| Message::Edit(f, s))]
                     .spacing(6)
                     .align_y(Alignment::Center),
             );
@@ -1938,7 +2004,7 @@ impl App {
         form = form.push(
             row![
                 container(label(field_label(oxilog_core::field::SAT_NAME))).width(150),
-                input("RS-44", &edit.sat_name, 200.0, |s| Message::Edit(EditField::SatName, s)),
+                input_unless(locked, "RS-44", &edit.sat_name, 200.0, |s| Message::Edit(EditField::SatName, s)),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -1950,7 +2016,7 @@ impl App {
             (field_label(oxilog_core::field::VUCC_GRIDS), "JO90,JO91", &edit.vucc_grids, EditField::VuccGrids),
         ] {
             form = form.push(
-                row![container(label(name)).width(150), input(hint, value, 200.0, move |s| Message::Edit(f, s))]
+                row![container(label(name)).width(150), input_unless(locked, hint, value, 200.0, move |s| Message::Edit(f, s))]
                     .spacing(6)
                     .align_y(Alignment::Center),
             );
@@ -1959,7 +2025,7 @@ impl App {
             form = form.push(
                 row![
                     container(label(field_label(k.column()))).width(150),
-                    input(k.example(), edit.refs.get(k), 200.0, move |s| Message::Edit(EditField::Ref(k), s))
+                    input_unless(locked, k.example(), edit.refs.get(k), 200.0, move |s| Message::Edit(EditField::Ref(k), s))
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -1973,7 +2039,7 @@ impl App {
             (oxilog_core::field::CQZ, &edit.dxcc.cqz, EditField::Cqz, "14"),
             (oxilog_core::field::ITUZ, &edit.dxcc.ituz, EditField::Ituz, "28"),
         ] {
-            let mut line = row![container(label(field_label(column))).width(150), input(hint, value, 200.0, move |s| Message::Edit(f, s))]
+            let mut line = row![container(label(field_label(column))).width(150), input_unless(locked, hint, value, 200.0, move |s| Message::Edit(f, s))]
                 .spacing(6)
                 .align_y(Alignment::Center);
             // Nazwa kraju wynika z numeru i listy krajów, QSO jej nie przechowuje (remove-qso-country).
@@ -1988,15 +2054,28 @@ impl App {
             }
             form = form.push(line);
         }
-        // Potwierdzenia: otrzymane i data; pusta data = dzisiejsza przy zapisie.
+        // Potwierdzenia: stan i data; pusta data = dzisiejsza przy zapisie. Stan LoTW i eQSL
+        // ustawia serwis, więc mają tylko „otrzymane”, a karta ma listę (add-clublog-oqrs D5).
         form = form.push(rule::horizontal(1)).push(weak(tr!("edit-qsl-hint")));
         for k in crate::state::QslKind::ALL {
+            use oxilog_core::model::QslRcvd;
             let q = &edit.qsl[k as usize];
+            let received = q.rcvd == QslRcvd::Yes;
+            let state: El<'_> = if k == crate::state::QslKind::Card {
+                let states = [QslRcvd::No, QslRcvd::Requested, QslRcvd::Yes, QslRcvd::Ignored].map(|s| pick(card_rcvd_label(s), s));
+                let selected = states.iter().find(|p| p.value == q.rcvd).cloned();
+                pick_list(states, selected, move |p: Pick<QslRcvd>| Message::EditQsl(k, p.value)).style(style::pick).text_size(SIZE).width(200).into()
+            } else {
+                let off = edit.not_received(k);
+                let toggle = move |on| Message::EditQsl(k, if on { QslRcvd::Yes } else { off });
+                checkbox(received).label(tr!("edit-qsl-rcvd")).on_toggle_maybe((!locked).then_some(toggle)).style(style::check).size(14).text_size(SIZE).into()
+            };
+            let date = if received { q.date.as_str() } else { "" };
             form = form.push(
                 row![
                     container(label(field_label(k.date_field()))).width(150),
-                    checkbox(q.rcvd).label(tr!("edit-qsl-rcvd")).on_toggle(move |on| Message::EditQsl(k, on)).style(style::check).size(14).text_size(SIZE),
-                    input(&tr!("edit-qsl-date-hint"), &q.date, 110.0, move |s| Message::Edit(EditField::QslDate(k), s)),
+                    state,
+                    input_unless(locked || !received, &tr!("edit-qsl-date-hint"), date, 110.0, move |s| Message::Edit(EditField::QslDate(k), s)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -2016,13 +2095,13 @@ impl App {
                 .push(
                     line(oxilog_core::field::QSLSDATE)
                         .push(pick_list(states, state, |p: Pick<CardState>| Message::EditCardState(p.value)).style(style::pick).text_size(SIZE).width(200))
-                        .push(input(&tr!("edit-qsl-date-hint"), &edit.card.date, 110.0, |s| Message::Edit(EditField::CardDate, s))),
+                        .push(input_unless(locked, &tr!("edit-qsl-date-hint"), &edit.card.date, 110.0, |s| Message::Edit(EditField::CardDate, s))),
                 )
                 .push(
                     line("qsl_sent_via")
                         .push(pick_list(vias, via, |p: Pick<Option<CardVia>>| Message::EditCardVia(p.value)).style(style::pick).text_size(SIZE).width(200)),
                 )
-                .push(line("qsl_via").push(input("SP9ZZ", &edit.card.manager, 200.0, |s| Message::Edit(EditField::CardManager, s))));
+                .push(line("qsl_via").push(input_unless(locked, "SP9ZZ", &edit.card.manager, 200.0, |s| Message::Edit(EditField::CardManager, s))));
         }
         // Stany wysłania do serwisów (add-online-services 3.1): „zmienione po wysłaniu” tylko w Club Log.
         form = form.push(rule::horizontal(1)).push(weak(tr!("edit-upload-hint")));
@@ -2039,7 +2118,7 @@ impl App {
                 row![
                     container(label(field_label(service.columns().1))).width(150),
                     pick_list(options, selected, move |p: Pick<SentView>| Message::EditSent(service, p.value)).style(style::pick).text_size(SIZE).width(200),
-                    input(&tr!("edit-qsl-date-hint"), &field.date, 110.0, move |s| Message::Edit(EditField::SentDate(service), s)),
+                    input_unless(locked, &tr!("edit-qsl-date-hint"), &field.date, 110.0, move |s| Message::Edit(EditField::SentDate(service), s)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -2069,29 +2148,43 @@ impl App {
         );
         for f in STATION_FIELDS {
             let column = f.column;
-            form = form.push(if edit.has_profile() {
+            form = form.push(if edit.has_profile() || locked {
                 let (value, overridden) = edit.station_value(profiles, column);
                 station_field_readonly(f, value, overridden)
             } else {
                 station_field_line(column, &edit.overrides[column], move |s| Message::EditOverride(column, s), None)
             });
         }
-        form = form.push(station_field_line(oxilog_core::field::TX_PWR, &edit.tx_pwr, |s| Message::Edit(EditField::TxPwr, s), None));
+        form = form.push(
+            row![
+                container(label(field_label(oxilog_core::field::TX_PWR))).width(STATION_LABEL_WIDTH),
+                input_unless(locked, "", &edit.tx_pwr, 200.0, |s| Message::Edit(EditField::TxPwr, s)).width(Fill),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        );
         let mut bottom = column![].spacing(6);
+        if let Some(block) = block {
+            bottom = bottom.push(warn(block.text()));
+        }
+        // Odrzucone przez serwer przy wysyłce bufora (add-postgres-sync D7).
+        if let Some(reason) = self.core.log.as_ref().and_then(|l| l.buffer.get(&edit.id)).and_then(|p| p.reason.as_deref()) {
+            bottom = bottom.push(warn(tr!("edit-rejected", reason = reason)));
+        }
         if let Some(err) = &edit.error {
             bottom = bottom.push(error(err.clone()));
         }
         if edit.confirming_delete {
             bottom = bottom.push(warn(tr!("edit-delete-confirm", call = qso.call.as_str())));
             bottom = bottom.push(row![
-                btn(tr!("edit-delete"), Some(Message::EditDeleteConfirm(true))),
+                btn(tr!("edit-delete"), (!locked).then_some(Message::EditDeleteConfirm(true))),
                 btn(tr!("button-cancel"), Some(Message::EditDeleteConfirm(false))),
             ].spacing(8));
         } else {
             bottom = bottom.push(row![
-                btn(tr!("edit-save"), (!edit.deleting).then_some(Message::EditSave)),
+                btn(tr!("edit-save"), (!edit.deleting && !locked).then_some(Message::EditSave)),
                 btn(tr!("edit-cancel"), Some(Message::EditCancel)),
-                btn(tr!("edit-delete"), (!edit.deleting).then_some(Message::EditDelete)),
+                btn(tr!("edit-delete"), (!edit.deleting && !locked).then_some(Message::EditDelete)),
             ].spacing(8));
         }
         column![vscroll(form).height(Fill), rule::horizontal(1), bottom]

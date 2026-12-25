@@ -155,6 +155,8 @@ pub fn settings_changed(state: ServiceState, enabled: bool) -> ServiceState {
 pub enum Action {
     Upload { qsos: usize },
     Download,
+    /// Karty zamówione przez OQRS.
+    Orders,
     Lookup { call: String },
 }
 
@@ -163,6 +165,7 @@ pub enum Action {
 pub enum Outcome {
     Uploaded { sent: usize, present: usize, rejected: usize, skipped: usize },
     Downloaded { records: usize, confirmed: u64 },
+    Orders { orders: usize, marked: usize },
     Lookup { found: bool },
 }
 
@@ -192,6 +195,7 @@ pub fn start_entry(service: ServiceId, action: &Action) -> LogEntry {
     let text = match action {
         Action::Upload { qsos } => format!("{name}: uploading {qsos} QSO(s)"),
         Action::Download => format!("{name}: downloading confirmations"),
+        Action::Orders => format!("{name}: downloading OQRS orders"),
         Action::Lookup { call } => format!("{name}: looking up {call}"),
     };
     LogEntry::new(Level::Info, text)
@@ -230,6 +234,9 @@ pub fn on_result(service: ServiceId, result: &Result<Outcome, ServiceError>, now
                 Outcome::Downloaded { records, confirmed } => {
                     tr!("service-download-done", service = name, records = *records as i64, confirmed = *confirmed as i64)
                 }
+                Outcome::Orders { orders, marked } => {
+                    tr!("service-orders-done", service = name, orders = *orders as i64, marked = *marked as i64)
+                }
                 Outcome::Lookup { found } => tr!(if *found { "service-lookup-found" } else { "service-lookup-missing" }, service = name),
             };
             Done { state: ServiceState::Ready, entries: vec![LogEntry::new(Level::Info, text.clone())], status: (text, false) }
@@ -245,13 +252,18 @@ pub fn on_result(service: ServiceId, result: &Result<Outcome, ServiceError>, now
 /// Limit czasu zapytania do serwisu (D2).
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// `User-Agent` zapytań serwisów: nazwa i wersja programu, bez danych użytkownika.
+pub fn user_agent() -> String {
+    format!("OxiLog/{}", env!("CARGO_PKG_VERSION"))
+}
+
 /// Jedyny klient HTTP serwisów: tylko HTTPS z domyślnym sprawdzaniem certyfikatów, limit czasu
 /// i `User-Agent` z nazwą i wersją programu, bez danych użytkownika.
 pub fn client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .https_only(true)
         .timeout(TIMEOUT)
-        .user_agent(format!("OxiLog/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(user_agent())
         .build()
 }
 
@@ -474,6 +486,8 @@ pub enum ServiceEvent {
     Pending(ServiceId, PendingUploads),
     LastDownload(ServiceId, Option<String>),
     Downloaded(ServiceId, ImportReport),
+    /// Oznaczone karty zamówione przez OQRS w Club Log.
+    Orders(oxilog_core::qsl::CardOrderReport),
     /// Błąd rdzenia (opis dla operatora).
     Failed(ServiceId, String),
 }
@@ -484,6 +498,8 @@ pub struct Runtime {
     pub states: BTreeMap<ServiceId, ServiceState>,
     /// QSO wysyłane teraz, do raportu po odpowiedzi serwisu.
     pub uploading: BTreeMap<ServiceId, PendingUploads>,
+    /// Pobrane zamówienia OQRS w trakcie zapisu, do raportu; bez rekordów.
+    pub orders: crate::clublog::Orders,
 }
 
 impl Runtime {
@@ -502,6 +518,7 @@ impl Runtime {
 
 const UPLOAD_KEY: &str = "menu-service-upload";
 const DOWNLOAD_KEY: &str = "menu-service-download";
+const ORDERS_KEY: &str = "menu-service-orders";
 
 /// Polecenie serwisu w menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -574,7 +591,7 @@ impl ServiceId {
             ServiceId::Eqsl => {
                 &[(Command::ServiceUpload(ServiceId::Eqsl), UPLOAD_KEY), (Command::ServiceDownload(ServiceId::Eqsl), DOWNLOAD_KEY)]
             }
-            ServiceId::ClubLog => &[(Command::ServiceUpload(ServiceId::ClubLog), UPLOAD_KEY)],
+            ServiceId::ClubLog => &[(Command::ServiceUpload(ServiceId::ClubLog), UPLOAD_KEY), (Command::ClubLogOrders, ORDERS_KEY)],
             _ => &[],
         }
     }

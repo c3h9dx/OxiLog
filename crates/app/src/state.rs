@@ -7,6 +7,7 @@ use oxilog_core::station_fields::STATION_FIELDS;
 use oxilog_core::{
     Backend, Confirm, DeleteMode, Error, LogInfo, Qso, QsoProfile, QsoRow, Reply, Request, RequestId, Session,
 };
+use oxilog_core::store::{PendingQso, PendingState, StoreEvent};
 use uuid::Uuid;
 
 use crate::fields::format_value;
@@ -66,6 +67,8 @@ pub enum Command {
     RecalcDxcc,
     /// Import potwierdzeń LoTW albo eQSL z pliku ADIF: od razu wybór pliku (add-dxcc 2.4).
     ImportConfirmations(oxilog_core::qsl::QslSource),
+    /// Import próśb o karty z pliku Club Log OQRS (add-clublog-oqrs-bureau D5).
+    ImportCardRequests,
     /// Import pliku ADIF do otwartego logu (add-adif-exchange D5).
     ImportAdif,
     /// Eksport logu albo QSO widocznych w oknie Log do pliku ADIF.
@@ -99,6 +102,8 @@ pub enum Command {
     ServiceUpload(crate::services::ServiceId),
     /// Menu QSL: pobranie potwierdzeń z serwisu.
     ServiceDownload(crate::services::ServiceId),
+    /// Pobranie kart zamówionych przez OQRS w Club Log (add-clublog-oqrs).
+    ClubLogOrders,
     /// OxiLog → Zakończ na macOS. Systemowa pozycja menu kończy proces z pominięciem programu,
     /// więc bez wpisów w Dzienniku (add-band-segments D11).
     #[cfg(target_os = "macos")]
@@ -122,6 +127,9 @@ impl Command {
     /// Pierwsza pozycja menu QSL (add-qsl-label-printing D7).
     pub const PRINT_CARDS: (Command, &'static str) = (Command::ShowWindow(WindowKind::QslPrint), "menu-print-cards");
 
+    /// Druga pozycja menu QSL, w grupie własnych kart.
+    pub const CARD_REQUESTS: (Command, &'static str) = (Command::ImportCardRequests, "menu-import-card-requests");
+
     /// Grupy serwisów w menu QSL, w kolejności, z importem z pliku na końcu grupy
     /// (move-lotw-eqsl-to-qsl-menu).
     pub const QSL_GROUPS: [(crate::services::ServiceId, Command, &'static str); 2] = [
@@ -135,6 +143,7 @@ impl Command {
             Command::LogInfo
             | Command::RecalcDxcc
             | Command::ImportConfirmations(_)
+            | Command::ImportCardRequests
             | Command::ImportAdif
             | Command::ExportCabrillo
             | Command::SendSpot
@@ -146,6 +155,7 @@ impl Command {
             | Command::ChangeOperator
             | Command::ServiceUpload(_)
             | Command::ServiceDownload(_)
+            | Command::ClubLogOrders
             | Command::ReturnToRun
             | Command::ToggleRun
             | Command::NewContest
@@ -153,6 +163,29 @@ impl Command {
             Command::ToggleWindow(k) | Command::ShowWindow(k) => k.needs_log(),
             _ => false,
         }
+    }
+
+    /// Polecenie zmienia log na serwerze albo potrzebuje jego pełnych danych, więc w trybie
+    /// offline jest nieaktywne (add-postgres-sync D8).
+    pub fn needs_online(self) -> bool {
+        matches!(
+            self,
+            Command::RecalcDxcc
+                | Command::ImportConfirmations(_)
+                | Command::ImportCardRequests
+                | Command::ImportAdif
+                | Command::ShareLog
+                | Command::NetworkLogs
+                | Command::NewContest
+                | Command::ServiceUpload(_)
+                | Command::ServiceDownload(_)
+                | Command::ClubLogOrders
+        )
+    }
+
+    /// Czy polecenie jest dostępne. Trwające udostępnianie można wyłączyć także offline.
+    pub fn available(self, has_log: bool, online: bool, sharing: bool) -> bool {
+        (has_log || !self.needs_log()) && (online || !self.needs_online() || (self == Command::ShareLog && sharing))
     }
 }
 
@@ -176,7 +209,8 @@ pub enum Kind {
     DeleteCount(Uuid),
     Session,
     OperatorChosen,
-    QsoSaved,
+    /// Zapis nowego QSO; `manual_time`: z czasem podanym przez operatora.
+    QsoSaved { manual_time: bool },
     Duplicate(Uuid, Uuid, String, String, String),
     Row,
     EditLoaded,
@@ -316,10 +350,11 @@ impl QslKind {
     }
 }
 
-/// Potwierdzenie w formularzu: otrzymane i data `RRRR-MM-DD` (pusta = dzisiejsza przy zapisie).
+/// Potwierdzenie w formularzu: stan i data `RRRR-MM-DD`, która liczy się tylko przy otrzymanym
+/// (pusta = dzisiejsza przy zapisie).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QslField {
-    pub rcvd: bool,
+    pub rcvd: oxilog_core::model::QslRcvd,
     pub date: String,
 }
 
@@ -560,7 +595,7 @@ impl EditQso {
         self.dxcc = DxccForm::from_fields(&q.dxcc);
         self.qsl = QslKind::ALL.map(|k| {
             let c = k.get(&q.qsl);
-            QslField { rcvd: c.received(), date: c.date.as_deref().map(adif_date_to_form).unwrap_or_default() }
+            QslField { rcvd: c.rcvd, date: c.date.as_deref().map(adif_date_to_form).unwrap_or_default() }
         });
         self.upload = oxilog_core::model::UploadService::ALL.map(|s| SentField::from_state(q.upload.get(s), s));
         self.card = CardForm::from_card(&q.card_sent);
@@ -591,15 +626,18 @@ impl EditQso {
         self.qso.as_ref().map_or_else(Default::default, |q| (format_value(q.station.get(column)), q.is_overridden(column)))
     }
 
-    /// Potwierdzenia do zapisu (data w formacie ADIF). Nieotrzymane zachowuje stan QSO, np.
-    /// zamówione; cofnięcie otrzymanego daje brak (constrain-adif-columns D3).
+    /// Stan po odznaczeniu „otrzymane”: zapisany w QSO, np. zamówione, a po cofnięciu
+    /// otrzymanego brak (constrain-adif-columns D3).
+    pub fn not_received(&self, k: QslKind) -> oxilog_core::model::QslRcvd {
+        self.qso.as_ref().map(|q| k.get(&q.qsl).rcvd).filter(|s| *s != oxilog_core::model::QslRcvd::Yes).unwrap_or_default()
+    }
+
+    /// Potwierdzenia do zapisu (data w formacie ADIF); datę nieotrzymanego pomija rdzeń.
     pub fn confirmations(&self) -> oxilog_core::model::Confirmations {
-        use oxilog_core::model::QslRcvd;
         let c = |k: QslKind| {
             let f = &self.qsl[k as usize];
-            let saved = self.qso.as_ref().map(|q| k.get(&q.qsl).rcvd).filter(|s| *s != QslRcvd::Yes).unwrap_or_default();
             oxilog_core::model::Confirmation {
-                rcvd: if f.rcvd { QslRcvd::Yes } else { saved },
+                rcvd: f.rcvd,
                 date: Some(form_date_to_adif(&f.date)).filter(|d| !d.is_empty()),
             }
         };
@@ -711,8 +749,59 @@ impl ContestField {
         [Self::Call, Self::RstSent, Self::GroupSent, Self::RstRcvd, Self::GroupRcvd, Self::Freq, Self::Mode];
 }
 
+/// Wpis o SFI, K i A zmienionych razem z czasem QSO (add-manual-qso-time D7).
+fn solar_change_text(old: &Qso, new: &Qso) -> Option<String> {
+    let text = |v: Option<i64>| v.map_or("none".to_owned(), |v| v.to_string());
+    let changes: Vec<String> = old
+        .solar
+        .fields()
+        .into_iter()
+        .zip(new.solar.fields())
+        .filter(|(a, b)| a.2 != b.2)
+        .map(|(a, b)| format!("{} {} -> {}", a.1, text(a.2), text(b.2)))
+        .collect();
+    (old.qso_time != new.qso_time && !changes.is_empty())
+        .then(|| format!("Space weather of QSO with {} updated for new time {}: {}", new.call, new.qso_time, changes.join(", ")))
+}
+
+/// Pole ręcznego czasu QSO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeField {
+    Date,
+    Time,
+}
+
+/// Ręczny czas QSO w układzie Standard (add-manual-qso-time D3): teksty pól formularza.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualTime {
+    pub date: String,
+    pub time: String,
+    /// Pole, które uniemożliwiło zapis; do następnej zmiany.
+    pub bad: Option<TimeField>,
+}
+
+impl ManualTime {
+    /// Czas `now` (`YYYY-MM-DDTHH:MM:SSZ`) bez sekund.
+    pub fn from_utc(now: &str) -> Self {
+        Self { date: now[..10].to_owned(), time: now[11..16].to_owned(), bad: None }
+    }
+
+    /// Czas QSO jako `YYYY-MM-DDTHH:MM:SSZ` albo błędne pole; brak sekund to `:00`.
+    pub fn utc(&self) -> Result<String, TimeField> {
+        let (date, time) = (self.date.trim(), self.time.trim());
+        if !oxilog_core::time::is_utc(&format!("{date}T00:00:00Z")) {
+            return Err(TimeField::Date);
+        }
+        let seconds = if time.len() == 5 { ":00" } else { "" };
+        let utc = format!("{date}T{time}{seconds}Z");
+        if oxilog_core::time::is_utc(&utc) { Ok(utc) } else { Err(TimeField::Time) }
+    }
+}
+
 /// Panel wpisu nowego QSO.
 pub struct Entry {
+    /// Ręczny czas QSO; `None` to „Czas teraz”. Zostaje po zapisie, Esc i wybraniu spotu.
+    pub manual_time: Option<ManualTime>,
     pub call: String,
     pub freq_khz: String,
     pub band: String,
@@ -894,10 +983,11 @@ impl Entry {
         }
     }
 
-    /// Czyści pola łączności tak jak po zapisie QSO: częstotliwość, pasmo, emisja, propagacja,
-    /// satelita i dane odbioru zostają.
+    /// Czyści pola łączności tak jak po zapisie QSO: ręczny czas, częstotliwość, pasmo, emisja,
+    /// propagacja, satelita i dane odbioru zostają.
     pub fn clear_contact(&mut self) {
         *self = Entry {
+            manual_time: self.manual_time.take(),
             freq_khz: std::mem::take(&mut self.freq_khz),
             band: std::mem::take(&mut self.band),
             mode: std::mem::take(&mut self.mode),
@@ -916,6 +1006,7 @@ impl Entry {
 impl Default for Entry {
     fn default() -> Self {
         Self {
+            manual_time: None,
             call: String::new(),
             freq_khz: String::new(),
             band: String::new(),
@@ -956,9 +1047,35 @@ pub struct QsoList {
     pub view: Vec<usize>,
 }
 
+/// Dlaczego QSO nie można teraz zmienić ani usunąć.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditBlock {
+    /// QSO z serwera w trybie offline.
+    Offline,
+    /// QSO z bufora mogło już dotrzeć na serwer.
+    Uncertain,
+}
+
+impl EditBlock {
+    pub fn text(self) -> String {
+        match self {
+            EditBlock::Offline => tr!("edit-offline"),
+            EditBlock::Uncertain => tr!("error-qso-uncertain"),
+        }
+    }
+}
+
 /// Otwarty log w UI.
 pub struct OpenLog {
     pub info: LogInfo,
+    /// Log PostgreSQL pracuje na lokalnej kopii (add-postgres-sync D5).
+    pub offline: bool,
+    /// QSO, których nie ma jeszcze na serwerze.
+    pub buffer: HashMap<Uuid, PendingQso>,
+    /// Użytkownik kazał połączyć się od razu i czeka na wynik.
+    pub reconnecting: bool,
+    /// Ostatnio pokazany błąd powrotu do pracy z serwerem.
+    reconnect_error: Option<String>,
     pub session: Session,
     pub profiles: Vec<QsoProfile>,
     pub profiles_loaded: bool,
@@ -1057,6 +1174,10 @@ impl OpenLog {
         Self {
             info,
             session,
+            offline: false,
+            buffer: HashMap::new(),
+            reconnecting: false,
+            reconnect_error: None,
             profiles: Vec::new(),
             profiles_loaded: false,
             restore_profile: true,
@@ -1104,6 +1225,40 @@ impl OpenLog {
             vucc_by_call: BTreeMap::new(),
             my_call: None,
         }
+    }
+
+    /// Dlaczego QSO nie można teraz zmienić ani usunąć; `None`, gdy można.
+    pub fn edit_block(&self, id: Uuid) -> Option<EditBlock> {
+        match self.buffer.get(&id).map(|p| p.state) {
+            Some(PendingState::Uncertain) => Some(EditBlock::Uncertain),
+            Some(PendingState::Waiting | PendingState::Rejected) => None,
+            None => self.offline.then_some(EditBlock::Offline),
+        }
+    }
+
+    /// Liczba QSO czekających na wysłanie i odrzuconych przez serwer.
+    pub fn buffer_counts(&self) -> (usize, usize) {
+        let rejected = self.buffer.values().filter(|p| p.state == PendingState::Rejected).count();
+        (self.buffer.len() - rejected, rejected)
+    }
+
+    /// QSO zmienione i usunięte przez inne stacje, bez zmiany zaznaczenia i otwartej edycji.
+    fn apply_changes(&mut self, rows: Vec<QsoRow>, deleted: &[Uuid]) {
+        let mut rows: HashMap<Uuid, QsoRow> = rows.into_iter().map(|r| (r.id, r)).collect();
+        self.rows.retain(|r| !deleted.contains(&r.id));
+        for slot in &mut self.rows {
+            if let Some(row) = rows.remove(&slot.id) {
+                *slot = row;
+            }
+        }
+        let mut new: Vec<QsoRow> = rows.into_values().collect();
+        new.sort_by(|a, b| (&a.qso_time, a.id).cmp(&(&b.qso_time, b.id)));
+        self.rows.extend(new);
+        if self.selected.is_some_and(|id| deleted.contains(&id)) {
+            self.selected = None;
+        }
+        self.cards_stale = true;
+        self.rows_changed();
     }
 
     /// Dopisuje zapisane QSO do stanu DXCC i dyplomów bez ponownego odczytu logu.
@@ -1301,6 +1456,10 @@ pub struct Effects {
     pub contest_rows: Option<(Uuid, Vec<oxilog_core::contest::ContestQso>)>,
     pub contest_profile_created: Option<Uuid>,
     pub contest_profile_selected: bool,
+    /// Inna stacja usunęła aktywny Profil QSO.
+    pub profile_deleted: bool,
+    /// Wiersze zmieniły się bez działania użytkownika: listy pokazują nadal te same QSO.
+    pub keep_scroll: bool,
     pub contest_error: bool,
     /// Zapisano QSO: poprawki własnej grupy przechodzą na następne QSO.
     pub contest_saved: bool,
@@ -1332,10 +1491,23 @@ fn qsl_report_lines(r: &oxilog_core::qsl::ImportReport) -> Vec<String> {
     lines
 }
 
+/// Raport z importu próśb o karty (add-clublog-oqrs-bureau D6).
+fn card_request_lines(r: &oxilog_core::qsl::CardRequestReport) -> Vec<String> {
+    vec![
+        tr!("report-requests-station", call = r.station.as_str()),
+        tr!("report-qsl-records", count = r.records),
+        tr!("report-requests-queued", count = r.queued),
+        tr!("report-requests-route", count = r.route_filled),
+        tr!("report-requests-unchanged", count = r.unchanged),
+        tr!("report-requests-skipped", count = r.skipped),
+        tr!("report-requests-unmatched", count = r.unmatched.len()),
+    ]
+}
+
 /// Rekordy bez pasującego QSO jako problematyczne wpisy (add-import-problems-window D2).
-fn qsl_problems(r: &oxilog_core::qsl::ImportReport) -> Vec<oxilog_core::adif::Problem> {
+pub(crate) fn qsl_problems(unmatched: &[oxilog_core::qsl::Unmatched]) -> Vec<oxilog_core::adif::Problem> {
     let comment = |u: &oxilog_core::qsl::Unmatched| tr!("qsl-problem-unmatched", number = u.record, qso = u.description.as_str());
-    r.unmatched.iter().map(|u| oxilog_core::adif::Problem { comment: comment(u), record: u.fields.clone() }).collect()
+    unmatched.iter().map(|u| oxilog_core::adif::Problem { comment: comment(u), record: u.fields.clone() }).collect()
 }
 
 /// Dane logu i komunikacja z rdzeniem.
@@ -1371,7 +1543,7 @@ impl Core {
     }
 
     pub fn qso_save_pending(&self) -> bool {
-        self.pending.values().any(|kind| matches!(kind, Kind::QsoSaved))
+        self.pending.values().any(|kind| matches!(kind, Kind::QsoSaved { .. }))
     }
 
     pub fn log_change_pending(&self) -> bool {
@@ -1464,11 +1636,13 @@ impl Core {
                     log.entry.duplicate = duplicate;
                 }
             }
-            Reply::Opened { info, session } => {
+            Reply::Opened { info, session, offline } => {
                 if let Some(old) = &self.log {
                     crate::app::pg_app::log_closed(&old.info.location);
                 }
-                crate::app::pg_app::log_opened(&info.location);
+                if !offline {
+                    crate::app::pg_app::log_opened(&info.location);
+                }
                 if let Some(file) = info.location.file() {
                     self.last_log = Some(file.into());
                 }
@@ -1478,7 +1652,7 @@ impl Core {
                 self.start.reason = None;
                 let path = info.location.to_string();
                 self.info(tr!("msg-log-opened", path = path));
-                self.log = Some(OpenLog::new(info, session));
+                self.log = Some(OpenLog { offline, ..OpenLog::new(info, session) });
                 fx.opened = true;
                 self.reload();
             }
@@ -1487,16 +1661,8 @@ impl Core {
                     fx.postgres.push(crate::app::pg_app::Outcome::Checked(c, Ok(state)));
                 }
             }
-            Reply::Connection(event) => {
-                let Some(log) = &self.log else { return };
-                crate::app::pg_app::log_event(&log.info.location, &event);
-                if event == oxilog_core::store::ConnectionEvent::Restored {
-                    // Odczyty z czasu przerwy mogły się nie udać. Profile tylko, gdy ich nie ma,
-                    // bo ich odczyt odświeża edytor profilu.
-                    let profiles = log.profiles.is_empty();
-                    self.sync_changed(true, profiles);
-                }
-            }
+            Reply::Event(event) => self.on_event(event, fx),
+            Reply::Reconnecting => {}
             Reply::Closed => {
                 if let Some(old) = self.log.take() {
                     crate::app::pg_app::log_closed(&old.info.location);
@@ -1520,6 +1686,7 @@ impl Core {
             Reply::Rows(rows) => {
                 if let Some(log) = &mut self.log {
                     log.rows = rows;
+                    fx.keep_scroll = true;
                     log.cards_stale = true;
                     log.rows_changed();
                 }
@@ -1571,9 +1738,27 @@ impl Core {
                 self.info(tr!("msg-qsl-import-done", count = r.confirmed));
                 self.confirmations_applied(&r);
                 if let Some(log) = &mut self.log {
-                    log.show_report(tr!("report-qsl-title"), qsl_report_lines(&r), qsl_problems(&r));
+                    log.show_report(tr!("report-qsl-title"), qsl_report_lines(&r), qsl_problems(&r.unmatched));
                 }
             }
+            Reply::CardRequests(r) => {
+                crate::applog::debug(
+                    "app",
+                    format!(
+                        "Club Log OQRS file: station {}, {} record(s), {} queued, {} route filled, {} unchanged, {} skipped, {} unmatched",
+                        r.station, r.records, r.queued, r.route_filled, r.unchanged, r.skipped, r.unmatched.len()
+                    ),
+                );
+                self.info(tr!("msg-requests-done", count = r.queued));
+                if r.queued + r.route_filled > 0 {
+                    self.send(Request::ListQsoRows, Kind::Load);
+                }
+                if let Some(log) = &mut self.log {
+                    log.cards_stale = true;
+                    log.show_report(tr!("report-requests-title"), card_request_lines(&r), qsl_problems(&r.unmatched));
+                }
+            }
+            Reply::CardOrders(r) => fx.service.push(crate::services::ServiceEvent::Orders(r)),
             Reply::QueuedCards(cards) => {
                 if let (Some(Kind::QueuedCards(log_id)), Some(log)) = (kind, &mut self.log)
                     && log.info.log_id == log_id
@@ -1595,7 +1780,7 @@ impl Core {
                 self.confirmations_applied(&report);
                 if let Some(id) = crate::services::ServiceId::from_key(&key) {
                     if let Some(log) = &mut self.log {
-                        log.show_report(tr!("report-download-title", service = id.name()), qsl_report_lines(&report), qsl_problems(&report));
+                        log.show_report(tr!("report-download-title", service = id.name()), qsl_report_lines(&report), qsl_problems(&report.unmatched));
                     }
                     fx.service.push(crate::services::ServiceEvent::Downloaded(id, report));
                 }
@@ -1772,11 +1957,70 @@ impl Core {
         }
     }
 
+    /// Zdarzenie w logu PostgreSQL, o które program nie prosił (add-postgres-sync D2, D8).
+    pub(crate) fn on_event(&mut self, event: StoreEvent, fx: &mut Effects) {
+        let Some(log) = &mut self.log else { return };
+        crate::app::pg_app::log_event(&log.info.location, &event);
+        match event {
+            StoreEvent::Offline(_) => {
+                log.offline = true;
+                log.reconnect_error = None;
+            }
+            StoreEvent::Online => {
+                log.offline = false;
+                log.reconnecting = false;
+                self.reload();
+            }
+            StoreEvent::ReconnectFailed(e) => {
+                let asked = std::mem::take(&mut log.reconnecting);
+                let text = crate::i18n::core_error(&e);
+                // Brak sieci pokazuje już pasek stanu; błąd do naprawienia raz, a nie co 10 s.
+                let new = log.reconnect_error.as_ref() != Some(&text) && !matches!(*e, Error::ConnectionLost(_));
+                if asked || new {
+                    log.reconnect_error = Some(text.clone());
+                    self.status = Some((text, true));
+                }
+            }
+            StoreEvent::Pending(list) => {
+                log.buffer = list.into_iter().map(|p| (p.id, p)).collect();
+            }
+            StoreEvent::Changed { rows, deleted, profiles, operators } => {
+                if !rows.is_empty() || !deleted.is_empty() {
+                    log.apply_changes(rows, &deleted);
+                    fx.keep_scroll = true;
+                    self.reload_worked();
+                }
+                if profiles {
+                    self.send(Request::ListProfiles, Kind::LoadProfiles);
+                }
+                if operators {
+                    self.send(Request::KnownOperators, Kind::Load);
+                }
+            }
+            StoreEvent::Reload(_) => self.reload(),
+            StoreEvent::ActiveProfileDeleted(id) => {
+                let name = log.profile_name(id);
+                crate::applog::warn("session", format!("Active QSO Profile \"{name}\" was deleted by another station"));
+                self.status = Some((tr!("msg-active-profile-deleted", name = name), true));
+                fx.profile_deleted = true;
+            }
+            StoreEvent::ProfileRestored(name) => self.status = Some((tr!("msg-profile-recreated", name = name), true)),
+            StoreEvent::Connection(_)
+            | StoreEvent::Buffered { .. }
+            | StoreEvent::Uploaded { .. }
+            | StoreEvent::Rejected { .. }
+            | StoreEvent::CopyFailed(_) => {}
+        }
+    }
+
     fn on_qso(&mut self, kind: Option<Kind>, q: Qso, fx: &mut Effects) {
         let Some(log) = &mut self.log else { return };
         let id = q.id;
         match kind {
-            Some(Kind::QsoSaved) => {
+            Some(Kind::QsoSaved { manual_time }) => {
+                if manual_time {
+                    crate::applog::info("app", format!("QSO with {} saved with manual time {}", q.call, q.qso_time));
+                }
                 log.add_worked(&q);
                 fx.dxcc_changed = true;
                 log.entry.clear_contact();
@@ -1793,6 +2037,11 @@ impl Core {
                 }
             }
             Some(Kind::EditSaved) => {
+                if let Some(old) = log.edit.as_ref().filter(|e| e.id == id).and_then(|e| e.qso.as_ref())
+                    && let Some(text) = solar_change_text(old, &q)
+                {
+                    crate::applog::info("app", text);
+                }
                 let pending = log.edit.as_mut().filter(|e| e.id == id).map(|e| std::mem::take(&mut e.pending));
                 log.edit = None;
                 fx.close_edit = true;
@@ -1871,9 +2120,15 @@ impl Core {
             fx.show_profiles_tab = true;
         }
         if let Some(log) = &mut self.log
-            && matches!(kind, Some(Kind::QsoSaved))
+            && matches!(kind, Some(Kind::QsoSaved { .. }))
         {
             log.entry.focus_call = true;
+            if let Error::Validation { kind: oxilog_core::error::Invalid::InFuture, .. } = &err
+                && let Some(manual) = &mut log.entry.manual_time
+            {
+                let today = &oxilog_core::time::now_utc()[..10];
+                manual.bad = Some(if manual.date.trim() > today { TimeField::Date } else { TimeField::Time });
+            }
         }
         let mut msg = crate::i18n::core_error(&err);
         if matches!(kind, Some(Kind::SotaExport)) {

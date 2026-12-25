@@ -144,7 +144,8 @@ async fn wpisy_o_pasmach() {
     let _ = std::fs::remove_file(path);
 }
 
-/// „Edycja innego pola” i „Cofnięcie potwierdzenia”.
+/// „Edycja innego pola”, „Zamówiona karta przyszła”, „Cofnięcie potwierdzenia” i „Karta
+/// zamówiona ręcznie”.
 #[tokio::test]
 async fn stan_potwierdzenia_w_edycji_qso() {
     let (path, _, profile) = super::integration::log_with_profile("Dom").await;
@@ -163,10 +164,28 @@ async fn stan_potwierdzenia_w_edycji_qso() {
     assert_eq!((q.name.as_deref(), q.qsl.card.rcvd, q.qsl.lotw.rcvd), (Some("Hans"), QslRcvd::Requested, QslRcvd::Ignored));
     assert_eq!(adif::get(&adif::from_qso(&q), "QSL_RCVD"), Some("R"));
 
-    let q = edit(&mut app, id, vec![Message::EditQsl(QslKind::Card, true)]).await.unwrap();
-    assert!(q.qsl.card.received() && q.qsl.card.date.is_some());
-    let q = edit(&mut app, id, vec![Message::EditQsl(QslKind::Card, false)]).await.unwrap();
+    let shown = |app: &App| {
+        let e = log(app).edit.as_ref().unwrap();
+        (crate::ui::card_rcvd_label(e.qsl[QslKind::Card as usize].rcvd), e.not_received(QslKind::Lotw))
+    };
+    open(&mut app, id).await;
+    assert_eq!(shown(&app), ("zamówiona".into(), QslRcvd::Ignored), "odznaczenie LoTW zachowuje stan");
+
+    let today = Confirmation { rcvd: QslRcvd::Yes, date: Some(oxilog_core::time::today_adif()) };
+    let q = edit(&mut app, id, vec![Message::EditQsl(QslKind::Card, QslRcvd::Yes)]).await.unwrap();
+    assert_eq!(q.qsl.card, today);
+    let q = edit(&mut app, id, vec![Message::EditQsl(QslKind::Card, QslRcvd::No)]).await.unwrap();
     assert_eq!((q.qsl.card, q.qsl.lotw.rcvd), (Confirmation::default(), QslRcvd::Ignored));
+
+    // Zamówiona ręcznie: bez daty, nawet wpisanej wcześniej; pomijana pokazuje się w oknie.
+    let date = field(EditField::QslDate(QslKind::Card), "2026-12-05");
+    let q = edit(&mut app, id, vec![Message::EditQsl(QslKind::Card, QslRcvd::Yes), date, Message::EditQsl(QslKind::Card, QslRcvd::Requested)]).await.unwrap();
+    let record = adif::from_qso(&q);
+    assert_eq!((adif::get(&record, "QSL_RCVD"), adif::get(&record, "QSLRDATE")), (Some("R"), None));
+    let q = edit(&mut app, id, vec![Message::EditQsl(QslKind::Card, QslRcvd::Ignored)]).await.unwrap();
+    assert_eq!(q.qsl.card, Confirmation { rcvd: QslRcvd::Ignored, date: None });
+    open(&mut app, id).await;
+    assert_eq!(shown(&app).0, "pomijana");
     drop(app);
     let _ = std::fs::remove_file(path);
 }

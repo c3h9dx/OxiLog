@@ -200,6 +200,21 @@ Zapis wartości spoza listy albo zakresu kończy się błędem `CHECK`, a wszyst
 
 Zakresy pól `my_*` obowiązują w `qso` i `qso_profile`.
 
+## Powiadomienia o zmianach (tylko PostgreSQL)
+
+Triggery na `qso`, `qso_profile` i `operator` wysyłają po każdym poleceniu `INSERT`, `UPDATE` i `DELETE`, które zmieniło wiersze, powiadomienie `NOTIFY` na kanał `oxilog_log`. Otwarte kopie programu pokazują dzięki niemu cudze zmiany od razu. Inny program nie musi nic robić, a jeśli sam chce śledzić zmiany, wystarczy mu `LISTEN oxilog_log`. Treść to JSON:
+
+| Pole | Znaczenie |
+|---|---|
+| `schema` | Schemat bazy z logiem, zwykle `public` |
+| `table` | `qso`, `qso_profile` albo `operator` |
+| `op` | `insert`, `update` albo `delete` |
+| `client` | Parametr sesji `oxilog.client` nadawcy; OxiLog rozpoznaje po nim własne zmiany, w innych programach jest pusty |
+| `ids` | Identyfikatory zmienionych wierszy, najwyżej 50; `operator` ich nie ma |
+| `reload` | `true` zamiast `ids`, gdy zmian jest więcej: log trzeba wczytać od nowa |
+
+Masowy zapis wieloma poleceniami może w swojej transakcji wykonać `SET LOCAL oxilog.bulk = 'on'`. Triggery wtedy milczą, a program na końcu sam wysyła jedno powiadomienie z polami `schema`, `client` i `reload`.
+
 ## Reguły zapisu, których pilnuje program
 
 Te reguły nie są wymuszane przez bazę (poza kluczem obcym). Projekty, które zapisują do bazy, muszą je stosować same:

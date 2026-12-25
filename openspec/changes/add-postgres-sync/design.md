@@ -22,7 +22,7 @@
 
 ### D1. Powiadomienia z triggera
 
-Triggery na `qso`, `qso_profile` i `operator` wywołują `pg_notify('oxilog_log', ...)`. Działają raz na polecenie SQL, z tabelami przejściowymi, osobno dla `INSERT`, `UPDATE` i `DELETE`. Powiadomienie ma postać JSON: tabela, rodzaj zmiany, identyfikator kopii programu i lista do 50 identyfikatorów. Przy większej liczbie zamiast listy jest znacznik „wczytaj od nowa”, bo powiadomienie ma limit 8000 bajtów. PostgreSQL wysyła powiadomienia dopiero po zatwierdzeniu transakcji i łączy identyczne.
+Triggery na `qso`, `qso_profile` i `operator` wywołują `pg_notify('oxilog_log', ...)`. Działają raz na polecenie SQL, z tabelami przejściowymi, osobno dla `INSERT`, `UPDATE` i `DELETE`. Powiadomienie ma postać JSON: schemat bazy, tabela, rodzaj zmiany, identyfikator kopii programu i lista do 50 identyfikatorów. Przy większej liczbie zamiast listy jest znacznik „wczytaj od nowa”, bo powiadomienie ma limit 8000 bajtów. PostgreSQL wysyła powiadomienia dopiero po zatwierdzeniu transakcji i łączy identyczne.
 
 Import zapisuje QSO osobnymi poleceniami, więc dałby tysiące powiadomień. Na czas masowego zapisu program ustawia w transakcji `oxilog.bulk`, trigger wtedy milczy, a program sam wysyła na końcu jedno „wczytaj od nowa”.
 
@@ -33,18 +33,19 @@ Triggery trafiają do `migrations/postgres/0001_init.sql`, zgodnie z zasadą spr
 
 ### D2. Odbiór zmian
 
-Osobne połączenie nasłuchuje powiadomień. Najpierw zaczyna się nasłuch, potem wczytanie logu, a powiadomienia z tego czasu czekają w kolejce, więc nic nie ginie między nimi. Po każdym zerwaniu samego nasłuchu program wczytuje log od nowa.
+Osobne połączenie nasłuchuje powiadomień. Najpierw zaczyna się nasłuch, potem wczytanie logu, a powiadomienia z tego czasu czekają w kolejce, więc nic nie ginie między nimi. Po każdym zerwaniu samego nasłuchu program wczytuje log od nowa, bez przechodzenia w tryb offline.
 
-Pętla `Service` czeka jednocześnie na polecenia i zdarzenia z tła, a interfejs dostaje je jako `Event` obok `Reply`: zmienione wiersze, usunięte identyfikatory, „wczytaj od nowa” i zmiana trybu. Zdarzenia są zbierane, a zestawienia przeliczane najwyżej raz na sekundę.
+Pętla `Service` czeka jednocześnie na polecenia i zdarzenia z tła, a interfejs dostaje je jako `Event` obok `Reply`: zmienione wiersze, usunięte identyfikatory, „wczytaj od nowa” i zmiana trybu. Zdarzenia są zbierane, a zestawienia przeliczane najwyżej raz na sekundę. Zdarzenia z czasu trwania polecenia idą po jego odpowiedzi, bo odpowiedź może być odczytem starszym niż one.
 
 Program pomija w interfejsie powiadomienia o własnych zmianach, które już pokazał. Rozpoznaje je po identyfikatorze kopii programu ustawionym w parametrze sesji `oxilog.client`.
 
 ### D3. Jeden plik kopii i bufora
 
-Dla każdego logu jest plik SQLite `offline/<log_id>.oxicache` w katalogu danych programu. Ma zwykły schemat logu SQLite i dwie własne tabele:
+Dla każdego logu jest plik SQLite `offline/<log_id>.oxicache` w katalogu danych programu. Ma zwykły schemat logu SQLite i trzy własne tabele:
 
 | Tabela | Zawartość |
 |---|---|
+| `copy_state` | czas ostatniej aktualizacji; bez niego kopia nie jest gotowa i nie otwiera się offline |
 | `pending_qso` | identyfikator QSO, stan (`waiting`, `uncertain`, `rejected`), przyczyna odrzucenia |
 | `pending_upload` | identyfikator QSO, serwis, data wysłania |
 
@@ -55,16 +56,16 @@ QSO z bufora jest zwykłym wierszem tabeli `qso`, a `pending_qso` tylko je oznac
 
 W `log_meta` kopii jest `log_id` serwera i backend `postgres`. `open_sqlite` odrzuca plik z takim backendem.
 
-Plik jest w katalogu danych, a nie w `cache`, bo może zawierać QSO, których nie ma nigdzie indziej. Program MUST NOT usuwać ani zakładać go od nowa, dopóki ma wiersze w `pending_qso` lub `pending_upload`. Kopia jest nieszyfrowana, tak jak log SQLite.
+Plik jest w katalogu danych, a nie w `cache`, bo może zawierać QSO, których nie ma nigdzie indziej. Program MUST NOT usuwać ani zakładać go od nowa, dopóki ma wiersze w `pending_qso` lub `pending_upload`. Pliku, którego nie da się odczytać, nie usuwa, tylko zmienia mu nazwę i zapisuje ją w Dzienniku. Kopia jest nieszyfrowana, tak jak log SQLite.
 
 ### D4. Aktualizacja kopii
 
 - Pierwsze otwarcie: program pobiera migawkę logu (`REPEATABLE READ`), zapisuje kopię, a dopiero potem otwiera log.
 - Kolejne otwarcie: log otwiera się od razu z serwera, a kopia odświeża się w tle.
-- Odświeżenie: jedna transakcja usuwa wiersze spoza bufora i wstawia migawkę. Przerwane zostawia poprzednią kopię.
+- Odświeżenie: jedna transakcja zapisuje różnice między kopią a migawką, z pominięciem bufora i profili, których używa, więc krótko wstrzymuje zapis nowych QSO. Przerwane zostawia poprzednią kopię.
 - W trakcie pracy: własne nowe QSO trafia do kopii zaraz po potwierdzeniu przez serwer, a pozostałe zmiany, własne i cudze, z powiadomień.
 
-Online odczyty nadal idą do serwera, jak w `add-postgres-backend`. Kopia służy tylko do pracy offline.
+Online odczyty nadal idą do serwera, jak w `add-postgres-backend`. Z kopii dochodzą wtedy tylko odrzucone QSO w liście, edycji i eksporcie. Poza nimi kopia służy do pracy offline.
 
 ### D5. Tryby
 
@@ -81,7 +82,7 @@ Online odczyty nadal idą do serwera, jak w `add-postgres-backend`. Kopia służ
 
 `LogStore` dla PostgreSQL składa się z `PgStore`, `SqliteStore` kopii i bieżącego trybu. Tryb decyduje, gdzie trafia wywołanie. Zapisy inne niż nowe QSO i operacje na buforze dają offline `Error::Offline`, więc blokada działa także wtedy, gdy interfejs przepuści polecenie.
 
-Utratę połączenia wykrywa nieudane działanie, zerwany nasłuch albo brak odpowiedzi na sprawdzenie wysyłane co 10 s z limitem 3 s. Do braku połączenia zaliczają się też klasy SQLSTATE 08, 53 i 57 (np. zamykany serwer, brak wolnych połączeń). Sprawdzenia i próby działają poza kolejką poleceń, więc nie wstrzymują pracy.
+Utratę połączenia wykrywa nieudane działanie, zerwany nasłuch albo brak odpowiedzi na sprawdzenie wysyłane co 10 s z limitem 3 s. Do braku połączenia zaliczają się też klasy SQLSTATE 08, 53 i 57 (np. zamykany serwer, brak wolnych połączeń). Sprawdzenia i próby działają poza kolejką poleceń, więc nie wstrzymują pracy. Pierwsza próba powrotu jest po 2 sekundach, następne co 10. Log otwarty z niewysłanymi danymi z poprzedniej sesji zaczyna offline i od razu je wysyła.
 
 ### D6. Zapis nowego QSO
 
@@ -110,7 +111,7 @@ Nowe QSO zapisywane w trakcie wysyłki trafiają do bufora i są wysyłane w tym
 ### D8. Interfejs
 
 - Pasek stanu: „Offline”, liczba czekających i odrzuconych. Kliknięcie próbuje połączyć się od razu i ponownie wysyła odrzucone.
-- Okno Log: ikona stanu bufora w wierszu, z opisem po najechaniu.
+- Okno Log: ikona stanu bufora w pierwszej kolumnie wiersza, bo każdą inną można ukryć, z opisem po najechaniu.
 - Polecenia menu dostają obok `needs_log` warunek `needs_online`.
 - Udostępnianie logu włączone przed utratą sieci odpowiada błędem do czasu powrotu połączenia.
 - Zdarzenia aktualizują wiersze w miejscu, a zaznaczenie i przewinięcie są trzymane po identyfikatorze QSO.

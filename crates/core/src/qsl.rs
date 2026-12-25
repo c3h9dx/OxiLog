@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::adif::{Adif, get, int_in};
 use crate::band::{ModeGroup, band_for_freq, mode_group};
 use crate::dxcc::CtyList;
+use crate::model::{CardState, CardVia, QslRcvd};
 
 /// Największa różnica czasu QSO i rekordu potwierdzenia.
 pub const MAX_DIFF_SECS: i64 = 30 * 60;
@@ -241,13 +242,199 @@ fn describe(call: &str, band: Option<&str>, mode: &str, time: Option<i64>) -> St
     [call, band.unwrap_or("?"), mode, &t].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
 }
 
+/// Dane łączności z rekordu ADIF, po których szuka się QSO.
+struct Contact<'a> {
+    call: String,
+    band: Option<String>,
+    mode: String,
+    exact_mode: &'a str,
+    time: Option<i64>,
+}
+
+impl<'a> Contact<'a> {
+    fn of(rec: &'a [crate::adif::Field]) -> Self {
+        let mode = get(rec, "MODE").unwrap_or_default().trim();
+        Self {
+            call: get(rec, "CALL").unwrap_or_default().trim().to_uppercase(),
+            band: record_band(rec),
+            mode: mode.to_uppercase(),
+            exact_mode: get(rec, "SUBMODE").map(str::trim).filter(|m| !m.is_empty()).unwrap_or(mode),
+            time: record_time(rec),
+        }
+    }
+
+    /// Rekord `i` (od 0) jako wpis bez pasującego QSO.
+    fn unmatched(&self, i: usize, rec: &[crate::adif::Field]) -> Unmatched {
+        Unmatched { record: i + 1, description: describe(&self.call, self.band.as_deref(), &self.mode, self.time), fields: rec.to_vec() }
+    }
+}
+
+/// QSO według znaku, wspólne dla potwierdzeń i próśb o karty (add-clublog-oqrs-bureau D3).
+struct Index<'a>(HashMap<String, Vec<&'a MatchRow>>);
+
+impl<'a> Index<'a> {
+    fn new(rows: impl IntoIterator<Item = &'a MatchRow>) -> Self {
+        let mut by_call: HashMap<String, Vec<&MatchRow>> = HashMap::new();
+        for r in rows {
+            by_call.entry(r.call.to_uppercase()).or_default().push(r);
+        }
+        Self(by_call)
+    }
+
+    /// Najlepsze z QSO, które przepuszcza `allowed`: to samo pasmo i grupa emisji, czas ±30 min;
+    /// pierwszeństwo ma dokładna emisja, a potem najmniejsza różnica czasu.
+    fn best(&self, c: &Contact, allowed: impl Fn(&MatchRow) -> bool) -> Option<&'a MatchRow> {
+        let time = c.time?;
+        let group = mode_group(&c.mode);
+        self.0
+            .get(&c.call)?
+            .iter()
+            .filter(|q| q.band.as_deref().is_some_and(|b| Some(b.to_uppercase()) == c.band) && q.group.is_some() && q.group == group)
+            .filter(|q| allowed(q))
+            .map(|q| (q, (q.time - time).abs()))
+            .filter(|(_, d)| *d <= MAX_DIFF_SECS)
+            .min_by_key(|(q, d)| (!q.mode.trim().eq_ignore_ascii_case(c.exact_mode), *d, q.id))
+            .map(|(q, _)| *q)
+    }
+}
+
+/// QSO ze stanami kart do dopasowania próśb i zamówień.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardRow {
+    pub qso: MatchRow,
+    /// Karta od korespondenta.
+    pub rcvd: QslRcvd,
+    /// Własna karta i jej droga.
+    pub state: CardState,
+    pub via: Option<CardVia>,
+}
+
+/// Zmiana własnej karty po prośbie przez biuro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardChange {
+    pub id: Uuid,
+    /// Karta trafia do kolejki; `false`: już w niej jest i zmienia się tylko droga.
+    pub queue: bool,
+    /// Pusta droga zmienia się na „biuro”.
+    pub fill_via: bool,
+}
+
+impl CardChange {
+    /// Zmieniane pola ADIF: ich niepoprawne wartości znikają z pól dodatkowych.
+    pub(crate) fn adif_fields(&self) -> &'static [&'static str] {
+        match (self.queue, self.fill_via) {
+            (true, true) => &["QSL_SENT", "QSLSDATE", "QSL_SENT_VIA"],
+            (true, false) => &["QSL_SENT", "QSLSDATE"],
+            (false, _) => &["QSL_SENT_VIA"],
+        }
+    }
+}
+
+/// Raport z importu próśb o karty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardRequestReport {
+    /// Znak stacji z nagłówka pliku.
+    pub station: String,
+    pub records: usize,
+    pub queued: usize,
+    pub route_filled: usize,
+    pub unchanged: usize,
+    /// Rekordy inne niż prośba przez biuro.
+    pub skipped: usize,
+    pub unmatched: Vec<Unmatched>,
+}
+
+/// Raport z oznaczenia kart zamówionych przez operatora (add-clublog-oqrs D4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardOrderReport {
+    pub orders: usize,
+    /// Karty oznaczone jako zamówione.
+    pub marked: usize,
+    pub unchanged: usize,
+    pub unmatched: Vec<Unmatched>,
+}
+
+/// Znak stacji zamówienia, wielkimi literami.
+pub(crate) fn order_station(rec: &[crate::adif::Field]) -> String {
+    get(rec, "STATION_CALLSIGN").unwrap_or_default().trim().to_uppercase()
+}
+
+/// Dopasowanie zamówień do QSO: `rows` to QSO każdego znaku stacji z zamówień. Zwraca QSO,
+/// których karta ma się stać zamówiona, i raport (add-clublog-oqrs D4).
+pub fn plan_card_orders(orders: &[Vec<crate::adif::Field>], rows: &HashMap<String, Vec<CardRow>>) -> (Vec<Uuid>, CardOrderReport) {
+    let stations: HashMap<&str, Index> = rows.iter().map(|(call, rows)| (call.as_str(), Index::new(rows.iter().map(|r| &r.qso)))).collect();
+    let states: HashMap<Uuid, QslRcvd> = rows.values().flatten().map(|r| (r.qso.id, r.rcvd)).collect();
+    let mut report = CardOrderReport { orders: orders.len(), ..Default::default() };
+    let mut marked = Vec::new();
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    for (i, rec) in orders.iter().enumerate() {
+        let contact = Contact::of(rec);
+        let Some(q) = stations.get(order_station(rec).as_str()).and_then(|index| index.best(&contact, |_| true)) else {
+            report.unmatched.push(contact.unmatched(i, rec));
+            continue;
+        };
+        // Powtórzone zamówienie tej samej karty niczego już nie zmienia.
+        if seen.insert(q.id) && states[&q.id] == QslRcvd::No {
+            report.marked += 1;
+            marked.push(q.id);
+        } else {
+            report.unchanged += 1;
+        }
+    }
+    (marked, report)
+}
+
+/// Znak stacji z nagłówka pliku próśb o karty z Club Log (add-clublog-oqrs-bureau D1).
+pub fn request_station(data: &[u8]) -> crate::Result<String> {
+    const EOH: &[u8] = b"<EOH>";
+    let end = data.windows(EOH.len()).position(|w| w.eq_ignore_ascii_case(EOH)).ok_or(crate::Error::NotCardRequests)?;
+    let head = String::from_utf8_lossy(&data[..end]);
+    if !head.contains("QSL REQUEST ADIF from Club Log") {
+        return Err(crate::Error::NotCardRequests);
+    }
+    head.lines()
+        .find_map(|l| Some(l.trim().strip_prefix("Log export of ")?.split_once(" at ")?.0.trim().to_uppercase()))
+        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/'))
+        .ok_or(crate::Error::NoRequestStation)
+}
+
+/// Dopasowanie próśb przez biuro do QSO `rows` jednego znaku stacji: zmiany kart i raport
+/// (add-clublog-oqrs-bureau D2–D4).
+pub fn plan_card_requests(station: &str, adif: &Adif, rows: &[CardRow]) -> (Vec<CardChange>, CardRequestReport) {
+    let index = Index::new(rows.iter().map(|r| &r.qso));
+    let cards: HashMap<Uuid, &CardRow> = rows.iter().map(|r| (r.qso.id, r)).collect();
+    let mut report = CardRequestReport { station: station.to_owned(), records: adif.records.len(), ..Default::default() };
+    let mut changes = Vec::new();
+    let mut matched: HashSet<Uuid> = HashSet::new();
+    for (i, rec) in adif.records.iter().enumerate() {
+        let is = |name: &str, code: &str| get(rec, name).is_some_and(|v| v.trim().eq_ignore_ascii_case(code));
+        if !is("QSL_SENT", "Q") || !is("QSL_SENT_VIA", "B") {
+            report.skipped += 1;
+            continue;
+        }
+        let contact = Contact::of(rec);
+        let Some(q) = index.best(&contact, |_| true) else {
+            report.unmatched.push(contact.unmatched(i, rec));
+            continue;
+        };
+        let card = cards[&q.id];
+        let queue = matches!(card.state, CardState::No | CardState::Requested);
+        let fill_via = card.via.is_none() && (queue || card.state == CardState::Queued);
+        // Powtórzona prośba o tę samą kartę niczego już nie zmienia.
+        if !matched.insert(q.id) || !(queue || fill_via) {
+            report.unchanged += 1;
+            continue;
+        }
+        *(if queue { &mut report.queued } else { &mut report.route_filled }) += 1;
+        changes.push(CardChange { id: q.id, queue, fill_via });
+    }
+    (changes, report)
+}
+
 /// Dopasowanie rekordów pliku do QSO: potwierdzenia, zmiany danych korespondenta (tylko LoTW)
 /// i raport. `today` to data dla rekordów bez `QSLRDATE`, `cty` daje kontynent nowego DXCC.
 pub fn plan(source: QslSource, adif: &Adif, rows: &[MatchRow], today: &str, cty: Option<&CtyList>) -> Plan {
-    let mut by_call: HashMap<String, Vec<&MatchRow>> = HashMap::new();
-    for r in rows {
-        by_call.entry(r.call.to_uppercase()).or_default().push(r);
-    }
+    let index = Index::new(rows);
     let mut report = ImportReport { records: adif.records.len(), ..Default::default() };
     let mut out = Vec::new();
     let mut details = Vec::new();
@@ -257,26 +444,9 @@ pub fn plan(source: QslSource, adif: &Adif, rows: &[MatchRow], today: &str, cty:
             report.not_confirmations += 1;
             continue;
         }
-        let call = get(rec, "CALL").unwrap_or_default().trim().to_uppercase();
-        let band = record_band(rec);
-        let mode = get(rec, "MODE").unwrap_or_default().trim().to_uppercase();
-        let exact_mode = get(rec, "SUBMODE").map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&mode);
-        let group = mode_group(&mode);
-        let time = record_time(rec);
-        let best = time.and_then(|t| {
-            by_call
-                .get(&call)?
-                .iter()
-                .filter(|q| q.band.as_deref().is_some_and(|b| Some(b.to_uppercase()) == band) && q.group.is_some() && q.group == group)
-                .filter(|q| !matched.contains(&q.id))
-                .map(|q| (q, (q.time - t).abs()))
-                .filter(|(_, d)| *d <= MAX_DIFF_SECS)
-                .min_by_key(|(q, d)| (!q.mode.trim().eq_ignore_ascii_case(exact_mode), *d, q.id))
-                .map(|(q, _)| *q)
-        });
-        let Some(q) = best else {
-            let description = describe(&call, band.as_deref(), &mode, time);
-            report.unmatched.push(Unmatched { record: i + 1, description, fields: rec.clone() });
+        let contact = Contact::of(rec);
+        let Some(q) = index.best(&contact, |q| !matched.contains(&q.id)) else {
+            report.unmatched.push(contact.unmatched(i, rec));
             continue;
         };
         matched.insert(q.id);
@@ -584,5 +754,93 @@ mod tests {
         let p = details(QslSource::Eqsl, &j61sy(Default::default()), &[("DXCC", "097"), ("GRIDSQUARE", "FK93"), ("STATE", "NY")], Some(&cty()));
         assert!(p.details.is_empty());
         assert_eq!((p.report.confirmed, p.report.details_changed), (1, None));
+    }
+
+    const REQUESTS: &[u8] = include_bytes!("../tests/fixtures/clublog-requests.adi");
+
+    /// add-clublog-oqrs-bureau 1.1: znak ze `/`, „Zwykły eksport logu” i „Brak znaku stacji”.
+    #[test]
+    fn znak_stacji_z_pliku_prosb() {
+        use crate::Error;
+        assert_eq!(request_station(REQUESTS).unwrap(), "JW/SP9ABC");
+        let text = String::from_utf8(REQUESTS.to_vec()).unwrap();
+        assert_eq!(request_station(text.replace('\n', "\r\n").replace("<EOH>", "<eoh>").as_bytes()).unwrap(), "JW/SP9ABC");
+        let log = include_bytes!("../tests/fixtures/clublog-log.adi");
+        assert!(matches!(request_station(log), Err(Error::NotCardRequests)));
+        assert!(matches!(request_station(b"zwykly tekst"), Err(Error::NotCardRequests)));
+        // Fraza w rekordzie, a nie w nagłówku.
+        assert!(matches!(request_station(b"<EOH><NOTES:30>QSL REQUEST ADIF from Club Log <EOR>"), Err(Error::NotCardRequests)));
+        for bad in ["", "Log export of  at Fri", "Log export of JW/SP9ABC"] {
+            let text = text.replace("Log export of JW/SP9ABC at Fri, 25 Dec 2026 11:00:27 +0000", bad);
+            assert!(matches!(request_station(text.as_bytes()), Err(Error::NoRequestStation)), "{bad}");
+        }
+    }
+
+    /// 1.3: każdy wiersz tabeli D4, „Inny zapis emisji”, „Plik z prośbami direct”, „Prośba bez
+    /// QSO” i „Powtórzona prośba”.
+    #[test]
+    fn plan_prosb_o_karty() {
+        use CardState::*;
+        let adif = parse(REQUESTS).unwrap();
+        let direct = Some(CardVia::Direct);
+        for (state, via, change, counts) in [
+            (No, None, Some((true, true)), (1, 0, 0)),
+            (Requested, None, Some((true, true)), (1, 0, 0)),
+            (No, direct, Some((true, false)), (1, 0, 0)),
+            (Requested, direct, Some((true, false)), (1, 0, 0)),
+            (Queued, None, Some((false, true)), (0, 1, 0)),
+            (Queued, direct, None, (0, 0, 1)),
+            (Sent, None, None, (0, 0, 1)),
+            (Ignored, None, None, (0, 0, 1)),
+        ] {
+            let rows = [
+                CardRow { qso: row("DL1ABC", "2026-12-01T13:37:00Z", "20M", "USB", false), rcvd: QslRcvd::No, state, via },
+                CardRow { qso: row("F1ABC", "2026-12-03T10:10:10Z", "20M", "CW", false), rcvd: QslRcvd::No, state: No, via: None },
+            ];
+            let (changes, r) = plan_card_requests("JW/SP9ABC", &adif, &rows);
+            let expected: Vec<_> = change.map(|(queue, fill_via)| CardChange { id: rows[0].qso.id, queue, fill_via }).into_iter().collect();
+            assert_eq!(changes, expected, "{state:?} {via:?}");
+            assert_eq!((r.queued, r.route_filled, r.unchanged), counts, "{state:?} {via:?}");
+            assert_eq!((r.station.as_str(), r.records, r.skipped), ("JW/SP9ABC", 3, 1));
+            assert_eq!(r.unmatched.iter().map(|u| (u.record, u.description.as_str())).collect::<Vec<_>>(), [(2, "OK1XYZ 40M CW 2026-12-02 08:15")]);
+        }
+        let mut twice = adif.clone();
+        twice.records.push(adif.records[0].clone());
+        let rows = [CardRow { qso: row("DL1ABC", "2026-12-01T13:37:00Z", "20M", "USB", false), rcvd: QslRcvd::No, state: No, via: None }];
+        let (changes, r) = plan_card_requests("JW/SP9ABC", &twice, &rows);
+        assert_eq!((changes.len(), r.queued, r.unchanged), (1, 1, 1));
+    }
+
+    /// Zamówienie karty w postaci, w jakiej przychodzi z Club Log.
+    fn order(station: &str, call: &str, date: &str, time: &str, band: &str, mode: &str) -> Vec<crate::adif::Field> {
+        [("STATION_CALLSIGN", station), ("CALL", call), ("QSO_DATE", date), ("TIME_ON", time), ("BAND", band), ("MODE", mode), ("QSL_RCVD", "R")]
+            .map(|(name, value)| crate::adif::Field { name: name.into(), value: value.into() })
+            .to_vec()
+    }
+
+    /// add-clublog-oqrs 3.1: „Zamówione jedno z dwóch QSO”, „Zamówienie bez QSO”, QSO innego
+    /// znaku stacji, powtórzony wiersz i karty, które już mają inny stan.
+    #[test]
+    fn plan_zamowien() {
+        let card = |call, time, band, mode, rcvd| CardRow { qso: row(call, time, band, mode, false), rcvd, state: CardState::No, via: None };
+        let home = vec![
+            card("3D2USU", "2026-03-08T10:27:45Z", "15M", "FT8", QslRcvd::No),
+            card("3D2USU", "2026-03-08T11:50:45Z", "17M", "FT8", QslRcvd::No),
+            card("DL1ABC", "2026-03-08T12:00:00Z", "20M", "CW", QslRcvd::Yes),
+            card("DL2ABC", "2026-03-08T12:00:00Z", "20M", "CW", QslRcvd::Requested),
+            card("DL3ABC", "2026-03-08T12:00:00Z", "20M", "CW", QslRcvd::Ignored),
+        ];
+        let portable = vec![card("3D2USU", "2026-03-08T10:26:00Z", "15M", "FT8", QslRcvd::No)];
+        let wanted = home[0].qso.id;
+        let rows = HashMap::from([("SP9ABC".to_owned(), home), ("SP9ABC/P".to_owned(), portable)]);
+        let usu = order("SP9ABC", "3D2USU", "20260308", "102600", "15M", "FT8");
+        let mut orders = vec![usu.clone(), usu, order("SP9ABC", "TJ1GD", "20260308", "114330", "17M", "FT8")];
+        orders.extend(["DL1ABC", "DL2ABC", "DL3ABC"].map(|call| order("SP9ABC", call, "20260308", "120000", "20M", "CW")));
+        // Znak stacji bez żadnego QSO.
+        orders.push(order("SQ9XYZ", "3D2USU", "20260308", "102600", "15M", "FT8"));
+        let (marked, r) = plan_card_orders(&orders, &rows);
+        assert_eq!(marked, [wanted]);
+        assert_eq!((r.orders, r.marked, r.unchanged), (7, 1, 4));
+        assert_eq!(r.unmatched.iter().map(|u| (u.record, u.description.as_str())).collect::<Vec<_>>(), [(3, "TJ1GD 17M FT8 2026-03-08 11:43"), (7, "3D2USU 15M FT8 2026-03-08 10:26")]);
     }
 }

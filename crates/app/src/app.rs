@@ -112,6 +112,8 @@ pub enum EntryField {
     FreqRx,
     BandRx,
     VuccGrids,
+    /// Ręczny czas QSO (add-manual-qso-time).
+    QsoTime(crate::state::TimeField),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +165,18 @@ pub enum TableId {
     /// Spoty okna Cluster.
     Spots,
     Award,
+}
+
+impl TableId {
+    /// Przewijane wiersze tabeli QSO.
+    pub fn scroll_id(self) -> &'static str {
+        match self {
+            TableId::Log => "log-rows",
+            TableId::Last => "last-rows",
+            TableId::Spots => "spot-rows",
+            TableId::Award => "award-rows",
+        }
+    }
 }
 
 /// Rodzaj filtra pasm wybierany w oknie Cluster.
@@ -268,6 +282,8 @@ pub enum Message {
     ToggleStation,
     /// Sekcja „Propagacja i odbiór” w New QSO.
     TogglePropagation,
+    /// Przełącznik „Czas teraz” w New QSO (add-manual-qso-time).
+    EntryTimeNow(bool),
     // Log
     Search(QsoTable, String),
     FilterBand(QsoTable, Option<String>),
@@ -327,6 +343,8 @@ pub enum Message {
     ServiceUploaded(crate::services::ServiceId, Result<crate::services::UploadOutcome, crate::services::ServiceError>),
     /// Odpowiedź protokołu serwisu na pobranie potwierdzeń (ADIF).
     ServiceDownloaded(crate::services::ServiceId, Result<Vec<u8>, crate::services::ServiceError>),
+    /// Zamówienia OQRS z Club Log dla logu o tym identyfikatorze.
+    OrdersDownloaded(Uuid, Result<crate::clublog::Orders, crate::services::ServiceError>),
     /// Karta CAT (add-rig-control D5).
     /// Sposób sterowania radiem; `None` je wyłącza.
     RigControl(Option<crate::rig::RigConnection>),
@@ -427,8 +445,8 @@ pub enum Message {
     EditOverride(&'static str, String),
     /// Wybór Profilu QSO w Edycji QSO (add-qso-edit-profile-picker).
     EditQsoProfile(Uuid),
-    /// Potwierdzenie otrzymane albo nie w Edycji QSO.
-    EditQsl(crate::state::QslKind, bool),
+    /// Stan potwierdzenia w Edycji QSO.
+    EditQsl(crate::state::QslKind, oxilog_core::model::QslRcvd),
     /// Stan wysłania do serwisu w Edycji QSO.
     EditSent(oxilog_core::model::UploadService, oxilog_core::model::SentView),
     /// Stan i droga własnej karty QSL w Edycji QSO.
@@ -437,6 +455,8 @@ pub enum Message {
     EditSave,
     EditDelete,
     EditDeleteConfirm(bool),
+    /// Pasek stanu: połącz z serwerem od razu i wyślij odrzucone QSO jeszcze raz.
+    Reconnect,
     EditCancel,
     // Operator
     OpChoose(Option<String>),
@@ -458,6 +478,8 @@ pub enum Message {
     /// Wybór rodzaju importu potwierdzeń: plik, potem import (`None`: rezygnacja).
     /// Plik wybrany do importu potwierdzeń (`None`: rezygnacja w oknie wyboru).
     QslFile(oxilog_core::qsl::QslSource, Option<std::path::PathBuf>),
+    /// Wybrany plik próśb o karty z Club Log.
+    CardRequestFile(Option<std::path::PathBuf>),
     /// Plik wybrany do importu ADIF (`None`: rezygnacja w oknie wyboru).
     AdifImportFile(Option<std::path::PathBuf>),
     /// Plik ADIF odczytany w tle albo błąd odczytu.
@@ -567,6 +589,8 @@ pub struct App {
     dialogs_seen: [bool; MainDialog::ALL.len()],
     /// Okno połączenia z logiem PostgreSQL.
     pub pg_window: Option<pg_app::PgWindow>,
+    /// Katalog lokalnych kopii logów PostgreSQL (add-postgres-sync D3).
+    pub copies: Option<PathBuf>,
     /// Osobne okno z oknem dialogowym i zmierzone wysokości treści (add-dialog-window D1, D3).
     pub(crate) dialog_window: Option<main_dialogs::DialogWindow>,
     dialog_heights: BTreeMap<MainDialog, f32>,
@@ -837,6 +861,7 @@ impl App {
             focused: None,
             dialogs_seen: [false; MainDialog::ALL.len()],
             pg_window: None,
+            copies: crate::store::dir().map(|d| d.join("offline")),
             dialog_window: None,
             dialog_heights: BTreeMap::new(),
             raise_dialog: false,
@@ -1008,6 +1033,13 @@ impl App {
         self.core.log.is_some() && [WindowKind::Map, WindowKind::Dxpeditions].into_iter().any(|k| self.ws.is_open(k))
     }
 
+    /// Zegar „Czas teraz” w układzie Standard idzie co sekundę, tylko gdy go widać.
+    pub(crate) fn needs_clock_tick(&self) -> bool {
+        self.active_contest.is_none()
+            && (self.ws.mode() == WindowMode::Multi || self.ws.is_open(WindowKind::NewQso))
+            && self.core.log.as_ref().is_some_and(|log| log.entry.manual_time.is_none())
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             Subscription::run(wake_stream),
@@ -1040,6 +1072,9 @@ impl App {
         }
         if self.needs_redraw_tick() {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::RedrawTick));
+        }
+        if self.needs_clock_tick() {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::RedrawTick));
         }
         if self.space_weather.is_some() && self.space_weather_expired.len() < crate::space_weather::Field::ALL.len() {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Message::SpaceWeatherCheck));
@@ -1086,6 +1121,9 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        if self.change_blocked(&message) {
+            return Task::none();
+        }
         match message {
             Message::Wake => {
                 // Jedno polecenie naraz; następne po kolejnym wybudzeniu.
@@ -1151,6 +1189,12 @@ impl App {
             Message::Cabrillo(action) => return self.cabrillo_action(action),
             Message::Sync(action) => return self.sync_action(action),
             Message::Postgres(action) => return self.pg_action(action),
+            Message::Reconnect => {
+                if let Some(log) = self.core.log.as_mut().filter(|l| l.offline || !l.buffer.is_empty()) {
+                    log.reconnecting = log.offline;
+                    self.core.send(Request::Reconnect, Kind::Load);
+                }
+            }
             Message::Cmd(cmd) => {
                 self.menu_bar_open = None;
                 return self.run(cmd);
@@ -1211,6 +1255,16 @@ impl App {
                             e.refs.set(k, v);
                             return Task::none();
                         }
+                        EntryField::QsoTime(f) => {
+                            if let Some(manual) = &mut e.manual_time {
+                                match f {
+                                    crate::state::TimeField::Date => manual.date = v,
+                                    crate::state::TimeField::Time => manual.time = v,
+                                }
+                                manual.bad = None;
+                            }
+                            return Task::none();
+                        }
                         _ => {}
                     }
                     let slot = match f {
@@ -1230,7 +1284,7 @@ impl App {
                         EntryField::FreqRx => &mut e.freq_rx_khz,
                         EntryField::BandRx => &mut e.band_rx,
                         EntryField::VuccGrids => &mut e.vucc_grids,
-                        EntryField::Ref(_) => unreachable!("obsłużone wyżej"),
+                        EntryField::Ref(_) | EntryField::QsoTime(_) => unreachable!("obsłużone wyżej"),
                     };
                     if self.settings.work_mode == WorkMode::Contest
                         && matches!(f, EntryField::Call | EntryField::RstRcvd)
@@ -1345,6 +1399,13 @@ impl App {
                 }
             }
             Message::ShowProfiles => return self.show_profiles_tab(),
+            Message::EntryTimeNow(now) => {
+                self.entry_active = true;
+                self.spot_armed = false;
+                if let Some(log) = &mut self.core.log {
+                    log.entry.manual_time = (!now).then(|| crate::state::ManualTime::from_utc(&oxilog_core::time::now_utc()));
+                }
+            }
             Message::TogglePropagation => {
                 if let Some(log) = &mut self.core.log {
                     log.entry.show_propagation = !log.entry.show_propagation;
@@ -1505,6 +1566,7 @@ impl App {
             Message::RigNoCache(on) => self.settings.rig.rigctld_no_cache = on,
             Message::RigPorts => self.rig_ports = crate::hamlib::serial_ports(),
             Message::ServiceUploaded(id, result) => self.service_uploaded(id, result),
+            Message::OrdersDownloaded(log, result) => self.orders_downloaded(log, result),
             Message::ServiceDownloaded(id, result) => match result {
                 Ok(data) => {
                     let source = self.account(id).confirmations.map(|c| c.source());
@@ -1695,9 +1757,9 @@ impl App {
                     *slot = v;
                 }
             }
-            Message::EditQsl(k, on) => {
+            Message::EditQsl(k, state) => {
                 if let Some(e) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) {
-                    e.qsl[k as usize].rcvd = on;
+                    e.qsl[k as usize].rcvd = state;
                 }
             }
             Message::EditSent(service, view) => {
@@ -1790,6 +1852,13 @@ impl App {
                         let cty = self.dxcc_list().cloned();
                         self.core.send(Request::ImportConfirmations { source, data, cty }, Kind::Load);
                     }
+                    Err(e) => self.core.error(tr!("error-read-file", path = path.display().to_string(), detail = e.to_string())),
+                }
+            }
+            Message::CardRequestFile(path) => {
+                let Some(path) = path else { return Task::none() };
+                match std::fs::read(&path) {
+                    Ok(data) => self.core.send(Request::ImportCardRequests { data }, Kind::Load),
                     Err(e) => self.core.error(tr!("error-read-file", path = path.display().to_string(), detail = e.to_string())),
                 }
             }
@@ -2103,9 +2172,43 @@ impl App {
         }
     }
 
+    /// Czy polecenie jest dostępne w bieżącym stanie logu.
+    pub(crate) fn available(&self, cmd: Command) -> bool {
+        cmd.available(self.core.log.is_some(), !self.offline(), self.sync.share.is_some())
+    }
+
+    /// Otwarty log PostgreSQL pracuje na lokalnej kopii.
+    pub(crate) fn offline(&self) -> bool {
+        self.core.log.as_ref().is_some_and(|l| l.offline)
+    }
+
+    /// Zmiana danych, na którą log teraz nie pozwala. Okna mają te pola nieaktywne, a wpisane
+    /// wcześniej zmiany zostają (add-postgres-sync D8).
+    fn change_blocked(&self, message: &Message) -> bool {
+        let Some(log) = &self.core.log else { return false };
+        match message {
+            Message::Edit(..)
+            | Message::EditQsl(..)
+            | Message::EditSent(..)
+            | Message::EditCardState(_)
+            | Message::EditCardVia(_)
+            | Message::EditOverride(..)
+            | Message::EditQsoProfile(_)
+            | Message::EditSave
+            | Message::EditDelete
+            | Message::EditDeleteConfirm(true) => log.edit.as_ref().is_some_and(|e| log.edit_block(e.id).is_some()),
+            Message::NewProfile | Message::EdName(_) | Message::EdField(..) | Message::EdSave | Message::EdLock | Message::EdRestore | Message::EdDelete => log.offline,
+            _ => false,
+        }
+    }
+
     /// Wykonuje polecenie z menu.
     pub fn run(&mut self, cmd: Command) -> Task<Message> {
         if cmd.needs_log() && self.core.log.is_none() {
+            return Task::none();
+        }
+        if !self.available(cmd) {
+            self.core.error(crate::i18n::core_error(&oxilog_core::Error::Offline));
             return Task::none();
         }
         match cmd {
@@ -2138,8 +2241,14 @@ impl App {
                 let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]);
                 return main_dialogs::file_over(self.dialog_host(), dialog, false).map(move |path| Message::QslFile(source, path));
             }
+            Command::ImportCardRequests => {
+                // Okno wyboru pliku asynchronicznie, jak przy imporcie potwierdzeń.
+                let dialog = rfd::AsyncFileDialog::new().add_filter("ADIF", &["adi", "adif", "ADI", "ADIF"]);
+                return main_dialogs::file_over(self.dialog_host(), dialog, false).map(Message::CardRequestFile);
+            }
             Command::ServiceUpload(id) => self.service_upload(id),
             Command::ServiceDownload(id) => self.service_download(id),
+            Command::ClubLogOrders => return self.download_orders(),
             Command::ImportAdif => {
                 if self.core.log.as_ref().is_some_and(|l| l.adif_import.as_ref().is_some_and(|i| i.busy())) {
                     self.raise_dialog = true;
@@ -2430,8 +2539,22 @@ impl App {
             log.entry.checked.extend(ContestField::ALL);
             log.entry.editing = None;
         }
+        // Układ Contest zawsze zapisuje czas bieżący (add-manual-qso-time D4).
+        let contest = self.active_contest.is_some();
+        let manual = self.core.log.as_mut().and_then(|log| log.entry.manual_time.as_mut()).filter(|_| !contest);
+        let time = match manual.map(|m| m.utc().inspect_err(|f| m.bad = Some(*f))).transpose() {
+            Ok(time) => time,
+            Err(field) => {
+                self.core.error(match field {
+                    crate::state::TimeField::Date => tr!("error-not-a-date", field = tr!("entry-date")),
+                    crate::state::TimeField::Time => tr!("entry-time-invalid"),
+                });
+                return false;
+            }
+        };
         let Some(log) = &self.core.log else { return false };
         let e = &log.entry;
+        let solar_time = time.clone().unwrap_or_else(oxilog_core::time::now_utc);
         let result = (|| {
             // Dane stacji pochodzą z aktywnego profilu (enforce-qso-profile-fields).
             let overrides = match log.session.active_profile() {
@@ -2458,7 +2581,7 @@ impl App {
                 // Układ Contest nie ma pola mocy: wartość z układu Standard nie trafia do QSO
                 // (trim-station-fields D3).
                 tx_pwr: if self.active_contest.is_some() { None } else { crate::fields::parse_power(&e.tx_pwr)? },
-                solar: self.qso_solar(e.call.trim(), &oxilog_core::time::now_utc(), SolarIndices::default()),
+                solar: self.qso_solar(e.call.trim(), &solar_time, SolarIndices::default()),
                 // Układ Contest nie pokazuje propagacji, więc wartości z układu Standard zostają
                 // tylko w formularzu (add-qso-propagation-entry D5).
                 prop: if self.active_contest.is_some() { Default::default() } else { e.propagation()? },
@@ -2502,7 +2625,8 @@ impl App {
         })();
         match result {
             Ok(q) => {
-                self.core.send(Request::SaveQso(Box::new(q)), Kind::QsoSaved);
+                let manual_time = time.is_some();
+                self.core.send(Request::SaveQso { qso: Box::new(q), time }, Kind::QsoSaved { manual_time });
                 if let Some(log) = &mut self.core.log {
                     log.entry.next_generation();
                 }
@@ -2538,6 +2662,7 @@ impl App {
     }
 
     fn edit_save(&mut self) {
+        let space_weather = self.space_weather;
         let Some(edit) = self.core.log.as_mut().and_then(|l| l.edit.as_mut()) else { return };
         if edit.confirming_delete || edit.deleting {
             return;
@@ -2581,6 +2706,10 @@ impl App {
                 qth: Some(edit.qth.clone()),
                 comment: Some(edit.comment.clone()),
                 tx_pwr: crate::fields::parse_power(&edit.tx_pwr)?,
+                solar: space_weather
+                    .zip(oxilog_core::time::parse_utc(&edit.qso_time.trim().to_uppercase()))
+                    .map(|(sw, t)| sw.for_qso(t))
+                    .unwrap_or_default(),
                 prop_mode: Some(edit.prop_mode.clone()),
                 sat_name: Some(edit.sat_name.clone()),
                 band_rx: Some(edit.band_rx.clone()),
@@ -3713,6 +3842,64 @@ impl App {
         self.core.send(Request::LastDownload { key: id.key().to_owned() }, Kind::Service(id));
     }
 
+    /// Znaki stacji występujące w QSO logu, wielkimi literami (add-clublog-oqrs D2).
+    fn station_calls(&self) -> Vec<String> {
+        let rows = self.core.log.iter().flat_map(|l| &l.rows);
+        let calls: std::collections::BTreeSet<String> =
+            rows.filter_map(|r| r.station.text("station_call")).map(|c| c.trim().to_uppercase()).filter(|c| !c.is_empty()).collect();
+        calls.into_iter().collect()
+    }
+
+    /// Polecenie „Pobierz zamówienia OQRS z Club Log”.
+    fn download_orders(&mut self) -> Task<Message> {
+        use crate::services::{Action, ServiceId, start_entry};
+        let Some(log) = self.core.log.as_ref().map(|l| l.info.log_id) else { return Task::none() };
+        if self.service_start(ServiceId::ClubLog).is_none() {
+            return Task::none();
+        }
+        crate::services::log(&[start_entry(ServiceId::ClubLog, &Action::Orders)]);
+        let download = crate::clublog::download_orders(&self.settings.services.clublog, self.station_calls());
+        Task::perform(download, move |r| Message::OrdersDownloaded(log, r))
+    }
+
+    /// Pobrane zamówienia: oznaczenie kart w logu, dla którego były pobrane.
+    fn orders_downloaded(&mut self, log: Uuid, result: Result<crate::clublog::Orders, crate::services::ServiceError>) {
+        use crate::services::{ServiceError, ServiceId};
+        match result {
+            Ok(mut orders) if self.core.log.as_ref().is_some_and(|l| l.info.log_id == log) => {
+                let records = std::mem::take(&mut orders.records);
+                self.services.orders = orders;
+                self.core.send(Request::ApplyCardOrders { orders: records }, Kind::Service(ServiceId::ClubLog));
+            }
+            Ok(_) => self.service_done(ServiceId::ClubLog, Err(ServiceError::Protocol(tr!("service-orders-log-closed")))),
+            Err(e) => self.service_done(ServiceId::ClubLog, Err(e)),
+        }
+    }
+
+    /// Oznaczone zamówienia: raport i odświeżona lista QSO (add-clublog-oqrs D6).
+    fn orders_applied(&mut self, r: &oxilog_core::qsl::CardOrderReport) {
+        use crate::services::{Outcome, ServiceId};
+        let fetched = std::mem::take(&mut self.services.orders);
+        let orders = r.orders + fetched.other_call;
+        let mut lines = vec![
+            tr!("report-orders-records", count = orders),
+            tr!("report-orders-marked", count = r.marked),
+            tr!("report-orders-unchanged", count = r.unchanged),
+            tr!("report-orders-other-call", count = fetched.other_call),
+            tr!("report-orders-unmatched", count = r.unmatched.len()),
+        ];
+        if !fetched.not_on_account.is_empty() {
+            lines.push(tr!("report-orders-not-on-account", calls = fetched.not_on_account.join(", ")));
+        }
+        if let Some(log) = &mut self.core.log {
+            log.show_report(tr!("report-orders-title"), lines, crate::state::qsl_problems(&r.unmatched));
+        }
+        if r.marked > 0 {
+            self.core.send(Request::ListQsoRows, Kind::Load);
+        }
+        self.service_done(ServiceId::ClubLog, Ok(Outcome::Orders { orders, marked: r.marked }));
+    }
+
     /// Koniec działania serwisu: stan po wyniku, wpisy Dziennika i pasek stanu (`on_result`).
     fn service_done(&mut self, id: crate::services::ServiceId, result: Result<crate::services::Outcome, crate::services::ServiceError>) {
         self.services.uploading.remove(&id);
@@ -3753,6 +3940,10 @@ impl App {
             }
             ServiceEvent::Downloaded(id, report) => {
                 self.service_done(id, Ok(crate::services::download_outcome(&report)));
+                Task::none()
+            }
+            ServiceEvent::Orders(report) => {
+                self.orders_applied(&report);
                 Task::none()
             }
             ServiceEvent::Failed(id, reason) => {
@@ -3796,12 +3987,23 @@ impl App {
 
     /// Polecenia serwisów w menu QSL i Synchronizacja dla bieżącego stanu (menu w oknie i menu macOS).
     pub(crate) fn service_menu(&self) -> Vec<crate::services::MenuCommand> {
-        crate::services::menu_commands(&crate::services::accounts(&self.settings, self.tqsl.as_deref()), &self.services, self.core.log.is_some())
+        crate::services::menu_commands(&crate::services::accounts(&self.settings, self.tqsl.as_deref()), &self.services, self.core.log.is_some() && !self.offline())
+    }
+
+    /// Pierwszy widoczny wiersz przewiniętej tabeli i jego miejsce; na początku listy `None`,
+    /// żeby nowe QSO były widoczne.
+    fn first_visible(&self, table: TableId) -> Option<(Uuid, usize)> {
+        let log = self.core.log.as_ref()?;
+        let view = if table == TableId::Log { &log.view } else { &log.award.view };
+        let n = (self.scroll[table as usize] / crate::table::ROW_H) as usize;
+        let row = view.get(n).filter(|_| n > 0)?;
+        Some((log.rows.get(*row)?.id, n))
     }
 
     fn after_update(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
         let mut fx = Effects::default();
+        let anchors = [TableId::Log, TableId::Award].map(|t| (t, self.first_visible(t)));
         self.core.poll(&mut fx);
         for (log_id, profile) in std::mem::take(&mut fx.profile_changes) {
             if let Some(id) = profile {
@@ -3884,6 +4086,16 @@ impl App {
         }
         if let Some(log) = &mut self.core.log {
             log.refresh_views(self.ws.is_open(WindowKind::AwardContacts));
+            if fx.keep_scroll && !fx.opened {
+                for (table, anchor) in anchors {
+                    let Some((id, old)) = anchor else { continue };
+                    let view = if table == TableId::Log { &log.view } else { &log.award.view };
+                    let Some(new) = view.iter().position(|&i| log.rows[i].id == id).filter(|new| *new != old) else { continue };
+                    let y = (self.scroll[table as usize] + (new as f32 - old as f32) * crate::table::ROW_H).max(0.0);
+                    self.scroll[table as usize] = y;
+                    tasks.push(operation::scroll_to(table.scroll_id(), iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(y) }));
+                }
+            }
             if log.edit.is_none() {
                 self.ws.close(WindowKind::EditQso);
             }
@@ -3973,13 +4185,14 @@ impl App {
         }
 
         #[cfg(target_os = "macos")]
-        let services = self.service_menu();
+        let (services, online) = (self.service_menu(), !self.offline());
         #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             let open = WindowKind::MENU.iter().map(|k| self.ws.is_open(*k)).collect();
             let app_log = self.ws.is_open(WindowKind::AppLog);
             menu.update(crate::menu_macos::MenuState {
                 has_log: self.core.log.is_some(),
+                online,
                 sharing: self.sync.share.is_some(),
                 mode: self.ws.mode(),
                 open,
@@ -4349,6 +4562,13 @@ mod qsl_print_tests;
 #[cfg(test)]
 #[path = "card_sent_tests.rs"]
 mod card_sent_tests;
+
+#[cfg(test)]
+#[path = "manual_time_tests.rs"]
+mod manual_time_tests;
+#[cfg(test)]
+#[path = "clublog_orders_tests.rs"]
+mod clublog_orders_tests;
 
 #[cfg(test)]
 #[path = "column_resize_tests.rs"]
@@ -4773,10 +4993,10 @@ mod integration {
         use crate::state::{ClubLogEdit, LoginEdit};
         use Command::{ServiceDownload as Down, ServiceUpload as Up};
         use ServiceId::{ClubLog, Eqsl, Lotw};
-        const ALL: [Command; 5] = [Up(Lotw), Down(Lotw), Up(Eqsl), Down(Eqsl), Up(ClubLog)];
+        const ALL: [Command; 6] = [Up(Lotw), Down(Lotw), Up(Eqsl), Down(Eqsl), Up(ClubLog), Command::ClubLogOrders];
         // Polecenia widoczne w obu menu paska i te z nich, które są dostępne.
         let shown = |app: &App| -> (Vec<Command>, Vec<Command>) {
-            let service = |menu: &str| crate::menubar::entries(app, menu).into_iter().filter(|e| matches!(e.command, Up(_) | Down(_))).collect::<Vec<_>>();
+            let service = |menu: &str| crate::menubar::entries(app, menu).into_iter().filter(|e| matches!(e.command, Up(_) | Down(_) | Command::ClubLogOrders)).collect::<Vec<_>>();
             let all: Vec<_> = service("menu-qsl").into_iter().chain(service("menu-sync")).chain(service("menu-log")).collect();
             (all.iter().map(|e| e.command).collect(), all.iter().filter(|e| e.enabled).map(|e| e.command).collect())
         };
@@ -4816,7 +5036,7 @@ mod integration {
         // „Club Log w menu Synchronizacja” i „Menu Log bez serwisów”.
         let sync = crate::menubar::entries(&app, "menu-sync");
         let items: Vec<_> = sync.iter().map(|e| (e.separated, e.label.trim(), e.enabled)).collect();
-        assert_eq!(items, [(false, "Udostępnij log", true), (false, "Logi w sieci…", true), (true, "Wyślij oczekujące do Club Log", false)]);
+        assert_eq!(items, [(false, "Udostępnij log", true), (false, "Logi w sieci…", true), (true, "Wyślij oczekujące do Club Log", false), (false, "Pobierz zamówienia OQRS z Club Log", false)]);
         let log_menu: Vec<_> = crate::menubar::entries(&app, "menu-log").iter().map(|e| e.command).collect();
         assert_eq!(log_menu, Command::LOG_MENU.map(|(cmd, _)| cmd));
         drop(app);
@@ -5191,7 +5411,7 @@ mod integration {
     }
 
     /// Kolumny pogody kosmicznej zapisanego QSO odczytane prosto z SQLite.
-    async fn solar_columns(path: &Path, call: &str) -> (Option<i64>, Option<i64>, Option<i64>) {
+    pub(super) async fn solar_columns(path: &Path, call: &str) -> (Option<i64>, Option<i64>, Option<i64>) {
         use sqlx::Row;
         let url = format!("sqlite://{}?mode=ro", path.display());
         let mut db = <sqlx::SqliteConnection as sqlx::Connection>::connect(&url).await.unwrap();
@@ -6131,7 +6351,7 @@ mod integration {
         let id = app.core.log.as_ref().unwrap().rows.iter().find(|r| r.call == "DL1ABC").unwrap().id;
 
         // Lokator poprawiony według karty.
-        edit(&mut app, id, vec![Message::Edit(EditField::Grid, "JO91".into()), Message::EditQsl(QslKind::Card, true)]).await;
+        edit(&mut app, id, vec![Message::Edit(EditField::Grid, "JO91".into()), Message::EditQsl(QslKind::Card, oxilog_core::model::QslRcvd::Yes)]).await;
         expect(&mut app, "JO70 JO91+", "", 2).await;
         drop(app.view(window));
         // „Oznaczenie łączności satelitarnej” i „Wyczyszczenie propagacji”.

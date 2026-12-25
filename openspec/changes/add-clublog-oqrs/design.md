@@ -2,79 +2,102 @@
 
 ## Context
 
-- `add-online-services` daje przebieg pobierania potwierdzeń: `ConfirmationSource::download(since) -> ADIF`, potem `Logbook::import_downloaded_confirmations(source, key, adif, at)`, który dopasowuje rekordy do QSO (`qsl::plan`), zapisuje potwierdzenia i datę ostatniego pobrania w jednej transakcji, a aplikacja pokazuje raport i wpisy w Dzienniku.
-- `add-clublog-upload` daje token Club Log, transport HTTPS z atrapą w testach (D6), obsługę 401, 403 i 429 oraz zasadę, że log Club Log to znak stacji QSO (D8).
-- Karta QSL w QSO to dziś `Confirmation { rcvd, date }` z kolumn `qsl_rcvd` i `qslrdate`. Import ADIF przyjmuje tylko `QSL_RCVD` Y; każda inna wartość trafia do pól dodatkowych.
-- Club Log REST API: `GET https://clublog.org/api/v1/logs/{call}/oqrs-matches` z parametrami `since` (czas otrzymania zamówienia, ISO 8601), `limit` (zwykle 1000, najwyżej 5000) i `cursor`. Próbki odpowiedzi z 2026-12-20 są w `crates/app/tests/data/clublog/oqrs-*.json`, ze znakiem konta zamienionym na SP9ABC.
+- `QslRcvd` ma już stany N, Y, R i I. Przechowuje je baza, ADIF i synchronizacja, a R i I nie potwierdzają QSO. Edycja QSO zachowuje R i I, ale ich nie pokazuje, a kolumna „Karta QSL” jest przy nich pusta.
+- `qsl::plan` dopasowuje rekordy ADIF do QSO po znaku korespondenta, paśmie, grupie emisji i czasie ±30 min, bez znaku stacji.
+- Club Log ma w programie token, transport HTTPS z atrapą w testach oraz obsługę 401, 403 i 429.
+- `GET https://clublog.org/api/v1/logs/{call}/oqrs-matches` zwraca `{"matches": [{"call", "dxcall", "qsodate", "band", "mode"}], "next_cursor"}`. Parametry: `since`, `limit`, `cursor`. Bez `since` odpowiedź obejmuje wszystko. Próbki są w `crates/app/tests/data/clublog/oqrs-*.json`, ze znakiem konta zamienionym na SP9ABC.
 
 ## Kierunek zamówień
 
-Dokumentacja Club Log opisuje `oqrs-matches` jako „kto prosił Ciebie o kartę”, ale odpowiedź dla znaku zwykłego operatora zawiera jego zamówienia u ekspedycji: `call` to ekspedycja (J51A, TJ1GD), a `dxcall` to znak konta. Operator potwierdził, że to karty, które sam zamówił. Dlatego zamówienie oznacza kartę od korespondenta jako „zamówioną” (`QSL_RCVD=R`), a nie prośbę korespondenta (`QSL_SENT=R`).
+Dokumentacja Club Log opisuje `oqrs-matches` jako listę stacji, które proszą operatora o kartę. Porównanie z kontem operatora z 2026-12-25 pokazuje co innego:
+
+- wszystkie 10 wierszy to QSO z 5 stacjami, u których operator sam zamówił karty (zakładka Outbound),
+- `call` to stacja, u której karta jest zamówiona, a `dxcall` to znak operatora,
+- dwie prośby przez biuro do operatora (zakładka Inbound) nie przyszły,
+- API nie zwróciło wszystkich zamówień z zakładki Outbound i nie podaje ich statusu,
+- każdy wiersz pasuje do QSO w logu, z różnicą czasu do 2 min 15 s.
+
+Wiersz oznacza więc `QSL_RCVD` R, a nie `QSL_SENT`. **Nie wiadomo**, co API zwraca, gdy ktoś zamówi kartę direct u operatora, bo konto nie miało takiej prośby. Rozstrzyga to próba z D1.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Jednym poleceniem oznaczyć w logu karty zamówione przez OQRS.
-- Stan „zamówiona” w QSO, Edycji QSO i ADIF, także bez Club Log.
+- Stan „zamówiona” widoczny i ustawiany także bez Club Log.
+- Dopasowanie w obrębie znaku stacji wspólne z `add-clublog-oqrs-bureau`.
 
 **Non-Goals:**
-- Dopasowania logów (`/matches`) i stan LoTW z Club Log (`/lotw-state`).
-- Stan wysyłania własnych kart (`QSL_SENT`): zmiana `add-qsl-card-sending`.
-- Widok albo filtr kart zamówionych.
+- Wykrywanie, że zamówiona karta przyszła albo że zamówienie anulowano.
+
+## Wpływ na bazę
+
+| Działanie | `qsl_rcvd` | `qslrdate` |
+|---|---|---|
+| Pobranie zamówienia, karta nieotrzymana | N → R | pusta |
+| Pobranie, karta zamówiona, otrzymana albo pomijana | R, Y, I bez zmian | bez zmian |
+| Edycja QSO: „zamówiona” | → R | pusta |
+| Edycja QSO: „otrzymana” | → Y | podana data albo dzisiejsza |
+| Edycja QSO: „nieotrzymana” | → N | pusta |
+| Edycja QSO: „pomijana” | → I | pusta |
+| Kolumna „Karta QSL” w oknie Log | tylko odczyt | tylko odczyt |
+
+Pobranie nie zmienia `qsl_sent`, `qslsdate`, `qsl_sent_via`, `qsl_via` ani kolumn LoTW, eQSL i Club Log. Nie zapisuje też daty w `service_sync`.
 
 ## Decisions
 
-### D1. Stan karty „zamówiona”
+### D1. Próba z prośbą direct
 
-`Confirmation` dostaje pole `requested: bool`, używane tylko dla karty QSL. Kolumna `qsl_rcvd` przechowuje literę ADIF: `Y` (otrzymana, z datą `qslrdate`), `R` (zamówiona, bez daty) albo `N` (nieotrzymana, wartość domyślna). Kolumna z `NOT NULL` i listą dozwolonych liter pochodzi ze zmiany `add-qsl-card-sending`, więc ta zmiana nie zmienia schematu.
+Próba odbywa się po napisaniu pobierania i oznaczania (decyzja operatora z 2026-12-25), ale przed zakończeniem zmiany. Operator włącza w Club Log przyjmowanie próśb direct, a inna stacja, z którą ma QSO w Club Log, zamawia u niego kartę direct. Odpowiedź API sprzed prośby porównuje się z odpowiedzią po niej.
 
-- „Otrzymana” ma pierwszeństwo: zapis karty otrzymanej czyści „zamówiona”, a import zamówień nigdy nie zmienia karty otrzymanej.
-- DXCC i dyplomy liczą tylko `rcvd`, więc karta zamówiona nie potwierdza QSO.
-- ADIF: import `QSL_RCVD` R ustawia `requested` bez pola dodatkowego. Eksport karty zamówionej to `QSL_RCVD` R bez `QSLRDATE`. `LOTW_QSL_RCVD` i `EQSL_QSL_RCVD` z R zostają polami dodatkowymi jak dotąd.
-- Edycja QSO: zamiast pola wyboru karty jest wybór „nieotrzymana / zamówiona / otrzymana”, a data tylko przy „otrzymana”. LoTW i eQSL zostają polami wyboru.
+| Wynik | Skutek |
+|---|---|
+| Brak nowego wiersza | API podaje tylko własne zamówienia; design bez zmian |
+| Nowy wiersz z `dxcall` innym niż znak z zapytania | można go odróżnić; wystarcza pominięcie z D2 |
+| Nowy wiersz w tym samym układzie co własne zamówienie | dane są niejednoznaczne: prośba fałszywie oznaczyłaby `qsl_rcvd` jako R |
 
-### D2. Które znaki i jakie zapytania
+W trzecim przypadku zasady ustala się z operatorem i poprawia w spec i w kodzie. Możliwości: lista zamówień do zatwierdzenia przed zapisem, odjęcie próśb z pliku „OQRS ADIF Download” albo rezygnacja z pobierania. Fałszywe R nie potwierdza QSO i nie zmienia karty otrzymanej, ale pokazuje zamówienie, którego nie było.
 
-Program pyta o każdy znak stacji, który występuje w QSO logu (efektywny znak: nadpisany w QSO albo z Profilu QSO, wielkimi literami, bez pustych). Znak ze `/` idzie w ścieżce bez kodowania ukośnika, jak w dokumentacji (`/logs/VP8/G7VJR/...`); pozostałe znaki ścieżki są kodowane.
+Stan karty w Edycji QSO i w oknie Log nie zależy od wyniku.
 
-Dla każdego znaku: `GET .../oqrs-matches?since=<data>T00:00:00Z&limit=1000`, a dopóki `next_cursor` nie jest `null`, kolejne strony z `cursor`. Odpowiedź 200 to `{"matches": [{"call", "dxcall", "qsodate", "band", "mode"}], "next_cursor"}`. Zapytania idą kolejno, jedno na raz. Każda strona to jedno zapytanie z ogólnego limitu Club Log (500 na dobę UTC), więc znaki i strony są liczone w Dzienniku.
+### D2. Zapytania
 
-`since` to data ostatniego udanego pobrania z `add-online-services` (`YYYYMMDD`) od północy UTC. Zamówienia z dnia ostatniego pobrania przychodzą ponownie, co niczego nie psuje (D4). Bez wcześniejszego pobrania program pomija `since` i dostaje całą zaległość.
+Program pyta kolejno o każdy efektywny znak stacji z QSO logu, wielkimi literami. `/` w ścieżce nie jest kodowany, zgodnie z dokumentacją. Zapytanie ma `limit=1000`, a kolejne strony `cursor`, dopóki `next_cursor` nie jest `null`.
 
-Odpowiedzi:
-- 403 → znak spoza konta: pominięty, z wpisem DEBUG i w raporcie, a pobieranie trwa dla pozostałych znaków,
-- 401 → `AuthRejected`, 429 → `RateLimited` z `Retry-After`, inne kody, błąd sieci albo nieczytelna odpowiedź → błąd. Każdy z nich przerywa całe pobieranie, zanim cokolwiek się zapisze.
+Program nie wysyła `since` i nie pamięta daty pobrania. Lista jest krótka, a data gubiłaby zamówienia do QSO dodanych do logu później i do znaków dodanych później do konta.
+
+- Wiersz z `dxcall` innym niż znak z zapytania jest pomijany i liczony.
+- 403 → znak spoza konta: pominięty i podany w raporcie.
+- 401 → `AuthRejected`, 429 → `RateLimited`, pozostałe kody, błąd sieci i nieczytelna odpowiedź → błąd. Każdy z nich przerywa działanie przed zapisem czegokolwiek.
 
 ### D3. Zamówienia jako ADIF
 
-`ConfirmationSource` Club Log zwraca ADIF zbudowany z wierszy wszystkich znaków: `STATION_CALLSIGN` = `dxcall`, `CALL` = `call`, `QSO_DATE` i `TIME_ON` z `qsodate`, `BAND` = pasmo w metrach z literą `M` (`17` → `17M`, `70` i `23` w centymetrach), `MODE` = `mode`, `QSL_RCVD` = R. Dzięki temu dopasowanie, zapis, data ostatniego pobrania, raport i Dziennik idą wspólnym przebiegiem z LoTW i eQSL. Znaki spoza konta wracają do aplikacji obok ADIF.
+Wiersze zmieniają się w rekordy ADIF: `STATION_CALLSIGN` z `dxcall`, `CALL`, `QSO_DATE` i `TIME_ON` z `qsodate`, `BAND`, `MODE`, `QSL_RCVD` R. Pasmo z Club Log to metry, a 70, 23 i 13 to centymetry. Dzięki temu dopasowanie i problematyczne wpisy działają na tym samym typie co przy innych importach.
 
-### D4. Dopasowanie w obrębie znaku stacji
+### D4. Dopasowanie i zapis
 
-Nowe źródło `QslSource::ClubLogOqrs`:
-- `MatchRow` dostaje znak stacji. Dla tego źródła wiersze pochodzą z `qso_effective` (efektywny znak stacji), a rekord pasuje tylko do QSO, którego znak stacji równa się `STATION_CALLSIGN` rekordu. Poza tym zasady dopasowania są te same co dla LoTW i eQSL (znak, pasmo, grupa emisji, czas ±30 min, dokładna emisja ma pierwszeństwo).
-- „Już potwierdzone” to karta otrzymana albo już zamówiona: takie QSO trafia do licznika bez zmian.
-- Zapis: `UPDATE qso SET qsl_rcvd = 'R' WHERE id = ? AND qsl_rcvd NOT IN ('Y', 'R')`, bez zmiany `qslrdate`.
+Wybór najlepszego QSO jest wspólną funkcją wydzieloną z `qsl::plan`; kandydatami są tylko QSO z tym samym efektywnym znakiem stacji. Tej samej funkcji potrzebuje `add-clublog-oqrs-bureau`, więc wydziela ją zmiana zrobiona wcześniej. Kolejny wiersz o to samo QSO jest liczony jako „bez zmian”.
 
-### D5. Polecenie i raport
+Zapis to jedna transakcja: `UPDATE qso SET qsl_rcvd = 'R' WHERE id = ? AND qsl_rcvd = 'N'`. Warunek chroni kartę oznaczoną w międzyczasie. „Pomijana” zostaje, bo operator wybrał ją świadomie.
 
-Polecenie ma własną etykietę „Pobierz zamówienia OQRS z Club Log”: `Account` dostaje etykietę polecenia pobierania zależną od serwisu. Raport to raport pobierania potwierdzeń z innymi nazwami liczników (zamówienia, oznaczone jako zamówione, bez zmian, bez pasującego QSO) i dodatkową listą znaków spoza konta.
+Zamówienia mają własną ścieżkę zapisu zamiast nowego `QslSource`: źródła potwierdzeń ustawiają Y z datą i zapisują datę pobrania, a tu nie ma żadnej z tych rzeczy.
 
-### D6. Wpisy w Dzienniku
+### D5. Edycja QSO i okno Log
 
-Wpisy tylko do Dziennika są po angielsku:
-- DEBUG z zapytaniem każdej strony: `Club Log: OQRS request: GET <adres z parametrami>; Authorization: Bearer <hidden>; User-Agent: OxiLog/<wersja>`,
-- DEBUG z odpowiedzią: `Club Log: OQRS SP9ABC: HTTP 200, 3 row(s), next page`,
-- DEBUG o znaku spoza konta: `Club Log: OQRS SP9ABC/P: callsign not on the account, skipped`.
+Karta od korespondenta ma listę: „nieotrzymana”, „zamówiona”, „otrzymana”, „pomijana”. Pole daty jest czynne tylko przy „otrzymana”. Bez „pomijana” lista pokazywałaby zaimportowane I jako coś innego. LoTW i eQSL zachowują pole „otrzymane”, bo ich stan ustawia serwis.
 
-Start, podsumowanie i błędy idą wspólnym przebiegiem `add-online-services`.
+Kolumna „Karta QSL” pokazuje „zamówiona” przy R, a przy N i I zostaje pusta. W sortowaniu zamówione są razem, między pustymi a otrzymanymi.
+
+### D6. Dziennik
+
+Wpisy tylko do Dziennika:
+- DEBUG: `Club Log: OQRS request: GET <adres z parametrami>; Authorization: Bearer <hidden>; User-Agent: <wysłana wartość>`,
+- DEBUG: `Club Log: OQRS SP9ABC: HTTP 200, 3 row(s), next page`,
+- DEBUG: `Club Log: OQRS SP9ABC/P: callsign not on the account, skipped`,
+- WARN: `Club Log: OQRS SP9ABC: 1 row(s) for another callsign skipped`.
 
 ## Risks / Trade-offs
 
-- [Dokumentacja i odpowiedź Club Log opisują kierunek zamówień różnie] → Kierunek ustalony na próbkach i potwierdzony przez operatora. Gdyby Club Log zwracał dla ekspedycji zamówienia od innych, wiersze z `dxcall` innym niż znak z zapytania zostaną pominięte (z wpisem DEBUG), zamiast oznaczyć złe QSO.
-- [Wiele znaków stacji w logu zużywa ogólny limit 500 zapytań na dobę] → Jedno zapytanie na znak przy kolejnych pobraniach (`since`). Przy 429 pobieranie kończy się błędem bez zmian w logu.
-- [Pasmo w metrach z Club Log nie odpowiada wprost polu `BAND`] → Tabela odwzorowania z testem dla każdego pasma Club Log.
-
-## Migration Plan
-
-Nie dotyczy: kolumna `qsl_rcvd` już przechowuje literę ADIF; wartości `R` z wcześniejszych importów są dziś w `adif_extra` i do wersji 1.0 nie są przenoszone.
+- [Prośba direct innej stacji wygląda jak własne zamówienie] → Próba z D1 przed zakończeniem zmiany; do tego czasu ostrzega o tym `docs/club-log.md`.
+- [API nie zwraca wszystkich zamówień] → Stan „zamówiona” można ustawić w Edycji QSO; dokumentacja o tym mówi.
+- [Zamówienie anulowane w Club Log zostaje w logu jako R] → Operator zmienia stan w Edycji QSO, ale następne pobranie ustawi R ponownie, jeśli API nadal zwraca ten wiersz.
+- [Brak znaku w `User-Agent` grozi blokadą dostępu] → Osobna zmiana, konieczna przed użyciem pobierania na prawdziwym koncie.
+- [Wiele znaków stacji zużywa limit 500 zapytań na dobę] → Zwykle jedno zapytanie na znak; 429 kończy pobieranie bez zmian w logu.

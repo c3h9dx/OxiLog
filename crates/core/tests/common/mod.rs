@@ -10,7 +10,7 @@ use oxilog_core::{Log, Logbook, NewQso, Qso, QsoProfile, StationValues};
 /// Nowy log: w pamięci, a ze zmienną `OXILOG_TEST_POSTGRES` na serwerze PostgreSQL.
 pub async fn new_log() -> Log {
     match postgres::empty().await {
-        Some(c) => Log::create_postgres(&c).await.unwrap(),
+        Some(c) => Log::create_postgres(&c, &postgres::copies()).await.unwrap(),
         None => Log::create_in_memory().await.unwrap(),
     }
 }

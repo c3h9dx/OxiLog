@@ -6,8 +6,9 @@ use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{Space, button, column, container, mouse_area, responsive, row, rule, scrollable, text, tooltip};
 use iced::{Color, Element, Fill, Font, Size, Theme};
 use oxilog_core::QsoRow;
-use oxilog_core::model::{Confirmation, SentView, UploadService};
+use oxilog_core::model::{Confirmation, QslRcvd, SentView, UploadService};
 use oxilog_core::station_fields::STATION_FIELDS;
+use oxilog_core::store::PendingState;
 
 use crate::app::{App, Message, TableId};
 use crate::column_menu::{ColumnMenu, RightClickArea};
@@ -235,6 +236,7 @@ fn cell_text(q: &QsoRow, column: Column) -> String {
         Column::Comment => opt(&q.comment),
         Column::LotwRcvd => rcvd(&q.qsl.lotw),
         Column::EqslRcvd => rcvd(&q.qsl.eqsl),
+        Column::CardRcvd if q.qsl.card.rcvd == QslRcvd::Requested => crate::ui::card_rcvd_label(QslRcvd::Requested),
         Column::CardRcvd => rcvd(&q.qsl.card),
         Column::Sent(service) => {
             let sent = q.upload.get(service);
@@ -258,6 +260,15 @@ fn cell_text(q: &QsoRow, column: Column) -> String {
 /// Czy komórka pokazuje pole stacji nadpisane w QSO.
 fn is_overridden(q: &QsoRow, column: Column) -> bool {
     matches!(column, Column::Station(i) if q.is_overridden(STATION_FIELDS[i].column))
+}
+
+/// Znak i opis QSO, którego nie ma jeszcze na serwerze (add-postgres-sync D8).
+pub(crate) fn buffer_mark(state: PendingState) -> (&'static str, String) {
+    match state {
+        PendingState::Waiting => ("⏳", tr!("buffer-waiting")),
+        PendingState::Uncertain => ("❓", tr!("buffer-uncertain")),
+        PendingState::Rejected => ("⚠", tr!("buffer-rejected")),
+    }
 }
 
 fn cell<'a>(content: impl Into<Element<'a, Message>>, width: f32) -> Element<'a, Message> {
@@ -330,12 +341,21 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
     }
     for (n, &i) in idx[first..first + count].iter().enumerate() {
         let q = &log.rows[i];
-        let cells = columns.iter().zip(&widths).map(|(&col, &w)| {
+        let mark = log.buffer.get(&q.id).map(|p| buffer_mark(p.state));
+        let cells = columns.iter().zip(&widths).enumerate().map(|(n, (&col, &w))| {
             let mut t = text(cell_text(q, col)).size(13).wrapping(text::Wrapping::None);
             if col == Column::Call {
                 t = t.font(bold());
             }
-            cell(if is_overridden(q, col) { t.color(OVERRIDDEN) } else { t }, w)
+            let t = if is_overridden(q, col) { t.color(OVERRIDDEN) } else { t };
+            // Stan bufora w pierwszej kolumnie, bo każdą inną można ukryć.
+            match mark.as_ref().filter(|_| n == 0) {
+                Some((icon, hint)) => {
+                    let hint = container(text(hint.clone()).size(12)).padding(4).style(container::rounded_box);
+                    cell(row![tooltip(text(*icon).size(13), hint, tooltip::Position::Bottom), t].spacing(4), w)
+                }
+                None => cell(t, w),
+            }
         });
         let selected = log.selected == Some(q.id);
         let odd = (first + n) % 2 == 1;
@@ -359,6 +379,7 @@ fn table_in(app: &App, table: QsoTable, size: Size) -> Element<'_, Message> {
     body = body.push(Space::new().height((idx.len() - first - count) as f32 * ROW_H));
 
     let rows = scrollable(body.width(total))
+        .id(which.scroll_id())
         .direction(vertical_bar())
         .width(scroll_width)
         .height(Fill)
@@ -377,7 +398,7 @@ mod tests {
     use crate::listview::test_row;
     use crate::settings::Settings;
     use oxilog_core::StationValues;
-    use oxilog_core::model::SentState;
+    use oxilog_core::model::{Confirmations, SentState};
 
     /// Nagłówek każdej kolumny, ze strzałką sortowania, mieści się w podstawowej szerokości.
     #[test]
@@ -492,6 +513,12 @@ mod tests {
         q.upload.lotw.date = None;
         q.qsl.lotw.date = None;
         assert_eq!((cell_text(&q, sent).as_str(), cell_text(&q, Column::LotwRcvd).as_str()), ("wysłane", "otrzymane"));
+        // „Zamówiona karta”: tylko w kolumnie karty; pomijana jest pusta.
+        for (state, card) in [(QslRcvd::Requested, "zamówiona"), (QslRcvd::Ignored, ""), (QslRcvd::No, "")] {
+            q.qsl = Confirmations::default();
+            (q.qsl.card.rcvd, q.qsl.lotw.rcvd) = (state, state);
+            assert_eq!((cell_text(&q, Column::CardRcvd).as_str(), cell_text(&q, Column::LotwRcvd).as_str()), (card, ""), "{state:?}");
+        }
         q.upload.clublog = SentState { code: Some('M'), date: Some("20260501".into()) };
         assert_eq!(cell_text(&q, Column::Sent(UploadService::ClubLog)), "zmienione po wysłaniu", "data tylko przy „wysłane”");
         // Pusta wartość to pusta komórka; stan wysłania jest zawsze znany.

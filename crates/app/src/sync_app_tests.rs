@@ -164,7 +164,7 @@ fn nazwa_stanowiska() {
 async fn udostepnianie_z_menu() {
     let (app, _task) = App::boot_with(Settings::default().upgraded(Lang::Pl), None);
     let items = crate::menubar::entries(&app, "menu-sync");
-    assert_eq!(items.iter().map(|e| e.command).collect::<Vec<_>>(), [Command::ShareLog, Command::NetworkLogs, Command::ServiceUpload(crate::services::ServiceId::ClubLog)]);
+    assert_eq!(items.iter().map(|e| e.command).collect::<Vec<_>>(), [Command::ShareLog, Command::NetworkLogs, Command::ServiceUpload(crate::services::ServiceId::ClubLog), Command::ClubLogOrders]);
     assert!(items.iter().all(|e| !e.enabled && e.command.needs_log()));
 
     let (path, log_id, _) = log_with_profile("Dom").await;

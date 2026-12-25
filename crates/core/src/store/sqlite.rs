@@ -48,7 +48,7 @@ fn bind_value<'q>(q: Q<'q>, ty: FieldType, v: Option<Value>) -> Q<'q> {
 
 /// Odczytuje profile i QSO na jednym połączeniu (add-log-sync-import D1). Wiersz z samej
 /// tabeli `qso` ma w kolumnach stacji surowe nadpisania.
-async fn read_snapshot(conn: &mut sqlx::SqliteConnection) -> Result<LogSnapshot> {
+pub(super) async fn read_snapshot(conn: &mut sqlx::SqliteConnection) -> Result<LogSnapshot> {
     let rows = sqlx::query("SELECT * FROM qso_profile ORDER BY id").fetch_all(&mut *conn).await?;
     let profiles = rows.iter().map(read_profile).collect::<Result<_>>()?;
     let sql = format!("SELECT q.*, {} FROM qso AS q ORDER BY q.qso_time, q.id", override_flags());
@@ -69,7 +69,7 @@ async fn extra_without(tx: &mut sqlx::SqliteConnection, id: Uuid, names: &[&str]
 }
 
 /// Zapytanie wstawiające QSO ze wszystkimi kolumnami zapisu.
-fn profile_insert_query(p: &QsoProfile) -> Q<'_> {
+pub(super) fn profile_insert_query(p: &QsoProfile) -> Q<'_> {
     let sql = format!(
         "INSERT INTO qso_profile (id, name, locked, {}) VALUES (?, ?, ?{})",
         cols(""),
@@ -79,7 +79,7 @@ fn profile_insert_query(p: &QsoProfile) -> Q<'_> {
     bind_station(q, &p.station)
 }
 
-fn insert_query(r: &QsoRecord) -> Q<'_> {
+pub(super) fn insert_query(r: &QsoRecord) -> Q<'_> {
     let sql = format!(
         "INSERT INTO qso (id, profile_id, call, qso_time, freq_hz, band, mode, rst_sent, rst_rcvd, grid, name, qth, comment, tx_pwr, sfi, k_index, a_index,
              prop_mode, sat_name, band_rx, freq_rx, vucc_grids,
@@ -149,6 +149,21 @@ fn insert_query(r: &QsoRecord) -> Q<'_> {
     bind_station(q, &r.qso.overrides)
 }
 
+/// Czy w logu jest QSO z tym samym znakiem, czasem, pasmem i emisją (add-wsjt-x-udp D6).
+pub(super) async fn same_qso(conn: &mut sqlx::SqliteConnection, r: &QsoRecord) -> Result<bool> {
+    let band = r.qso.band.as_deref().or_else(|| r.qso.freq_hz.and_then(crate::band::band_for_freq));
+    let same: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM qso WHERE upper(call) = upper(?) AND qso_time = ? AND upper(mode) = upper(?) AND upper(coalesce(band, '')) = upper(?) LIMIT 1",
+    )
+    .bind(&r.qso.call)
+    .bind(&r.qso_time)
+    .bind(&r.qso.mode)
+    .bind(band.unwrap_or_default())
+    .fetch_optional(conn)
+    .await?;
+    Ok(same.is_some())
+}
+
 impl SqliteStore {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
@@ -156,6 +171,23 @@ impl SqliteStore {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Lekkie wiersze podanych QSO, które są w logu.
+    pub(super) async fn rows_of(&self, ids: &[Uuid]) -> Result<Vec<QsoRow>> {
+        let mut out = Vec::new();
+        let mut shared = SharedStations::new();
+        for chunk in ids.chunks(500) {
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let mut q = sqlx::query(AssertSqlSafe(row_select("", &format!("WHERE e.id IN ({marks}) ORDER BY e.qso_time, e.id"))));
+            for id in chunk {
+                q = q.bind(id.to_string());
+            }
+            for row in q.fetch_all(&self.pool).await? {
+                out.push(read_row(&row, &mut shared)?);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -531,6 +563,51 @@ impl QsoRepository for SqliteStore {
         Ok(n)
     }
 
+    async fn card_rows(&self, station: &str) -> Result<Vec<CardRow>> {
+        let sql = format!("{CARD_ROWS}?");
+        let rows = sqlx::query(AssertSqlSafe(sql)).bind(station.to_owned()).fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(read_card_row).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
+    }
+
+    async fn queue_cards(&self, changes: &[CardChange]) -> Result<Vec<Uuid>> {
+        let mut tx = self.pool.begin().await?;
+        let mut changed = Vec::new();
+        for c in changes {
+            let kept = extra_without(&mut tx, c.id, c.adif_fields()).await?;
+            let r = sqlx::query(
+                "UPDATE qso SET qsl_sent = 'Q', qsl_sent_via = COALESCE(qsl_sent_via, 'B'), adif_extra = ?
+                 WHERE id = ? AND (qsl_sent IN ('N', 'R') OR (qsl_sent = 'Q' AND qsl_sent_via IS NULL))",
+            )
+            .bind(kept)
+            .bind(c.id.to_string())
+            .execute(&mut *tx)
+            .await?;
+            if r.rows_affected() == 1 {
+                changed.push(c.id);
+            }
+        }
+        tx.commit().await?;
+        Ok(changed)
+    }
+
+    async fn order_cards(&self, ids: &[Uuid]) -> Result<Vec<Uuid>> {
+        let mut tx = self.pool.begin().await?;
+        let mut changed = Vec::new();
+        for id in ids {
+            let kept = extra_without(&mut tx, *id, &["QSL_RCVD", "QSLRDATE"]).await?;
+            let r = sqlx::query("UPDATE qso SET qsl_rcvd = 'R', adif_extra = ? WHERE id = ? AND qsl_rcvd = 'N'")
+                .bind(kept)
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+            if r.rows_affected() == 1 {
+                changed.push(*id);
+            }
+        }
+        tx.commit().await?;
+        Ok(changed)
+    }
+
     async fn last_download(&self, service: &str) -> Result<Option<String>> {
         Ok(sqlx::query_scalar("SELECT last_download FROM service_sync WHERE service = ?").bind(service).fetch_optional(&self.pool).await?)
     }
@@ -602,17 +679,7 @@ impl QsoRepository for SqliteStore {
         // IMMEDIATE: blokada zapisu od początku, więc równoczesne zapisy tego samego QSO
         // sprawdzają duplikat po kolei.
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let band = r.qso.band.as_deref().map(str::to_owned).or_else(|| r.qso.freq_hz.and_then(crate::band::band_for_freq).map(str::to_owned));
-        let same: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM qso WHERE upper(call) = upper(?) AND qso_time = ? AND upper(mode) = upper(?) AND upper(coalesce(band, '')) = upper(?) LIMIT 1",
-        )
-        .bind(&r.qso.call)
-        .bind(&r.qso_time)
-        .bind(&r.qso.mode)
-        .bind(band.unwrap_or_default())
-        .fetch_optional(&mut *tx)
-        .await?;
-        if same.is_some() {
+        if same_qso(&mut tx, r).await? {
             return Ok(false);
         }
         insert_query(r).execute(&mut *tx).await?;
@@ -660,7 +727,7 @@ impl QsoRepository for SqliteStore {
             String::new()
         };
         let sql = format!(
-            "UPDATE qso SET {profile}call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?, comment = ?, tx_pwr = ?,
+            "UPDATE qso SET {profile}call = ?, qso_time = ?, freq_hz = ?, band = ?, mode = ?, rst_sent = ?, rst_rcvd = ?, grid = ?, name = ?, qth = ?, comment = ?, tx_pwr = ?, sfi = ?, k_index = ?, a_index = ?,
                  prop_mode = ?, sat_name = ?, band_rx = ?, freq_rx = ?, vucc_grids = ?,
                  sota_ref = ?, pota_ref = ?, wwff_ref = ?, iota = ?,
                  dxcc = ?, cont = ?, cqz = ?, ituz = ?, stx_string = ?, srx_string = ?, stx = ?, srx = ?, state = ?, cnty = ?,
@@ -688,6 +755,9 @@ impl QsoRepository for SqliteStore {
         .bind(e.qth.clone())
         .bind(e.comment.clone())
         .bind(e.tx_pwr)
+        .bind(e.solar.sfi)
+        .bind(e.solar.k_index)
+        .bind(e.solar.a_index)
         .bind(e.prop_mode.clone())
         .bind(e.sat_name.clone())
         .bind(e.band_rx.clone())

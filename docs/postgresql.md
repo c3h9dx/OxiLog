@@ -55,16 +55,48 @@ Program nigdy sam nie przechodzi do słabszego trybu. Gdy szyfrowanie się nie u
 
 ## Praca kilku komputerów
 
-- Łączności i profile zapisane na innym komputerze pojawiają się po ponownym otwarciu logu.
+- Łączności, Profile QSO i operatorzy zapisani na innym komputerze albo przez inny program pojawiają się same, zwykle w ciągu sekundy. Wpis w New QSO, otwarta edycja, zaznaczenie i miejsce na liście się nie zmieniają.
+- Import ADIF pojawia się na innych komputerach w całości, gdy się skończy.
+- Gdy ktoś usunie Profil QSO, który masz aktywny, program pokaże jego nazwę i trzeba wybrać inny.
 - Gdy dwie osoby jednocześnie poprawiają to samo QSO, zostaje późniejszy zapis.
-- **Zawody:** każde stanowisko proponuje następny numer na podstawie łączności, które widzi, więc dwa stanowiska mogą nadać ten sam numer.
+- **Zawody:** każde stanowisko proponuje następny numer na podstawie łączności, które widzi, więc dwa stanowiska mogą nadać ten sam numer, zwłaszcza offline.
 - W czasie importu ADIF albo synchronizacji logów inne komputery mogą dostać komunikat, że baza jest zajęta. Nic nie jest wtedy zapisywane; wystarczy ponowić.
 
-## Utrata połączenia
+Program musi łączyć się z serwerem bezpośrednio. Przez pośrednika w trybie transakcji, np. PgBouncer, zmiany z innych komputerów nie docierają.
 
-Log zostaje na ekranie, ale bez serwera nie da się nic zapisać. Wpisane dane zostają w oknie. Po powrocie sieci wystarczy zapisać jeszcze raz, bez ponownego otwierania logu.
+## Praca bez połączenia
 
-Gdy połączenie zniknie w trakcie zapisu nowego QSO, program raz ponawia zapis i nie tworzy przy tym drugiego QSO. Jeśli i to się nie uda, komunikat ostrzega, że **QSO mogło zostać zapisane**. Sprawdź wtedy log, zanim zapiszesz je ponownie.
+Gdy sieć albo serwer przestanie działać, program sam przechodzi w tryb offline, najpóźniej po 15 sekundach. Log zostaje otwarty, a pasek stanu pokazuje **Offline** i liczbę QSO czekających na wysłanie.
+
+- **Nowe QSO**, także z WSJT-X, zapisują się na dysku tego komputera z właściwym czasem.
+- **Log, duplikaty, zawody, DXCC, dyplomy, mapa i eksport do plików** działają na lokalnej kopii razem z czekającymi QSO.
+- **Niedostępne** są: edycja i usuwanie QSO z serwera, zmiany Profili QSO, nowe zawody, importy, przeliczanie DXCC, oznaczanie kart jako wysłanych, serwisy internetowe i synchronizacja logów. Aktywny profil i operatora można wybierać.
+
+Program sprawdza połączenie co 10 sekund. Po jego powrocie sam wysyła czekające QSO i wczytuje log. Kliknięcie **Offline** na pasku stanu łączy od razu.
+
+Pierwsza kolumna okna Log oznacza QSO, których nie ma jeszcze na serwerze:
+
+| Znak | Znaczenie | Zmiana i usunięcie |
+|---|---|---|
+| ⏳ | Czeka na wysłanie | Tak |
+| ❓ | Połączenie zniknęło w trakcie zapisu, więc QSO mogło już dotrzeć na serwer. Nie powstanie drugi raz | Po powrocie połączenia |
+| ⚠ | Serwer odrzucił QSO; przyczyna jest w jego edycji | Tak |
+
+Odrzucone QSO program wysyła ponownie po poprawieniu, po kliknięciu ich liczby na pasku stanu i przy następnym otwarciu logu. Gdy Profil QSO czekającej łączności usunięto w tym czasie na serwerze, program go odtwarza i o tym informuje.
+
+Program uruchomiony bez sieci otwiera ostatni log z lokalnej kopii. Na komputerze, na którym log nie był jeszcze otwierany, kopii nie ma, więc zobaczysz błąd połączenia.
+
+### Gdzie jest lokalna kopia
+
+W katalogu danych programu, w podkatalogu `offline`, jeden plik `.oxicache` na log:
+
+| System | Katalog |
+|---|---|
+| macOS | `~/Library/Application Support/oxilog/offline` |
+| Linux | `~/.local/share/oxilog/offline` |
+| Windows | `%APPDATA%\oxilog\offline` |
+
+**Nie usuwaj tego pliku, gdy pasek stanu pokazuje czekające albo odrzucone QSO: nie ma ich nigdzie indziej.** Plik nie jest zaszyfrowany i nie da się go otworzyć jako zwykłego logu.
 
 ## Kopia zapasowa
 

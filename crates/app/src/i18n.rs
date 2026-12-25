@@ -192,6 +192,7 @@ pub fn core_error(err: &Error) -> String {
                 Invalid::OutsideTxBand => "error-outside-tx-band",
                 Invalid::UnknownBand => "error-unknown-band",
                 Invalid::NotAUtcTime => "error-not-a-utc-time",
+                Invalid::InFuture => "error-in-future",
                 Invalid::OutOfRange => "error-out-of-range",
                 Invalid::NotADate => "error-not-a-date",
                 Invalid::NotAReference => {
@@ -204,6 +205,8 @@ pub fn core_error(err: &Error) -> String {
         Error::UnknownField(c) => tr!("error-unknown-field", field = c.as_str()),
         Error::WrongType(c) => tr!("error-wrong-type", field = field_label(c)),
         Error::NotAdif => tr("error-not-adif"),
+        Error::NotCardRequests => tr("error-not-card-requests"),
+        Error::NoRequestStation => tr("error-no-request-station"),
         Error::MissingStationCall { records } => {
             tr!("error-missing-station-call", count = records.len(), first = records.first().copied().unwrap_or_default())
         }
@@ -222,7 +225,10 @@ pub fn core_error(err: &Error) -> String {
             tr!("error-sync-profiles-differ", names = p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))
         }
         Error::ConnectionLost(d) => tr!("error-connection-lost", detail = d.as_str()),
-        Error::SaveUnknown => tr("error-save-unknown"),
+        Error::Offline => tr("error-offline"),
+        Error::QsoUncertain => tr("error-qso-uncertain"),
+        Error::OtherLog => tr("error-other-log"),
+        Error::LocalCopy => tr("error-local-copy"),
         Error::LoginRejected(d) => tr!("error-login-rejected", detail = d.as_str()),
         Error::NoDatabase(d) => tr!("error-no-database", detail = d.as_str()),
         Error::Tls(d) => tr!("error-tls", detail = d.as_str()),

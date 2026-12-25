@@ -35,6 +35,8 @@ pub enum Invalid {
     UnknownBand,
     /// Czas nie jest poprawnym czasem UTC w formacie `YYYY-MM-DDTHH:MM:SSZ`.
     NotAUtcTime,
+    /// Czas nowego QSO jest późniejszy niż bieżący (add-manual-qso-time D2).
+    InFuture,
     /// Referencja programu dyplomowego (SOTA, POTA, WWFF, IOTA) w niepoprawnym formacie.
     NotAReference,
     /// Liczba albo kod spoza dozwolonego zakresu (numer DXCC, strefa, kontynent).
@@ -126,6 +128,14 @@ pub enum Error {
     #[error("file is not an ADIF file")]
     NotAdif,
 
+    /// Plik nie jest plikiem próśb o karty z Club Log (add-clublog-oqrs-bureau D1).
+    #[error("file has no QSL card requests from Club Log")]
+    NotCardRequests,
+
+    /// Nagłówek pliku próśb nie podaje znaku stacji.
+    #[error("QSL card request file does not name the station callsign")]
+    NoRequestStation,
+
     #[error("QSO profile not found")]
     ProfileNotFound,
 
@@ -180,10 +190,22 @@ pub enum Error {
     #[error("no connection to the database: {0}")]
     ConnectionLost(String),
 
-    /// Połączenie utracone w trakcie zapisu nowego QSO i nieudane ponowienie: nie wiadomo,
-    /// czy QSO jest w logu (add-postgres-backend D7).
-    #[error("connection lost while saving; the QSO may have been saved")]
-    SaveUnknown,
+    /// Działanie wymaga serwera, a log PostgreSQL działa z lokalnej kopii (add-postgres-sync D5).
+    #[error("not available offline")]
+    Offline,
+
+    /// QSO z bufora mogło już dotrzeć na serwer, więc nie można go zmienić przed powrotem
+    /// połączenia.
+    #[error("the QSO may have already reached the server")]
+    QsoUncertain,
+
+    /// Pod adresem otwartego logu jest teraz inny log.
+    #[error("the database contains a different log")]
+    OtherLog,
+
+    /// Plik jest lokalną kopią logu PostgreSQL, a nie logiem.
+    #[error("file is a local copy of a PostgreSQL log")]
+    LocalCopy,
 
     #[error("the server rejected the user or password: {0}")]
     LoginRejected(String),

@@ -9,17 +9,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::TryStreamExt;
-use sqlx::postgres::{PgArguments, PgPoolOptions, PgRow};
+use sqlx::pool::PoolConnection;
+use sqlx::postgres::{PgArguments, PgListener, PgPoolOptions, PgRow};
 use sqlx::{AssertSqlSafe, Decode, PgConnection, PgPool, Postgres, Row, TypeInfo, ValueRef};
 use uuid::Uuid;
 
 use super::*;
+use super::shared::{Events, StoreEvent};
 use crate::pg::{CONNECT_LIMIT, NO_ANSWER, PgConfig, STEP_LIMIT, classify};
 
 /// Działanie na jednym rekordzie.
 const SINGLE_LIMIT: Duration = Duration::from_secs(5);
-/// Jedna z dwóch prób zapisu nowego QSO; z odczytem po zapisie najwyżej 10 s (D6).
-const SAVE_LIMIT: Duration = Duration::from_millis(2500);
+/// Zapis nowego QSO razem z łączeniem; po nim QSO trafia do bufora (add-postgres-sync D6).
+const SAVE_LIMIT: Duration = Duration::from_secs(3);
+/// Odpowiedź na sprawdzenie połączenia.
+const PING_LIMIT: Duration = Duration::from_secs(3);
+/// Kanał powiadomień o zmianach w logu.
+const CHANNEL: &str = "oxilog_log";
 /// QSO w jednym `INSERT` importu; zapytanie PostgreSQL przyjmuje najwyżej 65 535 wartości.
 const INSERT_ROWS: usize = 200;
 /// Klucz blokady zapisu z ochroną przed powtórzonym komunikatem.
@@ -37,8 +43,27 @@ pub enum ConnectionEvent {
 struct Inner {
     config: PgConfig,
     pool: Mutex<PgPool>,
-    /// Trwająca przerwa i zdarzenia, których nikt jeszcze nie odebrał.
-    status: Mutex<(bool, Vec<ConnectionEvent>)>,
+    /// Trwa przerwa w połączeniu.
+    lost: Mutex<bool>,
+    events: Events,
+    /// Identyfikator tej kopii programu w powiadomieniach (add-postgres-sync D2).
+    client: String,
+}
+
+/// Wynik zapisu nowego QSO bez odmowy serwera (add-postgres-sync D6).
+pub(super) enum Saved {
+    /// `false`: z ochroną przed powtórzonym komunikatem takie QSO już było.
+    Done(bool),
+    /// Brak połączenia: nic nie wyszło z programu.
+    NotSent(String),
+    /// Połączenie utracone po wysłaniu: QSO może być na serwerze.
+    Unknown(String),
+}
+
+/// Stan serwera do odświeżenia lokalnej kopii.
+pub(super) struct ServerState {
+    pub log: LogSnapshot,
+    pub operators: Vec<String>,
 }
 
 /// Repozytoria na bazie PostgreSQL.
@@ -51,8 +76,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn new_pool(config: &PgConfig) -> PgPool {
-    PgPoolOptions::new().max_connections(4).acquire_timeout(CONNECT_LIMIT).connect_lazy_with(config.options())
+/// Do 4 połączeń na działania i jedno na nasłuch zmian.
+fn new_pool(config: &PgConfig, client: &str) -> PgPool {
+    let options = config.options().options([("oxilog.client", client)]);
+    PgPoolOptions::new().max_connections(5).acquire_timeout(CONNECT_LIMIT).connect_lazy_with(options)
 }
 
 /// Jedno zapytanie działania na wielu rekordach, z limitem [`STEP_LIMIT`].
@@ -284,21 +311,21 @@ impl Columns for PgRow {
 }
 
 impl PgStore {
-    pub(crate) fn new(config: PgConfig) -> Self {
-        let pool = Mutex::new(new_pool(&config));
-        PgStore { inner: Arc::new(Inner { config, pool, status: Mutex::default() }) }
+    pub(super) fn new(config: PgConfig, events: Events) -> Self {
+        let client = crate::model::new_id().to_string();
+        let pool = Mutex::new(new_pool(&config, &client));
+        PgStore { inner: Arc::new(Inner { config, pool, lost: Mutex::new(false), events, client }) }
+    }
+
+    pub(super) fn client(&self) -> &str {
+        &self.inner.client
     }
 
     pub(super) fn pool(&self) -> PgPool {
         lock(&self.inner.pool).clone()
     }
 
-    /// Zmiany stanu połączenia od poprzedniego wywołania.
-    pub fn take_events(&self) -> Vec<ConnectionEvent> {
-        std::mem::take(&mut lock(&self.inner.status).1)
-    }
-
-    pub(crate) async fn close(&self) {
+    pub(super) async fn close(&self) {
         // Zawieszone połączenie nie może wstrzymać zamknięcia logu.
         let _ = tokio::time::timeout(Duration::from_secs(2), self.pool().close()).await;
     }
@@ -306,16 +333,17 @@ impl PgStore {
     /// Zapisuje wynik działania w stanie połączenia; po jego utracie wymienia pulę.
     fn note<T>(&self, r: Result<T>) -> Result<T> {
         let r = r.map_err(|e| if let Error::Db(e) = e { classify(e) } else { e });
-        let mut status = lock(&self.inner.status);
-        match &r {
+        let mut lost = lock(&self.inner.lost);
+        let event = match &r {
             Err(Error::ConnectionLost(reason)) => {
-                *lock(&self.inner.pool) = new_pool(&self.inner.config);
-                if !std::mem::replace(&mut status.0, true) {
-                    status.1.push(ConnectionEvent::Lost(reason.clone()));
-                }
+                *lock(&self.inner.pool) = new_pool(&self.inner.config, &self.inner.client);
+                (!std::mem::replace(&mut *lost, true)).then(|| ConnectionEvent::Lost(reason.clone()))
             }
-            Ok(_) if std::mem::take(&mut status.0) => status.1.push(ConnectionEvent::Restored),
-            _ => {}
+            Ok(_) => std::mem::take(&mut *lost).then_some(ConnectionEvent::Restored),
+            _ => None,
+        };
+        if let Some(event) = event {
+            let _ = self.inner.events.send(StoreEvent::Connection(event));
         }
         r
     }
@@ -399,53 +427,131 @@ impl PgStore {
         step(pool.begin_with(begin)).await
     }
 
-    /// Zapis nowego QSO z jednym ponowieniem po utracie połączenia (D7); `false`, gdy
-    /// `if_new` i takie QSO już jest.
-    async fn save(&self, r: &QsoRecord, if_new: bool) -> Result<bool> {
-        // Czy jakaś próba mogła dotrzeć do serwera.
-        let mut sent = false;
-        let mut lost = Error::ConnectionLost(NO_ANSWER.to_owned());
-        for _ in 0..2 {
-            let deadline = tokio::time::Instant::now() + SAVE_LIMIT;
-            let pool = self.pool();
-            let conn = tokio::time::timeout_at(deadline, pool.acquire()).await;
-            let conn = conn.map_or_else(|_| Err(Error::ConnectionLost(NO_ANSWER.to_owned())), |r| r.map_err(classify));
-            let written = match self.note(conn) {
-                Ok(mut conn) => {
-                    let again = std::mem::replace(&mut sent, true);
-                    let r = tokio::time::timeout_at(deadline, write_new(&mut conn, r, if_new, again)).await;
-                    self.note(r.unwrap_or_else(|_| Err(Error::ConnectionLost(NO_ANSWER.to_owned()))))
-                }
-                Err(e) => Err(e),
-            };
-            match written {
-                Err(e @ Error::ConnectionLost(_)) => lost = e,
-                // Pierwsza próba mogła się udać, a ponowienie odrzucił serwer.
-                Err(_) if sent && matches!(lost, Error::SaveUnknown) => return Err(Error::SaveUnknown),
-                r => return r,
-            }
-            if sent {
-                lost = Error::SaveUnknown;
-            }
+    /// Połączenie z limitem [`SAVE_LIMIT`].
+    pub(super) async fn acquire(&self) -> Result<PoolConnection<Postgres>> {
+        let pool = self.pool();
+        self.within(SAVE_LIMIT, async { Ok(pool.acquire().await?) }).await
+    }
+
+    /// Zapis nowego QSO; odmowa serwera jest błędem.
+    pub(super) async fn save(&self, r: &QsoRecord, if_new: bool) -> Result<Saved> {
+        let deadline = tokio::time::Instant::now() + SAVE_LIMIT;
+        let mut conn = match self.acquire().await {
+            Ok(conn) => conn,
+            Err(Error::ConnectionLost(reason)) => return Ok(Saved::NotSent(reason)),
+            Err(e) => return Err(e),
+        };
+        let written = tokio::time::timeout_at(deadline, write_new(&mut conn, r, if_new)).await;
+        match self.note(written.unwrap_or_else(|_| Err(Error::ConnectionLost(NO_ANSWER.to_owned())))) {
+            Ok(new) => Ok(Saved::Done(new)),
+            Err(Error::ConnectionLost(reason)) => Ok(Saved::Unknown(reason)),
+            Err(e) => Err(e),
         }
-        Err(lost)
+    }
+
+    /// Zapis bez bufora: brak połączenia jest błędem.
+    async fn new_qso(&self, r: &QsoRecord, if_new: bool) -> Result<bool> {
+        match self.save(r, if_new).await? {
+            Saved::Done(new) => Ok(new),
+            Saved::NotSent(reason) | Saved::Unknown(reason) => Err(Error::ConnectionLost(reason)),
+        }
+    }
+
+    /// Wysyła QSO z bufora razem z brakującym operatorem i profilem; `true`, gdy profil trzeba
+    /// było odtworzyć. QSO, które już dotarło, zostaje bez zmian (add-postgres-sync D7).
+    pub(super) async fn upload(&self, conn: &mut PgConnection, r: &QsoRecord, profile: Option<&QsoProfile>) -> Result<bool> {
+        self.single(async {
+            let mut tx = sqlx::Connection::begin(conn).await?;
+            if sqlx::query("SELECT 1 FROM qso WHERE id = $1").bind(r.id).fetch_optional(&mut *tx).await?.is_some() {
+                return Ok(false);
+            }
+            if let Some(call) = &r.operator {
+                let missing = "INSERT INTO operator (call) SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM operator WHERE call = $1) ON CONFLICT DO NOTHING";
+                sqlx::query(missing).bind(call).execute(&mut *tx).await?;
+            }
+            let mut restored = false;
+            if let Some(p) = profile
+                && sqlx::query("SELECT 1 FROM qso_profile WHERE id = $1").bind(p.id).fetch_optional(&mut *tx).await?.is_none()
+            {
+                restored = insert(&mut tx, "qso_profile", vec![profile_values(p)], "ON CONFLICT (id) DO NOTHING").await? == 1;
+            }
+            insert(&mut tx, "qso", vec![record_values(r)], "ON CONFLICT (id) DO NOTHING").await?;
+            tx.commit().await?;
+            Ok(restored)
+        })
+        .await
+    }
+
+    /// Czy serwer odpowiada.
+    pub(super) async fn ping(&self) -> Result<()> {
+        let pool = self.pool();
+        self.within(PING_LIMIT, async { Ok(sqlx::query("SELECT 1").execute(&pool).await.map(|_| ())?) }).await
+    }
+
+    /// Osobne połączenie z powiadomieniami o zmianach (add-postgres-sync D2).
+    pub(super) async fn listen(&self) -> Result<PgListener> {
+        let pool = self.pool();
+        self.single(async {
+            let mut listener = PgListener::connect_with(&pool).await?;
+            // Po zerwaniu trzeba wczytać log od nowa, więc łączy się ponownie wywołujący.
+            listener.eager_reconnect(false);
+            listener.listen(CHANNEL).await?;
+            Ok(listener)
+        })
+        .await
+    }
+
+    /// Cały log odczytany w jednej chwili.
+    pub(super) async fn state(&self) -> Result<ServerState> {
+        self.noted(async {
+            let mut tx = self.begin(READ_ONLY).await?;
+            Ok(ServerState { log: read_snapshot(&mut tx).await?, operators: read_operators(&mut tx).await? })
+        })
+        .await
+    }
+
+    /// Podane QSO oraz wszystkie profile i operatorzy, odczytane w jednej chwili.
+    pub(super) async fn changes(&self, ids: &[Uuid]) -> Result<ServerState> {
+        self.noted(async {
+            let mut tx = self.begin(READ_ONLY).await?;
+            let profiles = read_profiles(&mut tx).await?;
+            let sql = format!("SELECT q.*, {} FROM qso AS q WHERE q.id = ANY($1) ORDER BY q.qso_time, q.id", override_flags());
+            let rows = step(sqlx::query(AssertSqlSafe(sql)).bind(ids).fetch_all(&mut *tx)).await?;
+            let qsos = rows.iter().map(|row| read_with_extra(row).map(|(q, extra)| record(q, extra))).collect::<Result<_>>()?;
+            Ok(ServerState { log: LogSnapshot { profiles, qsos }, operators: read_operators(&mut tx).await? })
+        })
+        .await
+    }
+
+    /// Wycisza powiadomienia triggerów do końca transakcji masowego zapisu (add-postgres-sync D1).
+    async fn quiet(&self, conn: &mut PgConnection) -> Result<()> {
+        step(sqlx::raw_sql("SET LOCAL oxilog.bulk = 'on'").execute(conn)).await?;
+        Ok(())
+    }
+
+    /// Jedno powiadomienie o całym masowym zapisie, wysyłane przy zatwierdzeniu.
+    async fn notify_bulk(&self, conn: &mut PgConnection, changed: bool) -> Result<()> {
+        if !changed {
+            return Ok(());
+        }
+        let sql = "SELECT pg_notify($1, jsonb_build_object('schema', $2::text, 'client', $3::text, 'reload', true)::text)";
+        step(sqlx::query(sql).bind(CHANNEL).bind(&self.inner.config.schema).bind(&self.inner.client).execute(conn)).await?;
+        Ok(())
     }
 }
 
-/// Jedna próba zapisu nowego QSO. Ponowienie (`again`) daje ten sam wynik, gdy pierwsza się udała.
-async fn write_new(conn: &mut PgConnection, r: &QsoRecord, if_new: bool, again: bool) -> Result<bool> {
+const READ_ONLY: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
+/// Zapis nowego QSO; `false`, gdy `if_new` i takie QSO już jest.
+async fn write_new(conn: &mut PgConnection, r: &QsoRecord, if_new: bool) -> Result<bool> {
     if !if_new {
-        // Zero wierszy przy ponowieniu: pierwszy zapis dotarł.
-        insert(conn, "qso", vec![record_values(r)], "ON CONFLICT (id) DO NOTHING").await?;
+        insert(conn, "qso", vec![record_values(r)], "").await?;
         return Ok(true);
     }
     let band = r.qso.band.as_deref().or_else(|| r.qso.freq_hz.and_then(crate::band::band_for_freq));
     let mut tx = sqlx::Connection::begin(conn).await?;
     // Równoczesne zapisy tego samego QSO sprawdzają duplikat po kolei.
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(IF_NEW_LOCK).execute(&mut *tx).await?;
-    if again && sqlx::query("SELECT 1 FROM qso WHERE id = $1").bind(r.id).fetch_optional(&mut *tx).await?.is_some() {
-        return Ok(true);
-    }
     let same = sqlx::query(
         "SELECT 1 FROM qso WHERE upper(call) = upper($1) AND qso_time = $2::text::timestamptz AND upper(mode) = upper($3)
              AND upper(coalesce(band, '')) = upper($4) LIMIT 1",
@@ -462,6 +568,10 @@ async fn write_new(conn: &mut PgConnection, r: &QsoRecord, if_new: bool, again: 
     insert(&mut tx, "qso", vec![record_values(r)], "").await?;
     tx.commit().await?;
     Ok(true)
+}
+
+async fn read_operators(conn: &mut PgConnection) -> Result<Vec<String>> {
+    step(sqlx::query_scalar("SELECT call FROM operator ORDER BY call COLLATE \"C\"").fetch_all(conn)).await
 }
 
 async fn read_profiles(conn: &mut PgConnection) -> Result<Vec<QsoProfile>> {
@@ -628,7 +738,7 @@ impl ProfileRepository for PgStore {
 impl LogRepository for PgStore {
     async fn snapshot(&self) -> Result<LogSnapshot> {
         self.noted(async {
-            let mut tx = self.begin("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+            let mut tx = self.begin(READ_ONLY).await?;
             read_snapshot(&mut tx).await
         }).await
     }
@@ -636,6 +746,7 @@ impl LogRepository for PgStore {
     async fn sync_import(&self, slave: &LogSnapshot, approved: &[ProfileQuestion]) -> Result<SyncOutcome> {
         self.noted(async {
             let mut tx = self.begin("BEGIN").await?;
+            self.quiet(&mut tx).await?;
             lock_tables(&mut tx, "qso_profile, qso").await?;
             let master = read_snapshot(&mut tx).await?;
             let plan = crate::sync::plan(&master, slave)?;
@@ -646,6 +757,7 @@ impl LogRepository for PgStore {
                 step(insert(&mut tx, "qso_profile", vec![profile_values(p)], "")).await?;
             }
             insert_records(&mut tx, plan.qsos.iter(), None).await?;
+            self.notify_bulk(&mut tx, !plan.qsos.is_empty() || !plan.profiles.is_empty()).await?;
             step(tx.commit()).await?;
             Ok(SyncOutcome::Done(plan.report))
         })
@@ -655,6 +767,7 @@ impl LogRepository for PgStore {
     async fn receive_profiles(&self, sent: &[QsoProfile], approved: &[ProfileQuestion]) -> Result<ProfilesOutcome> {
         self.noted(async {
             let mut tx = self.begin("BEGIN").await?;
+            self.quiet(&mut tx).await?;
             lock_tables(&mut tx, "qso_profile").await?;
             let present = read_profiles(&mut tx).await?;
             let plan = crate::sync::plan_profiles(&present, sent)?;
@@ -664,6 +777,7 @@ impl LogRepository for PgStore {
             for p in &plan.profiles {
                 step(insert(&mut tx, "qso_profile", vec![profile_values(p)], "")).await?;
             }
+            self.notify_bulk(&mut tx, !plan.profiles.is_empty()).await?;
             step(tx.commit()).await?;
             Ok(ProfilesOutcome::Done { created: plan.profiles.len() as u64, already_present: plan.already_present })
         })
@@ -687,7 +801,7 @@ impl LogRepository for PgStore {
                 .await;
         };
         self.noted(async {
-            let mut tx = self.begin("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+            let mut tx = self.begin(READ_ONLY).await?;
             for chunk in ids.chunks(500) {
                 let sql = qso_select("WHERE e.id = ANY($1) ORDER BY e.qso_time, e.id");
                 for row in step(sqlx::query(AssertSqlSafe(sql)).bind(chunk).fetch_all(&mut *tx)).await? {
@@ -716,13 +830,15 @@ impl LogRepository for PgStore {
 
 impl QsoRepository for PgStore {
     async fn insert_qso(&self, r: &QsoRecord) -> Result<()> {
-        self.save(r, false).await.map(|_| ())
+        self.new_qso(r, false).await.map(|_| ())
     }
 
     async fn insert_qsos(&self, records: &[QsoRecord], progress: Option<&AtomicU64>) -> Result<u64> {
         self.noted(async {
             let mut tx = self.begin("BEGIN").await?;
+            self.quiet(&mut tx).await?;
             insert_records(&mut tx, records.iter(), progress).await?;
+            self.notify_bulk(&mut tx, !records.is_empty()).await?;
             step(tx.commit()).await?;
             Ok(records.len() as u64)
         })
@@ -732,6 +848,7 @@ impl QsoRepository for PgStore {
     async fn insert_import(&self, items: &[ImportItem], contests: &ContestNames, progress: Option<&AtomicU64>) -> Result<ImportWrite> {
         self.noted(async {
             let mut tx = self.begin("BEGIN").await?;
+            self.quiet(&mut tx).await?;
             // Tylko profile: zapis QSO w innych kopiach nie czeka na import (D5).
             let mut profiles = if items.iter().any(|i| i.auto) {
                 lock_tables(&mut tx, "qso_profile").await?;
@@ -745,6 +862,7 @@ impl QsoRepository for PgStore {
                 step(insert(&mut tx, "qso_profile", vec![profile_values(p)], "")).await?;
             }
             insert_records(&mut tx, records.iter(), progress).await?;
+            self.notify_bulk(&mut tx, !records.is_empty()).await?;
             step(tx.commit()).await?;
             Ok(ImportWrite { imported: records.len() as u64, profiles_created: (profiles.len() - known) as u64 })
         })
@@ -752,7 +870,7 @@ impl QsoRepository for PgStore {
     }
 
     async fn insert_qso_if_new(&self, r: &QsoRecord) -> Result<bool> {
-        self.save(r, true).await
+        self.new_qso(r, true).await
     }
 
     async fn adif_extra(&self, id: Uuid) -> Result<Option<String>> {
@@ -790,6 +908,9 @@ impl QsoRepository for PgStore {
             ("qth", Bind::text(&e.qth)),
             ("comment", Bind::text(&e.comment)),
             ("tx_pwr", Bind::Real(e.tx_pwr)),
+            ("sfi", Bind::Int(e.solar.sfi)),
+            ("k_index", Bind::Int(e.solar.k_index)),
+            ("a_index", Bind::Int(e.solar.a_index)),
             ("prop_mode", Bind::text(&e.prop_mode)),
             ("sat_name", Bind::text(&e.sat_name)),
             ("band_rx", Bind::text(&e.band_rx)),
@@ -915,6 +1036,7 @@ impl QsoRepository for PgStore {
         let (ids, dates): (Vec<Uuid>, Vec<String>) = items.iter().cloned().unzip();
         self.noted(async {
             let mut tx = self.begin("BEGIN").await?;
+            self.quiet(&mut tx).await?;
             let n = step(sqlx::query(AssertSqlSafe(sql)).bind(ids).bind(dates).execute(&mut *tx)).await?.rows_affected();
             for d in details {
                 let q = sqlx::query(
@@ -945,6 +1067,7 @@ impl QsoRepository for PgStore {
                 );
                 step(q.bind(service).bind(at).execute(&mut *tx)).await?;
             }
+            self.notify_bulk(&mut tx, !items.is_empty() || !details.is_empty()).await?;
             step(tx.commit()).await?;
             Ok(n)
         })
@@ -989,6 +1112,48 @@ impl QsoRepository for PgStore {
             write_extras(&mut tx, extras).await?;
             step(tx.commit()).await?;
             Ok(marked.len() as u64)
+        })
+        .await
+    }
+
+    async fn card_rows(&self, station: &str) -> Result<Vec<CardRow>> {
+        let rows = self.all(format!("{CARD_ROWS}$1"), vec![Bind::Text(Some(station.to_owned()))], read_card_row).await?;
+        Ok(rows.into_iter().flatten().collect())
+    }
+
+    async fn queue_cards(&self, changes: &[CardChange]) -> Result<Vec<Uuid>> {
+        let ids: Vec<Uuid> = changes.iter().map(|c| c.id).collect();
+        self.noted(async {
+            let mut tx = self.begin("BEGIN").await?;
+            let q = sqlx::query_scalar(
+                "UPDATE qso SET qsl_sent = 'Q', qsl_sent_via = COALESCE(qsl_sent_via, 'B')
+                 WHERE id = ANY($1) AND (qsl_sent IN ('N', 'R') OR (qsl_sent = 'Q' AND qsl_sent_via IS NULL)) RETURNING id",
+            );
+            let changed: Vec<Uuid> = step(q.bind(ids).fetch_all(&mut *tx)).await?;
+            // Osobno dla każdego zestawu pól dodatkowych do usunięcia.
+            let mut groups: std::collections::BTreeMap<&[&str], Vec<Uuid>> = Default::default();
+            for c in changes.iter().filter(|c| changed.contains(&c.id)) {
+                groups.entry(c.adif_fields()).or_default().push(c.id);
+            }
+            for (fields, ids) in groups {
+                let extras = extras_without(&mut tx, &ids, fields).await?;
+                write_extras(&mut tx, extras).await?;
+            }
+            step(tx.commit()).await?;
+            Ok(changed)
+        })
+        .await
+    }
+
+    async fn order_cards(&self, ids: &[Uuid]) -> Result<Vec<Uuid>> {
+        self.noted(async {
+            let mut tx = self.begin("BEGIN").await?;
+            let q = sqlx::query_scalar("UPDATE qso SET qsl_rcvd = 'R' WHERE id = ANY($1) AND qsl_rcvd = 'N' RETURNING id");
+            let changed: Vec<Uuid> = step(q.bind(ids.to_vec()).fetch_all(&mut *tx)).await?;
+            let extras = extras_without(&mut tx, &changed, &["QSL_RCVD", "QSLRDATE"]).await?;
+            write_extras(&mut tx, extras).await?;
+            step(tx.commit()).await?;
+            Ok(changed)
         })
         .await
     }

@@ -378,12 +378,12 @@ Gdy po upuszczeniu, otwarciu albo zamknięciu ramki Mapa jest mniejsza niż jej 
 - **THEN** ramka jest w wybranym miejscu, a mapa ma mniej niż 300 px szerokości
 
 ### Requirement: Zawartość menu QSL
-Menu QSL SHALL zawierać trzy grupy oddzielone kreskami, w kolejności: „Drukuj karty…”, polecenia LoTW, polecenia eQSL. Grupa serwisu SHALL zawierać kolejno wysyłkę oczekujących QSO, pobranie potwierdzeń i import potwierdzeń tego serwisu z pliku ADIF. „Drukuj karty…” i oba importy MUST być aktywne zawsze przy otwartym logu i tylko wtedy. Menu Log MUST NOT zawierać importu potwierdzeń.
+Menu QSL SHALL zawierać trzy grupy oddzielone kreskami: własne karty („Drukuj karty…”, „Importuj prośby o karty z Club Log…”), polecenia LoTW i polecenia eQSL. Grupa serwisu SHALL zawierać kolejno wysyłkę oczekujących QSO, pobranie potwierdzeń i ich import z pliku ADIF. „Drukuj karty…” i wszystkie importy MUST być aktywne zawsze przy otwartym logu i tylko wtedy. Menu Log MUST NOT zawierać importu potwierdzeń.
 
 #### Scenario: Układ menu QSL
 - **GIVEN** interfejs po polsku
 - **WHEN** użytkownik otwiera menu QSL
-- **THEN** menu ma kolejno: „Drukuj karty…”, kreskę, „Wyślij oczekujące do LoTW”, „Pobierz potwierdzenia z LoTW”, „Importuj potwierdzenia LoTW z ADIF…”, kreskę, „Wyślij oczekujące do eQSL”, „Pobierz potwierdzenia z eQSL”, „Importuj potwierdzenia eQSL z ADIF…”
+- **THEN** menu ma kolejno: „Drukuj karty…”, „Importuj prośby o karty z Club Log…”, kreskę, „Wyślij oczekujące do LoTW”, „Pobierz potwierdzenia z LoTW”, „Importuj potwierdzenia LoTW z ADIF…”, kreskę, „Wyślij oczekujące do eQSL”, „Pobierz potwierdzenia z eQSL”, „Importuj potwierdzenia eQSL z ADIF…”
 
 #### Scenario: Import potwierdzeń w menu QSL
 - **GIVEN** otwarty log

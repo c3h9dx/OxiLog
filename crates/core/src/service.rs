@@ -21,6 +21,7 @@ use crate::log::{Log, LogInfo};
 use crate::logbook::{Confirm, DeleteMode, Logbook};
 use crate::model::{NewQso, Qso, QsoEdit, QsoProfile, QsoRow};
 use crate::session::Session;
+use crate::store::StoreEvent;
 use crate::sync::{LogSnapshot, ProfileQuestion, ProfilesOutcome, SyncOutcome};
 use crate::values::{StationValues, Value};
 
@@ -32,9 +33,13 @@ pub enum Request {
     /// Otwiera istniejący log (zamykając poprzedni).
     OpenLog { path: PathBuf, multi_op: bool },
     /// Tworzy log w pustej bazie PostgreSQL i otwiera go; po błędzie zostaje poprzedni log.
-    CreatePostgres { config: Box<crate::pg::PgConfig>, multi_op: bool },
-    /// Otwiera log PostgreSQL; po błędzie zostaje poprzedni log.
-    OpenPostgres { config: Box<crate::pg::PgConfig>, multi_op: bool },
+    /// `copies`: katalog lokalnych kopii logów.
+    CreatePostgres { config: Box<crate::pg::PgConfig>, copies: PathBuf, multi_op: bool },
+    /// Otwiera log PostgreSQL; po błędzie zostaje poprzedni log. Przy niedostępnym serwerze
+    /// otwiera offline kopię logu `known`.
+    OpenPostgres { config: Box<crate::pg::PgConfig>, copies: PathBuf, known: Option<Uuid>, multi_op: bool },
+    /// Łączy się z serwerem od razu, a odrzucone QSO wysyła jeszcze raz.
+    Reconnect,
     /// Sprawdza bazę PostgreSQL, bez zmian w niej i w otwartym logu.
     ProbePostgres(Box<crate::pg::PgConfig>),
     CloseLog,
@@ -57,7 +62,8 @@ pub enum Request {
     QsoRow { id: Uuid },
     /// Pełny rekord QSO (okno Edycja QSO).
     GetQso { id: Uuid },
-    SaveQso(Box<NewQso>),
+    /// Nowe QSO; `time` to czas UTC podany przez operatora, `None`: chwila zapisu.
+    SaveQso { qso: Box<NewQso>, time: Option<String> },
     EditQso { id: Uuid, edit: Box<QsoEdit> },
     DeleteQso { id: Uuid },
     SetQsoOverride { id: Uuid, column: String, value: Value },
@@ -81,6 +87,10 @@ pub enum Request {
     QueuedCards,
     /// Karta „wysłana” z datą `YYYYMMDD` w podanych QSO, które nadal są w kolejce.
     MarkCardsSent { ids: Vec<Uuid>, date: String },
+    /// Import próśb o karty z pliku Club Log OQRS.
+    ImportCardRequests { data: Vec<u8> },
+    /// Oznaczenie kart zamówionych przez operatora; rekordy ADIF ze znakiem stacji.
+    ApplyCardOrders { orders: Vec<Vec<crate::adif::Field>> },
     /// Data ostatniego udanego pobrania potwierdzeń z serwisu `key`.
     LastDownload { key: String },
     /// Potwierdzenia pobrane z serwisu `key` z datą pobrania `at` (`YYYYMMDD`).
@@ -115,14 +125,15 @@ pub enum Request {
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum Reply {
-    /// Log otwarty; sesja zaczyna się od nowa.
-    Opened { info: LogInfo, session: Session },
+    /// Log otwarty; sesja zaczyna się od nowa. `offline`: log PostgreSQL pracuje na kopii.
+    Opened { info: LogInfo, session: Session, offline: bool },
     Closed,
     /// Wynik sprawdzenia bazy PostgreSQL.
     PostgresProbed(crate::pg::PgState),
-    /// Utrata albo powrót połączenia z serwerem otwartego logu; przychodzi z numerem 0, przed
-    /// wynikiem polecenia, przy którym to zauważono.
-    Connection(crate::store::ConnectionEvent),
+    /// Zdarzenie w otwartym logu PostgreSQL. Przychodzi z numerem 0 w dowolnej chwili, a to
+    /// z czasu trwania polecenia po jego wyniku.
+    Event(crate::store::StoreEvent),
+    Reconnecting,
     Profiles(Vec<QsoProfile>),
     Profile(QsoProfile),
     /// Liczba QSO, których dotyczyła operacja.
@@ -157,6 +168,10 @@ pub enum Reply {
     PendingUploads { key: String, pending: crate::logbook::PendingUploads },
     /// Karty „w kolejce do druku”, od najstarszego QSO.
     QueuedCards(Vec<Qso>),
+    /// Raport z importu próśb o karty.
+    CardRequests(crate::qsl::CardRequestReport),
+    /// Raport z oznaczenia zamówionych kart.
+    CardOrders(crate::qsl::CardOrderReport),
     /// Data ostatniego pobrania potwierdzeń z serwisu `key`.
     LastDownload { key: String, last: Option<String> },
     /// Raport potwierdzeń pobranych z serwisu `key`.
@@ -190,13 +205,28 @@ impl Service {
         let thread = std::thread::Builder::new().name("oxilog-core".into()).spawn(move || {
             runtime.block_on(async move {
                 let mut book: Option<Logbook> = None;
-                while let Some((id, req)) = cmd_rx.recv().await {
-                    let reply = handle(&mut book, req).await;
-                    let events = book.as_ref().map(|b| b.take_connection_events()).unwrap_or_default();
-                    for event in events {
-                        let _ = out_tx.send((0, Ok(Reply::Connection(event))));
+                loop {
+                    let mut replies = Vec::new();
+                    tokio::select! {
+                        biased;
+                        command = cmd_rx.recv() => {
+                            let Some((id, req)) = command else { break };
+                            let reply = handle(&mut book, req).await;
+                            // Odpowiedź może być odczytem starszym niż zdarzenia, które przyszły
+                            // w jego trakcie, więc idzie pierwsza.
+                            replies.push((id, reply));
+                            take_events(&mut book, &mut replies).await;
+                        }
+                        event = next_event(&book) => {
+                            on_event(&mut book, event, &mut replies).await;
+                            take_events(&mut book, &mut replies).await;
+                        }
                     }
-                    if out_tx.send((id, reply)).is_err() {
+                    let mut closed = false;
+                    for reply in replies {
+                        closed |= out_tx.send(reply).is_err();
+                    }
+                    if closed {
                         break;
                     }
                     wake();
@@ -239,13 +269,49 @@ impl Drop for Service {
     }
 }
 
+type Replies = Vec<(RequestId, Result<Reply>)>;
+
+async fn next_event(book: &Option<Logbook>) -> StoreEvent {
+    match book {
+        Some(b) => b.store().next_event().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn take_events(book: &mut Option<Logbook>, out: &mut Replies) {
+    let events = book.as_ref().map(|b| b.store().take_events()).unwrap_or_default();
+    for event in events {
+        on_event(book, event, out).await;
+    }
+}
+
+/// Przekazuje zdarzenie interfejsowi; gdy zniknął aktywny profil, zmienia też sesję.
+async fn on_event(book: &mut Option<Logbook>, event: StoreEvent, out: &mut Replies) {
+    let profiles = matches!(event, StoreEvent::Online | StoreEvent::Reload(_) | StoreEvent::Changed { profiles: true, .. });
+    let mut gone = None;
+    // Błąd odczytu zostawia profil: brak odpowiedzi nie znaczy, że go nie ma.
+    if let Some(b) = book.as_mut().filter(|_| profiles)
+        && let Ok(Some(id)) = b.drop_missing_profile().await
+    {
+        gone = Some((id, b.session().clone()));
+    }
+    if let Some((id, session)) = gone {
+        // Najpierw komunikat: po wczytaniu profili nie byłoby już nazwy usuniętego.
+        out.push((0, Ok(Reply::Event(StoreEvent::ActiveProfileDeleted(id)))));
+        out.push((0, Ok(Reply::Session(session))));
+    }
+    out.push((0, Ok(Reply::Event(event))));
+}
+
 async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
     use Request as R;
     match req {
         R::CreateLog { path, multi_op } => open(book, Log::create_sqlite(&path).await?, multi_op).await,
         R::OpenLog { path, multi_op } => open(book, Log::open_sqlite(&path).await?, multi_op).await,
-        R::CreatePostgres { config, multi_op } => open(book, Log::create_postgres(&config).await?, multi_op).await,
-        R::OpenPostgres { config, multi_op } => open(book, Log::open_postgres(&config).await?, multi_op).await,
+        R::CreatePostgres { config, copies, multi_op } => open(book, Log::create_postgres(&config, &copies).await?, multi_op).await,
+        R::OpenPostgres { config, copies, known, multi_op } => {
+            open(book, Log::open_postgres(&config, &copies, known).await?, multi_op).await
+        }
         R::ProbePostgres(config) => Ok(Reply::PostgresProbed(crate::pg::probe(&config).await?)),
         R::CloseLog => {
             if let Some(b) = book.take() {
@@ -283,7 +349,7 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::ListQsoRows => Ok(Reply::Rows(b.qso_rows().await?)),
                 R::QsoRow { id } => Ok(Reply::Row(b.qso_row(id).await?)),
                 R::GetQso { id } => Ok(Reply::Qso(b.qso(id).await?)),
-                R::SaveQso(q) => Ok(Reply::Qso(b.save_qso(*q).await?)),
+                R::SaveQso { qso, time } => Ok(Reply::Qso(b.save_qso_at(*qso, time).await?)),
                 R::EditQso { id, edit } => Ok(Reply::QsoEdited(b.edit_qso_checked(id, *edit).await?)),
                 R::DeleteQso { id } => {
                     b.delete_qso(id).await?;
@@ -314,6 +380,8 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::MarkUploaded { service, ids, date } => Ok(Reply::Count(b.mark_uploaded(service, &ids, &date).await?)),
                 R::QueuedCards => Ok(Reply::QueuedCards(b.queued_cards().await?)),
                 R::MarkCardsSent { ids, date } => Ok(Reply::Count(b.mark_cards_sent(&ids, &date).await?)),
+                R::ImportCardRequests { data } => Ok(Reply::CardRequests(b.import_card_requests(&data).await?)),
+                R::ApplyCardOrders { orders } => Ok(Reply::CardOrders(b.apply_card_orders(&orders).await?)),
                 R::LastDownload { key } => Ok(Reply::LastDownload { last: b.last_download(&key).await?, key }),
                 R::ApplyDownload { key, source, data, at, cty } => {
                     Ok(Reply::Downloaded { report: b.import_downloaded_confirmations(source, &key, &data, &at, cty.as_deref()).await?, key })
@@ -328,6 +396,12 @@ async fn handle(book: &mut Option<Logbook>, req: Request) -> Result<Reply> {
                 R::ExportSota { ids, path } => {
                     let report = b.export_sota_file(ids.as_deref(), &path).await?;
                     Ok(Reply::SotaExported { path, report })
+                }
+                R::Reconnect => {
+                    if let Some(shared) = b.store().shared() {
+                        shared.reconnect().await?;
+                    }
+                    Ok(Reply::Reconnecting)
                 }
                 R::RecalcDxcc(list) => Ok(Reply::DxccRecalc(b.recalc_dxcc(&list).await?)),
                 R::SaveLoggedAdif { log_id, profile, adif, cty, solar } => {
@@ -360,7 +434,8 @@ async fn open(book: &mut Option<Logbook>, log: Log, multi_op: bool) -> Result<Re
         b.close().await;
     }
     let b = Logbook::new(log, multi_op);
-    let reply = Reply::Opened { info: b.info().clone(), session: b.session().clone() };
+    let offline = b.store().shared().is_some_and(|s| !s.is_online());
+    let reply = Reply::Opened { info: b.info().clone(), session: b.session().clone(), offline };
     *book = Some(b);
     Ok(reply)
 }

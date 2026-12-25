@@ -137,6 +137,7 @@ async fn menu_qsl() {
         labels,
         [
             (false, "Drukuj karty…"),
+            (false, "Importuj prośby o karty z Club Log…"),
             (true, "Wyślij oczekujące do LoTW"),
             (false, "Pobierz potwierdzenia z LoTW"),
             (false, "Importuj potwierdzenia LoTW z ADIF…"),
@@ -148,11 +149,11 @@ async fn menu_qsl() {
     assert!(entries.iter().all(|e| !e.enabled), "bez logu");
     drop(app);
 
-    // Serwisy są wyłączone: działa druk i oba importy.
+    // Serwisy są wyłączone: działa druk i wszystkie importy.
     let (app, path, _) = boot(WindowMode::Multi, &[], Ok(())).await;
     let enabled: Vec<_> = crate::menubar::entries(&app, "menu-qsl").into_iter().filter(|e| e.enabled).map(|e| e.command).collect();
     let imports = [QslSource::Lotw, QslSource::Eqsl].map(Command::ImportConfirmations);
-    assert_eq!(enabled, [Command::ShowWindow(KIND), imports[0], imports[1]]);
+    assert_eq!(enabled, [Command::ShowWindow(KIND), Command::ImportCardRequests, imports[0], imports[1]]);
     let log_menu: Vec<_> = crate::menubar::entries(&app, "menu-log").into_iter().map(|e| e.command).collect();
     assert!(log_menu.contains(&Command::ImportAdif) && log_menu.contains(&Command::ExportAdif));
     assert!(!log_menu.iter().any(|c| matches!(c, Command::ImportConfirmations(_))));
@@ -707,4 +708,96 @@ async fn obrazy_okna_druku() {
     picture(&app, window_size(), &Theme::Light).await.save(dir.join("okno-avery-bez-kodu.png")).unwrap();
     app.qsl.file.remove();
     done(app, path);
+}
+
+// ---- Prośby o karty z Club Log (add-clublog-oqrs-bureau) ------------------------------------
+
+/// Próbka z rdzenia ze znakiem stacji `station` i innym znakiem w miejscu DL1ABC.
+fn requests(path: &Path, station: &str, call: &str) -> PathBuf {
+    let text = include_str!("../../core/tests/fixtures/clublog-requests.adi")
+        .replace("Log export of JW/SP9ABC", &format!("Log export of {station}"))
+        .replace("<CALL:6>DL1ABC", &format!("<CALL:{}>{call}", call.len()))
+        .replace("133700", "000000")
+        .replace("<MODE:3>SSB", "<MODE:2>CW");
+    let file = path.with_extension("adi");
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+/// „Prośba trafia do druku”, „Prośba bez QSO”, „Wyłączony Club Log” i „Udany import”: karta
+/// pojawia się w oknie druku otwartym przed importem.
+#[tokio::test]
+async fn prosby_o_karty_trafiaja_do_druku() {
+    let station = format!("SP{}", &Uuid::now_v7().simple().to_string()[26..]).to_uppercase();
+    let (mut app, path, _) = boot(WindowMode::Multi, &[("DL1ABC", CardState::No, None)], Ok(())).await;
+    assert!(!app.settings.services.clublog.enabled && calls(&app).is_empty());
+    send(&mut app, Message::CardRequestFile(None));
+    assert!(app.core.log.as_ref().unwrap().report.is_none(), "rezygnacja z wyboru pliku");
+
+    // Znak stacji profilu taki jak w pliku; niepowtarzalny, bo Dziennik jest wspólny.
+    let mut profile = app.core.log.as_ref().unwrap().profiles[0].clone();
+    profile.station.set("station_call", station.as_str()).unwrap();
+    let confirm = oxilog_core::Confirm::Yes { affected: 1 };
+    app.core.send(Request::EditProfile { id: profile.id, name: profile.name, station: profile.station, confirm }, Kind::Load);
+    until(&mut app, |app| app.core.pending_count() == 0).await;
+
+    crate::applog::set_debug(true);
+    let file = requests(&path, &station, "DL1ABC");
+    send(&mut app, Message::CardRequestFile(Some(file.clone())));
+    until(&mut app, |app| app.core.log.as_ref().unwrap().report.is_some()).await;
+    loaded(&mut app).await;
+    crate::applog::set_debug(false);
+
+    assert_eq!(calls(&app), ["DL1ABC"]);
+    let log = app.core.log.as_ref().unwrap();
+    assert_eq!(log.cards.as_ref().unwrap()[0].key.via(), BUREAU);
+    let report = log.report.as_ref().unwrap();
+    assert_eq!(report.title, "Import próśb o karty");
+    assert_eq!(
+        report.lines,
+        [
+            format!("Znak stacji z pliku: {station}").as_str(),
+            "Rekordy w pliku: 3",
+            "Karty dodane do kolejki: 1",
+            "Karty z uzupełnioną drogą: 0",
+            "Prośby bez zmian: 0",
+            "Rekordy inne niż prośba przez biuro (pominięte): 1",
+            "Prośby bez pasującego QSO: 1",
+        ]
+    );
+    assert_eq!(report.problems.len(), 1);
+    assert!(report.problems[0].comment.contains("OK1XYZ"));
+
+    let done_text = tr!("msg-requests-done", count = 1);
+    assert_eq!(app.core.status, Some((done_text.clone(), false)));
+    crate::applog::with(|l| {
+        let has = |level, text: &str| l.shown(Level::Debug).any(|e| e.level == level && e.text == text);
+        assert!(has(Level::Info, &done_text));
+        assert!(has(Level::Debug, &format!("Club Log OQRS file: station {station}, 3 record(s), 1 queued, 0 route filled, 0 unchanged, 1 skipped, 1 unmatched")));
+        assert!(!l.shown(Level::Debug).any(|e| e.text.contains("@example.com")), "bez adresów e-mail");
+    });
+    let _ = std::fs::remove_file(file);
+    done(app, path);
+}
+
+/// „Odrzucony plik” i nieudany odczyt: przyczyna na pasku stanu i w Dzienniku jako ERROR.
+#[tokio::test]
+async fn odrzucony_plik_prosb() {
+    let (mut app, path, ids) = boot(WindowMode::Multi, &[("DL1ABC", CardState::No, None)], Ok(())).await;
+    let file = path.with_extension("adi");
+    std::fs::write(&file, include_bytes!("../../core/tests/fixtures/clublog-log.adi")).unwrap();
+    let missing = path.with_extension("brak");
+    let rejected = tr!("error-not-card-requests");
+    for (chosen, part) in [(&file, rejected.as_str()), (&missing, missing.to_str().unwrap())] {
+        app.core.status = None;
+        send(&mut app, Message::CardRequestFile(Some(chosen.clone())));
+        until(&mut app, |app| app.core.status.is_some()).await;
+        let (text, error) = app.core.status.clone().unwrap();
+        assert!(error && text.contains(part), "{text}");
+        assert!(crate::applog::with(|l| l.shown(Level::Error).any(|e| e.text == text)));
+    }
+    assert!(app.core.log.as_ref().unwrap().report.is_none());
+    let _ = std::fs::remove_file(file);
+    assert_eq!(states(app, &path, &ids).await, [(CardState::No, None)]);
+    let _ = std::fs::remove_file(path);
 }

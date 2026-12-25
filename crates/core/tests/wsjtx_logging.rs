@@ -163,7 +163,7 @@ async fn rownoczesny_odbior_tego_samego_rekordu() {
     let tmp = TempLog::new();
     // Plik, a nie pamięć: tylko on ma kilka połączeń.
     let log = match postgres::empty().await {
-        Some(c) => Log::create_postgres(&c).await.unwrap(),
+        Some(c) => Log::create_postgres(&c, &common::postgres::copies()).await.unwrap(),
         None => Log::create_sqlite(&tmp.0).await.unwrap(),
     };
     let a = Logbook::new(log.clone(), false);

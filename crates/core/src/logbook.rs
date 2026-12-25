@@ -367,6 +367,21 @@ fn validate_solar(s: crate::model::SolarIndices) -> Result<crate::model::SolarIn
     }
 }
 
+/// O ile sekund czas nowego QSO może wyprzedzać zegar komputera, który może się spóźniać.
+const FUTURE_TOLERANCE: i64 = 5 * 60;
+
+/// Czas nowego QSO: podany przez operatora albo bieżący (add-manual-qso-time D2).
+fn new_qso_time(time: Option<String>) -> Result<String> {
+    let now = now_utc();
+    let Some(time) = time else { return Ok(now) };
+    let invalid = |kind| Error::Validation { field: field::QSO_TIME, kind };
+    let at = crate::time::parse_utc(&time).ok_or(invalid(Invalid::NotAUtcTime))?;
+    if crate::time::parse_utc(&now).is_some_and(|now| at > now + FUTURE_TOLERANCE) {
+        return Err(invalid(Invalid::InFuture));
+    }
+    Ok(time)
+}
+
 fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
     let qso_time = e.qso_time.trim().to_uppercase();
     if qso_time.is_empty() {
@@ -393,7 +408,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         qth: e.qth,
         comment: e.comment,
         tx_pwr: e.tx_pwr,
-        solar: crate::model::SolarIndices::default(),
+        solar: e.solar,
         prop: Propagation { prop_mode: e.prop_mode, sat_name: e.sat_name, band_rx: e.band_rx, freq_rx: e.freq_rx, vucc_grids: e.vucc_grids },
         refs: e.refs,
         dxcc: e.dxcc,
@@ -422,6 +437,7 @@ fn validate_edit(e: QsoEdit) -> Result<QsoEdit> {
         qth: q.qth,
         comment: q.comment,
         tx_pwr: q.tx_pwr,
+        solar: q.solar,
         prop_mode: q.prop.prop_mode,
         sat_name: q.prop.sat_name,
         band_rx: q.prop.band_rx,
@@ -448,9 +464,20 @@ impl Logbook {
         Self { log, session: Session::start(multi_op) }
     }
 
-    /// Utrata i powrót połączenia z serwerem od poprzedniego wywołania.
-    pub(crate) fn take_connection_events(&self) -> Vec<crate::store::ConnectionEvent> {
-        self.log.store().take_events()
+    /// Zdarzenia z tła otwartego logu.
+    pub(crate) fn store(&self) -> &crate::store::Store {
+        self.log.store()
+    }
+
+    /// Po cudzej zmianie: identyfikator aktywnego profilu, którego już nie ma i który przestaje
+    /// być aktywny.
+    pub(crate) async fn drop_missing_profile(&mut self) -> Result<Option<Uuid>> {
+        let Some(id) = self.session.active_profile() else { return Ok(None) };
+        if self.log.store().get_profile(id).await?.is_some() {
+            return Ok(None);
+        }
+        self.session.set_active_profile(None);
+        Ok(Some(id))
     }
 
     pub fn info(&self) -> &LogInfo {
@@ -584,10 +611,17 @@ impl Logbook {
 
     /// Zapisuje QSO z czasem UTC chwili zapisu, aktywnym Profilem QSO i operatorem sesji.
     pub async fn save_qso(&self, qso: NewQso) -> Result<Qso> {
+        self.save_qso_at(qso, None).await
+    }
+
+    /// Jak [`Self::save_qso`], z czasem podanym przez operatora; `None` to chwila zapisu
+    /// (add-manual-qso-time D1).
+    pub async fn save_qso_at(&self, qso: NewQso, time: Option<String>) -> Result<Qso> {
         if self.session.operator_pending() {
             return Err(Error::OperatorNotChosen);
         }
         let profile_id = self.session.active_profile().ok_or(Error::NoActiveProfile)?;
+        let qso_time = new_qso_time(time)?;
         let qso = validate_qso(qso)?;
         // Dane własnej stacji pochodzą z profilu (enforce-qso-profile-fields): ręczne
         // nadpisanie pola stacji jest odrzucane także z pominięciem formularza.
@@ -597,7 +631,7 @@ impl Logbook {
         let record = QsoRecord {
             id: new_id(),
             profile_id: Some(profile_id),
-            qso_time: now_utc(),
+            qso_time,
             operator: self.session.operator().map(str::to_owned),
             qso,
             qsl: Confirmations::default(),
@@ -606,13 +640,7 @@ impl Logbook {
             adif_extra: None,
         };
         self.log.store().insert_qso(&record).await?;
-        self.saved_qso(record.id).await
-    }
-
-    /// QSO tuż po zapisie. Połączenie utracone dopiero przy tym odczycie nie może wyglądać jak
-    /// nieudany zapis, bo użytkownik zapisałby QSO drugi raz (add-postgres-backend D7).
-    async fn saved_qso(&self, id: Uuid) -> Result<Qso> {
-        self.qso(id).await.map_err(|e| if let Error::ConnectionLost(_) = e { Error::SaveUnknown } else { e })
+        self.qso(record.id).await
     }
 
     /// Zapis gotowego QSO z `LoggedADIF` WSJT-X (add-wsjt-x-udp D5, D6): dokładnie jeden
@@ -689,7 +717,7 @@ impl Logbook {
         if !self.log.store().insert_qso_if_new(&record).await? {
             return Ok(None);
         }
-        Ok(Some(crate::model::LoggedAdifSaved { qso: self.saved_qso(record.id).await?, kept_profile }))
+        Ok(Some(crate::model::LoggedAdifSaved { qso: self.qso(record.id).await?, kept_profile }))
     }
 
     /// Uzupełnia kraj DXCC w QSO, które go nie mają (add-dxcc D3), paczkami po 1000 QSO
@@ -790,6 +818,39 @@ impl Logbook {
             return Err(Error::Validation { field: "qslsdate", kind: Invalid::NotADate });
         }
         self.log.store().mark_cards_sent(ids, date).await
+    }
+
+    /// Import próśb o karty przez biuro z pliku Club Log OQRS (add-clublog-oqrs-bureau): zmienia
+    /// tylko stan i drogę własnej karty w QSO znaku stacji z nagłówka pliku.
+    pub async fn import_card_requests(&self, data: &[u8]) -> Result<crate::qsl::CardRequestReport> {
+        let station = crate::qsl::request_station(data)?;
+        // Nagłówek jest już rozpoznany, więc błąd oznacza plik bez rekordów.
+        let adif = crate::adif::parse(data).unwrap_or_default();
+        let rows = self.log.store().card_rows(&station).await?;
+        let (changes, mut report) = crate::qsl::plan_card_requests(&station, &adif, &rows);
+        let changed = self.log.store().queue_cards(&changes).await?;
+        // Karty zmienione przez kogoś między odczytem a zapisem zostały bez zmian.
+        for c in changes.iter().filter(|c| !changed.contains(&c.id)) {
+            *(if c.queue { &mut report.queued } else { &mut report.route_filled }) -= 1;
+            report.unchanged += 1;
+        }
+        Ok(report)
+    }
+
+    /// Oznacza karty zamówione przez operatora u korespondentów (add-clublog-oqrs D4): zamówienia
+    /// to rekordy ADIF ze znakiem stacji. Zmienia tylko karty nieotrzymane.
+    pub async fn apply_card_orders(&self, orders: &[Vec<crate::adif::Field>]) -> Result<crate::qsl::CardOrderReport> {
+        let mut rows = std::collections::HashMap::new();
+        for station in orders.iter().map(|o| crate::qsl::order_station(o)).collect::<std::collections::BTreeSet<_>>() {
+            let cards = self.log.store().card_rows(&station).await?;
+            rows.insert(station, cards);
+        }
+        let (ids, mut report) = crate::qsl::plan_card_orders(orders, &rows);
+        let changed = self.log.store().order_cards(&ids).await?;
+        // Karty zmienione przez kogoś między odczytem a zapisem zostały bez zmian.
+        report.unchanged += ids.len() - changed.len();
+        report.marked = changed.len();
+        Ok(report)
     }
 
     /// Wstawia gotowe QSO w jednej transakcji: wszystkie albo żadne (add-adif-exchange D4).
@@ -1032,6 +1093,11 @@ impl Logbook {
             Some(p) => station_call(&before.station) != station_call(&self.profile(p).await?.station),
             None => false,
         };
+        // Nowy czas: nowa pogoda kosmiczna; bez zmiany czasu zostaje dotychczasowa.
+        edit.solar = match (crate::time::parse_utc(&before.qso_time), crate::time::parse_utc(&edit.qso_time)) {
+            (Some(old), Some(new)) if old != new => before.solar.after_time_change(edit.solar, new - old),
+            _ => before.solar,
+        };
         let mut upload = before.upload.clone();
         let mut drop_fields = Vec::new();
         for service in UploadService::ALL {
@@ -1063,6 +1129,9 @@ impl Logbook {
             (edit.freq_rx != before.prop.freq_rx, "FREQ_RX"),
             (edit.vucc_grids != before.prop.vucc_grids, "VUCC_GRIDS"),
             (edit.tx_pwr != before.tx_pwr, "TX_PWR"),
+            (edit.solar.sfi != before.solar.sfi, "SFI"),
+            (edit.solar.k_index != before.solar.k_index, "K_INDEX"),
+            (edit.solar.a_index != before.solar.a_index, "A_INDEX"),
         ] {
             if changed {
                 drop_fields.push(name);

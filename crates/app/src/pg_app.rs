@@ -1,7 +1,7 @@
 //! Log PostgreSQL w programie: okno połączenia, zapamiętane połączenie i wpisy Dziennika
 //! (add-postgres-backend D9, D10).
 
-use oxilog_core::store::ConnectionEvent;
+use oxilog_core::store::{ConnectionEvent, OfflineReason, StoreEvent};
 use oxilog_core::{Backend, LogLocation, PgConfig, PgState, PgTls};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,9 @@ pub struct PgConnection {
     pub user: String,
     pub password: Secret,
     pub tls: PgTls,
+    /// Log ostatnio otwarty w tej bazie: bez sieci otwiera się jego lokalna kopia
+    /// (add-postgres-sync D9).
+    pub log_id: Option<Uuid>,
     /// Schemat testu na wspólnym serwerze; w programie zawsze pusty.
     #[serde(skip)]
     pub schema: Option<String>,
@@ -36,6 +39,7 @@ impl Default for PgConnection {
             user: String::new(),
             password: Secret::Empty,
             tls: PgTls::default(),
+            log_id: None,
             schema: None,
         }
     }
@@ -48,6 +52,12 @@ impl PgConnection {
             c.schema = schema.clone();
         }
         c
+    }
+
+    /// Czy to ta sama baza; hasło i szyfrowanie nie mają znaczenia.
+    fn same_database(&self, other: &PgConnection) -> bool {
+        let key = |c: &PgConnection| (c.host.clone(), c.port, c.database.clone(), c.user.clone(), c.schema.clone());
+        key(self) == key(other)
     }
 
     /// Nazwa bazy z adresem, bez hasła.
@@ -76,11 +86,46 @@ pub fn log_closed(location: &LogLocation) {
     }
 }
 
-pub fn log_event(location: &LogLocation, event: &ConnectionEvent) {
-    let Some(place) = place(location) else { return };
+pub fn log_event(location: &LogLocation, event: &StoreEvent) {
+    let (Some(place), LogLocation::Postgres { database, .. }) = (place(location), location) else { return };
     match event {
-        ConnectionEvent::Lost(reason) => applog::warn(SOURCE, format!("connection to {place} lost: {reason}")),
-        ConnectionEvent::Restored => applog::info(SOURCE, format!("connection to {place} restored")),
+        StoreEvent::Connection(ConnectionEvent::Lost(reason)) => applog::warn(SOURCE, format!("connection to {place} lost: {reason}")),
+        StoreEvent::Connection(ConnectionEvent::Restored) => applog::info(SOURCE, format!("connection to {place} restored")),
+        StoreEvent::Offline(OfflineReason::Lost) => applog::warn(SOURCE, format!("working offline with {database}")),
+        StoreEvent::Offline(OfflineReason::Opened { updated_at, reason }) => {
+            applog::warn(SOURCE, format!("working offline with {database}: opened the local copy last updated {updated_at}: {reason}"));
+        }
+        StoreEvent::Offline(OfflineReason::Unsent) => {
+            applog::warn(SOURCE, format!("working offline with {database} until data buffered in the previous session is sent"));
+        }
+        StoreEvent::Online => applog::info(SOURCE, format!("back online with {database}")),
+        StoreEvent::ReconnectFailed(e) => applog::debug(SOURCE, format!("could not go back online with {database}: {e}")),
+        StoreEvent::Buffered { call } => applog::debug(SOURCE, format!("QSO with {call} stored in the local buffer of {database}")),
+        StoreEvent::Uploaded { sent, rejected } => applog::info(SOURCE, format!("sent {sent} buffered QSO(s), {rejected} rejected")),
+        StoreEvent::Rejected { call, qso_time, reason } => {
+            applog::warn(SOURCE, format!("the server rejected the buffered QSO with {call} at {qso_time}: {reason}"));
+        }
+        StoreEvent::ProfileRestored(name) => {
+            applog::warn(SOURCE, format!("QSO Profile \"{name}\" deleted on the server was restored for buffered QSOs"));
+        }
+        StoreEvent::Changed { rows, deleted, profiles, operators } => {
+            let mut parts = Vec::new();
+            for (n, what) in [(rows.len(), "QSO(s) saved"), (deleted.len(), "QSO(s) deleted")] {
+                if n > 0 {
+                    parts.push(format!("{n} {what}"));
+                }
+            }
+            for (changed, what) in [(*profiles, "QSO Profiles changed"), (*operators, "operators changed")] {
+                if changed {
+                    parts.push(what.to_owned());
+                }
+            }
+            applog::debug(SOURCE, format!("changes from other stations in {database}: {}", parts.join(", ")));
+        }
+        StoreEvent::Reload(reason) => applog::debug(SOURCE, format!("reloading {database}: {reason}")),
+        StoreEvent::CopyFailed(e) => applog::error(SOURCE, format!("local copy of {database}: {e}")),
+        // Bez treści dla Dziennika albo z wpisem o sesji.
+        StoreEvent::Pending(_) | StoreEvent::ActiveProfileDeleted(_) => {}
     }
 }
 
@@ -219,9 +264,18 @@ impl App {
         Task::none()
     }
 
-    fn send_postgres(&mut self, c: PgConnection, create: bool) {
+    fn send_postgres(&mut self, mut c: PgConnection, create: bool) {
+        c.log_id = self.settings.postgres.as_ref().filter(|s| s.same_database(&c)).and_then(|s| s.log_id);
+        let Some(copies) = self.copies.clone() else {
+            // Bez miejsca na bufor nowe QSO przepadałyby przy utracie sieci.
+            return self.pg_outcome(Outcome::Failed(tr!("pg-no-data-dir")));
+        };
         let (config, multi_op) = (Box::new(c.config()), self.settings.multi_op);
-        let request = if create { Request::CreatePostgres { config, multi_op } } else { Request::OpenPostgres { config, multi_op } };
+        let request = if create {
+            Request::CreatePostgres { config, copies, multi_op }
+        } else {
+            Request::OpenPostgres { config, copies, known: c.log_id, multi_op }
+        };
         self.core.status = Some((tr!("pg-connecting", log = c.title()), false));
         self.core.send(request, Kind::PgOpen(Box::new(c)));
     }
@@ -253,7 +307,8 @@ impl App {
                     w.result = Some(result.map_or_else(|e| (e, true), state_text));
                 }
             }
-            Outcome::Opened(c) => {
+            Outcome::Opened(mut c) => {
+                c.log_id = self.core.log.as_ref().map(|l| l.info.log_id);
                 self.settings.postgres = Some(*c);
                 self.settings.last_backend = Backend::Postgres;
                 self.pg_window = None;

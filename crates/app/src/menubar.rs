@@ -44,15 +44,15 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
     match menu {
         "menu-log" => {
             let shortcut = |cmd: Command| (cmd == Command::SendSpot).then(|| "Ctrl+P".to_owned());
-            let item = |cmd: Command, key: &str| Entry { shortcut: shortcut(cmd), ..entry(tr!(key), cmd, has_log || !cmd.needs_log()) };
+            let item = |cmd: Command, key: &str| Entry { shortcut: shortcut(cmd), ..entry(tr!(key), cmd, app.available(cmd)) };
             Command::LOG_MENU.iter().map(|(cmd, key)| item(*cmd, key)).collect()
         }
         // Synchronizacja logów w sieci lokalnej (add-log-sync-network), a pod kreską Club Log.
         "menu-sync" => {
             let mark = if app.sync.share.is_some() { "✓" } else { "\u{2003}" };
             let mut out = vec![
-                entry(format!("{mark} {}", tr!("menu-share-log")), Command::ShareLog, has_log),
-                entry(format!("\u{2003} {}", tr!("menu-network-logs")), Command::NetworkLogs, has_log),
+                entry(format!("{mark} {}", tr!("menu-share-log")), Command::ShareLog, app.available(Command::ShareLog)),
+                entry(format!("\u{2003} {}", tr!("menu-network-logs")), Command::NetworkLogs, app.available(Command::NetworkLogs)),
             ];
             let club_log = app.service_menu().into_iter().filter(|c| c.service == ServiceId::ClubLog);
             out.extend(club_log.map(|c| entry(format!("\u{2003} {}", c.label), c.command, c.enabled)));
@@ -63,7 +63,7 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
         // Contest: przełącznik trybu (Ctrl+L), nowe zawody i eksport Cabrillo, przy otwartym logu.
         "menu-contest" => vec![
             Entry { shortcut: Some("Ctrl+L".into()), ..entry(tr!("menu-entry-layout"), Command::ToggleWorkMode, has_log) },
-            entry(tr!("menu-new-contest"), Command::NewContest, has_log),
+            entry(tr!("menu-new-contest"), Command::NewContest, app.available(Command::NewContest)),
             entry(tr!("cab-export"), Command::ExportCabrillo, has_log),
         ],
         // Dyplomy (add-awards): otwarcie okna, bez znacznika, i eksport SOTA CSV; aktywne przy
@@ -75,12 +75,13 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
         // Druk kart, potem grupy LoTW i eQSL oddzielone kreskami (move-lotw-eqsl-to-qsl-menu).
         "menu-qsl" => {
             let (print, key) = Command::PRINT_CARDS;
-            let mut out = vec![entry(tr!(key), print, has_log)];
+            let (requests, requests_key) = Command::CARD_REQUESTS;
+            let mut out = vec![entry(tr!(key), print, has_log), entry(tr!(requests_key), requests, app.available(requests))];
             let services = app.service_menu();
             for (service, import, key) in Command::QSL_GROUPS {
                 let first = out.len();
                 out.extend(services.iter().filter(|c| c.service == service).map(|c| entry(c.label.clone(), c.command, c.enabled)));
-                out.push(entry(tr!(key), import, has_log));
+                out.push(entry(tr!(key), import, app.available(import)));
                 out[first].separated = true;
             }
             out

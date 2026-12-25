@@ -304,3 +304,172 @@ async fn blad_oznaczania_nie_zmienia_zadnej_karty() {
     assert!(lb.mark_cards_sent(&ids, "20261224").await.is_err());
     assert_eq!(lb.queued_cards().await.unwrap().len(), 2);
 }
+
+// ---- Prośby o karty z Club Log (add-clublog-oqrs-bureau) ----
+
+const REQUESTS: &[u8] = include_bytes!("fixtures/clublog-requests.adi");
+
+/// QSO z próbki, z DL1ABC na 20M w USB, z kartą `card_sent`.
+fn poproszone(profile: uuid::Uuid, card_sent: CardSent) -> QsoRecord {
+    let mut r = QsoRecord { profile_id: Some(profile), card_sent, ..w_kolejce("DL1ABC", "2026-12-01T13:37:00Z", None) };
+    (r.qso.freq_hz, r.qso.band, r.qso.mode) = (Some(14_255_000), Some("20M".into()), "USB".into());
+    r
+}
+
+/// „Pole QSL_RCVD z pliku”, „Wcześniej oznaczona prośba”, „Karta direct”, „Ponowny import po
+/// wydruku”, „Stan Club Log” i „Dwa znaki stacji” (także ze znakiem nadpisanym w QSO).
+#[tokio::test]
+async fn import_prosb_o_karty() {
+    use CardState::*;
+    let (bureau, direct) = (Some(CardVia::Bureau), Some(CardVia::Direct));
+    for (before, after, counts) in [
+        (card(No, None, None, Some("DL9XYZ")), card(Queued, None, bureau, Some("DL9XYZ")), (1, 0, 0)),
+        (card(Requested, None, None, None), card(Queued, None, bureau, None), (1, 0, 0)),
+        (card(Requested, None, direct, None), card(Queued, None, direct, None), (1, 0, 0)),
+        (card(Queued, None, None, None), card(Queued, None, bureau, None), (0, 1, 0)),
+        (card(Sent, Some("20261225"), None, None), card(Sent, Some("20261225"), None, None), (0, 0, 1)),
+        (card(Ignored, None, None, None), card(Ignored, None, None, None), (0, 0, 1)),
+    ] {
+        let lb = logbook().await;
+        let home = profile(&lb, "Dom", &[("station_call", "SP9ABC")]).await;
+        let mut wanted = poproszone(home.id, before.clone());
+        wanted.qso.overrides = station(&[("station_call", "JW/SP9ABC")]);
+        wanted.upload.clublog = SentState { code: Some('Y'), date: Some("20261202".into()) };
+        let other = poproszone(home.id, CardSent::default());
+        let (id, other_id) = (wanted.id, other.id);
+        lb.import_qsos(vec![other, wanted], None).await.unwrap();
+        let old = lb.qso(id).await.unwrap();
+        let old_other = lb.qso(other_id).await.unwrap();
+
+        let r = lb.import_card_requests(REQUESTS).await.unwrap();
+        assert_eq!((r.queued, r.route_filled, r.unchanged), counts, "{before:?}");
+        assert_eq!((r.records, r.skipped, r.unmatched.len()), (3, 1, 1));
+        let q = lb.qso(id).await.unwrap();
+        assert_eq!(q.card_sent, after);
+        assert_eq!(q, Qso { card_sent: after.clone(), ..old }, "reszta QSO, także potwierdzenia i Club Log, bez zmian");
+        assert_eq!(lb.qso(other_id).await.unwrap(), old_other, "inny znak stacji");
+
+        // Ponowny import niczego nie zmienia, także po wydruku.
+        if after.state == Queued {
+            lb.mark_cards_sent(&[id], "20261225").await.unwrap();
+        }
+        let r = lb.import_card_requests(REQUESTS).await.unwrap();
+        assert_eq!((r.queued, r.route_filled, r.unchanged), (0, 0, 1));
+        let expected = if after.state == Ignored { after } else { CardSent { state: Sent, date: Some("20261225".into()), ..after } };
+        assert_eq!(lb.qso(id).await.unwrap().card_sent, expected);
+    }
+}
+
+/// Karta wysłana między odczytem a zapisem zostaje; niepoprawne pola karty znikają z pól
+/// dodatkowych, a błąd przy drugim QSO cofa także pierwsze.
+#[tokio::test]
+async fn zapis_poproszonych_kart() {
+    use oxilog_core::qsl::CardChange;
+    use oxilog_core::store::QsoRepository;
+    let log = new_log().await;
+    let lb = Logbook::new(log.clone(), false);
+    let p = profile(&lb, "Dom", &[("station_call", "SP9ABC")]).await;
+    let sent = poproszone(p.id, card(CardState::Sent, Some("20261225"), None, None));
+    let bad = QsoRecord { adif_extra: Some("<QSL_SENT:3>Bad <QSL_SENT_VIA:1>X <NOTES:4>Hans".into()), ..poproszone(p.id, CardSent::default()) };
+    let mut second = poproszone(p.id, CardSent::default());
+    second.qso.call = "DL2ABC".into();
+    let ids = [sent.id, bad.id, second.id];
+    lb.import_qsos(vec![sent, bad, second], None).await.unwrap();
+    let change = |id| CardChange { id, queue: true, fill_via: true };
+
+    assert_eq!(log.store().queue_cards(&[change(ids[0]), change(ids[1])]).await.unwrap(), [ids[1]]);
+    assert_eq!(lb.qso(ids[0]).await.unwrap().card_sent, card(CardState::Sent, Some("20261225"), None, None));
+    let q = lb.qso(ids[1]).await.unwrap();
+    assert_eq!((q.card_sent.state, q.card_sent.via), (CardState::Queued, Some(CardVia::Bureau)));
+    assert_eq!(extra(&lb, &q).await, ["NOTES=Hans"]);
+
+    lb.edit_qso(ids[1], QsoEdit { card_sent: state(CardState::No, None), ..q.to_edit() }).await.unwrap();
+    fail_on(&log, "UPDATE", "DL2ABC").await;
+    assert!(log.store().queue_cards(&[change(ids[1]), change(ids[2])]).await.is_err());
+    assert_eq!(lb.qso(ids[1]).await.unwrap().card_sent.state, CardState::No);
+}
+
+/// Odrzucony plik nie zmienia logu.
+#[tokio::test]
+async fn zly_plik_prosb() {
+    let lb = logbook().await;
+    let p = profile(&lb, "Dom", &[("station_call", "JW/SP9ABC")]).await;
+    lb.import_qsos(vec![poproszone(p.id, CardSent::default())], None).await.unwrap();
+    let before = lb.qsos().await.unwrap();
+    assert!(matches!(lb.import_card_requests(include_bytes!("fixtures/clublog-log.adi")).await, Err(Error::NotCardRequests)));
+    let text = String::from_utf8(REQUESTS.to_vec()).unwrap().replace("Log export of", "Export of");
+    assert!(matches!(lb.import_card_requests(text.as_bytes()).await, Err(Error::NoRequestStation)));
+    assert_eq!(lb.qsos().await.unwrap(), before);
+}
+
+// ---- Zamówione karty (add-clublog-oqrs) ----
+
+fn zamowienie(station: &str, call: &str, time: &str) -> Vec<oxilog_core::adif::Field> {
+    [("STATION_CALLSIGN", station), ("CALL", call), ("QSO_DATE", "20260307"), ("TIME_ON", time), ("BAND", "10M"), ("MODE", "SSB")]
+        .map(|(name, value)| oxilog_core::adif::Field { name: name.into(), value: value.into() })
+        .to_vec()
+}
+
+/// „Zamówiona karta od ekspedycji” i „Karta już otrzymana”: zmienia się tylko `qsl_rcvd` N,
+/// tylko w QSO znaku stacji z zamówienia (także nadpisanego) i tylko raz.
+#[tokio::test]
+async fn zamowione_karty() {
+    use oxilog_core::model::{Confirmation, QslRcvd};
+    let lb = logbook().await;
+    let p = profile(&lb, "Dom", &[("station_call", "SP9XYZ")]).await;
+    let received = |date: &str| Confirmation { rcvd: QslRcvd::Yes, date: Some(date.into()) };
+    let state = |rcvd| Confirmation { rcvd, date: None };
+    let mut ids = Vec::new();
+    for (before, station_call) in [
+        (state(QslRcvd::No), "SP9ABC"),
+        (received("20260501"), "SP9ABC"),
+        (state(QslRcvd::Requested), "SP9ABC"),
+        (state(QslRcvd::Ignored), "SP9ABC"),
+        (state(QslRcvd::No), "SP9ABC/P"),
+    ] {
+        let call = format!("J5{}A", ids.len());
+        let mut r = QsoRecord { profile_id: Some(p.id), ..w_kolejce(&call, "2026-03-07T09:22:19Z", Some("<QSL_RCVD:3>Bad <NOTES:4>Hans")) };
+        (r.qso.freq_hz, r.qso.band, r.qso.mode) = (Some(28_500_000), Some("10M".into()), "USB".into());
+        r.qso.overrides = station(&[("station_call", station_call)]);
+        r.qsl.card = before;
+        r.qsl.lotw = received("20260401");
+        r.card_sent = card(CardState::Requested, None, None, None);
+        r.upload.clublog = SentState { code: Some('Y'), date: Some("20260308".into()) };
+        ids.push(r.id);
+        lb.import_qsos(vec![r], None).await.unwrap();
+    }
+    let mut before = Vec::new();
+    for id in &ids {
+        before.push(lb.qso(*id).await.unwrap());
+    }
+    let orders: Vec<_> = (0..5).map(|i| zamowienie("SP9ABC", &format!("J5{i}A"), "092254")).collect();
+    for (marked, unchanged) in [(1, 3), (0, 4)] {
+        let r = lb.apply_card_orders(&orders).await.unwrap();
+        assert_eq!((r.orders, r.marked, r.unchanged, r.unmatched.len()), (5, marked, unchanged, 1));
+    }
+    let q = lb.qso(ids[0]).await.unwrap();
+    assert_eq!(q.qsl.card, state(QslRcvd::Requested));
+    assert_eq!(extra(&lb, &q).await, ["NOTES=Hans"]);
+    before[0].qsl.card = state(QslRcvd::Requested);
+    for (id, old) in ids.iter().zip(before) {
+        assert_eq!(lb.qso(*id).await.unwrap(), old, "pozostałe pola bez zmian");
+    }
+}
+
+/// Błąd przy drugim QSO cofa także pierwsze; karta otrzymana w międzyczasie zostaje.
+#[tokio::test]
+async fn zapis_zamowionych_kart() {
+    use oxilog_core::model::QslRcvd;
+    use oxilog_core::store::QsoRepository;
+    let log = new_log().await;
+    let lb = Logbook::new(log.clone(), false);
+    let mut records = ["DL1ABC", "DL2ABC", "DL3ABC"].map(|call| w_kolejce(call, "2026-03-07T09:22:19Z", None));
+    records[1].qsl.card.rcvd = QslRcvd::Yes;
+    let ids = [records[0].id, records[1].id, records[2].id];
+    lb.import_qsos(records.to_vec(), None).await.unwrap();
+    fail_on(&log, "UPDATE", "DL3ABC").await;
+    assert!(log.store().order_cards(&ids).await.is_err());
+    assert_eq!(lb.qso(ids[0]).await.unwrap().qsl.card.rcvd, QslRcvd::No);
+    assert_eq!(log.store().order_cards(&ids[..2]).await.unwrap(), [ids[0]]);
+    assert_eq!(lb.qso(ids[1]).await.unwrap().qsl.card.rcvd, QslRcvd::Yes);
+}

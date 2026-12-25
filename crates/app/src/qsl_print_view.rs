@@ -54,7 +54,7 @@ impl App {
             let keep = button(text(tr!("qsl-print-keep")).size(SIZE)).padding([4, 10]).on_press_maybe(on(Action::Keep)).style(rounded(button::secondary));
             let question = row![
                 container(strong(tr!("qsl-print-ask", count = job.ids.len()))).width(Fill),
-                btn(tr!("qsl-print-mark"), on(Action::Mark)),
+                btn(tr!("qsl-print-mark"), on(Action::Mark).filter(|_| !self.offline())),
                 keep
             ];
             col = col.push(container(question.spacing(8).align_y(Alignment::Center)).padding(8).style(container::bordered_box));

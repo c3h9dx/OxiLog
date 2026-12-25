@@ -1,4 +1,4 @@
-# Club Log: wysyłka QSO
+# Club Log: wysyłka QSO i zamówienia OQRS
 
 OxiLog wysyła QSO do Club Log (https://clublog.org/) przez REST API Club Log, poleceniem **Synchronizacja → Wyślij oczekujące do Club Log**. Wysyłka działa tylko ręcznie, nigdy sama po zapisie QSO.
 
@@ -132,6 +132,22 @@ Nie są wysyłane:
 - potwierdzenia eQSL i stany wysłania do serwisów;
 - komentarz QSO i pola dodatkowe ADIF (`adif_extra`).
 
+## Pobieranie zamówień OQRS
+
+**Synchronizacja → Pobierz zamówienia OQRS z Club Log** oznacza karty, które zamówiłeś u innych stacji przez OQRS. W pasującym QSO stan karty od korespondenta (`qsl_rcvd`) zmienia się z „nieotrzymana” (`N`) na „zamówiona” (`R`). Karty zamówione, otrzymane i pomijane zostają bez zmian, tak samo Twoja własna karta (`qsl_sent`) i stany wysłania.
+
+1. Program pyta o każdy znak stacji z QSO logu: `GET https://clublog.org/api/v1/logs/<znak>/oqrs-matches`. Zawsze pobiera całą listę, więc QSO dodane później też dostanie swój stan.
+2. Zamówienie pasuje do QSO z tym samym znakiem stacji, znakiem korespondenta, pasmem i grupą emisji oraz czasem ±30 min.
+3. Raport podaje liczby i znaki, których nie ma na koncie Club Log. Zamówienia bez pasującego QSO pokazuje przycisk **Pokaż problematyczne**.
+
+Błąd (odrzucony token, limit zapytań, brak sieci) przerywa pobieranie i nie zmienia żadnego QSO.
+
+**Ograniczenia:**
+
+- Club Log nie zwraca przez API wszystkich zamówień, np. przez biuro. Brakujące oznacz w Edycji QSO: **Karta QSL** → „zamówiona”.
+- Zamówienie anulowane w Club Log zostaje w logu jako „zamówiona”, dopóki nie zmienisz go w Edycji QSO.
+- Nie sprawdzono jeszcze, czy API zwraca też prośby innych stacji o Twoją kartę direct. Jeśli zwraca je w tej samej postaci, program oznaczy takie QSO jako „zamówiona”, choć karty nie zamawiałeś. Po pobraniu porównaj wynik z zakładką Outbound w Club Log.
+
 ## Wpisy w Dzienniku
 
 Wpisy tylko do Dziennika są po angielsku. Żaden wpis nie zawiera tokenu.
@@ -145,6 +161,12 @@ Wpisy tylko do Dziennika są po angielsku. Żaden wpis nie zawiera tokenu.
 | WARN | każde odrzucone QSO | `Club Log: rejected QSO with DL1ABC at 2026-12-01 12:34 UTC: That callsign is not on this account.` |
 | WARN | limit zapytań | `Club Log: rate limit reached at batch 2/2; retry after 300 s` |
 | INFO albo ERROR | koniec wysyłki | podsumowanie albo błąd, ten sam tekst co na pasku stanu |
+| INFO | początek pobierania zamówień | `Club Log: downloading OQRS orders` |
+| DEBUG | zapytanie o stronę zamówień | `Club Log: OQRS request: GET https://clublog.org/api/v1/logs/SP9ABC/oqrs-matches?limit=1000; Authorization: Bearer <hidden>; User-Agent: OxiLog/0.1.0` |
+| DEBUG | odpowiedź ze stroną zamówień | `Club Log: OQRS SP9ABC: HTTP 200, 3 row(s), next page` |
+| DEBUG | znak spoza konta | `Club Log: OQRS SP9ABC/P: callsign not on the account, skipped` |
+| WARN | wiersze innego znaku | `Club Log: OQRS SP9ABC: 1 row(s) for another callsign skipped` |
+| INFO albo ERROR | koniec pobierania zamówień | podsumowanie albo błąd, ten sam tekst co na pasku stanu |
 | INFO | oznaczenie `M` po zmianie znaku w profilu | `Club Log: 3 QSO(s) marked as modified after the station callsign changed in QSO Profile "Dom"` |
 
 Wpisy DEBUG widać tylko po uruchomieniu programu z `--debug`.

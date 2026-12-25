@@ -40,6 +40,28 @@ async fn zapis_kompletnego_qso() {
     assert_eq!(lb.qsos().await.unwrap(), vec![q]);
 }
 
+/// add-manual-qso-time 1.1: czas podany przez operatora.
+#[tokio::test]
+async fn zapis_z_podanym_czasem() {
+    let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;
+    let now = oxilog_core::time::parse_utc(&oxilog_core::time::now_utc()).unwrap();
+    let ahead = |secs| oxilog_core::time::format_utc(now + secs);
+    for time in ["1986-12-20T18:45:00Z".to_owned(), ahead(4 * 60)] {
+        assert_eq!(lb.save_qso_at(qso("DL1ABC"), Some(time.clone())).await.unwrap().qso_time, time);
+    }
+    let before = lb.qsos().await.unwrap();
+    for (time, expected) in [
+        ("2026-02-30T18:45:00Z".to_owned(), Invalid::NotAUtcTime),
+        ("2026-12-20 18:45".to_owned(), Invalid::NotAUtcTime),
+        (String::new(), Invalid::NotAUtcTime),
+        (ahead(3600), Invalid::InFuture),
+    ] {
+        let err = lb.save_qso_at(qso("DL2ABC"), Some(time.clone())).await.unwrap_err();
+        assert!(matches!(err, Error::Validation { field: oxilog_core::field::QSO_TIME, kind } if kind == expected), "{time}: {err:?}");
+    }
+    assert_eq!(lb.qsos().await.unwrap(), before, "log bez zmian");
+}
+
 #[tokio::test]
 async fn brak_znaku_korespondenta() {
     let (lb, _) = z_profilem(&[("station_call", "SP9XYZ")]).await;

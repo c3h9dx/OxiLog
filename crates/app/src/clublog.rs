@@ -1,5 +1,5 @@
 //! Wysyłka QSO do Club Log przez REST API (add-clublog-upload): paczki po najwyżej 100 QSO
-//! (design D1).
+//! (design D1), i pobieranie kart zamówionych przez OQRS (add-clublog-oqrs).
 
 use std::sync::Arc;
 
@@ -40,6 +40,7 @@ pub struct Response {
 /// Wysłanie jednej paczki (design D6): HTTPS w programie, atrapa w testach.
 pub trait Transport: Send + Sync {
     fn post(&self, token: Secret, body: Vec<u8>) -> BoxFuture<Result<Response, ServiceError>>;
+    fn get(&self, token: Secret, url: String) -> BoxFuture<Result<Response, ServiceError>>;
 }
 
 /// Transport HTTPS przez wspólny klient serwisów.
@@ -58,17 +59,28 @@ impl Transport for Https {
     fn post(&self, token: Secret, body: Vec<u8>) -> BoxFuture<Result<Response, ServiceError>> {
         Box::pin(async move {
             let client = crate::services::client().map_err(crate::services::from_reqwest)?;
-            let resp = request(&client, &token, body).send().await.map_err(crate::services::from_reqwest)?;
-            let status = resp.status().as_u16();
-            let retry_after = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse().ok());
-            let body = resp.bytes().await.map_err(crate::services::from_reqwest)?.to_vec();
-            Ok(Response { status, retry_after, body })
+            exchange(request(&client, &token, body)).await
         })
     }
+
+    fn get(&self, token: Secret, url: String) -> BoxFuture<Result<Response, ServiceError>> {
+        Box::pin(async move {
+            let client = crate::services::client().map_err(crate::services::from_reqwest)?;
+            exchange(client.get(url).bearer_auth(token.expose().unwrap_or_default())).await
+        })
+    }
+}
+
+async fn exchange(request: reqwest::RequestBuilder) -> Result<Response, ServiceError> {
+    let resp = request.send().await.map_err(crate::services::from_reqwest)?;
+    let status = resp.status().as_u16();
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok());
+    let body = resp.bytes().await.map_err(crate::services::from_reqwest)?.to_vec();
+    Ok(Response { status, retry_after, body })
 }
 
 /// Protokół wysyłki Club Log dla przebiegu „Wyślij oczekujące”.
@@ -174,8 +186,8 @@ pub fn batch_body(qsos: &[QsoForUpload]) -> Vec<u8> {
 /// danych logowania).
 pub fn request_entry(n: usize, total: usize, body: &[u8]) -> String {
     format!(
-        "Club Log: batch {n}/{total} request: POST {BATCH_URL}; Authorization: Bearer <hidden>; Content-Type: application/json; User-Agent: OxiLog/{}; body: {}",
-        env!("CARGO_PKG_VERSION"),
+        "Club Log: batch {n}/{total} request: POST {BATCH_URL}; Authorization: Bearer <hidden>; Content-Type: application/json; User-Agent: {}; body: {}",
+        crate::services::user_agent(),
         String::from_utf8_lossy(body)
     )
 }
@@ -268,6 +280,124 @@ pub fn record(q: &QsoForUpload) -> String {
 }
 
 
+/// Najwięcej zamówień OQRS na jednej stronie odpowiedzi.
+const ORDERS_PAGE: &str = "1000";
+
+/// Zamówienia OQRS pobrane dla znaków stacji logu (add-clublog-oqrs D2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Orders {
+    /// Zamówienia jako rekordy ADIF ze znakiem stacji (D3).
+    pub records: Vec<Vec<Field>>,
+    /// Wiersze pominięte jako zamówienia innego znaku.
+    pub other_call: usize,
+    /// Znaki spoza konta Club Log.
+    pub not_on_account: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct OrdersReply {
+    matches: Vec<OrderRow>,
+    next_cursor: Option<String>,
+}
+
+/// `call` to stacja, u której karta jest zamówiona, a `dxcall` to znak zamawiającego.
+#[derive(Deserialize)]
+struct OrderRow {
+    call: String,
+    dxcall: String,
+    qsodate: String,
+    band: String,
+    mode: String,
+}
+
+/// Adres strony zamówień znaku; `/` w znaku zostaje w ścieżce bez kodowania.
+fn orders_url(call: &str, cursor: Option<&str>) -> String {
+    let mut url = reqwest::Url::parse("https://clublog.org/api/v1/logs").expect("stały adres");
+    if let Ok(mut path) = url.path_segments_mut() {
+        path.extend(call.split('/')).push("oqrs-matches");
+    }
+    url.query_pairs_mut().append_pair("limit", ORDERS_PAGE).extend_pairs(cursor.map(|c| ("cursor", c)));
+    url.into()
+}
+
+/// Wiersz Club Log jako rekord ADIF (D3). `None`: nieczytelny czas.
+fn order_record(row: &OrderRow) -> Option<Vec<Field>> {
+    let time = row.qsodate.trim();
+    if !oxilog_core::time::is_utc(time) {
+        return None;
+    }
+    let digits: String = time.chars().filter(char::is_ascii_digit).collect();
+    let band = row.band.trim();
+    let unit = if matches!(band, "70" | "23" | "13") { "CM" } else { "M" };
+    let field = |name: &str, value: &str| Field { name: name.into(), value: value.into() };
+    Some(vec![
+        field("STATION_CALLSIGN", &row.dxcall.trim().to_uppercase()),
+        field("CALL", &row.call.trim().to_uppercase()),
+        field("QSO_DATE", digits.get(..8)?),
+        field("TIME_ON", digits.get(8..14)?),
+        field("BAND", &format!("{band}{unit}")),
+        field("MODE", &row.mode.trim().to_uppercase()),
+        field("QSL_RCVD", "R"),
+    ])
+}
+
+/// Pobranie zamówień OQRS kontem z ustawień.
+pub fn download_orders(c: &ClubLogSettings, calls: Vec<String>) -> BoxFuture<Result<Orders, ServiceError>> {
+    Box::pin(orders(transport(), Credentials::from_settings(c), calls, Arc::new(crate::services::log)))
+}
+
+/// Wszystkie strony zamówień każdego znaku stacji (D2). Błąd inny niż znak spoza konta
+/// przerywa całość.
+pub async fn orders(transport: Arc<dyn Transport>, c: Credentials, calls: Vec<String>, log: Sink) -> Result<Orders, ServiceError> {
+    let debug = |text: String| log(&[LogEntry::new(Level::Debug, text)]);
+    let mut out = Orders::default();
+    for call in calls {
+        let mut cursor: Option<String> = None;
+        let mut other = 0;
+        loop {
+            let url = orders_url(&call, cursor.as_deref());
+            debug(format!("Club Log: OQRS request: GET {url}; Authorization: Bearer <hidden>; User-Agent: {}", crate::services::user_agent()));
+            let resp = transport.get(c.token.clone(), url).await?;
+            if resp.status == 403 {
+                debug(format!("Club Log: OQRS {call}: callsign not on the account, skipped"));
+                out.not_on_account.push(call.clone());
+                break;
+            }
+            if resp.status != 200 {
+                debug(format!("Club Log: OQRS {call}: HTTP {}", resp.status));
+                return Err(match resp.status {
+                    401 => ServiceError::AuthRejected,
+                    429 => ServiceError::RateLimited(resp.retry_after),
+                    code => ServiceError::Server(code),
+                });
+            }
+            let page: OrdersReply =
+                serde_json::from_slice(&resp.body).map_err(|e| ServiceError::Protocol(format!("Club Log: unreadable reply: {e}")))?;
+            let next = if page.next_cursor.is_some() { ", next page" } else { "" };
+            debug(format!("Club Log: OQRS {call}: HTTP 200, {} row(s){next}", page.matches.len()));
+            for row in &page.matches {
+                if !row.dxcall.trim().eq_ignore_ascii_case(&call) {
+                    other += 1;
+                    continue;
+                }
+                let record = order_record(row).ok_or_else(|| ServiceError::Protocol(format!("Club Log: invalid QSO time {}", row.qsodate)))?;
+                out.records.push(record);
+            }
+            match page.next_cursor {
+                None => break,
+                // Ta sama strona w kółko nigdy by się nie skończyła.
+                next if next == cursor => return Err(ServiceError::Protocol("Club Log: repeated page cursor".into())),
+                next => cursor = next,
+            }
+        }
+        if other > 0 {
+            log(&[LogEntry::new(Level::Warn, format!("Club Log: OQRS {call}: {other} row(s) for another callsign skipped"))]);
+            out.other_call += other;
+        }
+    }
+    Ok(out)
+}
+
 /// Transport programu; w testach atrapa włączona w tym wątku przez `tests::install`.
 fn transport() -> Arc<dyn Transport> {
     #[cfg(test)]
@@ -297,6 +427,8 @@ pub mod tests {
         pub bodies: Mutex<Vec<serde_json::Value>>,
         /// Token każdego zapytania.
         pub tokens: Mutex<Vec<String>>,
+        /// Adres każdego zapytania GET.
+        pub urls: Mutex<Vec<String>>,
     }
 
     impl Transport for FakeTransport {
@@ -307,6 +439,13 @@ pub mod tests {
             self.bodies.lock().unwrap().push(json);
             // Bez zaplanowanej odpowiedzi: wszystkie QSO paczki przyjęte jako nowe.
             let r = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| Ok(ok(&vec!["created"; count])));
+            Box::pin(async move { r })
+        }
+
+        fn get(&self, token: Secret, url: String) -> BoxFuture<Result<Response, ServiceError>> {
+            self.tokens.lock().unwrap().push(token.expose().unwrap_or_default().to_owned());
+            self.urls.lock().unwrap().push(url);
+            let r = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| Ok(reply(200, None, sample("oqrs-empty.json"))));
             Box::pin(async move { r })
         }
     }
@@ -332,7 +471,7 @@ pub mod tests {
         Response { status, retry_after, body }
     }
 
-    fn sample(name: &str) -> Vec<u8> {
+    pub fn sample(name: &str) -> Vec<u8> {
         std::fs::read(format!("{}/tests/data/clublog/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
     }
 
@@ -579,5 +718,106 @@ pub mod tests {
         let r = record(&q);
         let names: Vec<&str> = r.split('<').filter_map(|f| f.split(':').next()).filter(|n| !n.is_empty() && *n != "EOR>").collect();
         assert!(names.iter().all(|n| FIELDS.contains(n)), "{names:?}");
+    }
+
+    async fn run_orders(replies: Vec<Result<Response, ServiceError>>, calls: &[&str]) -> (Result<Orders, ServiceError>, Arc<FakeTransport>, Vec<LogEntry>) {
+        let fake = Arc::new(FakeTransport { replies: Mutex::new(replies.into()), ..Default::default() });
+        let entries = Arc::new(Mutex::new(Vec::new()));
+        let sink = entries.clone();
+        let calls = calls.iter().map(|c| (*c).to_owned()).collect();
+        let r = orders(fake.clone(), creds(), calls, Arc::new(move |e: &[LogEntry]| sink.lock().unwrap().extend_from_slice(e))).await;
+        let entries = entries.lock().unwrap().clone();
+        (r, fake, entries)
+    }
+
+    fn page(name: &str) -> Result<Response, ServiceError> {
+        Ok(reply(200, None, sample(name)))
+    }
+
+    fn row(call: &str, dxcall: &str, band: &str) -> OrderRow {
+        OrderRow { call: call.into(), dxcall: dxcall.into(), qsodate: "2026-03-07T09:22:54Z".into(), band: band.into(), mode: "SSB".into() }
+    }
+
+    /// add-clublog-oqrs 4.1 i „Strony w Dzienniku”: wszystkie strony po kolei, bez `since`,
+    /// `/` w ścieżce, a token tylko w nagłówku.
+    #[tokio::test]
+    async fn strony_zamowien() {
+        let (r, fake, entries) = run_orders(vec![page("oqrs-page1.json"), page("oqrs-page2.json"), page("oqrs-empty.json"), page("oqrs-empty.json")], &["SP9ABC", "SP9ABC/P"]).await;
+        let r = r.unwrap();
+        assert_eq!((r.records.len(), r.other_call, r.not_on_account.len()), (6, 0, 0));
+        let base = "https://clublog.org/api/v1/logs/SP9ABC";
+        let urls = [
+            format!("{base}/oqrs-matches?limit=1000"),
+            format!("{base}/oqrs-matches?limit=1000&cursor=Mw"),
+            format!("{base}/oqrs-matches?limit=1000&cursor=Ng"),
+            format!("{base}/P/oqrs-matches?limit=1000"),
+        ];
+        assert_eq!(*fake.urls.lock().unwrap(), urls);
+        assert_eq!(*fake.tokens.lock().unwrap(), [TOKEN; 4]);
+        let request = |url: &str| format!("Club Log: OQRS request: GET {url}; Authorization: Bearer <hidden>; User-Agent: OxiLog/{}", env!("CARGO_PKG_VERSION"));
+        let expected = [
+            request(&urls[0]),
+            "Club Log: OQRS SP9ABC: HTTP 200, 3 row(s), next page".into(),
+            request(&urls[1]),
+            "Club Log: OQRS SP9ABC: HTTP 200, 3 row(s), next page".into(),
+            request(&urls[2]),
+            "Club Log: OQRS SP9ABC: HTTP 200, 0 row(s)".into(),
+            request(&urls[3]),
+            "Club Log: OQRS SP9ABC/P: HTTP 200, 0 row(s)".into(),
+        ];
+        assert_eq!(entries, expected.map(|text| LogEntry::new(Level::Debug, text)));
+    }
+
+    /// Kody 401, 403 i 429, inne błędy i nieczytelne odpowiedzi.
+    #[tokio::test]
+    async fn bledy_zamowien() {
+        let (r, fake, entries) = run_orders(vec![Ok(reply(403, None, vec![])), page("oqrs-page2.json")], &["SP9ABC/P", "SP9ABC"]).await;
+        let r = r.unwrap();
+        assert_eq!((r.not_on_account, r.records.len()), (vec!["SP9ABC/P".to_owned()], 3));
+        assert_eq!(fake.urls.lock().unwrap().len(), 3);
+        assert!(entries.contains(&LogEntry::new(Level::Debug, "Club Log: OQRS SP9ABC/P: callsign not on the account, skipped".into())));
+
+        for (response, error) in [
+            (reply(401, None, sample("unauthorized.json")), ServiceError::AuthRejected),
+            (reply(429, Some(30), vec![]), ServiceError::RateLimited(Some(30))),
+            (reply(500, None, vec![]), ServiceError::Server(500)),
+        ] {
+            let entry = LogEntry::new(Level::Debug, format!("Club Log: OQRS SP9ABC: HTTP {}", response.status));
+            let (r, _, entries) = run_orders(vec![page("oqrs-page1.json"), Ok(response)], &["SP9ABC"]).await;
+            assert_eq!(r.unwrap_err(), error);
+            assert!(entries.contains(&entry));
+        }
+        let (r, _, _) = run_orders(vec![Err(ServiceError::Timeout)], &["SP9ABC"]).await;
+        assert_eq!(r.unwrap_err(), ServiceError::Timeout);
+        let bad_time = br#"{"matches":[{"call":"J51A","dxcall":"SP9ABC","qsodate":"wczoraj","band":"10","mode":"SSB"}],"next_cursor":null}"#;
+        for body in [b"<html>".to_vec(), bad_time.to_vec()] {
+            let (r, _, _) = run_orders(vec![Ok(reply(200, None, body))], &["SP9ABC"]).await;
+            assert!(matches!(r, Err(ServiceError::Protocol(_))));
+        }
+        // Ten sam kursor drugi raz nie zapętla pobierania.
+        let (r, _, _) = run_orders(vec![page("oqrs-page1.json"), page("oqrs-page1.json")], &["SP9ABC"]).await;
+        assert!(matches!(r, Err(ServiceError::Protocol(_))));
+    }
+
+    /// „Wiersz dla innego znaku” i „Wiersz innego znaku w Dzienniku”.
+    #[tokio::test]
+    async fn wiersz_innego_znaku() {
+        let body = br#"{"matches":[{"call":"SP9ABC","dxcall":"DL1ABC","qsodate":"2026-03-07T09:22:54Z","band":"10","mode":"SSB"}],"next_cursor":null}"#;
+        let (r, _, entries) = run_orders(vec![Ok(reply(200, None, body.to_vec()))], &["SP9ABC"]).await;
+        assert_eq!(r.unwrap(), Orders { other_call: 1, ..Default::default() });
+        assert!(entries.contains(&LogEntry::new(Level::Warn, "Club Log: OQRS SP9ABC: 1 row(s) for another callsign skipped".into())));
+    }
+
+    /// add-clublog-oqrs 4.2: rekord ADIF z wiersza i pasma w metrach i centymetrach.
+    #[test]
+    fn zamowienie_jako_adif() {
+        let mut out = String::new();
+        write_record(&mut out, &order_record(&row("j51a", "sp9abc", "10")).unwrap());
+        let fields = "<STATION_CALLSIGN:6>SP9ABC <CALL:4>J51A <QSO_DATE:8>20260307 <TIME_ON:6>092254 <BAND:3>10M <MODE:3>SSB <QSL_RCVD:1>R <EOR>";
+        assert_eq!(out.trim_end(), fields);
+        for (band, adif) in [("160", "160M"), ("6", "6M"), ("2", "2M"), ("70", "70CM"), ("23", "23CM"), ("13", "13CM")] {
+            let record = order_record(&row("J51A", "SP9ABC", band)).unwrap();
+            assert_eq!(oxilog_core::adif::get(&record, "BAND"), Some(adif));
+        }
     }
 }

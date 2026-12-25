@@ -2,36 +2,36 @@
 
 ## Why
 
-Operator zamawia karty QSL od ekspedycji DX przez OQRS w Club Log. Dziś nigdzie w OxiLog nie widać, od kogo karta jest zamówiona i na którą trzeba jeszcze czekać, a pole ADIF `QSL_RCVD=R` („karta zamówiona”) z importu trafia do pól dodatkowych. Club Log udostępnia przez REST API listę zamówień OQRS dopasowanych do QSO w logu, więc OxiLog może je pobierać jednym poleceniem i oznaczać w QSO.
+Operator zamawia karty QSL u innych stacji przez OQRS w Club Log. Stan „zamówiona” (`QSL_RCVD` R) jest już w bazie, ADIF i synchronizacji, ale nie da się go ustawić ani zobaczyć w programie. Club Log podaje przez REST API zamówienia direct z dokładnością do QSO, więc OxiLog może oznaczać je jednym poleceniem.
 
 ## What Changes
 
-- Karta QSL w QSO dostaje trzeci stan: „zamówiona” (ADIF `QSL_RCVD=R`), obok „nieotrzymana” i „otrzymana”. Stan jest w Edycji QSO, w imporcie i eksporcie ADIF. „Otrzymana” ma pierwszeństwo, a DXCC liczy tylko karty otrzymane.
-- Polecenie „Pobierz zamówienia OQRS z Club Log” w menu Log → Serwisy:
-  - pobiera z Club Log zamówienia OQRS dla każdego znaku stacji z logu, od ostatniego udanego pobrania,
-  - dopasowuje je do QSO tego znaku stacji jak potwierdzenia z LoTW i eQSL,
-  - oznacza kartę jako „zamówioną” w QSO, w którym karta nie jest jeszcze otrzymana,
+- Edycja QSO: karta od korespondenta ma wybór stanu zamiast pola „otrzymane”, więc „zamówiona” da się ustawić i zobaczyć. LoTW i eQSL zostają bez zmian.
+- Okno Log: kolumna „Karta QSL” pokazuje „zamówiona”.
+- Polecenie „Pobierz zamówienia OQRS z Club Log” w menu Synchronizacja, pod wysyłką do Club Log:
+  - pobiera wszystkie zamówienia każdego znaku stacji z logu,
+  - w pasujących QSO zmienia kartę nieotrzymaną (`QSL_RCVD` N) na zamówioną (R),
   - pokazuje raport i dodaje wpisy w Dzienniku.
+- Przed zakończeniem zmiany: próba na prawdziwym koncie, co API zwraca, gdy ktoś zamówi kartę direct u operatora. Jeśli takiej prośby nie da się odróżnić od własnego zamówienia, zasady pobierania trzeba ustalić od nowa.
 - Poza zakresem:
-  - pobieranie dopasowań logów Club Log (`/matches`) i stanu LoTW z Club Log (`/lotw-state`),
-  - stan wysyłania własnych kart (`QSL_SENT`),
-  - kolumna albo filtr kart zamówionych w widoku logu,
-  - pobieranie automatyczne.
+  - prośby innych o kartę operatora (`QSL_SENT`): zmiana `add-clublog-oqrs-bureau`,
+  - zamówienia, których API nie zwraca, np. przez biuro: operator oznacza je w Edycji QSO,
+  - pobieranie automatyczne, `/matches` i `/lotw-state` z Club Log.
 
 ## Capabilities
 
 ### New Capabilities
-- `club-log-oqrs`: pobieranie zamówień OQRS z Club Log, dopasowanie do QSO, oznaczenie karty jako zamówionej, raport i wpisy w Dzienniku.
+- `club-log-oqrs`: pobieranie z Club Log kart zamówionych przez operatora, dopasowanie do QSO, oznaczenie, raport i wpisy w Dzienniku.
 
 ### Modified Capabilities
-- `qsl-confirmations`: karta QSL ze stanem „zamówiona” w QSO, w Edycji QSO i w ADIF.
+- `qsl-confirmations`: wybór stanu karty od korespondenta w Edycji QSO.
+- `log-view`: zamówiona karta w kolumnie „Karta QSL”.
+- `online-services`: drugie polecenie Club Log w menu Synchronizacja.
 
 ## Impact
 
-- Zależności: `add-online-services` (przebieg pobierania, data ostatniego pobrania, menu, raport, Dziennik) i `add-clublog-upload` (token Club Log, transport HTTPS, obsługa błędów, znak stacji QSO jako znak Club Log).
-- `oxilog-core`:
-  - model potwierdzenia karty ze stanem „zamówiona”, odczyt i zapis kolumny `qsl_rcvd` z literą `R`,
-  - mapowanie ADIF `QSL_RCVD`,
-  - nowe źródło dopasowania `QslSource::ClubLogOqrs` z dopasowaniem w obrębie znaku stacji.
-- `crates/app`: `clublog.rs` (pobieranie stron OQRS), `services.rs` (pobieranie dla Club Log, etykieta polecenia), Edycja QSO, `locales/*.ftl`, `docs/club-log.md`, `docs/schema.md`.
-- Bez zmiany schematu bazy: `qsl_rcvd` już przechowuje literę ADIF.
+- Warunek przed pobieraniem z konta: `User-Agent` ze znakiem właściciela tokenu, wymagany przez Club Log. To osobna zmiana, bo dotyczy też wysyłki QSO.
+- `oxilog-core`: dopasowanie zamówień w obrębie znaku stacji i zapis `qsl_rcvd` w SQLite i PostgreSQL.
+- `crates/app`: `clublog.rs` (strony OQRS), `services.rs`, menu w oknie i na macOS, Edycja QSO, okno Log, `locales/*.ftl`.
+- Dokumentacja: `docs/club-log.md`, `docs/qsl.md`.
+- Bez zmiany schematu bazy i bez nowych zależności.

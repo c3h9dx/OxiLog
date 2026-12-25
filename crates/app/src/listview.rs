@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use oxilog_core::model::{Confirmation, SentState, SentView, UploadService};
+use oxilog_core::model::{Confirmation, QslRcvd, SentState, SentView, UploadService};
 use oxilog_core::band::band_for_freq;
 use oxilog_core::station_fields::STATION_FIELDS;
 use oxilog_core::vucc::{self, CATEGORIES};
@@ -182,6 +182,11 @@ impl Column {
         fn rcvd(a: &Confirmation, b: &Confirmation) -> Ordering {
             (a.received(), &a.date).cmp(&(b.received(), &b.date))
         }
+        /// Karta: puste, potem zamówione, a na końcu otrzymane (add-clublog-oqrs D5).
+        fn card(a: &Confirmation, b: &Confirmation) -> Ordering {
+            let ordered = |c: &Confirmation| c.rcvd == QslRcvd::Requested;
+            a.received().cmp(&b.received()).then_with(|| ordered(a).cmp(&ordered(b))).then_with(|| rcvd(a, b))
+        }
         /// Najpierw QSO niewysłane, według stanu, potem wysłane według dat.
         fn sent(service: UploadService, a: &SentState, b: &SentState) -> Ordering {
             let key = |s: &SentState| match s.view(service) {
@@ -236,7 +241,7 @@ impl Column {
             Column::Comment => opt(&a.comment, &b.comment),
             Column::LotwRcvd => rcvd(&a.qsl.lotw, &b.qsl.lotw),
             Column::EqslRcvd => rcvd(&a.qsl.eqsl, &b.qsl.eqsl),
-            Column::CardRcvd => rcvd(&a.qsl.card, &b.qsl.card),
+            Column::CardRcvd => card(&a.qsl.card, &b.qsl.card),
             Column::Sent(service) => sent(service, a.upload.get(service), b.upload.get(service)),
             Column::Operator => opt(&a.operator, &b.operator),
             Column::Station(i) => {
@@ -777,6 +782,10 @@ mod tests {
         rows[1].qsl.lotw = confirmed(Some("20251231"));
         rows[2].qsl.lotw = confirmed(None);
         assert_eq!(sorted(&rows, Column::LotwRcvd), ["D", "C", "B", "A"]);
+        rows[0].qsl.card = confirmed(Some("20260503"));
+        rows[1].qsl.card.rcvd = QslRcvd::Requested;
+        rows[2].qsl.card = confirmed(None);
+        assert_eq!(sorted(&rows, Column::CardRcvd), ["D", "B", "C", "A"]);
         let sent = |code, date: Option<&str>| SentState { code: Some(code), date: date.map(str::to_owned) };
         rows[0].upload.clublog = sent('Y', Some("20260503"));
         rows[1].upload.clublog = sent('Y', Some("20251231"));

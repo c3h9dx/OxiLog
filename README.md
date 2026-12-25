@@ -185,7 +185,7 @@ Pod emisjami na tej samej karcie jest tabela granic pasm od 160 m do 2 m. Każde
 
 ## Log na serwerze PostgreSQL
 
-Log może być w pliku albo w bazie PostgreSQL, z której korzysta kilka komputerów. Założenie bazy, szyfrowanie, praca kilku komputerów i kopia zapasowa: [docs/postgresql.md](docs/postgresql.md).
+Log może być w pliku albo w bazie PostgreSQL, z której korzysta kilka komputerów. Łączności z innych komputerów pojawiają się same, a przy utracie sieci program zapisuje nowe QSO na dysku i wysyła je po jej powrocie. Założenie bazy, szyfrowanie, praca kilku komputerów, tryb offline i kopia zapasowa: [docs/postgresql.md](docs/postgresql.md).
 
 ## Pomoc i lista zmian
 
@@ -206,7 +206,7 @@ Program zbiera komunikaty bieżącej sesji w dzienniku: błędy (ERROR), ostrze�
   - DX Cluster (źródło `cluster`): łączenie, połączenie, rozłączenie przez operatora (INFO); utrata połączenia, nieudane łączenie i brak znaku do logowania (WARN);
   - radio (`rig`, z opisem `rigctld host:port` albo `Hamlib <producent> <model> (<numer>) <urządzenie>`): włączenie i wyłączenie sterowania, połączenie, załadowanie biblioteki Hamlib i wyłączenie pamięci podręcznej `rigctld` (INFO); utrata, nieudane łączenie, brak biblioteki Hamlib przy połączeniu bezpośrednim, odrzucone `\set_cache 0` i odrzucone nadawanie CW (WARN);
   - WSJT-X (`wsjtx`): nasłuch na porcie i wyłączenie (INFO), nieudane otwarcie portu (ERROR z przyczyną).
-- Log na serwerze (źródło `PostgreSQL`): połączenie, rozłączenie i odzyskanie połączenia (INFO), jego utrata z przyczyną, raz na przerwę (WARN), i wynik sprawdzenia połączenia (DEBUG).
+- Log na serwerze (źródło `PostgreSQL`): połączenie, rozłączenie i odzyskanie połączenia (INFO), jego utrata z przyczyną, raz na przerwę (WARN), i wynik sprawdzenia połączenia (DEBUG); przejście w tryb offline (WARN) i powrót (INFO), liczba QSO wysłanych z bufora (INFO), każde odrzucone QSO i odtworzony Profil QSO (WARN), błąd lokalnej kopii (ERROR); zapis QSO do bufora, nieudane próby połączenia i zmiany z innych stacji (DEBUG).
 - Spoty (źródło `app`): każdy spot przekazany serwerowi DX Cluster (INFO) i każdy, którego nie udało się przekazać (ERROR), ze znakiem, częstotliwością i nazwą serwera.
 - LoTW (źródło `services`): stan TQSL przy pierwszym sprawdzeniu w sesji i przy każdej zmianie (INFO z wersją, sposobem użycia i liczbą lokalizacji albo ERROR z przyczyną, gdy TQSL nie da się użyć), liczba podpisanych QSO dla każdej lokalizacji (INFO), brakujący zestaw danych stacji z liczbą QSO i każde inne QSO odrzucone przed podpisem (WARN); na Windows kod wyjścia `tqsl` z jego znaczeniem.
 - VUCC: lokator QSO, którego nie ma w potwierdzeniu LoTW (WARN, źródło `services`), i nieudany odczyt danych do dyplomu (ERROR, źródło `app`).

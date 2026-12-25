@@ -344,6 +344,13 @@ impl App {
         if std::mem::take(&mut fx.contest_saved) && self.active_contest.is_some() {
             self.carry_sent_group();
         }
+        if fx.profile_deleted
+            && let Some(log) = &self.core.log
+            && let Some(session) = self.settings.contest_sessions.get_mut(&log.info.log_id)
+        {
+            // Wyjście z zawodów nie może po cichu włączyć innego profilu niż usunięty.
+            session.previous_profile = None;
+        }
         if fx.opened || self.core.log.is_none() {
             self.active_contest = None;
             self.run_place = None;

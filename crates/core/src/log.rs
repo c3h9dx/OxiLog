@@ -10,7 +10,7 @@ use crate::error::{Error, Result};
 use crate::migrate::{current_version, migrate};
 use crate::model::new_id;
 use crate::pg::{self, PgConfig};
-use crate::store::{PgStore, SqliteStore, Store};
+use crate::store::{SharedStore, SqliteStore, Store};
 use crate::time::now_utc;
 
 /// Backend logu, wybierany przy tworzeniu i stały przez cały czas życia logu.
@@ -130,32 +130,50 @@ impl Log {
         if current_version(&mut *pool.acquire().await?).await? == 0 {
             return Err(Error::NotALog);
         }
+        // Kopia ma bufor QSO, którego zwykły log by nie pokazał ani nie wysłał.
+        let copy: Option<String> = sqlx::query_scalar("SELECT backend FROM log_meta WHERE id = 1").fetch_optional(&pool).await?;
+        if copy.as_deref() == Some(Backend::Postgres.as_str()) {
+            return Err(Error::LocalCopy);
+        }
         migrate(&pool).await?;
         let info = read_info(&pool, LogLocation::File(path.to_owned())).await?;
         Ok(Log { store: Store::Sqlite(SqliteStore::new(pool)), info })
     }
 
-    /// Tworzy log w pustej bazie PostgreSQL i otwiera go (add-postgres-backend D4).
-    pub async fn create_postgres(config: &PgConfig) -> Result<Log> {
+    /// Tworzy log w pustej bazie PostgreSQL i otwiera go (add-postgres-backend D4). Lokalne
+    /// kopie logów są w katalogu `copies` (add-postgres-sync D3).
+    pub async fn create_postgres(config: &PgConfig, copies: &Path) -> Result<Log> {
         let (id, created_at) = (new_id(), now_utc());
         pg::create(config, id, &created_at).await?;
-        Ok(Self::postgres(config, id, created_at))
+        let store = SharedStore::online(config, copies, id, &created_at).await?;
+        Ok(Self::postgres(config, store, id, created_at))
     }
 
-    /// Otwiera istniejący log PostgreSQL, w razie potrzeby migrując jego schemat.
-    pub async fn open_postgres(config: &PgConfig) -> Result<Log> {
-        let (id, created_at) = pg::open(config).await?;
-        Ok(Self::postgres(config, id, created_at))
+    /// Otwiera istniejący log PostgreSQL, w razie potrzeby migrując jego schemat. Gdy serwer jest
+    /// niedostępny, a jest kopia logu `known`, otwiera ją offline (add-postgres-sync D9).
+    pub async fn open_postgres(config: &PgConfig, copies: &Path, known: Option<Uuid>) -> Result<Log> {
+        let online = async {
+            let (id, created_at) = pg::open(config).await?;
+            let store = SharedStore::online(config, copies, id, &created_at).await?;
+            Ok(Self::postgres(config, store, id, created_at))
+        };
+        match (online.await, known) {
+            (Err(Error::ConnectionLost(reason)), Some(id)) => match SharedStore::offline(config, copies, id, &reason).await? {
+                Some((store, created_at)) => Ok(Self::postgres(config, store, id, created_at)),
+                None => Err(Error::ConnectionLost(reason)),
+            },
+            (r, _) => r,
+        }
     }
 
-    fn postgres(config: &PgConfig, log_id: Uuid, created_at: String) -> Log {
+    fn postgres(config: &PgConfig, store: SharedStore, log_id: Uuid, created_at: String) -> Log {
         let location = LogLocation::Postgres {
             host: config.host.clone(),
             port: config.port,
             database: config.database.clone(),
             user: config.user.clone(),
         };
-        Log { store: Store::Postgres(PgStore::new(config.clone())), info: LogInfo { log_id, backend: Backend::Postgres, created_at, location } }
+        Log { store: Store::Postgres(store), info: LogInfo { log_id, backend: Backend::Postgres, created_at, location } }
     }
 
     /// Nowy log w pamięci, do testów.

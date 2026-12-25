@@ -34,6 +34,8 @@ impl Item {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuState {
     pub has_log: bool,
+    /// Log nie pracuje offline (add-postgres-sync D8).
+    pub online: bool,
     /// Log jest udostępniony w sieci (add-log-sync-network).
     pub sharing: bool,
     pub mode: WindowMode,
@@ -85,7 +87,7 @@ impl NativeMenu {
             return;
         }
         for (item, cmd) in &self.needs_log {
-            item.set_enabled(state.has_log || !cmd.needs_log());
+            item.set_enabled(cmd.available(state.has_log, state.online, state.sharing));
         }
         for ((item, kind), open) in self.windows.iter().zip(&state.open) {
             let main = *kind == WindowKind::NewQso && state.mode == WindowMode::Multi;
@@ -96,7 +98,7 @@ impl NativeMenu {
         self.app_log.set_checked(state.app_log);
         self.awards.set_enabled(state.has_log);
         self.share.set_checked(state.sharing);
-        self.share.set_enabled(state.has_log);
+        self.share.set_enabled(Command::ShareLog.available(state.has_log, state.online, state.sharing));
         for (item, theme) in &self.themes {
             item.set_checked(*theme == state.theme);
         }
@@ -139,6 +141,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let log_items: Vec<(MenuItem, Command)> =
         Command::LOG_MENU.iter().map(|(cmd, key)| (plain(key, *cmd, if *cmd == Command::SendSpot { accel(Code::KeyP) } else { None }), *cmd)).collect();
     let print_cards = plain(Command::PRINT_CARDS.1, Command::PRINT_CARDS.0, None);
+    let card_requests = plain(Command::CARD_REQUESTS.1, Command::CARD_REQUESTS.0, None);
     let imports: Vec<(MenuItem, Command)> = Command::QSL_GROUPS.iter().map(|(_, cmd, key)| (plain(key, *cmd, None), *cmd)).collect();
     let network_logs = plain("menu-network-logs", Command::NetworkLogs, None);
     let entry_layout = plain("menu-entry-layout", Command::ToggleWorkMode, accel(Code::KeyL));
@@ -237,7 +240,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
     let awards_menu = Submenu::with_items(tr!("menu-awards"), true, &[&awards, &sota]).ok()?;
     // Druk kart, potem grupy LoTW i eQSL oddzielone kreskami (move-lotw-eqsl-to-qsl-menu).
     let qsl_lines = Command::QSL_GROUPS.map(|_| PredefinedMenuItem::separator());
-    let mut qsl_refs: Vec<&dyn muda::IsMenuItem> = vec![&print_cards];
+    let mut qsl_refs: Vec<&dyn muda::IsMenuItem> = vec![&print_cards, &card_requests];
     for (((id, _, _), (import, _)), line) in Command::QSL_GROUPS.iter().zip(&imports).zip(&qsl_lines) {
         qsl_refs.push(line);
         qsl_refs.extend(items_of(*id));
@@ -295,6 +298,7 @@ pub fn install(tx: mpsc::Sender<Command>, wake: impl Fn() + Send + Sync + 'stati
 
     let mut needs_log = log_items;
     needs_log.push((print_cards, Command::PRINT_CARDS.0));
+    needs_log.push((card_requests, Command::CARD_REQUESTS.0));
     needs_log.extend(imports);
     needs_log.push((cabrillo, Command::ExportCabrillo));
     needs_log.push((sota, Command::ExportSota));

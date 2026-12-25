@@ -384,6 +384,19 @@ impl SolarIndices {
         [("sfi", "SFI", self.sfi, 300), ("k_index", "K_INDEX", self.k_index, 9), ("a_index", "A_INDEX", self.a_index, 400)]
     }
 
+    /// Wartości po zmianie czasu QSO o `shift` sekund: `current` (ważne w nowym czasie) mają
+    /// pierwszeństwo, a bez nich dotychczasowa zostaje tylko przy zmianie nie większej niż okres
+    /// odświeżania: 3 h dla K, doba dla A i SFI (add-manual-qso-time D7).
+    pub fn after_time_change(&self, current: SolarIndices, shift: i64) -> SolarIndices {
+        const HOUR: i64 = 3600;
+        let pick = |new: Option<i64>, old: Option<i64>, period| new.or(old.filter(|_| shift.abs() <= period));
+        SolarIndices {
+            sfi: pick(current.sfi, self.sfi, 24 * HOUR),
+            k_index: pick(current.k_index, self.k_index, 3 * HOUR),
+            a_index: pick(current.a_index, self.a_index, 24 * HOUR),
+        }
+    }
+
     /// Kolumna pierwszej wartości spoza zakresu ADIF.
     pub fn out_of_range(&self) -> Option<&'static str> {
         self.fields().into_iter().find(|(_, _, v, max)| v.is_some_and(|v| !(0..=*max).contains(&v))).map(|(c, ..)| c)
@@ -466,6 +479,9 @@ pub struct QsoEdit {
     pub comment: Option<String>,
     /// Moc nadawania w watach (ADIF `TX_PWR`).
     pub tx_pwr: Option<f64>,
+    /// SFI, K i A ważne w `qso_time`; liczą się tylko przy zmianie czasu
+    /// (add-manual-qso-time D7).
+    pub solar: SolarIndices,
     /// Kod propagacji (ADIF `PROP_MODE`).
     pub prop_mode: Option<String>,
     /// Nazwa satelity (ADIF `SAT_NAME`).
@@ -654,6 +670,7 @@ impl Qso {
             qth: self.qth.clone(),
             comment: self.comment.clone(),
             tx_pwr: self.tx_pwr,
+            solar: SolarIndices::default(),
             prop_mode: self.prop.prop_mode.clone(),
             sat_name: self.prop.sat_name.clone(),
             band_rx: self.prop.band_rx.clone(),

@@ -293,7 +293,7 @@ fn polecenia_uslugi() {
     let Ok(Reply::Opened { info: slave, .. }) = call(Request::CreateLog { path: slave_file.0.clone(), multi_op: false }) else { panic!() };
     let Ok(Reply::Profile(own)) = call(Request::CreateProfile { name: "Dom".into(), station: station(SOTA) }) else { panic!() };
     call(Request::SetActiveProfile { id: own.id }).unwrap();
-    call(Request::SaveQso(Box::new(qso("DL1ABC")))).unwrap();
+    call(Request::SaveQso { qso: Box::new(qso("DL1ABC")), time: None }).unwrap();
     let sent = QsoProfile { id: new_id(), ..own };
     let receive = |approved| Request::ReceiveProfiles { log_id: slave.log_id, profiles: vec![sent.clone()], approved };
     let Ok(Reply::ProfilesReceived(ProfilesOutcome::NeedsApproval(q))) = call(receive(vec![])) else { panic!() };

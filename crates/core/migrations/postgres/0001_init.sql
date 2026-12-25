@@ -272,3 +272,52 @@ SELECT
     q.adif_extra
 FROM qso AS q
 LEFT JOIN qso_profile AS p ON p.id = q.profile_id;
+
+-- Powiadomienia o zmianach (add-postgres-sync D1), tylko w PostgreSQL. Każde polecenie SQL, które
+-- zmienia QSO, profile albo operatorów, wysyła na kanał `oxilog_log` jeden JSON: schemat, tabela,
+-- rodzaj zmiany, `client` (parametr sesji `oxilog.client`) i do 50 identyfikatorów w `ids`; przy
+-- większej liczbie zamiast nich `"reload": true`. Z `oxilog.bulk = 'on'` trigger milczy.
+CREATE FUNCTION oxilog_notify() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    n BIGINT;
+    keys JSON;
+    message JSONB;
+BEGIN
+    IF coalesce(current_setting('oxilog.bulk', true), '') = 'on' THEN
+        RETURN NULL;
+    END IF;
+    SELECT count(*) INTO n FROM changed;
+    IF n = 0 THEN
+        RETURN NULL;
+    END IF;
+    message := jsonb_build_object('schema', TG_TABLE_SCHEMA, 'table', TG_TABLE_NAME, 'op', lower(TG_OP),
+        'client', coalesce(current_setting('oxilog.client', true), ''));
+    IF n > 50 THEN
+        message := message || '{"reload": true}';
+    ELSIF TG_TABLE_NAME <> 'operator' THEN
+        SELECT json_agg(id) INTO keys FROM changed;
+        message := message || jsonb_build_object('ids', keys);
+    END IF;
+    PERFORM pg_notify('oxilog_log', message::text);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER qso_notify_insert AFTER INSERT ON qso REFERENCING NEW TABLE AS changed
+FOR EACH STATEMENT EXECUTE FUNCTION oxilog_notify();
+CREATE TRIGGER qso_notify_update AFTER UPDATE ON qso REFERENCING NEW TABLE AS changed
+FOR EACH STATEMENT EXECUTE FUNCTION oxilog_notify();
+CREATE TRIGGER qso_notify_delete AFTER DELETE ON qso REFERENCING OLD TABLE AS changed
+FOR EACH STATEMENT EXECUTE FUNCTION oxilog_notify();
+CREATE TRIGGER qso_profile_notify_insert AFTER INSERT ON qso_profile REFERENCING NEW TABLE AS changed
+FOR EACH STATEMENT EXECUTE FUNCTION oxilog_notify();
+CREATE TRIGGER qso_profile_notify_update AFTER UPDATE ON qso_profile REFERENCING NEW TABLE AS changed
+FOR EACH STATEMENT EXECUTE FUNCTION oxilog_notify();
+CREATE TRIGGER qso_profile_notify_delete AFTER DELETE ON qso_profile REFERENCING OLD TABLE AS changed
+FOR EACH STATEMENT EXECUTE FUNCTION oxilog_notify();
+CREATE TRIGGER operator_notify_insert AFTER INSERT ON operator REFERENCING NEW TABLE AS changed
+FOR EACH STATEMENT EXECUTE FUNCTION oxilog_notify();
+CREATE TRIGGER operator_notify_update AFTER UPDATE ON operator REFERENCING NEW TABLE AS changed
+FOR EACH STATEMENT EXECUTE FUNCTION oxilog_notify();
+CREATE TRIGGER operator_notify_delete AFTER DELETE ON operator REFERENCING OLD TABLE AS changed
+FOR EACH STATEMENT EXECUTE FUNCTION oxilog_notify();
