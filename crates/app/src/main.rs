@@ -34,6 +34,8 @@ mod qsl_pdf;
 #[cfg(target_os = "macos")]
 mod qsl_panel_macos;
 mod qsl_print;
+#[cfg(all(test, unix))]
+mod release_tests;
 mod rig;
 mod run_keys;
 mod secret;
@@ -57,13 +59,14 @@ mod sync_server;
 mod style;
 mod table;
 mod ui;
+mod updates;
 mod windows;
 mod worldmap;
 mod wsjtx;
 
 fn main() -> iced::Result {
     applog::install_panic_hook();
-    iced::daemon(app::App::boot, app::App::update, app::App::view)
+    let result = iced::daemon(app::App::boot, app::App::update, app::App::view)
         .title(app::App::title)
         .theme(app::App::theme)
         .subscription(app::App::subscription)
@@ -72,5 +75,8 @@ fn main() -> iced::Result {
         .font(qsl_pdf::BOLD)
         .font(qsl_pdf::SANS)
         .font(qsl_pdf::MONO)
-        .run()
+        .run();
+    // Okna i log są już zamknięte: instalator albo nowa wersja programu (add-self-update D6).
+    updates::finish();
+    result
 }

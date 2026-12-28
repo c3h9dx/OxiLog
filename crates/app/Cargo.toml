@@ -38,6 +38,8 @@ axum.workspace = true
 mdns-sd.workspace = true
 gethostname.workspace = true
 if-addrs.workspace = true
+cargo-packager-updater.workspace = true
+thiserror.workspace = true
 quick-xml = { version = "0.42.0", features = ["serialize"] }
 # Arkusz naklejek QSL jako PDF i szerokość tekstu na naklejce (add-qsl-label-printing D3).
 krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
@@ -51,6 +53,8 @@ rqrr = { version = "0.10", default-features = false }
 # Czas wirtualny w teście kolejnych odstępów łączenia z radiem (add-hamlib-direct 2.1).
 tokio = { workspace = true, features = ["test-util"] }
 fluent-syntax.workspace = true
+# Podpisane paczki w testach aktualizacji, tą samą biblioteką co cargo-packager (add-self-update D3).
+minisign = "0.7"
 # Odczyt zapisanego QSO prosto z SQLite w testach formularza Contest.
 sqlx.workspace = true
 # Zgodność odpowiedzi serwera z docs/sync-api.json (add-log-sync-network D5).

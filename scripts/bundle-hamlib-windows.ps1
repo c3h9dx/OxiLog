@@ -1,4 +1,4 @@
-# Hamlib dla Windows: .msi i archiwum .zip (add-hamlib-platforms D1).
+# Hamlib dla Windows: instalator setup.exe i archiwum .zip (add-hamlib-platforms D1).
 #
 # Pobiera oficjalne wydanie hamlib-w64 z GitHuba, sprawdza sumę SHA-256 i kopiuje do
 # target\hamlib-bundle:

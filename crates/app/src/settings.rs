@@ -60,6 +60,8 @@ pub enum WindowKind {
     Changelog,
     /// Okno „Drukuj karty QSL” (add-qsl-label-printing D1), zawsze osobne okno systemowe.
     QslPrint,
+    /// Okno „Aktualizacja” (add-self-update D5), zawsze osobne okno systemowe.
+    Update,
 }
 
 /// Układ okien jednego trybu (D3).

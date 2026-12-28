@@ -1,0 +1,148 @@
+# Paczki dla trzech systemów, wspólne dla build.yml i release.yml (add-platforms D5–D7,
+# add-hamlib-platforms D8, add-self-update D8, D9): OxiLog.app w .tar.gz, AppImage oraz setup.exe
+# i .zip dla Windows, wszystkie z Hamlib. Paczki nie są podpisane certyfikatem wydawcy, a kluczem
+# aktualizacji podpisuje je dopiero release.yml.
+name: Package
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: macos-arm64
+            runner: macos-latest
+          - system: windows-x64
+            runner: windows-latest
+          # Najstarsze Ubuntu: AppImage działa na systemach z glibc >= 2.35 (D6).
+          - system: linux-x64
+            runner: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Biblioteki iced (winit, wgpu) oraz narzędzia scripts/bundle-hamlib-linux.sh.
+      - name: Biblioteki systemowe (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libusb-1.0-0-dev patchelf
+
+      # Hamlib do OxiLog.app kopiuje scripts/bundle-hamlib.sh w haku pakowania.
+      - name: Hamlib (macOS)
+        if: runner.os == 'macOS'
+        run: brew install hamlib
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Zapisuje też ~/.cargo/bin, więc cargo-packager instaluje się tylko raz.
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Budowanie
+        run: cargo build --release --locked -p oxilog-app
+
+      - name: Nazwa artefaktu
+        id: name
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "name=oxilog-${version}-${GITHUB_SHA::7}-${{ matrix.system }}" >> "$GITHUB_OUTPUT"
+
+      - name: cargo-packager
+        shell: bash
+        run: cargo packager --version || cargo install cargo-packager --version 0.11.8 --locked
+
+      # Hak z crates/app/Cargo.toml dokłada Hamlib z Homebrew do Contents/Frameworks.
+      # tar zachowuje prawa i dowiązania, których zip z artefaktu nie przenosi (D7).
+      - name: Paczka OxiLog.app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cargo packager --release -p oxilog-app
+          scripts/check-contests.sh target/release/OxiLog.app/Contents/Resources/contests
+          # Bez plików ._*: aktualizacja usuwa pierwszy człon każdej ścieżki.
+          COPYFILE_DISABLE=1 tar -czf "${{ steps.name.outputs.name }}.tar.gz" -C target/release OxiLog.app
+
+      # Hak z packager-linux.toml buduje Hamlib 4.7.2 do usr/lib w AppImage.
+      - name: AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo packager --release --config crates/app/packager-linux.toml
+          mv target/release/oxilog_*.AppImage "${{ steps.name.outputs.name }}.AppImage"
+
+      # Zawartość gotowego pliku (add-bundled-contests D5, D6); rozpakowanie nie wymaga FUSE.
+      - name: Zawartość AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          appimage="$PWD/${{ steps.name.outputs.name }}.AppImage"
+          chmod +x "$appimage"
+          mkdir -p target/appimage-check
+          (cd target/appimage-check && "$appimage" --appimage-extract > /dev/null)
+          share=target/appimage-check/squashfs-root/usr/share
+          scripts/check-contests.sh "$share/oxilog/contests"
+          test -s "$share/doc/oxilog/LICENSES/hamlib-COPYING.LIB"
+          test -s "$share/doc/oxilog/LICENSES/libusb-copyright"
+
+      # Windows: archiwum z DLL Hamlib obok programu (add-hamlib-platforms D3, D7).
+      - name: Hamlib z pamięci podręcznej (Windows)
+        id: hamlib-cache
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: target/hamlib-bundle
+          key: hamlib-${{ runner.os }}-${{ hashFiles('scripts/bundle-hamlib-windows.ps1') }}
+      - name: Hamlib (Windows)
+        if: runner.os == 'Windows' && steps.hamlib-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: scripts/bundle-hamlib-windows.ps1
+      - name: Archiwum (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/oxilog.exe, target/hamlib-bundle/*.dll dist/
+          Copy-Item -Recurse target/hamlib-bundle/LICENSES dist/
+          New-Item -ItemType Directory dist/contests | Out-Null
+          Copy-Item contests/*.ron dist/contests/
+          Get-ChildItem -Recurse dist | Select-Object FullName, Length
+          Compress-Archive -Path dist/* -DestinationPath "${{ steps.name.outputs.name }}.zip"
+          Expand-Archive "${{ steps.name.outputs.name }}.zip" -DestinationPath target/zip-check
+      - name: Zawartość archiwum (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: scripts/check-contests.sh target/zip-check/contests
+      # Hak z packager-windows.toml pobiera Hamlib jeszcze raz, więc zawartość jest sprawdzana
+      # po cichej instalacji, a nie w target/hamlib-bundle.
+      - name: Instalator (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo packager --release --config crates/app/packager-windows.toml
+          $setup = "${{ steps.name.outputs.name }}-setup.exe"
+          Move-Item target/release/oxilog*-setup.exe $setup
+          Start-Process "./$setup" -ArgumentList "/S" -Wait
+          $dir = "$env:LOCALAPPDATA/OxiLog"
+          Get-ChildItem -Recurse $dir | Select-Object FullName, Length
+          foreach ($file in "oxilog.exe", "uninstall.exe", "libhamlib-4.dll", "libusb-1.0.dll", "libwinpthread-1.dll", "LICENSES/libusb-LICENSE.txt") {
+              if (-not (Test-Path "$dir/$file")) { throw "w instalacji brakuje $file" }
+          }
+      - name: Definicje zawodów w instalatorze (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: scripts/check-contests.sh "$(cygpath -u "$LOCALAPPDATA")/OxiLog/contests"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: ${{ steps.name.outputs.name }}*
+          if-no-files-found: error

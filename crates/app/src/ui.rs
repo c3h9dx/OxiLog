@@ -50,6 +50,8 @@ mod about_view;
 pub(crate) use about_view::{browser_command, is_web_url};
 #[path = "document_view.rs"]
 mod document_view;
+#[path = "update_view.rs"]
+mod update_view;
 #[path = "spot_hint.rs"]
 pub(crate) mod spot_hint;
 #[path = "cluster_view.rs"]
@@ -830,6 +832,7 @@ impl App {
             WindowKind::Help => document_view::help(),
             WindowKind::Changelog => document_view::changelog(),
             WindowKind::QslPrint => self.qsl_print_window(),
+            WindowKind::Update => self.update_window(),
         }
     }
 

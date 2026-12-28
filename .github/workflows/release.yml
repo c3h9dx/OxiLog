@@ -1,0 +1,95 @@
+# Wydanie po wysłaniu tagu v<wersja> (add-self-update D9): paczki dla trzech systemów, podpis
+# kluczem aktualizacji i szkic wydania. Program zobaczy wersję dopiero po ręcznej publikacji szkicu.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wersja we wszystkich plikach
+        run: scripts/check-version.sh "$GITHUB_REF_NAME"
+      - name: Klucz publiczny aktualizacji
+        run: test -s crates/app/update-key.pub || { echo "Pusty crates/app/update-key.pub" >&2; exit 1; }
+      # Paczki z adresem albo kluczem do prób nie mogą trafić do wydania (D4).
+      - name: Bez ustawień do prób
+        env:
+          TEST_SETTINGS: ${{ vars.OXILOG_UPDATE_URL }}${{ vars.OXILOG_UPDATE_KEY }}${{ env.OXILOG_UPDATE_URL }}${{ env.OXILOG_UPDATE_KEY }}
+        run: test -z "$TEST_SETTINGS" || { echo "Ustawiono OXILOG_UPDATE_URL albo OXILOG_UPDATE_KEY" >&2; exit 1; }
+
+  package:
+    needs: check
+    uses: ./.github/workflows/package.yml
+
+  # Jedyne zadanie z kluczem prywatnym (D2).
+  sign:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      # Podpis obejmuje nazwę pliku, więc nazwy są ostateczne przed podpisaniem (D3).
+      - name: Nazwy paczek
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          mkdir release
+          mv packages/*-macos-arm64.tar.gz "release/OxiLog-$version-macos-arm64.app.tar.gz"
+          mv packages/*-linux-x64.AppImage "release/OxiLog-$version-linux-x64.AppImage"
+          mv packages/*-windows-x64-setup.exe "release/OxiLog-$version-windows-x64-setup.exe"
+          mv packages/*-windows-x64.zip "release/OxiLog-$version-windows-x64.zip"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo-packager
+        run: cargo install cargo-packager --version 0.11.8 --locked
+      - name: Podpis kluczem aktualizacji
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for file in release/*.app.tar.gz release/*.AppImage release/*-setup.exe; do
+              cargo packager signer sign "$file"
+          done
+      # Klucz prywatny musi pasować do klucza publicznego w programie.
+      - name: Sprawdzenie podpisów
+        run: |
+          sudo apt-get update && sudo apt-get install -y minisign
+          base64 -d crates/app/update-key.pub > update-key.txt
+          for sig in release/*.sig; do
+              base64 -d "$sig" > signature.txt
+              minisign -V -p update-key.txt -x signature.txt -m "${sig%.sig}"
+          done
+      - name: Opis wydania
+        run: scripts/release-manifest.py "${GITHUB_REF_NAME#v}" release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+
+  # Jedyne zadanie z prawem zapisu do repozytorium.
+  draft:
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Szkic wydania
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "OxiLog ${GITHUB_REF_NAME#v}" --notes-file release/notes.md \
+            release/OxiLog-* release/latest.json

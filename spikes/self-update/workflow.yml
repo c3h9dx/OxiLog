@@ -1,0 +1,45 @@
+# Próba aktualizacji na Windows i Linuksie (add-self-update 1.2, 1.3). Plik działa tylko na
+# gałęzi próby jako .github/workflows/self-update-spike.yml; na dev go nie ma.
+name: Self-update spike
+on:
+  push:
+    branches: [spike-self-update]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libfuse2 xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/self-update
+      - run: cargo packager --version || cargo install cargo-packager --version 0.11.8 --locked
+      # Prawa AppRun: jak w crates/app/packager-linux.toml.
+      - run: |
+          apprun="$HOME/.cache/.cargo-packager/AppImage/AppRun-x86_64"
+          curl -fsSL --create-dirs -o "$apprun" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 0755 "$apprun"
+      - run: ICED_BACKEND=tiny-skia xvfb-run -a spikes/self-update/run.sh "$RUNNER_TEMP/spike"
+      - if: failure()
+        run: cat "$RUNNER_TEMP/spike/app.log" "$HOME/.oxilog-self-update-spike/log.txt"
+  windows:
+    runs-on: windows-latest
+    env:
+      ICED_BACKEND: tiny-skia
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/self-update
+      - run: cargo packager --version || cargo install cargo-packager --version 0.11.8 --locked
+        shell: bash
+      - run: scripts/bundle-hamlib-windows.ps1
+        shell: pwsh
+      - run: ./spikes/self-update/run.ps1 "$env:RUNNER_TEMP/spike"
+        shell: pwsh

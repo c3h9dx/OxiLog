@@ -1,5 +1,5 @@
-# Pakowanie na Windows (.msi): `cargo packager --release --config crates/app/packager-windows.toml`
-# (add-platforms 3.1, add-hamlib-platforms D1, D3, D7). Plik podany w --config zastępuje
+# Pakowanie na Windows (instalator setup.exe): `cargo packager --release --config crates/app/packager-windows.toml`
+# (add-self-update D8, add-hamlib-platforms D1, D3, D7). Plik podany w --config zastępuje
 # [package.metadata.packager] z Cargo.toml, więc pola wspólne są tu powtórzone, a ścieżki są
 # względem katalogu tego pliku.
 name = "oxilog-app"
@@ -13,7 +13,7 @@ category = "Utility"
 before-packaging-command = "cargo build --release -p oxilog-app && powershell -NoProfile -ExecutionPolicy Bypass -File ..\\..\\scripts\\bundle-hamlib-windows.ps1"
 out-dir = "../../target/release"
 binaries = [{ path = "oxilog", main = true }]
-formats = ["wix"]
+formats = ["nsis"]
 icons = ["../../assets/icon.ico", "../../assets/icon-256.png"]
 # Obok oxilog.exe: DLL Hamlib (D3), licencje w LICENSES (D7) i definicje zawodów w contests
 # (add-bundled-contests D5).
@@ -22,3 +22,11 @@ resources = [
     { src = "../../target/hamlib-bundle/LICENSES/*", target = "LICENSES" },
     { src = "../../contests/*.ron", target = "contests" },
 ]
+
+[nsis]
+# Instalacja w katalogu użytkownika, bez praw administratora: tak samo działa aktualizacja.
+installMode = "currentUser"
+languages = ["Polish", "English"]
+# cargo-packager nie ma polskich tekstów. Bez `appdata-paths` odinstalowanie nie proponuje
+# usunięcia danych: w katalogu danych mogą być QSO niewysłane jeszcze na serwer.
+customLanguageFiles = { Polish = "windows/Polish.nsh" }

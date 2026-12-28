@@ -44,7 +44,7 @@ impl<'a> markdown::Viewer<'a, Message> for Viewer {
     }
 }
 
-fn document(items: &[markdown::Item]) -> El<'_> {
+pub(super) fn document(items: &[markdown::Item]) -> El<'_> {
     if items.is_empty() {
         return container(text(tr!("document-empty")).size(TEXT_SIZE)).padding(16).into();
     }
@@ -143,6 +143,17 @@ mod tests {
                 assert!(contrast > Some(120), "{theme:?}: {contrast:?}");
             }
         }
+    }
+
+    /// Okno Pomoc ma rozdział o aktualizacji (add-self-update 3.5).
+    #[test]
+    fn pomoc_opisuje_aktualizacje() {
+        let style = markdown::Style { font: UI_FONT, ..markdown::Style::from(&Theme::Light) };
+        let titles: Vec<String> = HELP.with(|d| {
+            let headings = d.iter().filter_map(|i| if let markdown::Item::Heading(_, text) = i { Some(text.spans(style)) } else { None });
+            headings.map(|spans| spans.iter().map(|s| s.text.as_ref()).collect()).collect()
+        });
+        assert!(titles.iter().any(|t| t == "Aktualizacja programu"), "{titles:?}");
     }
 
     /// Pusty dokument pokazuje informację w języku programu.

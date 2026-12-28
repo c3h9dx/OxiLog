@@ -58,3 +58,5 @@ mdns-sd = "0.23"
 # Już w drzewie zależności: nazwa komputera i jego adresy IP (add-log-sync-network D2, D6).
 gethostname = "1"
 if-addrs = "0.15"
+# Podmiana programu na nową wersję, z podpisem minisign (add-self-update D1).
+cargo-packager-updater = "0.2.3"

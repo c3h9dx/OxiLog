@@ -96,6 +96,8 @@ pub enum Command {
     ReturnToRun,
     /// Alt+U: Run ↔ S&P bez zmiany częstotliwości.
     ToggleRun,
+    /// Pomoc → Sprawdź aktualizacje… (add-self-update).
+    CheckUpdates,
     /// Wygląd interfejsu z menu Okno (add-theme-switch).
     SetTheme(crate::settings::ThemePref),
     /// Wysyłka oczekujących QSO: menu QSL, a dla Club Log menu Synchronizacja.

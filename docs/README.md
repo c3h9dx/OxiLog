@@ -25,3 +25,21 @@ Jeśli profil na laptopie zmienił się od ostatniego pobrania, program pokaże 
 - Wpisz adres z okna na laptopie razem z portem, np. `192.168.1.20:51234`. Tak samo połączysz się przez VPN. Port zmienia się przy każdym włączeniu udostępniania.
 
 Dopóki log jest udostępniony, każdy w tej sieci może go pobrać bez hasła. Udostępnianie wyłącza ponowne wybranie **Udostępnij log** albo zamknięcie logu.
+
+## Aktualizacja programu
+
+Wybierz **Pomoc → Sprawdź aktualizacje…**. Program sprawdza nową wersję tylko wtedy: nigdy sam, przy starcie ani w tle. Polecenie jest nieaktywne, gdy w Ustawieniach jest wyłączone **Łącz się z internetem**.
+
+1. Jeśli jest nowsza wersja, okno pokazuje jej numer i opis zmian.
+2. Dodaj do logu QSO wpisane w formularzu, bo niedodane przepadnie. Na Windows zamknij też inne uruchomione kopie OxiLog.
+3. Naciśnij **Zaktualizuj i uruchom ponownie**. Program pobierze paczkę, sprawdzi jej podpis, zamknie się i uruchomi w nowej wersji. Logi i ustawienia zostają.
+
+Pobieranie można anulować. Gdy aktualizacja się nie uda, okno podaje przyczynę, a szczegóły są w **Pomoc → Dziennik**.
+
+### Gdy program nie może się sam zaktualizować
+
+Okno pokazuje wtedy przycisk **Otwórz stronę wydania**, z której można pobrać nową wersję:
+
+- **Windows:** sam aktualizuje się tylko program zainstalowany z pliku `setup.exe`. Wersję z archiwum `.zip` trzeba podmienić ręcznie.
+- **macOS:** jeśli system uruchomił program z tymczasowego położenia, przenieś OxiLog do katalogu Aplikacje i uruchom go stamtąd.
+- **Linux:** sam aktualizuje się program uruchomiony z pliku AppImage. Katalog z tym plikiem musi pozwalać na zapis.

@@ -114,6 +114,7 @@ pub fn entries(app: &App, menu: &str) -> Vec<Entry> {
             vec![
                 document(WindowKind::Help),
                 document(WindowKind::Changelog),
+                entry(tr!("menu-check-updates"), Command::CheckUpdates, app.settings.internet),
                 entry(tr!("menu-about"), Command::ToggleWindow(WindowKind::About), true),
                 entry(format!("{log_mark} {}", tr!(WindowKind::AppLog.title_key())), Command::ToggleWindow(WindowKind::AppLog), true),
             ]

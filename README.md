@@ -49,7 +49,7 @@ Do nadawania CW potrzebne jest sterowanie radiem (przez `rigctld` albo bezpośre
 
 ### Definicje zawodów
 
-Paczki programu (`OxiLog.app`, AppImage, `.zip` i `.msi`) zawierają definicje SP DX, CQ WW DX (CW i SSB), ARRL DX (CW i SSB), IARU HF, PGA-TEST, PGA-DIGI, REF (CW i SSB) i UBA DX (CW i SSB), więc zawody można wybrać od razu po instalacji. Program czyta najpierw definicje z paczki, a potem z katalogu użytkownika:
+Paczki programu (`OxiLog.app`, AppImage, `.zip` i `setup.exe`) zawierają definicje SP DX, CQ WW DX (CW i SSB), ARRL DX (CW i SSB), IARU HF, PGA-TEST, PGA-DIGI, REF (CW i SSB) i UBA DX (CW i SSB), więc zawody można wybrać od razu po instalacji. Program czyta najpierw definicje z paczki, a potem z katalogu użytkownika:
 
 - macOS — `~/Library/Application Support/oxilog/contests`
 - Windows — `%APPDATA%\oxilog\contests`
@@ -625,13 +625,13 @@ OxiLog nie obsługuje czytników ekranu (VoiceOver, NVDA, Orca).
 ```bash
 cargo install cargo-packager --locked                                    # jednorazowo
 cargo packager --release -p oxilog-app                                     # macOS: tworzy i podpisuje target/release/OxiLog.app
-cargo packager --release --config crates/app/packager-windows.toml         # Windows: instalator .msi w target/release
+cargo packager --release --config crates/app/packager-windows.toml         # Windows: instalator target/release/oxilog_<wersja>_x64-setup.exe
 cargo packager --release --config crates/app/packager-linux.toml           # Linux: target/release/oxilog_<wersja>_x86_64.AppImage
 ```
 
-Konfiguracja paczki macOS jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`), a paczek Windows i Linuksa w osobnych plikach `crates/app/packager-windows.toml` i `crates/app/packager-linux.toml`. Plik podany w `--config` zastępuje konfigurację z `Cargo.toml`, więc powtarza wspólne pola. Wersję programu trzeba w nim poprawić razem z `Cargo.toml`. Przed pakowaniem każda konfiguracja buduje program w wersji release i przygotowuje Hamlib w `target/hamlib-bundle` skryptem dla swojego systemu (opis niżej). Na Windows `cargo packager` pobiera przy pierwszym użyciu WiX Toolset, a na Linuksie linuxdeploy i appimagetool (do `~/.cache/.cargo-packager`). Do pakowania na Linuksie potrzebne są też pakiety `libusb-1.0-0-dev` i `patchelf`. Konfiguracja Linuksa ustawia też prawa 0755 pobranego pliku `AppRun`: cargo-packager 0.11.8 zapisuje go z prawami 0764, a appimagetool odrzuca wtedy paczkę.
+Konfiguracja paczki macOS jest w `crates/app/Cargo.toml` (`[package.metadata.packager]`), a paczek Windows i Linuksa w osobnych plikach `crates/app/packager-windows.toml` i `crates/app/packager-linux.toml`. Plik podany w `--config` zastępuje konfigurację z `Cargo.toml`, więc powtarza wspólne pola. Wersję programu trzeba w nim poprawić razem z `Cargo.toml`. Przed pakowaniem każda konfiguracja buduje program w wersji release i przygotowuje Hamlib w `target/hamlib-bundle` skryptem dla swojego systemu (opis niżej). Na Windows `cargo packager` pobiera przy pierwszym użyciu NSIS, a na Linuksie linuxdeploy i appimagetool (do `~/.cache/.cargo-packager`). Do pakowania na Linuksie potrzebne są też pakiety `libusb-1.0-0-dev` i `patchelf`. Konfiguracja Linuksa ustawia też prawa 0755 pobranego pliku `AppRun`: cargo-packager 0.11.8 zapisuje go z prawami 0764, a appimagetool odrzuca wtedy paczkę.
 
-- **`.msi`**: instaluje `oxilog.exe` z `libhamlib-4.dll`, `libusb-1.0.dll` i `libwinpthread-1.dll` w tym samym katalogu, z licencjami w `LICENSES` i definicjami zawodów w `contests`.
+- **`setup.exe`**: instaluje bez praw administratora w katalogu `%LOCALAPPDATA%\OxiLog` plik `oxilog.exe` z `libhamlib-4.dll`, `libusb-1.0.dll` i `libwinpthread-1.dll` w tym samym katalogu, z licencjami w `LICENSES` i definicjami zawodów w `contests`. Odinstalowanie zostawia logi i ustawienia. Program z dawnego `.msi` odinstaluj przed instalacją `setup.exe`.
 - **AppImage**: program jest w `usr/bin`, Hamlib i `libusb` w `usr/lib`, licencje w `usr/share/doc/oxilog/LICENSES`, a definicje zawodów w `usr/share/oxilog/contests`. Plik uruchamia się bez instalacji (`chmod +x oxilog_*.AppImage && ./oxilog_*.AppImage`). Systemowa Hamlib nie jest potrzebna.
 - **`.app`**: definicje zawodów są w `Contents/Resources/contests`; Hamlib i podpis opisano niżej.
 
@@ -657,6 +657,32 @@ Sprawdzenie z prawdziwą biblioteką: `OXILOG_HAMLIB=target/hamlib-bundle/libham
 
 Przy ręcznej podmianie pliku programu w gotowej paczce najpierw usuń stary plik (`rm`), potem skopiuj nowy. Nadpisanie pliku w miejscu kończy się przy starcie zabiciem procesu przez macOS (`Killed: 9`), bo system pamięta podpis starego pliku.
 
+## Instalacja z wydania
+
+Paczki są na stronie [wydań](https://github.com/c3h9dx/OxiLog/releases). Nie mają certyfikatu wydawcy, dlatego system ostrzega przy pierwszym uruchomieniu. Kolejne wersje instaluje sam program: Pomoc → Sprawdź aktualizacje….
+
+- **macOS** (Apple Silicon): rozpakuj `OxiLog-<wersja>-macos-arm64.app.tar.gz`, przenieś OxiLog do katalogu Aplikacje i wykonaj `xattr -cr /Applications/OxiLog.app`.
+- **Windows** (x64): uruchom `OxiLog-<wersja>-windows-x64-setup.exe`. W ostrzeżeniu SmartScreen wybierz „Więcej informacji”, potem „Uruchom mimo to”. Plik `.zip` to wersja bez instalacji, która nie aktualizuje się sama.
+- **Linux** (x64, glibc 2.35 lub nowsza): `chmod +x OxiLog-<wersja>-linux-x64.AppImage` i uruchom plik. Trzymaj go w katalogu z prawem zapisu, bo aktualizacja go podmienia.
+
+## Wydanie nowej wersji
+
+**Klucz aktualizacji (jednorazowo).** Program instaluje tylko paczki podpisane kluczem projektu.
+
+1. Utwórz klucz z hasłem poza katalogiem repozytorium: `cargo packager signer generate --path ~/oxilog-update.key`.
+2. Zapisz kopię klucza i hasła poza GitHubem. Bez nich wydane wersje nie przyjmą żadnej kolejnej aktualizacji.
+3. Dodaj w ustawieniach repozytorium sekrety GitHub Actions: `CARGO_PACKAGER_SIGN_PRIVATE_KEY` (treść pliku klucza) i `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`.
+4. Skopiuj treść `~/oxilog-update.key.pub` do `crates/app/update-key.pub` i zatwierdź ten plik. Klucza prywatnego nigdy nie dodawaj do repozytorium.
+
+**Przygotowanie i publikacja.**
+
+1. Wpisz nową wersję w `Cargo.toml`, `crates/app/packager-linux.toml` i `crates/app/packager-windows.toml`, a w `CHANGELOG.md` dodaj sekcję `## [<wersja>]`. Jej treść zobaczą użytkownicy w oknie aktualizacji.
+2. Sprawdź wersje: `scripts/check-version.sh v<wersja>`.
+3. Wyślij tag: `git tag v<wersja> && git push origin v<wersja>`. Przebieg „Release” buduje i podpisuje paczki, a potem tworzy szkic wydania.
+4. Sprawdź pliki w szkicu i opublikuj go. Dopiero wtedy program zobaczy nową wersję.
+
+**Wycofanie.** Usuń wadliwe wydanie albo oznacz je jako „pre-release”: program znowu zobaczy poprzednie. Kto już zaktualizował program, dostanie poprawkę dopiero z wyższym numerem wersji.
+
 ## Pobieranie zbudowanego programu
 
 Po każdym wysłaniu kodu na gałąź `dev` przebieg GitHub Actions „Build” (`.github/workflows/build.yml`) buduje program dla trzech systemów. Gotowe pliki są w zakładce **Actions** repozytorium: wybierz przebieg „Build” dla danego commita, a na dole strony, w sekcji **Artifacts**, są artefakty do pobrania. Pobieranie wymaga zalogowania na GitHubie.
@@ -664,7 +690,7 @@ Po każdym wysłaniu kodu na gałąź `dev` przebieg GitHub Actions „Build” 
 | Artefakt | System | Zawartość |
 |---|---|---|
 | `oxilog-<wersja>-<commit>-macos-arm64` | macOS 11 lub nowszy, Apple Silicon | `.tar.gz` z paczką `OxiLog.app` (Hamlib w `Contents/Frameworks`, definicje zawodów w `Contents/Resources/contests`) |
-| `oxilog-<wersja>-<commit>-windows-x64` | Windows 10 lub nowszy, x64 | `.zip` z plikiem `oxilog.exe`, bibliotekami Hamlib (`libhamlib-4.dll`, `libusb-1.0.dll`, `libwinpthread-1.dll`), licencjami w `LICENSES` i definicjami zawodów w `contests` |
+| `oxilog-<wersja>-<commit>-windows-x64` | Windows 10 lub nowszy, x64 | `.zip` z plikiem `oxilog.exe`, bibliotekami Hamlib (`libhamlib-4.dll`, `libusb-1.0.dll`, `libwinpthread-1.dll`), licencjami w `LICENSES` i definicjami zawodów w `contests`, oraz instalator `setup.exe` |
 | `oxilog-<wersja>-<commit>-linux-x64` | Linux x64 z glibc 2.35 lub nowszą (np. Ubuntu 22.04, Debian 12) | AppImage (Hamlib w `usr/lib`, definicje zawodów w `usr/share/oxilog/contests`) |
 
 GitHub pakuje każdy artefakt w zip, więc pobrany plik to zip z paczką albo archiwum w środku. Każdy artefakt ma bibliotekę Hamlib do połączenia bezpośredniego z radiem; ikony, grafiki i tłumaczenia są wbudowane, a dane z internetu program pobiera sam. Paczki nie są podpisane certyfikatem wydawcy, dlatego system ostrzega przy pierwszym uruchomieniu.
@@ -682,7 +708,7 @@ Paczkę można przenieść do katalogu Aplikacje.
 
 **Windows**
 
-Rozpakuj oba archiwa i uruchom `oxilog.exe`. Biblioteki DLL muszą zostać w tym samym katalogu co program. SmartScreen pokaże ostrzeżenie o nieznanym wydawcy: wybierz „Więcej informacji”, potem „Uruchom mimo to”. Wpisy programu pokazuje Pomoc → Dziennik; okno konsoli się nie otwiera.
+Rozpakuj pobrany plik. Uruchom z niego `setup.exe` albo rozpakuj drugie archiwum i uruchom `oxilog.exe` bez instalacji. Biblioteki DLL muszą zostać w tym samym katalogu co program. SmartScreen pokaże ostrzeżenie o nieznanym wydawcy: wybierz „Więcej informacji”, potem „Uruchom mimo to”. Wpisy programu pokazuje Pomoc → Dziennik; okno konsoli się nie otwiera.
 
 **Linux**
 

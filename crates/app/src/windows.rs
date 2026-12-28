@@ -46,6 +46,7 @@ impl WindowKind {
             WindowKind::Help => "window-help",
             WindowKind::Changelog => "window-changelog",
             WindowKind::QslPrint => "window-qsl-print",
+            WindowKind::Update => "window-update",
         }
     }
 
@@ -56,7 +57,7 @@ impl WindowKind {
 
     /// Okno pokazuje dane logu, więc bez otwartego logu nie jest rysowane.
     pub fn needs_log(self) -> bool {
-        !matches!(self, WindowKind::Settings | WindowKind::AppLog | WindowKind::About | WindowKind::Help | WindowKind::Changelog)
+        !matches!(self, WindowKind::Settings | WindowKind::AppLog | WindowKind::About | WindowKind::Help | WindowKind::Changelog | WindowKind::Update)
     }
 
     /// Okno należy do układu trybu pracy (work-mode-layouts D4); Ustawienia, Edycja QSO
@@ -69,7 +70,7 @@ impl WindowKind {
     /// Dyplomy, add-awards D6; Pomoc i Lista zmian, add-help-documents D2; Drukuj karty QSL,
     /// add-qsl-label-printing D1).
     pub fn own_window(self) -> bool {
-        matches!(self, WindowKind::AppLog | WindowKind::Awards | WindowKind::AwardContacts | WindowKind::About | WindowKind::Help | WindowKind::Changelog | WindowKind::QslPrint)
+        matches!(self, WindowKind::AppLog | WindowKind::Awards | WindowKind::AwardContacts | WindowKind::About | WindowKind::Help | WindowKind::Changelog | WindowKind::QslPrint | WindowKind::Update)
     }
 
     /// Rozmiar okna, gdy nie ma zapisanego prostokąta.
@@ -91,6 +92,7 @@ impl WindowKind {
             WindowKind::About => vec2(500.0, 400.0),
             WindowKind::QslPrint => vec2(1020.0, 760.0),
             WindowKind::Help | WindowKind::Changelog => vec2(760.0, 640.0),
+            WindowKind::Update => vec2(560.0, 420.0),
         }
     }
 }
@@ -199,6 +201,8 @@ impl Workspace {
         let others = ws.other_single.iter_mut().chain(&mut ws.other_multi);
         for layout in others.chain([&mut ws.single, &mut ws.multi]) {
             layout.open.remove(&WindowKind::AwardContacts);
+            // Program sprawdza aktualizacje tylko na polecenie, więc nie otwiera tego okna sam.
+            layout.open.remove(&WindowKind::Update);
         }
         s.window_mode = ws.mode;
         match ws.work {

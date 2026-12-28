@@ -33,6 +33,8 @@ pub(crate) mod contest_app;
 pub(crate) mod spot_app;
 #[path = "pg_app.rs"]
 pub(crate) mod pg_app;
+#[path = "update_app.rs"]
+pub(crate) mod update_app;
 #[path = "sync_app.rs"]
 pub(crate) mod sync_app;
 #[path = "main_dialogs.rs"]
@@ -204,6 +206,8 @@ pub enum Message {
     Cabrillo(crate::cabrillo_app::Action),
     /// Synchronizacja logów w sieci (add-log-sync-network).
     Sync(sync_app::Action),
+    /// Okno „Aktualizacja” (add-self-update).
+    Update(update_app::Action),
     Wake,
     /// Odświeżenie terminatora co minutę przy otwartej Mapie (D6).
     /// Przerysowanie co minutę okien zależnych od czasu (Mapa, DX-pedition).
@@ -549,6 +553,7 @@ pub struct App {
     pub(crate) awards_view: crate::ui::awards_view::AwardsView,
     /// Stan okna „Drukuj karty QSL” (add-qsl-label-printing).
     pub(crate) qsl: crate::qsl_print::QslPrint,
+    pub(crate) updates: update_app::Updates,
     saved: Option<Settings>,
     save_pending: bool,
     pub ws: Workspace,
@@ -828,6 +833,7 @@ impl App {
             contest_catalog: contest_app::load_catalog(&contest_dirs),
             contest_dirs,
             sync: Default::default(),
+            updates: Default::default(),
             contest_picker: None,
             contest_pending: None,
             active_contest: None,
@@ -1972,6 +1978,7 @@ impl App {
             }
             Message::Problems(action) => return self.problems_action(action),
             Message::QslPrint(action) => return self.qsl_print_action(action),
+            Message::Update(action) => return self.update_action(action),
             Message::AdifTick => {}
             Message::ContestMultsToggle => self.contest_mults_open = !self.contest_mults_open,
             Message::AppLogLevel(level) => self.app_log_level = level,
@@ -2311,6 +2318,7 @@ impl App {
             Command::NewContest => self.new_contest(),
             #[cfg(target_os = "macos")]
             Command::Quit => return self.quit(),
+            Command::CheckUpdates => return self.check_updates(),
             Command::SetTheme(theme) => self.settings.theme = theme,
             Command::ToggleMode => self.set_mode(match self.ws.mode() {
                 WindowMode::Single => WindowMode::Multi,
@@ -4001,6 +4009,7 @@ impl App {
     }
 
     fn after_update(&mut self) -> Task<Message> {
+        self.sync_update_window();
         let mut tasks = Vec::new();
         let mut fx = Effects::default();
         let anchors = [TableId::Log, TableId::Award].map(|t| (t, self.first_visible(t)));
@@ -4198,6 +4207,7 @@ impl App {
                 open,
                 app_log,
                 theme: self.settings.theme,
+                internet: self.settings.internet,
                 services,
             });
         }
@@ -4581,6 +4591,10 @@ mod adif_columns_tests;
 #[cfg(test)]
 #[path = "new_contest_tests.rs"]
 mod new_contest_tests;
+
+#[cfg(test)]
+#[path = "update_tests.rs"]
+mod update_tests;
 
 #[cfg(test)]
 mod integration {
@@ -6800,8 +6814,8 @@ mod integration {
             let (mut app, _task) = App::boot_with(settings, None);
             assert!(app.core.log.is_none());
             let entries = crate::menubar::entries(&app, "menu-help");
-            assert_eq!(entries.len(), 4, "Pomoc, Lista zmian, O programie i Dziennik");
-            let about = &entries[2];
+            assert_eq!(entries.len(), 5, "Pomoc, Lista zmian, Sprawdź aktualizacje, O programie i Dziennik");
+            let about = &entries[3];
             assert!(about.enabled);
             assert_eq!(about.label, tr!("menu-about"));
             for open in [true, false, true] {
@@ -6847,6 +6861,7 @@ mod integration {
                 [
                     Command::ShowWindow(WindowKind::Help),
                     Command::ShowWindow(WindowKind::Changelog),
+                    Command::CheckUpdates,
                     Command::ToggleWindow(WindowKind::About),
                     Command::ToggleWindow(WindowKind::AppLog),
                 ]
@@ -6877,8 +6892,8 @@ mod integration {
             assert!(app.os_windows.contains_key(&WindowKind::Changelog), "drugie okno zostaje");
         }
         let en = crate::i18n::Localizer::new(Lang::En);
-        let names = ["window-help", "window-changelog", "menu-about", "window-app-log"].map(|k| en.format(k, None));
-        assert_eq!(names, ["Help", "Changelog", "About OxiLog", "Program log"]);
+        let names = ["window-help", "window-changelog", "menu-check-updates", "menu-about", "window-app-log"].map(|k| en.format(k, None));
+        assert_eq!(names, ["Help", "Changelog", "Check for updates…", "About OxiLog", "Program log"]);
     }
 
     /// add-help-documents 1.1: odnośnik spoza http i https nie trafia do systemu, tylko do Dziennika.

@@ -1,0 +1,16 @@
+# Wersję @VERSION@ podstawia run.sh; plik wynikowy leży w katalogu roboczym próby.
+name = "self-update-spike"
+product-name = "Spike"
+version = "@VERSION@"
+identifier = "pl.oxilog.self-update-spike"
+category = "Utility"
+out-dir = "@OUT@"
+binaries-dir = "@BIN@"
+binaries = [{ path = "self-update-spike", main = true }]
+formats = ["@FORMAT@"]
+icons = ["@ROOT@/assets/icon-256.png", "@ROOT@/assets/icon.icns"]
+
+[macos]
+signing-identity = "-"
+minimum-system-version = "11.0"
+info-plist-path = "@ROOT@/crates/app/macos/Info.plist"
