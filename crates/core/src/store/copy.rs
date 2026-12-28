@@ -112,12 +112,7 @@ impl LocalCopy {
                 Ok(copy) => return Ok((copy, None)),
                 Err(e) if is_damaged(&e) => {
                     let aside = path.with_extension(format!("damaged-{}", crate::time::now_utc().replace(':', "")));
-                    for suffix in ["-wal", "-shm", ""] {
-                        let with = |p: &Path| PathBuf::from(format!("{}{suffix}", p.display()));
-                        if with(&path).exists() {
-                            std::fs::rename(with(&path), with(&aside))?;
-                        }
-                    }
+                    set_aside(&path, &aside).await?;
                     damaged = Some(aside);
                 }
                 Err(e) => return Err(e),
@@ -145,8 +140,16 @@ impl LocalCopy {
             return Err(Error::LogNotFound(path));
         }
         let pool = connect_sqlite_file(&path, false).await?;
-        crate::migrate::migrate(&pool).await?;
-        sqlx::raw_sql(TABLES).execute(&pool).await?;
+        let prepared = async {
+            crate::migrate::migrate(&pool).await?;
+            sqlx::raw_sql(TABLES).execute(&pool).await?;
+            Ok(())
+        };
+        if let Err(e) = prepared.await {
+            // Bez czekania plik zamyka się w tle, a na Windows otwartego nie da się przenieść.
+            pool.close().await;
+            return Err(e);
+        }
         Ok(LocalCopy { store: SqliteStore::new(pool) })
     }
 
@@ -332,6 +335,42 @@ impl LocalCopy {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// Zmienia nazwę pliku kopii razem z `-wal` i `-shm`. Mogą w nich być QSO z bufora, więc gdy
+/// któregoś nie da się przenieść, wszystkie wracają pod starą nazwę.
+async fn set_aside(path: &Path, aside: &Path) -> Result<()> {
+    let with = |p: &Path, suffix: &str| PathBuf::from(format!("{}{suffix}", p.display()));
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let (from, to) = (with(path, suffix), with(aside, suffix));
+        if !from.exists() {
+            continue;
+        }
+        if let Err(e) = rename_when_free(&from, &to).await {
+            for (from, to) in moved.iter().rev() {
+                let _ = rename_when_free(to, from).await;
+            }
+            return Err(e.into());
+        }
+        moved.push((from, to));
+    }
+    Ok(())
+}
+
+/// Zmiana nazwy pliku. Na Windows czeka do 2 s, aż zamknie go nieudane połączenie albo inny
+/// program (np. antywirus); w innych systemach otwarty plik nie przeszkadza.
+async fn rename_when_free(from: &Path, to: &Path) -> std::io::Result<()> {
+    const STEP: std::time::Duration = std::time::Duration::from_millis(50);
+    // Odmowa dostępu, plik używany przez inny proces, zablokowany fragment pliku.
+    let in_use = |e: &std::io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33));
+    for _ in 0..40 {
+        match std::fs::rename(from, to) {
+            Err(e) if in_use(&e) => tokio::time::sleep(STEP).await,
+            done => return done,
+        }
+    }
+    std::fs::rename(from, to)
 }
 
 /// Plik, który nie jest bazą, jest uszkodzony albo nie jest kopią logu.
@@ -542,5 +581,65 @@ mod tests {
         let (copy, damaged) = LocalCopy::open_or_create(dir.path(), id, "2026-12-01T00:00:00Z").await.unwrap();
         assert!(std::fs::read_to_string(damaged.unwrap()).unwrap().starts_with("to nie jest baza"));
         assert!(calls(&copy).await.is_empty());
+    }
+
+    /// Plik zajęty zależy od chwili zamknięcia połączenia, stąd powtórzenia. Uszkodzenie jest raz
+    /// w nagłówku (błąd przy łączeniu), a raz obca baza (błąd po połączeniu).
+    #[tokio::test]
+    async fn uszkodzona_kopia_wielokrotnie() {
+        for round in 0..40 {
+            let (dir, id) = (tempfile::tempdir().unwrap(), new_id());
+            let path = copy_path(dir.path(), id);
+            if round % 2 == 0 {
+                std::fs::write(&path, "to nie jest baza SQLite, tylko zwykły tekst w pliku kopii logu").unwrap();
+            } else {
+                let pool = connect_sqlite_file(&path, true).await.unwrap();
+                sqlx::raw_sql("CREATE TABLE obca (x)").execute(&pool).await.unwrap();
+                pool.close().await;
+            }
+            let (copy, damaged) = LocalCopy::open_or_create(dir.path(), id, "2026-12-01T00:00:00Z").await.unwrap_or_else(|e| panic!("{round}: {e:?}"));
+            assert!(damaged.is_some_and(|p| p.is_file()) && calls(&copy).await.is_empty(), "{round}");
+            copy.store.pool().close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn odlozenie_wszystkich_plikow_albo_zadnego() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        for name in ["log", "log-wal", "log-shm"] {
+            std::fs::write(file(name), name).unwrap();
+        }
+        // Niepusty katalog o nazwie docelowej nie pozwala przenieść `-shm`.
+        std::fs::create_dir_all(file("bok-shm").join("x")).unwrap();
+        assert!(set_aside(&file("log"), &file("bok")).await.is_err());
+        for name in ["log", "log-wal", "log-shm"] {
+            assert_eq!(std::fs::read_to_string(file(name)).unwrap(), name, "wraca pod starą nazwę");
+        }
+        std::fs::remove_dir_all(file("bok-shm")).unwrap();
+        set_aside(&file("log"), &file("bok")).await.unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            assert_eq!(std::fs::read_to_string(file(&format!("bok{suffix}"))).unwrap(), format!("log{suffix}"));
+            assert!(!file(&format!("log{suffix}")).exists());
+        }
+    }
+
+    /// Plik otwarty bez zgody na zmianę nazwy, jak przez SQLite, jest przenoszony po zamknięciu.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn plik_zajety_na_windows() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("log"), dir.path().join("bok"));
+        std::fs::write(&from, "x").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&from).unwrap();
+        assert_eq!(std::fs::rename(&from, &to).unwrap_err().raw_os_error(), Some(32));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        set_aside(&from, &to).await.unwrap();
+        release.join().unwrap();
+        assert!(to.is_file() && !from.exists());
     }
 }
