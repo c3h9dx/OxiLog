@@ -44,12 +44,18 @@ pub struct Dock {
     pub closed: BTreeMap<WindowKind, Spot>,
 }
 
+/// Część wysokości okna dla New QSO w układzie domyślnym.
+const NEW_QSO_RATIO: f32 = 0.25;
+/// To samo w trybie Contest: mieszczą się też Zapisz, Spot i F1–F8, także pod paskiem menu
+/// w oknie głównym (Windows, Linux).
+const CONTEST_NEW_QSO_RATIO: f32 = 0.35;
+
 impl Default for Dock {
     /// Układ domyślny: New QSO na górze, pod nim Log po lewej, a po prawej Mapa nad Last QSO.
     fn default() -> Self {
         let right = split(Axis::Horizontal, 0.6, Node::Pane(WindowKind::Map), Node::Pane(WindowKind::LastQso));
         let bottom = split(Axis::Vertical, 0.6, Node::Pane(WindowKind::Log), right);
-        let root = split(Axis::Horizontal, 0.25, Node::Pane(WindowKind::NewQso), bottom);
+        let root = split(Axis::Horizontal, NEW_QSO_RATIO, Node::Pane(WindowKind::NewQso), bottom);
         Self { root: Some(root), closed: BTreeMap::new() }
     }
 }
@@ -203,6 +209,18 @@ impl Node {
 }
 
 impl Dock {
+    /// Pierwszy układ trybu Contest z układu Standard: wyższe New QSO, o ile użytkownik nie
+    /// zmienił jego domyślnej wysokości.
+    pub fn for_contest(mut self) -> Self {
+        if let Some(Node::Split { axis: Axis::Horizontal, ratio, a, .. }) = &mut self.root
+            && **a == Node::Pane(WindowKind::NewQso)
+            && *ratio == NEW_QSO_RATIO
+        {
+            *ratio = CONTEST_NEW_QSO_RATIO;
+        }
+        self
+    }
+
     /// Ramki w kolejności drzewa.
     pub fn panes(&self) -> Vec<WindowKind> {
         let mut out = Vec::new();
@@ -342,6 +360,20 @@ mod tests {
         let Node::Split { axis: Axis::Vertical, ratio, b: right, .. } = b.as_ref() else { panic!() };
         assert_eq!(*ratio, 0.6, "Log na 60% szerokości");
         assert!(matches!(right.as_ref(), Node::Split { axis: Axis::Horizontal, ratio, .. } if *ratio == 0.6));
+    }
+
+    #[test]
+    fn pierwszy_uklad_contest() {
+        let top = |d: &Dock| match &d.root {
+            Some(Node::Split { ratio, .. }) => *ratio,
+            _ => panic!(),
+        };
+        let contest = Dock::default().for_contest();
+        assert_eq!((top(&contest), contest.panes()), (0.35, Dock::default().panes()));
+        let own = Dock { root: Some(split(Axis::Horizontal, 0.3, Node::Pane(NewQso), Node::Pane(Log))), ..Dock::default() };
+        assert_eq!(own.clone().for_contest(), own, "wysokość ustawiona przez użytkownika");
+        let other = Dock { root: Some(split(Axis::Horizontal, 0.25, Node::Pane(Log), Node::Pane(NewQso))), ..Dock::default() };
+        assert_eq!(other.clone().for_contest(), other, "inne ułożenie ramek");
     }
 
     #[test]

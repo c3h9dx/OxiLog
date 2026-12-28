@@ -87,6 +87,14 @@ impl Window {
         self.ui.hint_place(self.view(app))
     }
 
+    /// Komunikaty widoku po kliknięciu w oknie `id`; program ich nie dostaje.
+    pub(super) fn clicked_in(&mut self, app: &App, id: window::Id, button: mouse::Button, at: Point) -> Vec<Message> {
+        [mouse::Event::ButtonPressed(button), mouse::Event::ButtonReleased(button)]
+            .into_iter()
+            .flat_map(|event| self.ui.event(app.view(id), &Event::Mouse(event), Some(at)).0)
+            .collect()
+    }
+
     /// Kliknięcie w oknie `id`; program dostaje wszystkie komunikaty widoku.
     pub(super) fn press_in(&mut self, app: &mut App, id: window::Id, button: mouse::Button, at: Point) -> Vec<Message> {
         let mut sent = Vec::new();

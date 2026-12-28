@@ -660,23 +660,31 @@ fn shortcut(app: &mut App) {
     send(app, Message::Event(app.main_id, Event::Keyboard(event), true));
 }
 
+/// Czy kliknięcie w `at` okna głównego wybiera Spot.
+fn sends_spot(window: &mut Window, app: &App, at: Point) -> bool {
+    window.clicked_in(app, app.main_id, mouse::Button::Left, at).iter().any(|m| matches!(m, Message::Cmd(Command::SendSpot)))
+}
+
 /// „Brak połączenia”: komunikat na pasku i nieaktywny przycisk z dymkiem; menu Log ze skrótem.
 #[tokio::test]
 async fn polecenie_bez_serwera() {
     let (mut app, path) = app_with(WindowMode::Multi).await;
+    // Pasek menu w oknie, jak na Windows i Linuksie, zabiera miejsce formularzowi.
+    app.menu_bar = true;
     let size = app.main_size;
-    let button = |found: &[(Point, Message)]| found.iter().any(|(_, m)| matches!(m, Message::Cmd(Command::SendSpot)));
     let _sota = login(&mut app, 1);
     shortcut(&mut app);
     assert!(dialog(&app).is_none() && app.dialog_window.is_none());
     assert_eq!(status(&app), tr!("spot-no-server"));
-    assert!(!button(&click_all(&app, app.main_id, size).await));
     let mut window = Window::sized(size).await;
     let place = window.found_in(&app, app.main_id).place("Spot").unwrap().center();
     assert!(window.hint_in(&app, app.main_id, place));
+    // Jedno kliknięcie w przycisk: siatka kliknięć trafia w pasek przewijania i przesuwa formularz.
+    assert!(!sends_spot(&mut window, &app, place));
 
     let _gb = login(&mut app, 2);
-    assert!(button(&click_all(&app, app.main_id, size).await), "przycisk widoczny w domyślnym oknie");
+    let place = window.found_in(&app, app.main_id).place("Spot").unwrap().center();
+    assert!(sends_spot(&mut window, &app, place), "przycisk widoczny w domyślnym oknie");
     let item = |app: &App| {
         let entries = crate::menubar::entries(app, "menu-log");
         let e = entries.into_iter().find(|e| e.command == Command::SendSpot).unwrap();
@@ -719,17 +727,24 @@ async fn polecenie_przy_innym_oknie_dialogowym() {
 async fn uklad_contest() {
     let (mut app, path, catalog) = app_in_test_contest_with("cq-ww-cw", &[(EntryField::FreqRx, "14030")]).await;
     prepare(&mut app);
+    // Pasek menu w oknie, jak na Windows i Linuksie; domyślny rozmiar okna.
+    app.menu_bar = true;
     let mut gb = login(&mut app, 2);
     let (rig, mut rig_commands) = tokio::sync::mpsc::unbounded_channel();
     app.rig_cmd = Some(rig);
     entry(&mut app, &[(EntryField::Call, "DL1ABC")]);
-    let size = Size::new(1400.0, 800.0);
+    let size = app.main_size;
     let mut window = Window::sized(size).await;
     let found = window.found_in(&app, app.main_id);
     let row = ["Zapisz (Enter)", "Spot"].map(|t| found.place(t).unwrap_or_else(|| panic!("brak {t}")));
     assert!((row[0].center_y() - row[1].center_y()).abs() < 1.0 && row[0].x < row[1].x);
     let f1 = found.texts().position(|t| t.starts_with("F1")).unwrap();
     assert_eq!(found.texts().nth(f1 - 1), Some("Spot"), "F1–F8 zaraz po Spot");
+
+    // F1–F8 też mieszczą się w ramce: prawy przycisk otwiera edycję komunikatu.
+    let f8 = found.texts().find(|t| t.starts_with("F8")).and_then(|t| found.place(t)).unwrap().center();
+    let macros = window.clicked_in(&app, app.main_id, mouse::Button::Right, f8);
+    assert!(macros.iter().any(|m| matches!(m, Message::OpenCwMacro(_, 7))), "F8 widoczne: {macros:?}");
 
     let at = row[1].center();
     let id = app.main_id;

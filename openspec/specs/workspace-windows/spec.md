@@ -139,12 +139,17 @@ W trybie jednookienkowym okno otwarte z menu SHALL pojawić się jako ramka w mi
 - **THEN** Log wypełnia cały obszar okna głównego
 
 ### Requirement: Pierwszy układ trybu Contest
-Gdy dla trybu Contest w bieżącym trybie okien nie ma zapisanego układu, program SHALL przyjąć kopię bieżącego układu Standard. Okna Ustawień, Edycji QSO, Dziennika, Dyplomów i Łączności dyplomu MUST zachować stan otwarcia przy zmianie trybu pracy.
+Gdy dla trybu Contest w bieżącym trybie okien nie ma zapisanego układu, program SHALL przyjąć kopię bieżącego układu Standard. Gdy ramka New QSO ma w niej domyślną wysokość, program MUST ją powiększyć tak, żeby w domyślnym rozmiarze okna głównego były widoczne przyciski Zapisz, Spot i F1–F8. Okna Ustawień, Edycji QSO, Dziennika, Dyplomów i Łączności dyplomu MUST zachować stan otwarcia przy zmianie trybu pracy.
 
 #### Scenario: Pierwsze wejście w tryb Contest
 - **GIVEN** brak zapisanego układu Contest
 - **WHEN** operator pierwszy raz przechodzi w tryb Contest
 - **THEN** okna pozostają takie jak w trybie Standard, a późniejsze zmiany zapisują się już tylko w układzie Contest
+
+#### Scenario: Miejsce na formularz zawodów
+- **GIVEN** brak zapisanego układu Contest, domyślny układ ramek i pasek menu w oknie głównym o domyślnym rozmiarze
+- **WHEN** operator pierwszy raz przechodzi w tryb Contest
+- **THEN** w ramce New QSO widać bez przewijania przyciski Zapisz, Spot i F1–F8
 
 #### Scenario: Okna niezależne od trybu pracy
 - **GIVEN** otwarte okno Dziennik

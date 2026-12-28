@@ -105,6 +105,11 @@ impl WindowMode {
     }
 }
 
+/// Pierwszy układ ramek trybu Contest: kopia układu Standard z miejscem na formularz zawodów.
+fn first_contest(standard: &Layout) -> Layout {
+    Layout { dock: standard.dock.clone().for_contest(), ..standard.clone() }
+}
+
 /// Okna programu i ich układ w obu trybach.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
@@ -133,7 +138,7 @@ impl Workspace {
             }
             // Brak układu Contest: kopia układu Standard (work-mode-layouts, „Pierwszy układ trybu Contest”).
             WorkMode::Contest => (
-                s.contest_single_layout.clone().unwrap_or_else(|| s.single_layout.clone()),
+                s.contest_single_layout.clone().unwrap_or_else(|| first_contest(&s.single_layout)),
                 s.contest_multi_layout.clone().unwrap_or_else(|| s.multi_layout.clone()),
                 Some(s.single_layout.clone()),
                 Some(s.multi_layout.clone()),
@@ -230,7 +235,7 @@ impl Workspace {
         let kept: Vec<WindowKind> = self.open.iter().copied().filter(|k| !k.in_work_layout()).collect();
         self.layout_mut().open = self.open.clone();
         let (single, multi) = (self.single.clone(), self.multi.clone());
-        self.single = self.other_single.take().unwrap_or_else(|| single.clone());
+        self.single = self.other_single.take().unwrap_or_else(|| if work == WorkMode::Contest { first_contest(&single) } else { single.clone() });
         self.multi = self.other_multi.take().unwrap_or_else(|| multi.clone());
         self.other_single = Some(single);
         self.other_multi = Some(multi);
