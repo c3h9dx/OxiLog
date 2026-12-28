@@ -227,10 +227,12 @@ async fn blad_utworzenia_profilu() {
 
     send(&mut app, Message::Cmd(Command::NewContest));
     send(&mut app, Message::ContestChoose(SP.into()));
-    send(&mut app, Message::ContestAccept);
-    // W trakcie tworzenia profilu okno nie przyjmuje zmian.
+    // W trakcie tworzenia profilu okno nie przyjmuje zmian. `handle` nie odbiera wyniku z bazy,
+    // więc szybka odmowa nie kończy tego stanu przed sprawdzeniem.
+    let _task = app.handle(Message::ContestAccept);
     assert!(picker(&app).busy);
-    send(&mut app, Message::ContestCancel);
+    let _task = app.handle(Message::ContestCancel);
+    assert!(picker(&app).busy, "okno zostaje");
     until(&mut app, |app| !picker(app).busy).await;
     assert!(app.core.status.as_ref().is_some_and(|(_, error)| *error), "{:?}", app.core.status);
     assert_eq!((app.settings.work_mode, active(&app)), (WorkMode::Contest, Some(cq)));

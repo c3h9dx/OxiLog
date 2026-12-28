@@ -97,7 +97,8 @@ async fn nieudane_polaczenie() {
     let c = refused(&name);
     send(&mut app, Message::Cmd(Command::OpenPostgres));
     fill(&mut app, &c);
-    act(&mut app, Action::Submit);
+    // `handle` nie odbiera wyniku, więc szybka odmowa nie kończy łączenia przed sprawdzeniem.
+    let _task = app.handle(Message::Postgres(Action::Submit));
     assert!(app.dialog_close(MainDialog::Postgres).is_none(), "w trakcie łączenia okno zostaje");
     wait(&mut app, idle).await;
     let w = app.pg_window.as_ref().unwrap();
