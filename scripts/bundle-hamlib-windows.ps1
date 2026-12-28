@@ -17,6 +17,9 @@ param(
     [string]$Zip = ""
 )
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 uruchomiony z PowerShella 7 dziedziczy jego PSModulePath i nie znajduje
+# wtedy Get-FileHash ani Expand-Archive. Zmiana dotyczy tylko tego procesu.
+if ($PSVersionTable.PSVersion.Major -lt 6) { $env:PSModulePath = "$PSHOME\Modules" }
 
 $Version = "4.7.2"
 $Sha256 = "8553bc6c5c6032e8debf99c017e98f58fed7e07e7c25d04815dc3e8bbe3304c7"
