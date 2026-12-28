@@ -6,6 +6,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Mniejsze pliki budowania: z pełnymi danymi debugera na Linuksie brakowało miejsca na dysku.
+  # Numery linii w komunikatach błędów zostają.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   test:

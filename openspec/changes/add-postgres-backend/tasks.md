@@ -8,7 +8,7 @@
 ## 2. Schemat i otwieranie logu PostgreSQL
 
 - [x] 2.1 Dodać do sqlx obsługę PostgreSQL, UUID i TLS (design D8) oraz `PgConfig` z hasłem ukrytym w `Debug`. Weryfikacja: `cargo build --workspace` i test, że `Debug` nie zawiera hasła.
-- [ ] 2.2 Dodać pomocniczy serwer testowy z `OXILOG_TEST_POSTGRES`: osobny schemat na test, usuwany po nim (design D11), oraz usługę PostgreSQL w przebiegu CI na Linuksie. Opisać uruchamianie testów w `README.md`. Weryfikacja: test zakładający i usuwający schemat przechodzi lokalnie i w CI, a bez zmiennej jest pomijany.
+- [x] 2.2 Dodać pomocniczy serwer testowy z `OXILOG_TEST_POSTGRES`: osobny schemat na test, usuwany po nim (design D11), oraz usługę PostgreSQL w przebiegu CI na Linuksie. Opisać uruchamianie testów w `README.md`. Weryfikacja: test zakładający i usuwający schemat przechodzi lokalnie i w CI, a bez zmiennej jest pomijany. Wynik: przebieg CI 52265180162 (commit `fcc158f`), krok „Testy rdzenia na PostgreSQL (Linux)” zielony.
 - [x] 2.3 Napisać `migrations/postgres/0001_init.sql` i mechanizm migracji (design D3) oraz uzupełnić typy PostgreSQL w `docs/schema.md`. Weryfikacja: test zgodności kolumn tabel i widoku z SQLite oraz `schema_tests` ograniczeń i niezmienności backendu na PostgreSQL.
 - [x] 2.4 Dodać `probe_postgres`, `create_postgres` i `open_postgres` (design D4). Weryfikacja: testy scenariuszy „Utworzenie logu PostgreSQL”, „Tworzenie w bazie z logiem”, „Obca baza” i „Dwie kopie tworzą log jednocześnie” oraz test logu z nowszym schematem.
 
@@ -18,7 +18,7 @@
 - [x] 3.2 Zaimplementować zapis, odczyt, edycję i usuwanie QSO, wiersze listy i nadpisania. Weryfikacja: `qso_logging`, `adif_columns` i `wsjtx_logging` przechodzą na PostgreSQL.
 - [x] 3.3 Zaimplementować zestawienia DXCC, VUCC i zawodów, potwierdzenia, stany wysłania i karty QSL. Weryfikacja: `dxcc`, `vucc`, `contest_summary`, `upload_status` i `card_sent` przechodzą na PostgreSQL.
 - [x] 3.4 Zaimplementować import, eksport i synchronizację z blokadami i migawką (design D5). Weryfikacja: `adif_exchange`, `import_profiles`, `sota_export`, `cabrillo_export` i `log_sync` przechodzą na PostgreSQL, a także testy scenariuszy „Ten sam plik ADIF”, „Synchronizacja z logiem terenowym” i dwóch równoczesnych importów, które nie tworzą podwójnych profili.
-- [ ] 3.5 Uruchomić w CI cały zestaw testów rdzenia drugi raz, z `OXILOG_TEST_POSTGRES`. Weryfikacja: przebieg na Linuksie pokazuje oba uruchomienia.
+- [x] 3.5 Uruchomić w CI cały zestaw testów rdzenia drugi raz, z `OXILOG_TEST_POSTGRES`. Weryfikacja: przebieg na Linuksie pokazuje oba uruchomienia. Wynik: przebieg CI 52265180162 (commit `fcc158f`), oba uruchomienia zielone; samo zadanie Linux skończyło się błędem dopiero przy zapisie pamięci podręcznej (brak miejsca na dysku).
 
 ## 4. Połączenie i błędy
 
