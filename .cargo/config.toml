@@ -1,0 +1,4 @@
+# Biblioteki Visual C++ wbudowane w program: czysty Windows nie ma VCRUNTIME140.dll
+# (add-self-update D8). Zmienna RUSTFLAGS zastępuje to ustawienie.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

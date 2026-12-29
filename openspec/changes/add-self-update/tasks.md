@@ -23,14 +23,14 @@
 
 ## 4. Instalator dla Windows
 
-- [ ] 4.1 Zmienić `crates/app/packager-windows.toml` z `.msi` na NSIS z trybem `currentUser` i polskim plikiem tekstów (D8) oraz poprawić wzmianki o `.msi` w `README.md` i komentarzach; sprawdzić w CI, że instalator powstaje, a po cichej instalacji obok programu są DLL Hamlib, `LICENSES`, `contests` i `uninstall.exe`, a w `LICENSES` jest `libusb-LICENSE.txt`
+- [x] 4.1 Zmienić `crates/app/packager-windows.toml` z `.msi` na NSIS z trybem `currentUser` i polskim plikiem tekstów (D8) oraz poprawić wzmianki o `.msi` w `README.md` i komentarzach; sprawdzić w CI, że instalator powstaje, a po cichej instalacji obok programu są DLL Hamlib, `LICENSES`, `contests` i `uninstall.exe`, a w `LICENSES` jest `libusb-LICENSE.txt`
 - [ ] 4.2 Sprawdzić na Windows instalację i odinstalowanie po polsku i angielsku: skrót w menu Start działa, a odinstalowanie zostawia logi i ustawienia
 
 ## 5. Wydania
 
 - [x] 5.1 Dodać skrypt porównujący wersję z tagu ze wszystkimi plikami, które ją zawierają; test zgodnych wersji i niezgodności w każdym pliku
 - [x] 5.2 Dodać skrypt składający `latest.json` z podpisów i sekcji `CHANGELOG.md`; test, że moduł aktualizacji poprawnie czyta wynik, a brak podpisu lub sekcji kończy się błędem
-- [ ] 5.3 Wydzielić wspólne pakowanie i dodać `release.yml` (D9); sprawdzić, że `build.yml` nadal tworzy trzy paczki, a `release.yml` ma prawo zapisu i sekrety tylko w potrzebnych miejscach
+- [x] 5.3 Wydzielić wspólne pakowanie i dodać `release.yml` (D9); sprawdzić, że `build.yml` nadal tworzy trzy paczki, a `release.yml` ma prawo zapisu i sekrety tylko w potrzebnych miejscach
 - [ ] 5.4 Autor: utworzyć klucz z hasłem, zapisać jego kopię poza GitHubem i dodać dwa sekrety; potwierdzić przez podpisanie próbnego pliku w CI i sprawdzenie go kluczem publicznym z repozytorium
 - [ ] 5.5 Opisać w `README.md` instalację z wydania na trzech systemach oraz przygotowanie, publikację i wycofanie wydania; przejść opis krok po kroku przy zadaniu 6.1
 

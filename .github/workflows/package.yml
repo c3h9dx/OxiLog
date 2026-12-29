@@ -51,6 +51,19 @@ jobs:
       - name: Budowanie
         run: cargo build --release --locked -p oxilog-app
 
+      # Maszyny GitHuba mają Visual C++ Redistributable, więc samo uruchomienie programu nie
+      # pokaże zależności, której brakuje na czystym Windows (add-self-update D8).
+      - name: Program bez zależności od Visual C++ (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find "VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe" | Select-Object -First 1
+          $imports = & $dumpbin /nologo /dependents target/release/oxilog.exe
+          $imports
+          if (-not ($imports -match "KERNEL32")) { throw "nie odczytano importów oxilog.exe" }
+          if ($imports -match "VCRUNTIME|MSVCP") { throw "oxilog.exe wymaga bibliotek Visual C++" }
+
       - name: Nazwa artefaktu
         id: name
         shell: bash
