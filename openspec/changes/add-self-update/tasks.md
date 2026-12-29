@@ -24,7 +24,7 @@
 ## 4. Instalator dla Windows
 
 - [x] 4.1 Zmienić `crates/app/packager-windows.toml` z `.msi` na NSIS z trybem `currentUser` i polskim plikiem tekstów (D8) oraz poprawić wzmianki o `.msi` w `README.md` i komentarzach; sprawdzić w CI, że instalator powstaje, a po cichej instalacji obok programu są DLL Hamlib, `LICENSES`, `contests` i `uninstall.exe`, a w `LICENSES` jest `libusb-LICENSE.txt`
-- [ ] 4.2 Sprawdzić na Windows instalację i odinstalowanie po polsku i angielsku: skrót w menu Start działa, a odinstalowanie zostawia logi i ustawienia
+- [x] 4.2 Sprawdzić na Windows instalację i odinstalowanie po polsku i angielsku: skrót w menu Start działa, a odinstalowanie zostawia logi i ustawienia
 
 ## 5. Wydania
 
